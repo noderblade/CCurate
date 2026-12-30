@@ -1,4 +1,31 @@
-# UX research appendix
+# UX research appendix · The project workspace
+
+The second review addresses how to keep several disks, their analyses and a proposed destination visible together. The references describe established interactions and evidence about graph reading. The choices for CCurate are proposals to test with the [usability trials](Usability.md).
+
+## What to borrow from development tools
+
+| Reference | Observed behavior | Application to file curation |
+|---|---|---|
+| [VS Code multi-root workspaces](https://code.visualstudio.com/docs/editing/workspaces/multi-root-workspaces) | A saved workspace groups folders. Tab labels can include the containing folder, especially when filenames collide. | A named CCurate project groups independent source catalogs with the intended output. Use the same short source label in the tree, tab, breadcrumb and preview. Even two sources called “Backup” remain distinguishable. |
+| [VS Code custom layout](https://code.visualstudio.com/docs/configure/custom-layout) | Tabs can move into groups. Splits to the left, right, above or below are available through both dragging and commands. A group can temporarily occupy the main area. | Open Disk Usage for A and B side by side. Keep each root, chart depth and scale local to its tab. Allow a chart to expand temporarily. Restoring the split returns the original arrangement. |
+| [Visual Studio docking and layouts](https://learn.microsoft.com/en-us/visualstudio/ide/customizing-window-layouts-in-visual-studio?view=visualstudio) | A shaded preview shows the drop location. Saved layouts can be named, recalled and reset. | Show the resulting split before the user drops a tab. Dropping in the center joins that group. Offer the equivalent move in the tab menu. A layout change affects the view alone. The pinned output path and project decisions stay put. |
+
+**Keep source context independent of position.** Moving a tab changes where it appears. Only a deliberate change of source, output folder or comparison scope changes what the user is working on. A Preview that follows focus names its owner. A pinned Preview keeps that label and content while another tab has focus. Closing a Scan tab leaves its job visible under its source and in Jobs.
+
+## Which overlap view answers which question?
+
+[Ghoniem, Fekete and Castagliola](https://mohammad.ghoniem.info/research/ivs-usability-2005.pdf) compared seven graph-reading tasks. A matrix performed better on most of their tasks for larger graphs, while tracing paths favored node-link diagrams. Their experiment did not evaluate weighted disk overlaps. It provides a reason to test both views, with no automatic cutoff based on disk count.
+
+| Question | View and interaction |
+|---|---|
+| Which sources share the most with D? | In the **graph**, focus D to emphasize its neighbors. An undirected line represents identical content shared by its endpoints. Width encodes distinct shared bytes. Label the visible relationships in GiB and keep exact figures in a keyboard-accessible list. |
+| How much do D and E share? | Select the line or the matching **matrix** cell. Both open the same contributing groups. Show the common bytes once, plus coverage relative to D and relative to E. A weighted link expresses no copy direction. |
+| Which pairs are small or absent? | The matrix exposes all 45 possible pairs for ten sources. Keep headers fixed. A graph threshold hides lines only. Show how many were hidden, preserve node positions and distinguish verified zero from incomplete evidence. |
+| What exists on three or more sources? | Group content by its count of distinct sources. Allow a separate count of original paths. Use [UpSet-style exact intersections](https://upset.app/) for a specific combination of sources. Every bar opens its underlying groups. |
+
+**Why two counts matter.** A verified 4 GiB video appears twice on A and once each on B and C. A has 4 GiB of local repetition and 4 GiB shared with the rest of the project. Each of the three source pairs shares 4 GiB. The video contributes 4 GiB once to the three-source bucket and once to the four-path bucket in the alternate view. Adding the three edges would overstate distinct content. Narrowing a comparison to A and B changes the counts in that view while the project tree still reports all three sources.
+
+## Cataloging and archival precedents
 
 The closest precedents cover different parts of the same job. Virtual Volumes View lets people arrange files from several disks into one tree. File Hunter adds cross-drive duplicate review and consolidation. Katalog previews work using offline catalogs. The critical question for CCurate is whether the user can finish designing the result before choosing a destination or reconnecting any source.
 
@@ -27,8 +54,8 @@ The observations below come from product manuals, project documentation and publ
 
 ## Recommendations for CCurate
 
-1. **Keep the output tree visible while switching sources.** Preserve each source's last folder, filters and selection. Show partial coverage as text, such as **42 of 60 planned · 3 unverified**. Keep focus, multi-selection and inclusion in the plan independent. Editing the plan must leave the original files untouched.
-2. **Make redundancy visible before selection.** A row showing **5 paths · 2 sources** distinguishes several local copies from distribution across disks. Expose the comparison scope and scan coverage. Hover or keyboard focus reveals names and locations. Keep unknown content separate from unique content. Show historical versions separately from current occurrences.
+1. **Keep the chosen output visible while switching sources.** Preserve each source tab's last folder, filters and selection. Show partial coverage as text, such as **42 of 60 planned · 3 unverified**. Keep focus, multi-selection and inclusion in the plan independent. Editing the plan must leave the original files untouched.
+2. **Make redundancy visible before selection.** A row showing **5 paths · 2 sources** distinguishes several local copies from distribution across disks. Expose the comparison scope and scan coverage. Hover or keyboard focus reveals names and locations. Keep unknown content separate from unique content. Count only current verified occurrences. A stable reread replaces the entry without a source revision history. The archive retains the origins of actual copies.
 3. **Link charts to the same selection and scope as the list.** Keep logical size additive. Show distinct content, repeated bytes and unverified bytes for the selected scope. A file shared by two folders contributes to each folder's distinct total but only once to their parent's distinct total. Never add child distinct totals to estimate the result.
 4. **Separate plan validation from destination checks.** Let the user review the intended tree, logical bytes, distinct bytes, required sources and unresolved decisions offline. Count each verified nonempty content once. Once a target is selected, check name collisions, existing content and available space before writing. Make each problem count open its affected rows.
 5. **Treat reconnecting as a normal interaction.** A familiar name or path alone cannot establish identity. Offer **Locate source** when evidence is ambiguous, without writing markers to originals. Group requests by source and show remaining files and bytes. Preserve the approved plan through interruption and distinguish waiting, copied and verified work.
@@ -56,9 +83,9 @@ The recurring task is deciding what to keep while moving through many folders. A
 
 ### Recommendations for CCurate
 
-**Start where the work is.** On first launch offer **Index a source**, **Open existing index** and **Open plan**. On return restore the last workspace, independent paths, column widths, sorting, filters, scroll positions and focused rows. Show any interrupted transfer with **Review and resume**. Reopening a window must never start copying. An offline source still has a useful inventory. Put its last scan date beside its name and explain preview availability inside the preview area.
+**Start where the work is.** On first launch Home offers project creation and opening. On return reopen the last project and restore its tree, tab groups, active view, independent paths, column widths, sorting, filters, scroll positions and focused rows. Show any interrupted transfer with **Review and resume**. Reopening a window must never start copying. An offline source still has a useful inventory. Put its last scan date beside its name and explain preview availability inside the preview area.
 
-**Keep the review loop stable.** Pin the plan folder while switching between source tabs. Give each side a visible role and its own editable path. Keep the existing right-to-left F5 direction and label it **Add to plan**. If linked navigation is enabled for matching trees, stop at a missing counterpart and offer **Show nearest parent**. Never silently change the intended placement.
+**Keep the review loop stable.** Pin the plan folder while switching between source tabs. Show the source and pinned output in **F5 · Add to plan** regardless of their positions. If there is no chosen output, invite the user to select one. A tab displaying physical archive files can never become the virtual target by gaining focus.
 
 **Make the next decision cheap.** Keep selection, focused row and reviewed status independent. Hover reveals other copies without moving the cursor or replacing a pinned preview. Keyboard focus exposes the same details. Offer an optional **Advance after decision** setting that respects the current sort and filter. If a reviewed item drops out of the list, move to its former neighbor. Undo should restore the item and focus. A filtered empty list should say **No unreviewed files in this folder** and offer **Clear filter**.
 
