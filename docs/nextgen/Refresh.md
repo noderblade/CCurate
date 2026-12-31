@@ -39,3 +39,26 @@ The selected tree bounds live source access. The catalog is still an immutable p
 A transient four-byte map per old row translates retained parent references and occurrence IDs. Its size at 17 million rows is about 65 MiB, in addition to the normal builder, verification and directory buffers. The old sorted SHA-512 index is merged sequentially with the new digest runs. Unchanged paths outside the selection require neither random digest lookups nor individual sort records. No older file observations are appended to the new catalog.
 
 The same merge handles offline exclusions and donor corrections. The tests in `tests/refresh_folder.py` compare the resulting hierarchy and digest groups against an independent inventory, including a posting list longer than one merge batch. The root tests in `tests/root.c` exercise an uncertain identity, a matching digest at the wrong path, cancellation and an intermediate directory swap while scanning.
+
+## Retry unresolved files
+
+Use **Scan and details** for the selected source. The catalog retains every unverified regular file across restarts. A retry reads the selected files again, checks for stable content and republishes only successful corrections. If identity is uncertain, the application can check a separate file for evidence of the original root. A missing path stays unresolved until a successful listing confirms its absence.
+
+```sh
+ccurate unverified PROJECT SOURCE_UUID 0
+ccurate retry PROJECT SOURCE_UUID 'Photos/2024/one.jpg' 'Photos/2024/two.jpg'
+```
+
+The first command returns up to 64 pending files and inspects up to 65,536 catalog rows per page. Pass the row number in a `next` record to continue. Retry accepts up to 64 unresolved files. Its result gives the number resolved and the number still pending in the source. An entirely unsuccessful retry reports an error.
+
+## Change exclusions offline
+
+```sh
+ccurate exclusion-impact PROJECT SOURCE_UUID 'Photos/private'
+ccurate exclude PROJECT SOURCE_UUID 'Photos/private'
+ccurate include PROJECT SOURCE_UUID 'Photos/private'
+```
+
+Review counts of affected paths, regular files, logical bytes, distinct content groups and placements in the current project. Other projects may share this catalog and are affected on reopening. An exclusion leaves the physical originals and completed archive copies intact.
+
+Removing a rule keeps the existing inventory and marks the expanded scope **Scan required**. The last full scan time is cleared because the old scan covered a smaller scope. A successful whole-source incremental scan or rehash restores it. A folder update leaves the warning in place. Other rules still apply, including parent folders.

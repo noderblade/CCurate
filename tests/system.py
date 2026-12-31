@@ -181,6 +181,55 @@ def exact_names():
     print('Byte-preserving names, empty entries, incremental refresh and relinking passed')
 
 
+def scan_recovery():
+    import fcntl
+
+    Path('locked/dir').mkdir(parents=True)
+    Path('locked/anchor').write_bytes(b'source identity')
+    Path('locked/dir/twin').write_bytes(b'old')
+    Path('locked/dir/twin2').write_bytes(b'old')
+    Path('locked/dir2').write_bytes(b'other')
+    run('init', 'pending', 'Pending files')
+    source = scan('pending', 'locked')
+    with open('locked/dir/twin', 'r+b') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.write(b'new')
+        f.flush()
+        run('refresh', 'pending', source)
+        pending = [['pending', '3', 'dir/twin']]
+        assert rows('unverified', 'pending', source, '0') == pending
+        run('retry', 'pending', source, 'dir/twin', expected=1)
+        assert rows('unverified', 'pending', source, '0') == pending
+    run('retry', 'pending', source, 'anchor', expected=1)
+    run('retry', 'pending', source, 'dir/twin', 'dir/twin', expected=1)
+    os.rename('locked', 'away')
+    run('retry', 'pending', source, 'dir/twin', expected=1)
+    assert rows('unverified', 'pending', source, '0') == pending
+    os.rename('away', 'locked')
+    assert run('retry', 'pending', source, 'dir/twin') == 'verified\t1\t0'
+    assert not rows('unverified', 'pending', source, '0')
+    listing = rows('list', 'pending', source, 'dir')
+    assert listing[0][-1] == hashlib.sha512(b'new').hexdigest()
+    assert listing[1][-1] == hashlib.sha512(b'old').hexdigest()
+    run('add', 'pending', source, 'dir/twin', 'saved')
+    os.rename('locked', 'away')
+    expected = [['impact', '3', '2', '6', '2', '1', 'dir']]
+    assert rows('exclusion-impact', 'pending', source, 'dir') == expected
+    run('exclude', 'pending', source, 'dir')
+    run('include', 'pending', source, 'dir/twin', expected=1)
+    run('include', 'pending', source, 'dir')
+    assert not rows('exclusions', 'pending', source)
+    assert rows('status', 'pending')[1][14] == '0'
+    assert [r[2] for r in rows('list', 'pending', source, '')] == ['anchor', 'dir2']
+    run('verify', 'locked.ccs')
+    os.rename('away', 'locked')
+    run('incremental', 'pending', source)
+    assert int(rows('status', 'pending')[1][14]) > 0
+    assert len(rows('list', 'pending', source, 'dir')) == 2
+    run('verify', 'locked.ccs')
+    print('Persistent unverified paths, scoped retry and offline exclusion changes passed')
+
+
 def path_coverage():
     for source in ('L', 'R'):
         (Path(source) / 'dir').mkdir(parents=True)
@@ -220,6 +269,7 @@ if __name__ == '__main__':
         os.chdir(work)
         workflow()
         exact_names()
+        scan_recovery()
 
     with tempfile.TemporaryDirectory() as work:
         os.chdir(work)

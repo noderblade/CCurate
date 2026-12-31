@@ -2,6 +2,7 @@
 
 #include <inttypes.h>
 #include <stdlib.h>
+#include <time.h>
 #include <string.h>
 
 struct tally {
@@ -121,6 +122,12 @@ static void print_example(const struct example *example, const char *type)
 
 int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err)
 {
+    const char *target = NULL;
+    if (ids && n >= 3 && !strcmp(ids[0], "--verify")) {
+        target = ids[1];
+        ids += 2;
+        n -= 2;
+    }
     if (n <= 0 || !ids || (size_t)n > p->count) {
         return cc_fail(err, "Choose one or more distinct sources to simulate losing");
     }
@@ -132,7 +139,10 @@ int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err)
     struct head *heap = calloc(p->count, sizeof(*heap));
     struct example examples[2][EXAMPLES_PER_KIND] = {0};
     struct tally all = {0}, lost = {0}, reduced = {0}, unaffected = {0};
-    struct tally covered = {0}, outside = {0};
+    struct tally covered = {0}, outside = {0}, saved = {0}, exposed = {0};
+    struct cc_key *keys = NULL;
+    size_t nkeys = 0, pending_ops = 0, at = 0;
+    time_t checked = 0;
     uint64_t unresolved[2] = {0};
     size_t count = 0;
     if (!removed || !heap) {
@@ -146,6 +156,12 @@ int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err)
             goto done;
         }
         removed[id] = true;
+    }
+    if (target) {
+        if (cc_archive_evidence(target, p->archive, &keys, &nkeys, &pending_ops, err)) {
+            goto done;
+        }
+        checked = time(NULL);
     }
     for (size_t i = 0; i < p->count; i++) {
         struct cc_source *s = p->sources + i;
@@ -204,6 +220,15 @@ int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err)
         }
         if (!left) {
             struct cc_entry e = {.kind = CC_FILE, .verified = true, .key = key};
+            if (target) {
+                while (at < nkeys && cc_key_cmp(keys + at, &key) < 0) {
+                    ++at;
+                }
+                bool archived = at < nkeys && !cc_key_cmp(keys + at, &key);
+                if (accumulate(archived ? &saved : &exposed, 1, key.size, err)) {
+                    goto done;
+                }
+            }
             bool planned = p->n && cc_covered(p, &e, 0);
             if (accumulate(planned ? &covered : &outside, 1, key.size, err)) {
                 goto done;
@@ -220,7 +245,14 @@ int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err)
     report("planned-lost", covered);
     report("lost-after-plan", outside);
     fprintf(cc_output(), "unverified\t%" PRIu64 "\t%" PRIu64 "\n", unresolved[1], unresolved[0]);
-    fprintf(cc_output(), "archive\tunknown\n");
+    if (target) {
+        fprintf(cc_output(), "archive\t%s\t%lld\t%zu\n", p->archive, (long long)checked,
+                pending_ops);
+        report("verified-lost", saved);
+        report("lost-after-verified", exposed);
+    } else {
+        fprintf(cc_output(), "archive\tunknown\n");
+    }
     for (size_t i = 0; i < 2; i++) {
         for (size_t j = 0; j < EXAMPLES_PER_KIND && examples[i][j].uuid; j++) {
             print_example(&examples[i][j], i ? "reduced" : "lost");
@@ -233,6 +265,7 @@ done:
             cc_entry_clear(&examples[i][j].entry);
         }
     }
+    free(keys);
     free(heap);
     free(removed);
     return rc;

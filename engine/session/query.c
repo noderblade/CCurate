@@ -468,8 +468,16 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
         return cc_capacity(p, n, args, err);
     if (!strcmp(op, "report") && n > 0)
         return cc_report(p, n, args, err);
+    if (!strcmp(op, "compare") && n >= 3 && !strcmp(args[0], "--sets")) {
+        if (cc_decimal(args[1], &offset) || cc_decimal(args[2], &limit)) {
+            goto bad;
+        }
+        return cc_combinations(p, n - 3, args + 3, offset, limit, err);
+    }
     if (!strcmp(op, "compare"))
         return cc_compare(p, n, args, err);
+    if (!strcmp(op, "review-originals") && n == 3)
+        return cc_review_originals(p, args, err);
     if (!strcmp(op, "originals") && n == 4)
         return cc_originals(p, args, err);
     if ((!strcmp(op, "folder-rank") && n == 4) || (!strcmp(op, "folder-diff") && n == 6)) {
@@ -551,6 +559,15 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
             (*args[1] && !cc_valid_path(args[1])))
             goto bad;
         return cc_directory_scope(p, id, eligible, args[1], args[2], args[3], offset, limit, err);
+    }
+    if (!strcmp(op, "unverified") && n == 2) {
+        if (cc_decimal(args[1], &offset)) {
+            goto bad;
+        }
+        return cc_pending_rows(p->sources + id, offset, err);
+    }
+    if (!strcmp(op, "exclusion-impact") && n == 2) {
+        return cc_exclusion_impact(p, id, args[1], err);
     }
     if (!strcmp(op, "exclusions") && n == 1) {
         const struct cc_info *info = p->sources[id].info;

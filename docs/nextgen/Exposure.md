@@ -4,8 +4,15 @@ Both reports work from linked catalogs while all source disks are disconnected. 
 
 ~~~sh
 ccurate exposure PROJECT UUID_A UUID_B
+ccurate exposure PROJECT --verify TARGET UUID_A UUID_B
 ccurate donors PROJECT
 ~~~
+
+## Checking the archive
+
+The default simulation uses only the source catalogs. In Analysis, choose **Read archived files and simulate loss** or use the second command to re-read every completed nonempty payload in the project’s bound archive. The ledger identity, current bytes and digest must agree. Missing or changed bytes stop the report. Pending records are excluded. This can take as long as a full content audit.
+
+The extra rows give the archive UUID, check time in Unix seconds and number of pending records. The row \`verified-lost\` counts source losses covered by verified archive data. The row \`lost-after-verified\` gives the remaining exposure. The current draft can differ from the archive. This is a measurement during the run, without a metadata or restore guarantee.
 
 ## Simulating loss
 

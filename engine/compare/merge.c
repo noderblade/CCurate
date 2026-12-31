@@ -70,8 +70,12 @@ static int record(struct frequency **array, size_t *n, size_t *cap, uint64_t val
 struct identity {
     char uuid[37], token[37];
 };
+/* A dense membership histogram costs at most 1 MiB and makes pagination
+ * independent of the number of files. Wider scopes retain normal comparisons. */
+enum { set_bits = 16 };
+
 struct cc_summary {
-    struct total *pairs, *buckets, all, outside, only;
+    struct total *pairs, *buckets, *sets, all, outside, only;
     struct frequency *paths;
     size_t length, count;
     uint64_t unresolved;
@@ -87,6 +91,7 @@ void cc_compare_clear(struct cc_compare_cache *cache)
     free(s->paths);
     free(s->pairs);
     free(s->buckets);
+    free(s->sets);
     free(s);
     cache->last = NULL;
 }
@@ -152,7 +157,8 @@ struct group_filter {
     cc_group_fn visit;
     bool pair, single;
     uint64_t value;
-    bool paths, minimum;
+    bool paths, minimum, contains, extra, except, unplanned;
+    size_t first;
     bool *required;
 };
 
@@ -165,6 +171,18 @@ static bool included(const struct group_filter *filter, const size_t *members, s
         return count >= 2 && members[0] == 0 && members[1] == 1;
     if (filter->single)
         return count == 1 && members[0] == 0;
+    if (filter->contains || filter->extra || filter->except) {
+        size_t hits = 0;
+        bool first = false;
+        for (size_t i = 0; i < count; ++i) {
+            hits += filter->required[members[i]];
+            first |= members[i] == filter->first;
+        }
+        if (filter->except) {
+            return first && hits == 1;
+        }
+        return hits == filter->value && (!filter->extra || count > hits);
+    }
     uint64_t v = filter->paths ? occurrences : count;
     if (filter->minimum)
         return v >= filter->value;
@@ -222,7 +240,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
         cc_active_job && !listing && !totals ? cc_active_job->comparisons : NULL;
     struct cc_summary *prior = cache ? cache->last : NULL;
     bool reused = false;
-    struct total *pairs = NULL, *buckets = NULL;
+    struct total *pairs = NULL, *buckets = NULL, *sets = NULL;
     struct total all = {0}, outside = {0}, only = {0};
     struct frequency *paths = NULL;
     size_t cap = 0;
@@ -263,6 +281,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
             only = prior->only;
             pairs = prior->pairs;
             buckets = prior->buckets;
+            sets = prior->sets;
             paths = prior->paths;
             length = prior->length;
             goto emit;
@@ -271,6 +290,12 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
     if (!listing && !totals) {
         pairs = calloc(count * count + 1, sizeof(*pairs));
         buckets = calloc(count + 1, sizeof(*buckets));
+        if (count <= set_bits && (cache || limit)) {
+            sets = calloc(1u << count, sizeof(*sets));
+            if (!sets) {
+                goto oom;
+            }
+        }
         if (!pairs || !buckets)
             goto oom;
     }
@@ -326,17 +351,18 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
         if (listing) {
             if (!included(filter, members, k, occurrences))
                 continue;
+            struct cc_source *s = c[members[0]].s;
+            if (filter && (filter->single || filter->unplanned)) {
+                struct cc_entry candidate = {.kind = CC_FILE, .verified = true, .key = key};
+                if (cc_covered(p, &candidate, s - p->sources)) {
+                    continue;
+                }
+            }
             if (offset) {
                 offset--;
                 continue;
             }
-            struct cc_source *s = c[members[0]].s;
             if (filter && filter->visit) {
-                if (filter->single) {
-                    struct cc_entry candidate = {.kind = CC_FILE, .verified = true, .key = key};
-                    if (cc_covered(p, &candidate, s - p->sources))
-                        continue;
-                }
                 if (filter->visit(context, s - p->sources, &first, occurrences, k, err))
                     goto done;
                 --limit;
@@ -365,6 +391,13 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
             if (!cc_covered(p, &item, 0))
                 add(&outside, key.size);
             continue;
+        }
+        if (sets) {
+            unsigned mask = 0;
+            for (size_t j = 0; j < k; ++j) {
+                mask |= 1u << members[j];
+            }
+            add(sets + mask, key.size);
         }
         add(buckets + k, key.size);
         if (record(&paths, &length, &cap, occurrences, key.size))
@@ -409,6 +442,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
                 next->only = only;
                 next->pairs = pairs;
                 next->buckets = buckets;
+                next->sets = sets;
                 next->paths = paths;
                 next->length = length;
                 next->count = count;
@@ -429,7 +463,13 @@ emit:
     for (size_t i = 0; i < count; i++)
         for (size_t j = i + 1; j < count; j++) {
             fprintf(cc_output(), "pair\t%s\t%s", c[i].s->uuid, c[j].s->uuid);
-            print_total(pairs[i * count + j]);
+            struct total pair = pairs[i * count + j];
+            if (limit && sets) {
+                fprintf(cc_output(), "\t%" PRIu64 "\t%" PRIu64, pair.groups, pair.bytes);
+                print_total(sets[(1u << i) | (1u << j)]);
+            } else {
+                print_total(pair);
+            }
         }
     for (size_t i = 1; i <= count; i++) {
         fprintf(cc_output(), "bucket\t%zu", i);
@@ -448,6 +488,21 @@ emit:
     fprintf(cc_output(), "single-outside");
     print_total(only);
     fprintf(cc_output(), "unverified\t%" PRIu64 "\n", pending);
+    if (limit && sets) {
+        size_t seen = 0;
+        for (unsigned mask = 1; mask < (1u << count); ++mask) {
+            if (sets[mask].groups) {
+                if (seen >= offset && seen - offset < limit) {
+                    fprintf(cc_output(), "combination\t%u", mask);
+                    print_total(sets[mask]);
+                }
+                ++seen;
+            }
+        }
+        fprintf(cc_output(), "combinations\t%zu\n", seen);
+    } else if (limit) {
+        fprintf(cc_output(), "combination-limit\t%d\n", set_bits);
+    }
     if (capacity)
         fprintf(cc_output(), "range\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\n", all.bytes,
                 unresolved, pending);
@@ -460,6 +515,7 @@ done:
     if (!reused) {
         free(pairs);
         free(buckets);
+        free(sets);
         free(paths);
     }
     free(members);
@@ -469,6 +525,14 @@ done:
 int cc_compare(struct cc_project *p, int n, char **ids, struct cc_error *err)
 {
     return merge(p, n, ids, 0, 0, NULL, NULL, false, NULL, NULL, err);
+}
+int cc_combinations(struct cc_project *p, int n, char **ids, uint64_t offset, uint64_t limit,
+                    struct cc_error *err)
+{
+    if (!limit || limit > 1000) {
+        return cc_fail(err, "Choose between 1 and 1000 combinations per page");
+    }
+    return merge(p, n, ids, offset, limit, NULL, NULL, false, NULL, NULL, err);
 }
 int cc_scope_totals(struct cc_project *p, int n, char **ids, struct cc_totals *out,
                     struct cc_error *err)
@@ -508,7 +572,16 @@ static int filtered_content(struct cc_project *p, int n, char **ids, const char 
     size_t count = n ? (size_t)n : p->count;
     if (!count || count > p->count || count > 4096 || !*value || (!visit && !groups))
         return cc_fail(err, "Choose an analysis scope and a filter");
-    if (!strcmp(dimension, "only")) {
+    filter.contains = !strcmp(dimension, "contains");
+    filter.extra = !strcmp(dimension, "extra");
+    filter.except = !strcmp(dimension, "except");
+    filter.unplanned = !strcmp(dimension, "unplanned");
+    if (filter.unplanned) {
+        if (strcmp(value, "1")) {
+            return cc_fail(err, "Choose one source per unplanned group");
+        }
+        filter.value = 1;
+    } else if (filter.contains || filter.extra || filter.except || !strcmp(dimension, "only")) {
         bool *required = calloc(count, sizeof(*required));
         if (!required)
             return cc_fail(err, "Cannot allocate exact source selection");
@@ -527,10 +600,17 @@ static int filtered_content(struct cc_project *p, int n, char **ids, const char 
                 free(required);
                 return cc_fail(err, "Choose distinct sources inside the analysis scope");
             }
+            if (!filter.value) {
+                filter.first = i;
+            }
             required[i] = true;
             filter.value++;
             if (!id[36])
                 break;
+        }
+        if (filter.except && filter.value != 2) {
+            free(required);
+            return cc_fail(err, "Choose two sources for the difference");
         }
     } else {
         filter.minimum = !strncmp(dimension, "min-", 4);

@@ -18,6 +18,8 @@ int cc_catalog_correct(const char *file, const char *binding, const char *const 
 /* Offline manifest edit. NULL preserves a field, "" clears it. */
 int cc_catalog_describe(const char *file, const char *label, const char *note,
                         struct cc_error *err);
+/* Remove this exact rule offline. A zero scan time requires a root scan. */
+int cc_include(const char *file, const char *rel, struct cc_error *err);
 int cc_exclude(const char *file, const char *rel, struct cc_error *err);
 int cc_catalog_open(const char *file, struct cc_catalog **out, struct cc_error *err);
 void cc_catalog_close(struct cc_catalog *c);

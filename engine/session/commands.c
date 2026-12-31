@@ -444,7 +444,7 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
     if (!view && p->stale && cc_decision_prune(p, err))
         return -1;
     bool scan = is("scan") || is("refresh") || is("refresh-confirmed") || is("incremental") ||
-                is("execute");
+                is("execute") || is("retry");
     /* Descriptors intentionally live until the job ends, covering the
      * final atomic publication and all cleanup paths. */
     if (scan) {
@@ -464,6 +464,8 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
     int rc = 0;
     if (is("prefer") && n == 3)
         rc = cc_prefer(p, v[0], v[1], v[2], err);
+    else if (is("prefer-many") && n >= 3 && n % 3 == 0)
+        rc = cc_prefer_many(p, n / 3, v, err);
     else if (is("set-goal") || is("review") || is("reject") || is("tag") || is("collection"))
         rc = cc_decide(p, op, n, v, err);
     else if ((is("scan") && n >= 4) || (is("attach") && n == 1)) {
@@ -597,7 +599,8 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         /* cc_open_sources verified the replacement's identity. */
     } else if ((is("detach") && n == 1) || (is("unbind") && n == 1) || (is("bind") && n == 2) ||
                (is("describe") && n == 3) || (is("exclude") && n == 2) ||
-               (is("refresh-confirmed") && n == 1) ||
+               (is("refresh-confirmed") && n == 1) || (is("retry") && n >= 2) ||
+               (is("include") && n == 2) ||
                ((is("refresh") || is("incremental")) && (n == 1 || n == 2)) ||
                ((is("add") || is("impact")) && n >= 3 && (n % 2))) {
         int id = cc_source_id(p, v[0]);
@@ -625,7 +628,12 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         else {
             if (hold(s->file, true, err) < 0 || publication(s, before_edit, err))
                 return -1;
-            if (is("describe")) {
+            uint64_t pending = s->info->unverified;
+            if (is("retry")) {
+                rc = cc_retry_pending(s, (const char *const *)(v + 1), n - 1, err);
+            } else if (is("include")) {
+                rc = cc_include(s->file, v[1], err);
+            } else if (is("describe")) {
                 rc = cc_catalog_describe(s->file, v[1], v[2], err);
                 if (!rc)
                     rc = replace(&s->label, v[1], err);
@@ -638,6 +646,16 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
                                       is("refresh-confirmed"), err);
             if (!rc)
                 rc = publication(s, scan && n == 1 ? after_scan : after_edit, err);
+            if (!rc && is("retry")) {
+                if (s->info->unverified >= pending) {
+                    return cc_fail(
+                        err, "Still unverified. Check the source, permissions and open files");
+                }
+                fprintf(cc_output(), "verified\t%" PRIu64 "\t%" PRIu64 "\n",
+                        pending - s->info->unverified, s->info->unverified);
+                cc_progress("Verified %" PRIu64 " files, %" PRIu64 " still pending\n",
+                            pending - s->info->unverified, s->info->unverified);
+            }
             if (!rc && !is("describe"))
                 rc = cc_decision_prune(p, err);
         }
@@ -721,11 +739,13 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
         "donors",       "exposure",        "layout-load",  "exclusions",   "content",
         "pair",         "single",          "quality",      "similarity",   "groups",
         "folder-rank",  "folder-diff",     "originals",    "live-path",    "validate",
-        "report",       "source-order",    "check-folder", "hex",          NULL};
-    bool preview = !strcmp(op, "impact-results") || !strcmp(op, "impact-move") || !strcmp(op, "impact-remove") ||
+        "report",       "source-order",    "check-folder", "hex", "review-originals",
+        "notes",        "folder-nodes",    "unverified", "exclusion-impact", NULL};
+    bool preview = !strcmp(op, "impact-results") || !strcmp(op, "impact-move") ||
+                   !strcmp(op, "impact-remove") ||
                    !strcmp(op, "impact-mixed") || !strcmp(op, "impact-eligible") ||
                    !strcmp(op, "preview-mixed") || !strcmp(op, "preview-eligible");
-    bool writer = !preview && strcmp(op, "notes") && strcmp(op, "folder-nodes");
+    bool writer = !preview;
     for (size_t i = 0; reads[i]; i++)
         if (!strcmp(op, reads[i]))
             writer = false;

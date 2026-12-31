@@ -452,17 +452,24 @@ static int edit(struct stream *s, struct cc_project *p, struct cc_delta *d, uint
             !cc_valid_path(d->to))
             return -1;
     } else if (op == CC_EDIT_ORIGIN) {
-        if (n != 1)
+        if (n > s->left / 7 || n > SIZE_MAX / sizeof(*d->saved)) {
             return -1;
-        if (!s->writing)
-            d->saved = calloc(1, sizeof(*d->saved));
-        if (!d->saved)
+        }
+        if (!s->writing) {
+            d->saved = calloc(n, sizeof(*d->saved));
+        }
+        if (!d->saved) {
             return -1;
-        uint64_t id = d->saved->source;
-        if (number(s, &id, 2) || id >= p->count || field(s, &d->saved->path) ||
-            !cc_valid_path(d->saved->path))
-            return -1;
-        d->saved->source = id;
+        }
+        for (size_t i = 0; i < n; i++) {
+            struct cc_selection *a = d->saved + i;
+            uint64_t id = a->source;
+            if (number(s, &id, 2) || id >= p->count || field(s, &a->path) ||
+                !cc_valid_path(a->path)) {
+                return -1;
+            }
+            a->source = id;
+        }
     } else {
         if (!s->writing) {
             d->saved = calloc(n, sizeof(*d->saved));

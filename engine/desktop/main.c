@@ -291,7 +291,7 @@ static void count_tabs(GtkNotebook *book, GtkWidget *child, guint page_num, gpoi
     refresh_docks(d);
 }
 
-static void place_tab(struct page *p, int index)
+static void transfer_tab(struct page *p, int index, gboolean dragging)
 {
     struct desk *d = p->desk;
     GtkNotebook *old = GTK_NOTEBOOK(gtk_widget_get_ancestor(p->box, GTK_TYPE_NOTEBOOK));
@@ -301,7 +301,11 @@ static void place_tab(struct page *p, int index)
     GtkWidget *tab = gtk_notebook_get_tab_label(old, p->box);
     g_object_ref(tab);
     g_object_ref(p->box);
-    gtk_notebook_remove_page(old, gtk_notebook_page_num(old, p->box));
+    if (dragging) {
+        gtk_notebook_detach_tab(old, p->box);
+    } else {
+        gtk_notebook_remove_page(old, gtk_notebook_page_num(old, p->box));
+    }
     int n = gtk_notebook_append_page(next, p->box, tab);
     gtk_notebook_set_tab_reorderable(next, p->box, TRUE);
     gtk_notebook_set_tab_detachable(next, p->box, TRUE);
@@ -310,6 +314,11 @@ static void place_tab(struct page *p, int index)
     g_object_unref(p->box);
     d->active = index;
     show_group(d, index);
+}
+
+static void place_tab(struct page *p, int index)
+{
+    transfer_tab(p, index, FALSE);
 }
 
 static void move_tab(GtkWidget *button, gpointer data)
@@ -474,6 +483,98 @@ static void restore_tree(struct desk *d, int count, const struct split_step *ste
     refresh_docks(d);
 }
 
+static gboolean split_at(struct desk *d, int anchor, enum split_edge edge, struct page *moving);
+
+static int edge_at(GtkWidget *view, double x, double y)
+{
+    int width = gtk_widget_get_width(view);
+    int height = gtk_widget_get_height(view);
+    if (x < 0 || y < 0 || x >= width || y >= height) {
+        return -1;
+    }
+    const double gap[] = {x, width - x, y, height - y};
+    int edge = split_left;
+    for (int i = split_right; i <= split_below; ++i) {
+        if (gap[i] < gap[edge]) {
+            edge = i;
+        }
+    }
+    int span = edge == split_left || edge == split_right ? width : height;
+    return gap[edge] <= MIN(80, span / 4) ? edge : -1;
+}
+
+/* The drop controller lives on the page body. GTK keeps its own notebook
+ * controller for regular reordering and moving to another tab strip. */
+static void show_edge(GtkWidget *view, int edge)
+{
+    const char *names[] = {"drop-left", "drop-right", "drop-above", "drop-below"};
+    for (int i = split_left; i <= split_below; ++i) {
+        if (edge == i) {
+            gtk_widget_add_css_class(view, names[i]);
+        } else {
+            gtk_widget_remove_css_class(view, names[i]);
+        }
+    }
+}
+
+static struct page *dragged_page(struct page *target, const GValue *value, int *anchor)
+{
+    if (!value || !G_VALUE_HOLDS(value, GTK_TYPE_NOTEBOOK_PAGE)) {
+        return NULL;
+    }
+    GtkNotebookPage *tab = g_value_get_object(value);
+    GtkWidget *view = tab ? gtk_notebook_page_get_child(tab) : NULL;
+    struct page *moving = view ? g_object_get_data(G_OBJECT(view), "page") : NULL;
+    if (!moving || moving->desk != target->desk || !gtk_widget_get_root(view)) {
+        return NULL;
+    }
+    GtkWidget *book = gtk_widget_get_ancestor(target->box, GTK_TYPE_NOTEBOOK);
+    GtkWidget *from = gtk_widget_get_ancestor(view, GTK_TYPE_NOTEBOOK);
+    if (!book || !from || (from == book && gtk_notebook_get_n_pages(GTK_NOTEBOOK(book)) < 2)) {
+        return NULL;
+    }
+    *anchor = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(book), "group"));
+    return target->desk->floating[*anchor] ? NULL : moving;
+}
+
+static GdkDragAction dock_motion(GtkDropTarget *drop, double x, double y, gpointer data)
+{
+    struct page *p = data;
+    int anchor;
+    int edge =
+        dragged_page(p, gtk_drop_target_get_value(drop), &anchor) ? edge_at(p->box, x, y) : -1;
+    show_edge(p->box, edge);
+    return edge >= 0 ? GDK_ACTION_MOVE : 0;
+}
+
+static void dock_leave(GtkDropTarget *drop, gpointer data)
+{
+    (void)drop;
+    struct page *p = data;
+    show_edge(p->box, -1);
+}
+
+static gboolean dock_drop(GtkDropTarget *drop, const GValue *value, double x, double y,
+                          gpointer data)
+{
+    struct page *p = data;
+    dock_leave(drop, p);
+    int anchor;
+    struct page *moving = dragged_page(p, value, &anchor);
+    int edge = edge_at(p->box, x, y);
+    return moving && edge >= 0 && split_at(p->desk, anchor, edge, moving);
+}
+
+static void watch_edges(struct page *p)
+{
+    GtkDropTarget *drop = gtk_drop_target_new(GTK_TYPE_NOTEBOOK_PAGE, GDK_ACTION_MOVE);
+    gtk_drop_target_set_preload(drop, TRUE);
+    g_signal_connect(drop, "motion", G_CALLBACK(dock_motion), p);
+    g_signal_connect(drop, "leave", G_CALLBACK(dock_leave), p);
+    g_signal_connect(drop, "drop", G_CALLBACK(dock_drop), p);
+    gtk_widget_add_controller(p->box, GTK_EVENT_CONTROLLER(drop));
+}
+
 static struct page *new_tab(struct desk *d, enum view type, const char *id, int pane)
 {
     GtkNotebook *book = GTK_NOTEBOOK(d->books[pane]);
@@ -498,6 +599,7 @@ static struct page *new_tab(struct desk *d, enum view type, const char *id, int 
     replace(&p->id, id);
     replace(&p->path, "");
     g_object_set_data_full(G_OBJECT(p->box), "page", p, free_page);
+    watch_edges(p);
     GtkWidget *tab = row(NULL, 3);
     char **s = lookup(d, id);
     g_autofree char *title =
@@ -1890,20 +1992,19 @@ static struct page *copy_view(struct page *p, int to)
     return copy;
 }
 
-static void split_view(struct desk *d, enum split_edge edge)
+static gboolean split_at(struct desk *d, int anchor, enum split_edge edge, struct page *moving)
 {
-    int anchor = d->active;
     struct page *p = current(d, anchor);
     if (!p || d->floating[anchor]) {
         message(d, "Choose a docked tab before splitting.");
-        return;
+        return FALSE;
     }
     int slot = base_groups;
     while (slot < d->n_groups && current(d, slot))
         ++slot;
     if (slot == max_groups) {
         message(d, "All 64 groups are occupied. Merge two groups before splitting.");
-        return;
+        return FALSE;
     }
     remember_layout(d);
     int span = edge == split_left || edge == split_right ? gtk_widget_get_width(d->docks[anchor])
@@ -1924,9 +2025,20 @@ static void split_view(struct desk *d, enum split_edge edge)
         g_object_unref(d->docks[slot]);
     index_tree(d);
     refresh_docks(d);
-    copy_view(p, slot);
+    if (moving) {
+        transfer_tab(moving, slot, TRUE);
+        message(d, "Tab moved to a new group. Ctrl+Alt+Z restores the previous layout.");
+    } else {
+        copy_view(p, slot);
+        message(d, "Independent view opened. Drag a tab here or use Ctrl+M to move it.");
+    }
     finish_layout(d);
-    message(d, "Independent view opened. Drag a tab here or use Ctrl+M to move it.");
+    return TRUE;
+}
+
+static void split_view(struct desk *d, enum split_edge edge)
+{
+    split_at(d, d->active, edge, NULL);
 }
 
 static void merge_group(struct desk *d)

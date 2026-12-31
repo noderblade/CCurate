@@ -690,9 +690,9 @@ const struct cc_selection *cc_destination(const struct cc_project *p, const char
 
 /* A saved preference is only an address. Recheck it even for undo and
  * redo, as another project may have published a new catalog meanwhile. */
-static int switch_origin(struct cc_project *p, struct cc_delta *d, struct cc_error *err)
+static int switch_origin(struct cc_project *p, struct cc_selection *a, struct cc_selection *other,
+                         bool *forget, struct cc_error *err)
 {
-    struct cc_selection *a = p->items + d->spans[0].first, *other = d->saved;
     if (p->missing || a->kind != CC_FILE || !a->key.size)
         return cc_fail(err, "Choose a nonempty planned file with all catalogs available");
     if (p->archive[0] && a->n_facts)
@@ -716,9 +716,30 @@ static int switch_origin(struct cc_project *p, struct cc_delta *d, struct cc_err
     const struct cc_info *info = p->sources[previous.source].info;
     for (size_t i = 0; i < info->n_exclude; i++)
         if (cc_under(info->exclude[i], previous.path)) {
-            cc_forget(p);
+            *forget = true;
             break;
         }
+    return 0;
+}
+
+static int switch_origins(struct cc_project *p, struct cc_delta *d, struct cc_error *err)
+{
+    size_t index = 0;
+    bool forget = false;
+    for (size_t i = 0; i < d->n_spans; ++i) {
+        struct cc_span span = d->spans[i];
+        for (size_t j = 0; j < span.length; ++j) {
+            if (cc_cancelled) {
+                return cc_fail(err, "Original selection cancelled");
+            }
+            if (switch_origin(p, p->items + span.first + j, d->saved + index++, &forget, err)) {
+                return -1;
+            }
+        }
+    }
+    if (forget) {
+        cc_forget(p);
+    }
     return 0;
 }
 
@@ -736,7 +757,7 @@ static int apply_delta(struct cc_project *p, struct cc_delta *d, struct cc_error
         rc = restore_rows(p, d, err);
         break;
     case CC_EDIT_ORIGIN:
-        rc = switch_origin(p, d, err);
+        rc = switch_origins(p, d, err);
         break;
     default:
         return cc_fail(err, "Unknown plan edit");
@@ -745,22 +766,76 @@ static int apply_delta(struct cc_project *p, struct cc_delta *d, struct cc_error
     return rc ? rc : cc_plan_check(p, err);
 }
 
+struct preference {
+    size_t index;
+    uint32_t source;
+    const char *path;
+};
+
+static int preference_order(const void *x, const void *y)
+{
+    const struct preference *a = x, *b = y;
+    return a->index < b->index ? -1 : a->index > b->index;
+}
+
+static int prefer(struct cc_project *p, size_t n, struct preference *rows, struct cc_error *err)
+{
+    qsort(rows, n, sizeof(*rows), preference_order);
+    struct cc_delta *d = remember(p, CC_EDIT_ORIGIN, n, n, err);
+    if (!d) {
+        return -1;
+    }
+    d->saved = calloc(n, sizeof(*d->saved));
+    if (!d->saved) {
+        return cc_fail(err, "Cannot allocate preferred originals");
+    }
+    d->n_spans = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (i && rows[i - 1].index == rows[i].index) {
+            return cc_fail(err, "Choose one original per destination");
+        }
+        if (!i || rows[i - 1].index + 1 != rows[i].index) {
+            d->spans[d->n_spans++].first = rows[i].index;
+        }
+        d->spans[d->n_spans - 1].length++;
+        d->saved[i].source = rows[i].source;
+        d->saved[i].path = strdup(rows[i].path);
+        if (!d->saved[i].path) {
+            return cc_fail(err, "Cannot allocate preferred original");
+        }
+    }
+    return apply_delta(p, d, err);
+}
+
+int cc_prefer_many(struct cc_project *p, size_t n, char **args, struct cc_error *err)
+{
+    if (p->image || !n || n > p->n || n > SIZE_MAX / 3) {
+        return cc_fail(err, "Choose a planned file and a valid origin");
+    }
+    struct preference *rows = calloc(n, sizeof(*rows));
+    if (!rows) {
+        return cc_fail(err, "Cannot allocate origin choices");
+    }
+    for (size_t i = 0; i < n; ++i) {
+        const struct cc_selection *a = cc_destination(p, args[3 * i]);
+        int source = cc_source_id(p, args[3 * i + 1]);
+        const char *path = args[3 * i + 2];
+        if (!a || source < 0 || !cc_valid_path(path)) {
+            free(rows);
+            return cc_fail(err, "Choose a planned file and a valid origin");
+        }
+        rows[i] = (struct preference){a - p->items, source, path};
+    }
+    int rc = prefer(p, n, rows, err);
+    free(rows);
+    return rc;
+}
+
 int cc_prefer(struct cc_project *p, const char *dest, const char *uuid, const char *path,
               struct cc_error *err)
 {
-    const struct cc_selection *a = cc_destination(p, dest);
-    int source = cc_source_id(p, uuid);
-    if (p->image || !a || source < 0 || !cc_valid_path(path))
-        return cc_fail(err, "Choose a planned file and a valid origin");
-    struct cc_delta *d = remember(p, CC_EDIT_ORIGIN, 1, 1, err);
-    if (!d)
-        return -1;
-    d->spans[0] = (struct cc_span){a - p->items, 1};
-    d->saved = calloc(1, sizeof(*d->saved));
-    if (!d->saved || !(d->saved->path = strdup(path)))
-        return cc_fail(err, "Cannot allocate origin edit");
-    d->saved->source = source;
-    return apply_delta(p, d, err);
+    char *args[] = {(char *)dest, (char *)uuid, (char *)path};
+    return cc_prefer_many(p, 1, args, err);
 }
 
 int cc_plan_edit(struct cc_project *p, const char *old, const char *new_name, struct cc_error *err)

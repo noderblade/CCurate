@@ -91,3 +91,47 @@ with tempfile.TemporaryDirectory() as temp:
     run('verify', 'other')
     os.chdir('/')
 print('Preferred metadata, ranking, pagination, approval, alternate reads and exclusions passed')
+
+with tempfile.TemporaryDirectory() as temp:
+    os.chdir(temp)
+    for folder in ('a', 'b'):
+        Path(folder).mkdir()
+        for i in range(4):
+            Path(folder, f'item-{i}').write_bytes(bytes([65+i]))
+    Path('b/extra').write_bytes(b'A')
+    Path('a/empty').touch()
+    run('init', 'p', 'Priorities')
+    a = run('scan', 'p', 'a.cci', 'a', 'A', '')
+    b = run('scan', 'p', 'b.cci', 'b', 'B', '')
+    paths = [f'item-{i}' for i in range(4)]
+    run('add', 'p', a, *[x for name in paths for x in (name, name)], 'empty', 'empty')
+    run('approve', 'p')
+    before = Path('p').read_bytes()
+
+    def review(rule, offset=0, limit=10):
+        lines = run('review-originals', 'p', rule, str(offset), str(limit)).splitlines()
+        assert lines[0] == 'review\t5'
+        return [line.split('\t') for line in lines[1:]]
+
+    rule = b + ',name,path,metadata'
+    proposed = review(rule)
+    assert len(proposed) == 4 and review(rule, 0, 3) == proposed[:2]
+    assert all(r[2] == 'offer' and r[5] == b and r[1] == r[6] for r in proposed)
+    assert 'Preferred source / Exact basename / Exact destination path' in proposed[0][-1]
+    assert review(b)[0][2] == 'tie'
+    assert all(r[2] == 'keep' for r in review(a + ',' + b))
+    for bad in ('', 'name,,path', 'path,path', 'metadata,unknown', ',name', 'name,'):
+        run('review-originals', 'p', bad, '0', '2', expected=1)
+    pick = [x for i in (3, 0, 1) for x in (paths[i], b, paths[i])]
+    run('prefer-many', 'p', *pick, 'item-2', b, 'extra', expected=1)
+    run('prefer-many', 'p', *pick, *pick[:3], expected=1)
+    assert Path('p').read_bytes() == before
+    run('prefer-many', 'p', *pick)
+    assert [r[3] for r in review(rule)] == [b, b, a, b]
+    run('undo', 'p')
+    assert review(rule) == proposed
+    run('redo', 'p')
+    assert [r[3] for r in review(rule)] == [b, b, a, b]
+    run('verify', 'p')
+    os.chdir('/')
+print('Combined priorities, tie preservation, atomic batch preference and single undo passed')

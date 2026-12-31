@@ -89,6 +89,22 @@ def check_scope(files, ids, selection, plan):
     wanted = Counter(expected(files, ids, selection, plan))
     assert actual == wanted, (selection, actual - wanted, wanted - actual)
 
+    # Membership bits follow the checked order, including reversed projections.
+    grouped = defaultdict(set)
+    for data, entries in groups(files, selection).items():
+        mask = sum(1 << selection.index(i) for i in {j for j, _ in entries})
+        grouped[mask].add(data)
+    expected_sets = [['combination', str(k), *totals(grouped[k])] for k in sorted(grouped)]
+    for offset in (0, 3):
+        details = rows('compare', PROJECT, '--sets', str(offset), '11', *args)
+        assert [r for r in details if r[0] == 'combination'] == expected_sets[offset:offset + 11]
+        assert details[-1] == ['combinations', str(len(expected_sets))]
+        for item in details:
+            if item[0] == 'pair':
+                a, b = [selection.index(ids.index(uuid)) for uuid in item[1:3]]
+                assert tuple(item[:5]) in wanted
+                assert tuple(item[5:]) == totals(grouped[(1 << a) | (1 << b)])
+
 
 def check_content(files, ids, plan):
     paths = groups(files, ALL)
@@ -111,25 +127,39 @@ def check_content(files, ids, plan):
             ['match', ids[j], name, str(len(data))] for j, name in paths[data]), actual
 
 
-def check_filters(files, ids, selection):
+def check_filters(files, ids, selection, plan):
     scope = [ids[i] for i in selection]
     all_groups = groups(files, selection)
     for dimension, value in [('sources', 2), ('paths', 3), ('min-sources', 3), ('min-paths', 5),
-                             ('only', selection[:2]), ('only', selection[-1:])]:
+                             ('only', selection[:2]), ('only', selection[-1:]),
+                             ('contains', selection[1:3]), ('extra', selection[1:3]),
+                             ('except', selection[1:3]), ('except', selection[2:0:-1]),
+                             ('unplanned', 1)]:
         wanted = []
         for data, entries in all_groups.items():
             members = {i for i, _ in entries}
             if dimension == 'only':
                 match = members == set(value)
+            elif dimension == 'contains':
+                match = set(value) <= members
+            elif dimension == 'extra':
+                match = set(value) < members
+            elif dimension == 'except':
+                match = value[0] in members and value[1] not in members
+            elif dimension == 'unplanned':
+                match = len(members) == 1 and data not in plan
             else:
                 number = len(members) if dimension.endswith('sources') else len(entries)
                 match = number >= value if dimension.startswith('min-') else number == value
             if match:
                 wanted.append(data)
-        arg = ','.join(ids[i] for i in value) if dimension == 'only' else str(value)
+        arg = ','.join(ids[i] for i in value) if isinstance(value, tuple) else str(value)
         args = ['groups', PROJECT, dimension, arg]
         result = rows(*args, '0', '1000', *scope)
         assert rows(*args, '1', '3', *scope) == result[1:4]
+        head, *ordered = rows(*args, '0', '1000', '--order', 'natural', *scope)
+        assert head[0] == 'page' and int(head[1]) == len(result)
+        assert [r[:7] for r in ordered] == result
         found = []
         for tag, uuid, path, size, occurrences, sources, planned in result:
             data = files[ids.index(uuid)][path]
@@ -141,6 +171,9 @@ def check_filters(files, ids, selection):
     run('groups', PROJECT, 'only', scope[0] + ',' + scope[0], '0', '3', *scope, expected=1)
     run('groups', PROJECT, 'only', scope[0] + ',', '0', '3', *scope, expected=1)
     run('groups', PROJECT, 'sources', '-1', '0', '3', *scope, expected=1)
+    run('groups', PROJECT, 'except', scope[0], '0', '3', *scope, expected=1)
+    run('groups', PROJECT, 'unplanned', '2', '0', '3', *scope, expected=1)
+    run('groups', PROJECT, 'extra', ','.join(scope[:2]), '0', '3', *scope[1:], expected=1)
 
 
 def check_details(files, ids, plan):
@@ -197,8 +230,8 @@ def main():
         plan.add(files[i][path])
     verify(files, ids, plan, offline=True)
     check_details(files, ids, plan)
-    check_filters(files, ids, ALL)
-    check_filters(files, ids, (9, 0, 3, 5))
+    check_filters(files, ids, ALL, plan)
+    check_filters(files, ids, (9, 0, 3, 5), plan)
     before = rows('compare', PROJECT)
     for i in ALL:
         os.rename(source(i) + '.offline', source(i))
@@ -227,15 +260,15 @@ def main():
         os.rename(source(i), source(i) + '.offline')
     verify(files, ids, plan, offline=True)
     check_details(files, ids, plan)
-    check_filters(files, ids, ALL)
-    check_filters(files, ids, (9, 0, 3, 5))
+    check_filters(files, ids, ALL, plan)
+    check_filters(files, ids, (9, 0, 3, 5), plan)
 
     # A missing catalog is unknown evidence. A projection excluding it stays valid.
     os.rename('disk-6.ccs', 'unavailable.ccs')
     run('compare', PROJECT, expected=1)
     run('compare', PROJECT, ids[6], ids[8], expected=1)
     check_scope(files, ids, (9, 0, 3, 5), plan)
-    check_filters(files, ids, (9, 0, 3, 5))
+    check_filters(files, ids, (9, 0, 3, 5), plan)
     os.rename('unavailable.ccs', 'disk-6.ccs')
     check_scope(files, ids, ALL, plan)
     print('Ten-catalog byte oracle passed all 45 pairs, projections, offline edits and replacements')

@@ -12,6 +12,66 @@ static int open_archive(struct cc_book *book, const char *path, struct cc_error 
     return book->db < 0 ? cc_fail(err, "No destination archive at %s", path) : 0;
 }
 
+static int key_order(const void *left, const void *right)
+{
+    return cc_key_cmp(left, right);
+}
+
+int cc_archive_evidence(const char *target, const char *expected, struct cc_key **keys,
+                        size_t *count, size_t *pending, struct cc_error *err)
+{
+    struct cc_book book;
+    *keys = NULL;
+    *count = *pending = 0;
+    if (!expected || !*expected) {
+        return cc_fail(err, "This project has no bound archive");
+    }
+    int rc = open_archive(&book, target, err);
+    if (!rc && strcmp(expected, book.uuid)) {
+        rc = cc_fail(err, "Archive identity differs from this project");
+    }
+    struct cc_key *found = NULL;
+    if (!rc && book.count && !(found = calloc(book.count, sizeof(*found)))) {
+        rc = cc_fail(err, "Cannot allocate the archive content index");
+    }
+    size_t n = 0;
+    for (size_t i = 0; !rc && i < book.count; ++i) {
+        struct cc_operation *op = book.ops + i;
+        const struct cc_entry *entry = &op->item.origins->entry;
+        if (cc_cancelled) {
+            rc = cc_fail(err, "Archive verification cancelled");
+            break;
+        }
+        if (op->state != CC_COMPLETE) {
+            ++*pending;
+            continue;
+        }
+        if (entry->kind != CC_FILE || !entry->key.size) {
+            continue;
+        }
+        if (!(i % 100)) {
+            cc_progress("Verifying archive payload %zu of %zu\n", i + 1, book.count);
+        }
+        if (cc_verify_path(book.root, op->item.dest, entry, false, err)) {
+            rc = cc_fail(err, "Cannot verify archived bytes at %s", op->item.dest);
+            break;
+        }
+        found[n++] = entry->key;
+    }
+    if (!rc && n > 1) {
+        qsort(found, n, sizeof(*found), key_order);
+    }
+    if (!rc && !cc_cancelled && !cc_book_check(&book, err)) {
+        *keys = found;
+        *count = n;
+    } else {
+        free(found);
+        rc = cc_cancelled ? cc_fail(err, "Archive verification cancelled") : -1;
+    }
+    cc_book_close(&book);
+    return rc;
+}
+
 static bool in_scope(const char *subtree, const char *path)
 {
     if (!subtree) {

@@ -613,6 +613,39 @@ int cc_exclude(const char *file, const char *rel, struct cc_error *err)
     return rc;
 }
 
+int cc_include(const char *file, const char *rel, struct cc_error *err)
+{
+    if (!cc_valid_path(rel)) {
+        return cc_fail(err, "Invalid exclusion path");
+    }
+    struct cc_catalog *old;
+    if (cc_catalog_open(file, &old, err)) {
+        return -1;
+    }
+    struct cc_builder b = {.info = old->info};
+    size_t n = b.info.n_exclude;
+    const char **rules = malloc((n + 1) * sizeof(*rules));
+    if (!rules) {
+        cc_catalog_close(old);
+        return cc_fail(err, "Cannot allocate exclusions");
+    }
+    b.info.n_exclude = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (strcmp(rel, old->info.exclude[i])) {
+            rules[b.info.n_exclude++] = old->info.exclude[i];
+        }
+    }
+    b.info.exclude = rules;
+    /* The existing frames still describe the previously included scope.
+     * Only a successful whole-source scan can certify the expanded scope. */
+    b.info.scanned = 0;
+    int rc = n == b.info.n_exclude ? cc_fail(err, "Choose an exact saved exclusion")
+                                   : publish(file, &b, old, build_description, NULL, false, err);
+    free(rules);
+    cc_catalog_close(old);
+    return rc;
+}
+
 int cc_catalog_describe(const char *file, const char *label, const char *note, struct cc_error *err)
 {
     struct cc_catalog *old;

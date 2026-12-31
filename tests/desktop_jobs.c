@@ -237,6 +237,36 @@ static void check_choices(struct page *plan)
     await_widget(plan, "shared", TRUE);
 }
 
+static void check_priorities(struct page *plan, struct page *choice)
+{
+    char **second = g_ptr_array_index(plan->desk->sources, 1);
+    g_autofree char *rule = g_strconcat(second[uuid], ",metadata,path", NULL);
+    replace(&choice->selection, rule);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        GtkWidget *review = find_widget(choice->actions, "Review plan", TRUE);
+        g_assert_nonnull(review);
+        g_signal_emit_by_name(review, "clicked");
+        click(choice, "Next");
+        GtkWidget *apply = await_widget(choice, "Use checked originals", TRUE);
+        GPtrArray *choices = g_object_get_data(G_OBJECT(apply), "choices");
+        g_assert_cmpuint(choices->len, ==, 1);
+        GtkCheckButton *item = g_ptr_array_index(choices, 0);
+        g_assert_false(gtk_check_button_get_active(item));
+        gtk_check_button_set_active(item, TRUE);
+        if (!attempt) {
+            click(choice, "Cancel");
+        } else {
+            g_signal_emit_by_name(apply, "clicked");
+            settle();
+            click(choice, "Cancel");
+            await_widget(choice, "Selected    /    Secondary    /    alias", FALSE);
+            click(plan, "Undo");
+            settle();
+        }
+        await_widget(choice, "Selected    /    Primary    /    original", FALSE);
+    }
+}
+
 static void check_originals(struct page *plan)
 {
     struct desk *d = plan->desk;
@@ -247,6 +277,7 @@ static void check_originals(struct page *plan)
     g_assert_cmpint(choice->type, ==, originals);
     g_assert_cmpstr(choice->path, ==, "shared");
     await_widget(choice, "Selected    /    Primary    /    original", FALSE);
+    check_priorities(plan, choice);
     click(choice, "Review choice");
     await_widget(choice, "Take metadata from Secondary    /    alias", FALSE);
     click(choice, "Use this original");
@@ -397,6 +428,33 @@ static void check_explorer(struct desk *d)
     g_assert_cmpint(g_key_file_get_integer(key, "folders", "count", NULL), >, 0);
     undo_layout(d);
     g_assert_true(gtk_paned_get_start_child(GTK_PANED(d->panes[0])) == d->tree_scroll);
+}
+
+static void check_edge_drop(struct desk *d)
+{
+    struct page *target = current(d, d->active);
+    GtkNotebook *book = GTK_NOTEBOOK(gtk_widget_get_ancestor(target->box, GTK_TYPE_NOTEBOOK));
+    int group = d->active == side_group ? main_group : side_group;
+    struct page *moving = new_tab(d, overview, NULL, group);
+    GtkNotebook *from = GTK_NOTEBOOK(d->books[group]);
+    g_auto(GValue) value = G_VALUE_INIT;
+    g_value_init(&value, GTK_TYPE_NOTEBOOK_PAGE);
+    g_value_set_object(&value, gtk_notebook_get_page(from, moving->box));
+    while (gtk_widget_get_width(target->box) < 4 || gtk_widget_get_height(target->box) < 4) {
+        pump("docked view allocation");
+    }
+    int width = gtk_widget_get_width(target->box), height = gtk_widget_get_height(target->box);
+    g_assert_cmpint(edge_at(target->box, 1, height / 2), ==, split_left);
+    g_assert_cmpint(edge_at(target->box, width - 1, height / 2), ==, split_right);
+    g_assert_cmpint(edge_at(target->box, width / 2, 1), ==, split_above);
+    g_assert_cmpint(edge_at(target->box, width / 2, height - 1), ==, split_below);
+    g_assert_false(dock_drop(NULL, &value, width / 2, height / 2, target));
+    g_assert_true(dock_drop(NULL, &value, 1, height / 2, target));
+    g_assert_true(current(d, d->active) == moving);
+    g_assert_true(GTK_WIDGET(book) == gtk_widget_get_ancestor(target->box, GTK_TYPE_NOTEBOOK));
+    g_assert_true(GTK_WIDGET(from) != gtk_widget_get_ancestor(moving->box, GTK_TYPE_NOTEBOOK));
+    undo_layout(d);
+    g_assert_true(GTK_WIDGET(from) == gtk_widget_get_ancestor(moving->box, GTK_TYPE_NOTEBOOK));
 }
 
 static void check_preferences(struct desk *d)
@@ -892,6 +950,7 @@ static gboolean exercise(gpointer data)
     check_pinned_previews(d);
     check_preferences(d);
     check_explorer(d);
+    check_edge_drop(d);
     gtk_window_destroy(GTK_WINDOW(d->window));
     return G_SOURCE_REMOVE;
 }

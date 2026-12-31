@@ -134,6 +134,7 @@ int cc_approved_donor(const struct cc_project *p, const struct cc_selection *a, 
                       struct cc_error *err);
 int cc_plan_swap(struct cc_project *p, bool redo, struct cc_error *err);
 const struct cc_selection *cc_destination(const struct cc_project *p, const char *dest);
+int cc_prefer_many(struct cc_project *p, size_t n, char **args, struct cc_error *err);
 int cc_prefer(struct cc_project *p, const char *dest, const char *uuid, const char *path,
               struct cc_error *err);
 int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err);
@@ -179,6 +180,8 @@ int cc_scope_maps(struct cc_project *p, int n, char **ids, struct cc_group_map *
                   struct cc_totals *marked, struct cc_error *err);
 int cc_group_maps(struct cc_project *p, struct cc_group_map *maps, struct cc_totals *marked,
                   struct cc_error *err);
+int cc_combinations(struct cc_project *p, int n, char **ids, uint64_t offset, uint64_t limit,
+                    struct cc_error *err);
 int cc_compare(struct cc_project *p, int n, char **ids, struct cc_error *err);
 int cc_matches(struct cc_project *p, const struct cc_key *key, struct cc_placement *item,
                uint64_t *paths, uint64_t *sources, struct cc_error *err);

@@ -225,6 +225,12 @@ static void report(struct desk *d, struct page *p, char **lines, const char *err
             caption(box, "gold",
                     "Unverified files    %s on removed sources    /    %s on remaining sources",
                     entry[1], entry[2]);
+        } else if (n == 4 && !strcmp(entry[0], "archive")) {
+            g_autoptr(GDateTime) stamp = g_date_time_new_from_unix_local(
+                g_ascii_strtoll(entry[2], NULL, 10));
+            g_autofree char *when = stamp ? g_date_time_format(stamp, "%F %T %Z") : NULL;
+            caption(box, "mint", "Archive %s · checked %s · %s pending records excluded",
+                    entry[1], when ? when : "Unknown", entry[3]);
         } else if (n == 2 && !strcmp(entry[0], "archive")) {
             caption(box, "sub",
                     "Archive coverage unknown. Planned files still require verification.");
@@ -235,6 +241,12 @@ static void report(struct desk *d, struct page *p, char **lines, const char *err
                 name = "No remaining source";
             if (!strcmp(name, "lost-after-plan"))
                 name = "Still at risk after a successful copy";
+            if (!strcmp(name, "verified-lost")) {
+                name = "No remaining source, bytes verified in archive";
+            }
+            if (!strcmp(name, "lost-after-verified")) {
+                name = "No remaining source or verified archive copy";
+            }
             if (!strcmp(name, "planned-lost"))
                 name = "At risk and already planned";
             if (!strcmp(name, "reduced"))
@@ -409,12 +421,23 @@ static void simulate(GtkWidget *button, gpointer data)
     g_ptr_array_add(args, d->cli);
     g_ptr_array_add(args, "exposure");
     g_ptr_array_add(args, d->project);
+    GtkEditable *target = g_object_get_data(G_OBJECT(button), "archive-root");
+    if (target) {
+        const char *path = gtk_editable_get_text(target);
+        if (!g_path_is_absolute(path) || d->busy || d->loading) {
+            message(d, "Wait for pending operations and enter the bound archive root.");
+            return;
+        }
+        g_ptr_array_add(args, "--verify");
+        g_ptr_array_add(args, (gpointer)path);
+    }
+    guint start = args->len;
     if (checks) {
         for (GtkWidget *w = gtk_widget_get_first_child(checks); w;
              w = gtk_widget_get_next_sibling(w))
             if (gtk_check_button_get_active(GTK_CHECK_BUTTON(w)))
                 g_ptr_array_add(args, g_object_get_data(G_OBJECT(w), "uuid"));
-        if (args->len == 3) {
+        if (args->len == start) {
             message(d, "Select the sources to simulate losing.");
             return;
         }
@@ -664,6 +687,13 @@ void transfer(struct page *p)
         GtkWidget *simulate_btn =
             action(choices, "Simulate loss of selected sources", "border", G_CALLBACK(simulate), p);
         g_object_set_data(G_OBJECT(simulate_btn), "checks", checks);
+        GtkWidget *bound = input(box, "Bound archive root", d->target);
+        GtkWidget *measure = action(box, "Read archived files and simulate loss", "border",
+                                    G_CALLBACK(simulate), p);
+        gtk_widget_set_tooltip_text(measure, "Recheck the recorded bytes of every completed "
+                                             "nonempty file in the bound archive.");
+        g_object_set_data(G_OBJECT(measure), "checks", checks);
+        g_object_set_data(G_OBJECT(measure), "archive-root", bound);
         source_order_controls(p, box);
     } else if (p->type == output) {
         stretch(caption(p->header, "gold", "VIRTUAL OUTPUT"));

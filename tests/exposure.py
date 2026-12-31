@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 from urllib.parse import unquote_to_bytes
 
-from system import rows, run, scan
+from system import first_copy, rows, run, scan
 
 
 def totals(record):
@@ -80,3 +80,29 @@ def check():
 with tempfile.TemporaryDirectory() as work:
     os.chdir(work)
     check()
+
+with tempfile.TemporaryDirectory() as work:
+    os.chdir(work)
+    Path("drive").mkdir()
+    Path("out").mkdir()
+    Path("drive/kept").write_bytes(b"abc")
+    Path("drive/lost").write_bytes(b"other")
+    run("init", "p", "Measured archive coverage")
+    source = scan("p", "drive")
+    run("add", "p", source, "kept", "renamed")
+    run("approve", "p")
+    run("exposure", "p", "--verify", "out", source, expected=1)
+    first_copy("p", "out")
+    run("remove", "p", "renamed")
+    Path("drive").rename("offline")
+    snapshot = Path("p").read_bytes()
+    loss = rows("exposure", "p", "--verify", "out", source)
+    assert totals(loss)["lost-after-plan"] == (2, 8)
+    assert totals(loss)["verified-lost"] == (1, 3)
+    assert totals(loss)["lost-after-verified"] == (1, 5)
+    assert [r for r in loss if r[0] == "archive"][0][-1] == "0"
+    Path("out/renamed").write_bytes(b"bad")
+    run("exposure", "p", "--verify", "out", source, expected=1)
+    assert ["archive", "unknown"] in rows("exposure", "p", source)
+    assert Path("p").read_bytes() == snapshot
+    print("Verified archive protection, independent plan edits and tamper rejection passed")

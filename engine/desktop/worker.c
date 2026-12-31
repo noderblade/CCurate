@@ -69,7 +69,7 @@ static gboolean owns_job(const struct page *p, const struct operation *op)
     if (!strcmp(verb, "verify-migration"))
         return p->type == op->origin;
     if (p->type == analysis)
-        return op->helper != NULL;
+        return op->helper != NULL || !strcmp(verb, "exposure");
     if (p->type == jobs)
         return !strcmp(verb, "execute");
     if (p->type == integrity)
@@ -390,7 +390,8 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
                    const char *report, GtkWidget *hint)
 {
     bool manual = !strcmp(argv[1], "quality") || !strcmp(argv[1], "similarity");
-    gboolean mutation = done == changed || manual || !strcmp(argv[1], "audit-run") ||
+    gboolean loss = !strcmp(argv[1], "exposure");
+    gboolean mutation = done == changed || manual || loss || !strcmp(argv[1], "audit-run") ||
                         !strcmp(argv[1], "set-notes") ||
                         !strcmp(argv[1], "audit-plan") || !strcmp(argv[1], "restore") ||
                         !strcmp(argv[1], "layout-save") || !strcmp(argv[1], "verify-migration") ||

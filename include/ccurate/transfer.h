@@ -45,6 +45,10 @@ int cc_execute_bound(const char *target, const struct cc_placement *items, size_
                      const char *expected, int target_fd,
                      int (*bind)(const char *uuid, void *ctx, struct cc_error *err), void *ctx,
                      struct cc_error *err);
+/* Returns the exact nonempty keys read from completed destinations during
+ * this invocation. Caller frees the sorted array. Never consults a cache. */
+int cc_archive_evidence(const char *target, const char *expected, struct cc_key **keys,
+                        size_t *count, size_t *pending, struct cc_error *err);
 int cc_archive_verify(const char *target, bool audit, struct cc_error *err);
 /* Inventory the live archive against the ledger without a project. A matching
  * untracked file is evidence only. Return 2 for discrepancies, -1 on error. */

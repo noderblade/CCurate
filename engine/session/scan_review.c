@@ -1,0 +1,145 @@
+#include "ccurate/binding.h"
+#include "internal.h"
+#include <inttypes.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The catalog itself is the durable retry list. A scan, correction or
+ * exclusion replaces that list and its evidence in the same publication.
+ * Row offsets bound work for sparse pending items on large disks. */
+int cc_pending_rows(const struct cc_source *s, uint64_t start, struct cc_error *err)
+{
+    if (start > s->info->rows) {
+        return cc_fail(err, "The inventory changed. Reopen Scan");
+    }
+    if (!s->info->unverified) {
+        return 0;
+    }
+    uint64_t i = start;
+    unsigned count = 0;
+    while (i < s->info->rows && i - start < 65536 && count < 64) {
+        if (cc_cancelled) {
+            return cc_fail(err, "Unverified file lookup cancelled");
+        }
+        struct cc_entry e = {0};
+        if (cc_row_meta(s->catalog, i++, &e, err)) {
+            return -1;
+        }
+        if (e.kind == CC_FILE && !e.verified) {
+            fprintf(cc_output(), "pending\t%" PRIu64 "\t", e.key.size);
+            escaped(e.path);
+            fputc('\n', cc_output());
+            ++count;
+        }
+        cc_entry_clear(&e);
+    }
+    if (i < s->info->rows && count < s->info->unverified) {
+        fprintf(cc_output(), "next\t%" PRIu64 "\n", i);
+    }
+    return 0;
+}
+
+int cc_retry_pending(const struct cc_source *s, const char *const *paths, size_t count,
+                     struct cc_error *err)
+{
+    if (!s->online || s->volume_conflict || strcmp(s->token, s->info->token)) {
+        return cc_fail(err, "Reconnect the same source and refresh any changed catalog first");
+    }
+    if (!count || count > 64) {
+        return cc_fail(err, "Choose between 1 and 64 unverified paths");
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (cc_cancelled || !cc_valid_path(paths[i])) {
+            return cc_fail(err, "Retry cancelled or invalid path");
+        }
+        struct cc_entry e = {0};
+        int found = cc_lookup(s->catalog, paths[i], &e, err);
+        bool pending = !found && e.kind == CC_FILE && !e.verified;
+        cc_entry_clear(&e);
+        if (!pending) {
+            return found < 0 ? -1 : cc_fail(err, "Choose only currently unverified files");
+        }
+        for (size_t j = 0; j < i; ++j) {
+            if (!strcmp(paths[i], paths[j])) {
+                return cc_fail(err, "The same path was selected twice");
+            }
+        }
+    }
+    cc_progress("Retrying %zu unverified files\n", count);
+    return cc_correct_bound(s, paths, count, err);
+}
+
+static bool affected(const struct cc_project *p, const struct cc_selection *item, size_t id,
+                     const char *path)
+{
+    if (item->source == id && cc_under(path, item->path)) {
+        return true;
+    }
+    for (uint32_t i = 0; i < item->n_facts; ++i) {
+        const struct cc_fact *fact = item->facts + i;
+        if (p->stamps[fact->stamp].source == id && cc_under(path, i ? fact->alias : item->path)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Count affected groups once per local content key. Only the current
+ * project's plan is available. Other projects may share this catalog. */
+int cc_exclusion_impact(const struct cc_project *p, size_t id, const char *path,
+                        struct cc_error *err)
+{
+    if (!cc_valid_path(path)) {
+        return cc_fail(err, "Choose a source-relative path or folder");
+    }
+    const struct cc_source *s = p->sources + id;
+    uint8_t *seen = calloc(1 + s->info->groups / 8, 1);
+    if (!seen) {
+        return cc_fail(err, "Cannot allocate exclusion group counters");
+    }
+    uint64_t paths = 0, files = 0, bytes = 0, groups = 0, placements = 0;
+    int rc = 0;
+    for (uint64_t i = 0; i < s->info->rows && !rc; ++i) {
+        if (cc_cancelled) {
+            rc = cc_fail(err, "Exclusion review cancelled");
+            break;
+        }
+        struct cc_entry e = {0};
+        if (cc_row_meta(s->catalog, i, &e, err)) {
+            rc = -1;
+            break;
+        }
+        if (cc_under(path, e.path)) {
+            ++paths;
+            if (e.kind == CC_FILE) {
+                ++files;
+                bytes += e.key.size;
+                if (e.verified && e.key.size) {
+                    uint32_t group;
+                    rc = cc_group_ref(s->catalog, i, &group, err);
+                    if (!rc && !(seen[group / 8] & (1u << (group % 8)))) {
+                        seen[group / 8] |= 1u << (group % 8);
+                        ++groups;
+                    }
+                }
+            }
+        }
+        cc_entry_clear(&e);
+    }
+    free(seen);
+    if (rc) {
+        return -1;
+    }
+    for (size_t i = 0; i < p->n; ++i) {
+        if (cc_cancelled) {
+            return cc_fail(err, "Plan dependency check cancelled");
+        }
+        placements += affected(p, p->items + i, id, path);
+    }
+    fprintf(cc_output(),
+            "impact\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t", paths,
+            files, bytes, groups, placements);
+    escaped(path);
+    fputc('\n', cc_output());
+    return 0;
+}
