@@ -385,6 +385,100 @@ static GtkWidget *command(GtkWidget *parent, struct page *p, const char *title, 
     return b;
 }
 
+static void mount_edited(GtkEditable *entry, gpointer data)
+{
+    GtkExpander *expander = data;
+    (void)entry;
+    gtk_expander_set_expanded(expander, FALSE);
+    gtk_widget_set_sensitive(GTK_WIDGET(expander), FALSE);
+    gtk_expander_set_label(expander,
+                           "Mount path edited. Bind the root before reviewing a replacement.");
+}
+
+static gboolean confirmed_binding(GtkWidget *button)
+{
+    GtkCheckButton *accept = g_object_get_data(G_OBJECT(button), "accept");
+    const char *path = g_object_get_data(G_OBJECT(button), "bound");
+    return path && *path && !strcmp(path, value(button, "mount")) &&
+           !strcmp(path, value(button, "confirmation")) && gtk_check_button_get_active(accept);
+}
+
+static void confirmation_changed(GtkWidget *widget, gpointer data)
+{
+    GtkWidget *button = data;
+    (void)widget;
+    gtk_widget_set_sensitive(button, confirmed_binding(button));
+}
+
+static void replace_catalog(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    struct desk *d = p->desk;
+    char **s = lookup(d, p->id);
+    const char *bound = g_object_get_data(G_OBJECT(button), "bound");
+    if (d->busy || d->loading || d->restoring || !d->snapshot[0] || !s || !*s[root] ||
+        g_strcmp0(s[root], bound) || !gtk_widget_is_sensitive(button) ||
+        !confirmed_binding(button)) {
+        message(d, "Check the bound source and confirm the expected removals again.");
+        return;
+    }
+    /* The worker rechecks availability and the project snapshot before scanning.
+     * Only the recorded binding is eligible, never a path from the form. */
+    gtk_check_button_set_active(g_object_get_data(G_OBJECT(button), "accept"), FALSE);
+    request(d, NULL, changed, "refresh-confirmed", d->project, p->id, NULL);
+}
+
+static void scan_warning(GtkWidget *box, const char *style, const char *text)
+{
+    GtkWidget *warning = caption(box, style, "%s", text);
+    gtk_label_set_ellipsize(GTK_LABEL(warning), PANGO_ELLIPSIZE_NONE);
+    gtk_label_set_wrap(GTK_LABEL(warning), TRUE);
+}
+
+static void replacement_review(struct page *p, GtkWidget *mount, char **s)
+{
+    GtkWidget *review =
+        put(p->content, gtk_expander_new("Review an exceptional catalog replacement"), NULL);
+    GtkWidget *box = column(NULL, 8);
+    gtk_widget_add_css_class(box, "card");
+    gtk_expander_set_child(GTK_EXPANDER(review), box);
+    scan_warning(box, "sub",
+                 "Normal refresh stops if it finds no evidence of the original source "
+                 "or if at least two missing paths account for half or more of the previously "
+                 "indexed file names.");
+    if (!*s[root] || !g_path_is_absolute(s[root]) || !g_utf8_validate(s[root], -1, NULL)) {
+        scan_warning(box, "gold",
+                     "Connect the source and bind its root before confirming a replacement.");
+        return;
+    }
+    scan_warning(
+        box, "gold",
+        "A confirmed refresh replaces the catalog without history. This cannot be undone.");
+    scan_warning(box, "sub",
+                 "Missing entries disappear from the catalog. Original files stay untouched.");
+    caption(box, "small", "VERIFY THIS BOUND ROOT    /    %s INDEXED FILES", s[n_files]);
+    GtkWidget *path = caption(box, "mono", "%s", s[root]);
+    gtk_label_set_selectable(GTK_LABEL(path), TRUE);
+    gtk_label_set_ellipsize(GTK_LABEL(path), PANGO_ELLIPSIZE_NONE);
+    gtk_label_set_wrap(GTK_LABEL(path), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(path), PANGO_WRAP_CHAR);
+    GtkWidget *confirm = input(box, "Repeat the exact bound path to confirm this source", NULL);
+    GtkWidget *accept = put(box,
+                            gtk_check_button_new_with_label(
+                                "I verified the mounted source and expect these catalog removals."),
+                            NULL);
+    GtkWidget *button =
+        action(box, "Replace catalog and rescan", "border", G_CALLBACK(replace_catalog), p);
+    gtk_widget_set_sensitive(button, FALSE);
+    g_object_set_data_full(G_OBJECT(button), "bound", g_strdup(s[root]), g_free);
+    g_object_set_data(G_OBJECT(button), "mount", mount);
+    g_object_set_data(G_OBJECT(button), "confirmation", confirm);
+    g_object_set_data(G_OBJECT(button), "accept", accept);
+    g_signal_connect_object(mount, "changed", G_CALLBACK(mount_edited), review, 0);
+    g_signal_connect_object(confirm, "changed", G_CALLBACK(confirmation_changed), button, 0);
+    g_signal_connect_object(accept, "toggled", G_CALLBACK(confirmation_changed), button, 0);
+}
+
 void edit_source(struct page *p)
 {
     GtkWidget *box = p->content;
@@ -395,7 +489,9 @@ void edit_source(struct page *p)
         caption(p->header, "strong", "  %s    /    Scan", s[label]);
         caption(box, "title", "%s", s[label]);
         if (s[field_count] && !strcmp(s[field_count], "changed"))
-            caption(box, "gold", "Catalog changed. Verify its contents and refresh the source.");
+            scan_warning(box, "gold",
+                         "Catalog changed. Review the current files before approving the plan in "
+                         "Virtual output.");
         GtkWidget *edit = row(box, 6);
         GtkWidget *new_name = input(edit, "Readable name", s[label]);
         GtkWidget *new_note = input(edit, "Comment", s[note]);
@@ -413,7 +509,17 @@ void edit_source(struct page *p)
             return;
         }
         command(options, p, "Verify database", "verify", NULL);
-        caption(box, "mono", "Catalog    %s", db);
+        GtkWidget *metadata = row(box, 20);
+        caption(metadata, "mono", "Catalog    %s", db);
+        if (s[field_count] && s[field_count + 1]) {
+            gint64 timestamp = g_ascii_strtoll(s[field_count + 1], NULL, 10);
+            g_autoptr(GDateTime) scanned =
+                timestamp > 0 ? g_date_time_new_from_unix_local(timestamp) : NULL;
+            if (scanned) {
+                g_autofree char *when = g_date_time_format(scanned, "%Y-%m-%d %H:%M %Z");
+                caption(metadata, "sub", "Last scan    %s", when);
+            }
+        }
         caption(box, "mint", "%s files    /    %s folders    /    %s distinct files", s[n_files],
                 s[n_dirs], s[groups]);
         caption(box, "gold", "%s unverified", s[pending]);
@@ -425,6 +531,7 @@ void edit_source(struct page *p)
         command(line, p, "Refresh", "refresh", NULL);
         command(line, p, "Incremental", "incremental", NULL);
         link_view(line, d, files, p->id, "Browse files", "link");
+        replacement_review(p, mount, s);
         caption(box, "small", "EXCLUDE LATER    /    Removes matching catalog entries only");
         line = row(box, 6);
         GtkWidget *relative = input(line, "Relative path or subtree", NULL);

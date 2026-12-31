@@ -95,7 +95,12 @@ with tempfile.TemporaryDirectory() as work:
     Path('D/shared').write_bytes(b'different')
     run('refresh', 'curation', d, expected=1)
     assert Path('D.ccs').read_bytes() == before
+    run('init', 'observer', 'Second project')
+    run('attach', 'observer', 'D.ccs')
     run('refresh-confirmed', 'curation', d)
+    assert rows('status', 'curation')[1][13] == 'current'
+    assert rows('status', 'curation')[0][2] == '0'
+    assert rows('status', 'observer')[1][13] == 'changed'
     assert len(rows('list', 'curation', d, '')) == 1
     print('Empty fallback directories, target binding and mass removal guard passed')
 
@@ -124,3 +129,30 @@ with tempfile.TemporaryDirectory() as work:
     assert Path('result/dest').read_bytes() == b'new'
     run('audit', 'result')
     print('Targeted correction, reapproval and retry without an orphaned intent passed')
+
+with tempfile.TemporaryDirectory() as work:
+    os.chdir(work)
+    run('init', 'p', 'Offline capacity')
+    for folder in ('D', 'E'):
+        Path(folder).mkdir()
+        Path(folder, 'a').write_bytes(b'12345678')
+        Path(folder, 'local').write_bytes(b'12345678')
+    Path('D/pending').write_bytes(b'pending')
+    Path('E/extra').write_bytes(b'new')
+    Path('E/empty').touch()
+    with Path('D/pending').open('rb') as pending:
+        fcntl.flock(pending, fcntl.LOCK_EX)
+        d = scan('p', 'D')
+    e = scan('p', 'E')
+    os.rename('D', 'unplugged-d')
+    os.rename('E', 'unplugged-e')
+    assert rows('capacity', 'p')[-1] == ['range', '11', '7', '1']
+    assert rows('capacity', 'p', d)[-1] == ['range', '8', '7', '1']
+    assert rows('capacity', 'p', e)[-1] == ['range', '11', '0', '0']
+    os.rename('unplugged-d', 'D')
+    Path('D/pending').write_bytes(b'12345678')
+    run('refresh', 'p', d)
+    assert rows('capacity', 'p')[-1] == ['range', '11', '0', '0']
+    Path('E.ccs').rename('absent')
+    run('capacity', 'p', expected=1)
+    print('Capacity bounds include unverified lengths and exclude known repeats')

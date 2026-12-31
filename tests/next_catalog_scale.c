@@ -12,6 +12,7 @@
 #include "ccurate/project.h"
 #include <openssl/evp.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -221,10 +222,39 @@ static int full_overlap(unsigned count, struct cc_error *err)
     }
     printf("opened %u replica handles in %.4fs\n", count, now() - start);
     fflush(stdout);
-    start = now();
-    rc = cc_compare(&project, 0, NULL, err);
-    printf("full-overlap merge of %llu input groups on one file in %.2fs\n",
-           (unsigned long long)rows * count, now() - start);
+    struct cc_compare_cache cache = {0};
+    struct cc_job job = {.comparisons = &cache};
+    size_t lengths[2] = {0};
+    char *result[2] = {0};
+    cc_active_job = &job;
+    for (unsigned i = 0; i < 2; ++i) {
+        job.output = open_memstream(&result[i], &lengths[i]);
+        if (!job.output) {
+            rc = cc_fail(err, "Cannot buffer comparison");
+            break;
+        }
+        start = now();
+        rc = cc_compare(&project, 0, NULL, err);
+        if (fclose(job.output))
+            rc = cc_fail(err, "Cannot flush comparison");
+        double elapsed = now() - start;
+        if (rc)
+            break;
+        if (i == 0) {
+            fputs(result[i], stdout);
+            printf("full-overlap merge of %llu input groups on one file in %.2fs\n",
+                   (unsigned long long)rows * count, elapsed);
+        } else if (cache.hits != 1 || cache.merges != 1 || lengths[0] != lengths[1] ||
+                   memcmp(result[0], result[1], lengths[0])) {
+            rc = cc_fail(err, "Aggregate cache differs from full merge");
+        } else {
+            printf("repeat aggregate on open handles %.3fms (identical output)\n", elapsed * 1e3);
+        }
+    }
+    cc_active_job = NULL;
+    cc_compare_clear(&cache);
+    free(result[0]);
+    free(result[1]);
     if (!rc) {
         rc = replica_queries(sources, count, err);
     }
@@ -285,7 +315,8 @@ done:
     cc_catalog_close(c);
     unlink("index");
     rmdir("input");
-    chdir("/");
+    if (chdir("/"))
+        return EXIT_FAILURE;
     rmdir(temp);
     return rc;
 }

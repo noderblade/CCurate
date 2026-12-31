@@ -71,6 +71,62 @@ static int cleanup(const char *path, const struct stat *st, int type, struct FTW
     return remove(path);
 }
 
+/* Each cached answer must be byte-identical to an independent merge, even
+ * after edits to the project or a different catalog at the same path. */
+static struct cc_compare_cache summaries;
+static void check_compare(const char *id, bool hit)
+{
+    uint64_t hits = summaries.hits;
+    uint64_t merges = summaries.merges;
+    job.comparisons = &summaries;
+    check(!(id ? run("compare", "project", (char *)id) : run("compare", "project")));
+    check(summaries.hits == hits + hit && summaries.merges == merges + !hit);
+    char *result = strdup(output);
+    check(result);
+    job.comparisons = NULL;
+    check(!(id ? run("compare", "project", (char *)id) : run("compare", "project")));
+    check(!strcmp(output, result));
+    free(result);
+}
+
+static void test_cache(char *uuid)
+{
+    job.expected = NULL;
+    check_compare(NULL, false);
+    check_compare(NULL, true);
+    job.comparisons = &summaries;
+    check(!run("capacity", "project") && summaries.hits == 2);
+    check(strstr(output, "range\t14\t0\t0\n"));
+    job.comparisons = NULL;
+    check(strstr(output, "outside\t0\t0\n"));
+    check(!run("remove", "project", "output"));
+    check_compare(NULL, true);
+    check(strstr(output, "outside\t1\t14\n"));
+    check(!mkdir("second", 0700));
+    FILE *f = fopen("second/copy", "wb");
+    check(f && fputs("verified bytes", f) >= 0 && !fclose(f));
+    check(!run("scan", "project", "second.cci", "second", "Second", ""));
+    char alternate[37];
+    memcpy(alternate, output, 36);
+    alternate[36] = 0;
+    check_compare(NULL, false);
+    check_compare(alternate, false);
+    check(!run("add", "project", uuid, "input", "same"));
+    check_compare(alternate, true);
+    check(strstr(output, "outside\t0\t0\n"));
+    check_compare(NULL, false);
+    f = fopen("second/copy", "wb");
+    check(f && fputs("different data", f) >= 0 && !fclose(f));
+    check(!run("refresh", "project", alternate));
+    check_compare(NULL, false);
+    check(strstr(output, "total\t2\t28\n"));
+    check(strstr(output, "single-outside\t1\t14\n"));
+    check_compare(NULL, true);
+    cc_compare_clear(&summaries);
+    check_compare(NULL, false);
+    cc_compare_clear(&summaries);
+}
+
 int main(void)
 {
     char temp[] = "/tmp/ccurate-session-XXXXXX";
@@ -126,8 +182,9 @@ int main(void)
     char bytes[32] = {0};
     check(result && fread(bytes, 1, sizeof(bytes), result) == 14 && !fclose(result));
     check(!strcmp(bytes, "verified bytes"));
+    test_cache(uuid);
     free(output);
     check(!chdir("/") && !nftw(temp, cleanup, 16, FTW_DEPTH | FTW_PHYS));
-    puts("Session snapshot, target replacement rejection and fresh review passed");
+    puts("Snapshot, target replacement, fresh review and aggregate cache checks passed");
     return 0;
 }

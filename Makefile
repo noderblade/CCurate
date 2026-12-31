@@ -73,6 +73,7 @@ check: cli $(OUT)/catalog-test $(OUT)/transfer-test $(OUT)/session-test
 	$(OUT)/session-test
 	python3 tests/system.py $(OUT)/ccurate
 	python3 tests/exposure.py $(OUT)/ccurate
+	python3 tests/overlap.py $(OUT)/ccurate
 .PHONY: check-media
 check-media: cli media
 	python3 tests/media.py $(OUT)/ccurate

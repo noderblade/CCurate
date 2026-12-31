@@ -113,6 +113,14 @@ removable drives or network mounts, memory peaks, a ten-disk ingest rate,
 disjoint merges, or GUI latency. Performance targets are diagnostic and
 do not override exact comparison and integrity checks.
 
+## Repeat queries in the same process
+
+A follow-up run used the CCC2 aggregate cache on Linux with the release compiler flags. The result still occupied 1,565,618,176 bytes for 17,000,000 generated entries. Build and verification during publication took 110.50 s. Opening took 31.7 ms and the separate integrity pass took 28.61 s. The warm lookup hit and miss p95 values were 7.21 and 7.41 µs respectively. Hit p99 was 62.60 µs. Other workloads were active and the change in timing does not by itself establish an improvement.
+
+The full-overlap merge of 170 million groups took 42.18 s. A repeat on the same ten open handles serialized the same totals in 0.013 ms. The benchmark compares both output buffers byte for byte. This last number excludes project and catalog opening, interface work and any disk latency. It represents only the small set of aggregate statistics. The cache holds no individual name, posting list, donor permission or copy decision.
+
+The desktop serializes aggregate reads and retains one set of totals in memory for up to 128 selected sources and 65,536 different path multiplicities. Only observed multiplicities consume histogram slots. Reuse requires the exact ordered source UUIDs and current publication tokens. Changing one catalog forces a new merge. A plan edit affecting the project revision can reuse totals and recompute coverage by looking up full keys for up to 8,192 plan entries. Larger changed plans use the full merge. The CLI starts without a cache on every invocation. None of these thresholds affect the answers or constrain the catalog size.
+
 ## Reproduction
 
 Run in the repository root on Linux. Use a disposable workspace with

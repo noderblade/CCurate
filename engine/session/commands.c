@@ -132,6 +132,24 @@ static int check_root(struct cc_project *p, const char *file, const char *root,
     return 0;
 }
 
+/* The project and catalog locks are both held. An intentional edit advances
+ * this project's publication reference and still revokes plan approval.
+ * Other projects sharing the catalog observe a changed publication. */
+static int publication(const struct cc_source *s, bool after, struct cc_error *err)
+{
+    struct cc_catalog *current = NULL;
+    if (cc_catalog_open(s->file, &current, err))
+        return -1;
+    const struct cc_info *info = cc_catalog_info(current);
+    int rc = 0;
+    if (strcmp(info->uuid, s->uuid) || (!after && strcmp(info->token, s->info->token)))
+        rc = cc_fail(err, "Source changed. Review the current catalog first");
+    else if (after)
+        memcpy(s->token, info->token, 37);
+    cc_catalog_close(current);
+    return rc;
+}
+
 static int command(const char *op, const char *file, struct cc_project *p, int n, char **v,
                    struct cc_error *err)
 {
@@ -308,7 +326,7 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         else if (is("add"))
             rc = cc_plan_batch(p, id, n - 1, v + 1, false, err);
         else {
-            if (hold(s->file, true, err) < 0)
+            if (hold(s->file, true, err) < 0 || publication(s, false, err))
                 return -1;
             if (is("describe")) {
                 rc = cc_catalog_describe(s->file, v[1], v[2], err);
@@ -323,6 +341,8 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
             else
                 rc = cc_scan(s->file, s->binding, NULL, NULL, NULL, 0, is("refresh"), err);
             p->approved = false;
+            if (!rc)
+                rc = publication(s, true, err);
         }
     } else
         return query(p, op, n, v, err);
@@ -359,10 +379,10 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
     if (!file)
         return cc_fail(err, "Invalid project location");
     struct cc_project p = {0};
-    const char *reads[] = {"status",   "list",        "compare",    "plan",    "usage",
-                           "search",   "locations",   "scope",      "impact",  "donors",
-                           "exposure", "layout-load", "exclusions", "content", "pair",
-                           "single",   "quality",     "similarity", NULL};
+    const char *reads[] = {"status", "capacity", "list",        "compare",    "plan",
+                           "usage",  "search",   "locations",   "scope",      "impact",
+                           "donors", "exposure", "layout-load", "exclusions", "content",
+                           "pair",   "single",   "quality",     "similarity", NULL};
     bool writer = true;
     for (size_t i = 0; reads[i]; i++)
         if (!strcmp(op, reads[i]))

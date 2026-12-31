@@ -336,42 +336,170 @@ static void usage_rows(struct page *p, char **lines)
     caption(canvas, "strong", "%s total", plot->text);
 }
 
-static void estimate(GtkWidget *button, gpointer data)
+struct capacity_inputs {
+    GtkWidget *drive, *reserve, *records, *overhead, *binary, *result;
+    guint64 low, extra, plan;
+    gboolean known;
+};
+
+static char *units(long double bytes)
 {
-    GtkWidget *box = data;
-    double bytes = *(guint64 *)g_object_get_data(G_OBJECT(button), "bytes");
-    double overhead = gtk_spin_button_get_value(g_object_get_data(G_OBJECT(button), "overhead"));
-    double margin = gtk_spin_button_get_value(g_object_get_data(G_OBJECT(button), "margin"));
-    clear_box(box);
-    caption(box, "title", "%.2f GB", (bytes / 1e9 + overhead) / (1 - margin / 100.));
-    caption(box, "sub", "Decimal capacity for known content, including overhead and free space.");
+    if (bytes > 0 && bytes < 10000000.L)
+        return g_strdup_printf("%.0Lf bytes", bytes);
+    return g_strdup_printf("%.2Lf GB   /   %.2Lf GiB", bytes / 1e9L, bytes / 1073741824.L);
 }
 
-static void capacity_form(struct page *p, guint64 total)
+static GtkWidget *amount_entry(GtkWidget *line, const char *label_text, const char *initial)
 {
-    GtkWidget *box = card(p->content, "Capacity Planner    /    Offline");
-    measure(box, "All distinct verified content", total, "mint");
-    measure(box, "Current plan", p->desk->planned, "link");
-    caption(box, "gold", "Unverified files and unreadable folders may increase this estimate.");
-    GtkWidget *line = row(box, 10);
-    caption(line, "sub", "Overhead (GB)");
-    GtkWidget *overhead = put(line, gtk_spin_button_new_with_range(0, 1e6, 1), NULL);
-    gtk_spin_button_set_value(GTK_SPIN_BUTTON(overhead), 12);
-    caption(line, "sub", "Keep free (%%)");
-    GtkWidget *margin = put(line, gtk_spin_button_new_with_range(0, 99, 1), NULL);
-    gtk_spin_button_set_value(GTK_SPIN_BUTTON(margin), 20);
-    GtkWidget *results = column(box, 8);
-    for (int i = 0; i < 2; i++) {
-        GtkWidget *btn = action(line, i ? "Plan" : "All verified", i ? "border" : "primary",
-                                G_CALLBACK(estimate), results);
-        guint64 *value = g_new(guint64, 1);
-        *value = i ? p->desk->planned : total;
-        g_object_set_data_full(G_OBJECT(btn), "bytes", value, g_free);
-        g_object_set_data(G_OBJECT(btn), "overhead", overhead);
-        g_object_set_data(G_OBJECT(btn), "margin", margin);
-        if (!i)
-            estimate(btn, results);
+    GtkWidget *cell = stretch(column(line, 5));
+    GtkWidget *title = caption(cell, "small", "%s", label_text);
+    GtkWidget *entry = input(cell, "0", initial);
+    gtk_label_set_mnemonic_widget(GTK_LABEL(title), entry);
+    gtk_entry_set_input_purpose(GTK_ENTRY(entry), GTK_INPUT_PURPOSE_NUMBER);
+    gtk_editable_set_width_chars(GTK_EDITABLE(entry), 10);
+    return entry;
+}
+
+static gboolean amount(GtkWidget *entry, long double *number)
+{
+    g_autofree char *value = g_strdup(gtk_editable_get_text(GTK_EDITABLE(entry)));
+    g_strstrip(value);
+    char *comma = strchr(value, ',');
+    if (comma)
+        *comma = '.';
+    char *end;
+    double parsed = g_ascii_strtod(value, &end);
+    if (*end || end == value || !isfinite(parsed) || parsed < 0 || parsed > 2e10)
+        return FALSE;
+    *number = parsed;
+    return TRUE;
+}
+
+static void requirement(GtkWidget *box, const char *title, long double payload,
+                        long double allowance, long double fraction, long double drive)
+{
+    long double needed = ceill((payload + allowance) / fraction);
+    long double delta = drive - needed;
+    g_autofree char *required = units(needed);
+    g_autofree char *balance = units(fabsl(delta));
+    GtkWidget *line = row(box, 12);
+    GtkWidget *subject = stretch(caption(line, "strong", "%s", title));
+    gtk_widget_set_size_request(subject, 190, -1);
+    GtkWidget *value = stretch(caption(line, "mono", "%s", required));
+    gtk_widget_set_size_request(value, 230, -1);
+    GtkWidget *status = stretch(caption(line, delta >= 0 ? "mint" : "gold", "%s    %s",
+                                        delta >= 0 ? "Headroom" : "Shortfall", balance));
+    gtk_widget_set_size_request(status, 290, -1);
+}
+
+static void estimate(GtkWidget *widget, gpointer data)
+{
+    struct capacity_inputs *inputs = data;
+    GtkWidget *box = inputs->result;
+    (void)widget;
+    clear_box(box);
+    long double drive, reserve, records, overhead;
+    if (!amount(inputs->drive, &drive) || !amount(inputs->reserve, &reserve) ||
+        !amount(inputs->records, &records) || !amount(inputs->overhead, &overhead) ||
+        reserve >= 100 || drive <= 0) {
+        caption(box, "gold",
+                "Enter a positive capacity, nonnegative allowances and a reserve below 100%%.");
+        return;
     }
+    gboolean binary = gtk_check_button_get_active(GTK_CHECK_BUTTON(inputs->binary));
+    long double scale = binary ? 1073741824.L : 1e9L;
+    drive = roundl(drive * scale);
+    long double allowance = roundl(records * scale) + roundl(overhead * scale);
+    long double fraction = (100.L - reserve) / 100.L;
+    g_autofree char *drive_text = units(drive);
+    g_autofree char *space = units(allowance);
+    caption(box, "link", "Drive    %s      ·      Allowances    %s", drive_text, space);
+    put(box, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
+    caption(box, "small", "CAPACITY REQUIRED    /    INCLUDING %.2Lf%% FREE SPACE", reserve);
+    requirement(box, "Verified only", inputs->low, allowance, fraction, drive);
+    if (inputs->known)
+        requirement(box, "All files, high end", (long double)inputs->low + inputs->extra, allowance,
+                    fraction, drive);
+    else
+        caption(box, "gold",
+                "Upper bound unknown. Complete the missing inventory before sizing a drive.");
+    requirement(box, "Current plan", inputs->plan, allowance, fraction, drive);
+    caption(
+        box, "sub",
+        "Headroom compares drive capacity with the required capacity after reserving free space.");
+}
+
+static void capacity_form(struct page *p, guint64 verified, char **lines)
+{
+    GtkWidget *form =
+        card(p->content, "Capacity Planner    /    Offline    /    All project catalogs");
+    struct capacity_inputs *inputs = g_new0(struct capacity_inputs, 1);
+    g_object_set_data_full(G_OBJECT(form), "capacity", inputs, g_free);
+    inputs->low = verified;
+    inputs->plan = p->desk->planned;
+    guint64 count = 0;
+    for (char **line = lines; *line; line++) {
+        if (!g_str_has_prefix(*line, "range\t"))
+            continue;
+        g_auto(GStrv) entry = fields(*line, 4);
+        if (entry) {
+            inputs->low = g_ascii_strtoull(entry[1], NULL, 10);
+            inputs->extra = g_ascii_strtoull(entry[2], NULL, 10);
+            count = g_ascii_strtoull(entry[3], NULL, 10);
+            inputs->known = TRUE;
+        }
+        break;
+    }
+    g_autofree char *minimum = units(inputs->low);
+    g_autofree char *maximum =
+        inputs->known ? units((long double)inputs->low + inputs->extra) : g_strdup("Unknown");
+    g_autofree char *planned = units(inputs->plan);
+    GtkWidget *stats = row(form, 14);
+    const char *titles[] = {"MINIMUM FILE DATA", "MAXIMUM FILE DATA", "CURRENT PLAN"};
+    const char *values[] = {minimum, maximum, planned};
+    for (guint i = 0; i < G_N_ELEMENTS(titles); i++) {
+        GtkWidget *cell = stretch(column(stats, 6));
+        caption(cell, "small", "%s", titles[i]);
+        caption(cell, "strong", "%s", values[i]);
+    }
+    if (inputs->known) {
+        g_autofree char *unresolved = units(inputs->extra);
+        if (count == 1)
+            caption(form, "gold", "1 unverified file    /    %s    /    May repeat or be new.",
+                    unresolved);
+        else if (count)
+            caption(form, "gold",
+                    "%" G_GUINT64_FORMAT
+                    " unverified files    /    %s    /    May all repeat or all be new.",
+                    count, unresolved);
+        else
+            caption(form, "sub", "No unverified files in the catalog listings.");
+    }
+    GtkWidget *line = row(form, 12);
+    inputs->drive = amount_entry(line, "DRIVE CAPACITY", "500");
+    inputs->reserve = amount_entry(line, "KEEP FREE (%)", "20");
+    inputs->records = amount_entry(line, "ARCHIVE RECORDS", "2");
+    inputs->overhead = amount_entry(line, "OTHER OVERHEAD", "10");
+    inputs->binary = put(form,
+                         gtk_check_button_new_with_label(
+                             "Interpret drive and allowance inputs in GiB instead of GB"),
+                         NULL);
+    inputs->result = column(form, 14);
+    GtkWidget *entries[] = {inputs->drive, inputs->reserve, inputs->records, inputs->overhead};
+    for (guint i = 0; i < G_N_ELEMENTS(entries); i++)
+        g_signal_connect(entries[i], "changed", G_CALLBACK(estimate), inputs);
+    g_signal_connect(inputs->binary, "toggled", G_CALLBACK(estimate), inputs);
+    estimate(NULL, inputs);
+    GtkWidget *notes = card(p->content, "How the estimate works");
+    caption(notes, "sub",
+            "Required capacity = (file data + archive records + other overhead) ÷ (1 − reserve "
+            "fraction).");
+    caption(notes, "sub",
+            "Assumes a complete listing and unchanged lengths. Excluded subtrees are outside this "
+            "estimate.");
+    caption(
+        notes, "sub",
+        "Logical lengths may differ from allocated space. Check the actual target before copying.");
 }
 
 static void inventory(struct desk *d, GtkWidget *parent, char **lines)
@@ -427,6 +555,8 @@ static void overview_rows(struct desk *d, struct page *p, char **lines, const ch
 {
     clear_box(p->content);
     if (error) {
+        if (p->type == capacity)
+            caption(p->content, "strong", "Incomplete inventory    /    Upper bound unknown");
         caption(p->content, "gold", "%s", error);
         return;
     }
@@ -453,7 +583,7 @@ static void overview_rows(struct desk *d, struct page *p, char **lines, const ch
             outside = g_ascii_strtoull(b[2], NULL, 10);
     }
     if (p->type == capacity) {
-        capacity_form(p, bytes);
+        capacity_form(p, bytes, lines);
         return;
     }
     for (guint i = 0; i < d->sources->len; i++) {
@@ -464,8 +594,9 @@ static void overview_rows(struct desk *d, struct page *p, char **lines, const ch
     GtkWidget *headline = row(box, 10);
     stretch(caption(headline, "title", "%s", d->name));
     link_view(headline, d, output, NULL, "Open virtual output", "primary");
-    caption(box, "sub", "All %u sources    /    %s distinct verified files    /    %s",
-            d->sources->len, total[1], d->approved ? "Approved" : "Draft");
+    caption(box, "sub", "%u %s    /    %s distinct verified %s    /    %s", d->sources->len,
+            d->sources->len == 1 ? "source" : "sources", total[1],
+            !strcmp(total[1], "1") ? "file" : "files", d->approved ? "Approved" : "Draft");
     GtkWidget *cards = row(box, 14);
     GtkWidget *chart_box = card(cards, "All distinct content");
     GtkWidget *line = row(chart_box, 16);
@@ -480,7 +611,8 @@ static void overview_rows(struct desk *d, struct page *p, char **lines, const ch
     measure(legend, "●    One source, outside plan", on_one, "gold");
     measure(legend, "●    Shared, outside plan", outside - MIN(outside, on_one), "link");
     put(legend, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
-    caption(legend, "sub", "%" G_GUINT64_FORMAT " files need verification", unverified);
+    caption(legend, "sub", "%" G_GUINT64_FORMAT " %s verification", unverified,
+            unverified == 1 ? "file needs" : "files need");
     GtkWidget *planning = card(cards, "Capacity Planner");
     caption(planning, "title", "%s", size);
     caption(planning, NULL, "For all verified content");
@@ -564,7 +696,8 @@ void dashboard(struct page *p)
             link_view(p->content, d, add_source, NULL, "＋    Add source", "primary");
             return;
         }
-        request(d, p, overview_rows, "compare", d->project, NULL);
+        request(d, p, overview_rows, p->type == capacity ? "capacity" : "compare", d->project,
+                NULL);
     }
     caption(p->content, "sub", "Reading indexed content…");
 }

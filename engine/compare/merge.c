@@ -6,7 +6,7 @@
 struct cursor {
     struct cc_source *s;
     struct cc_group current;
-    uint64_t next;
+    uint64_t next, remaining;
     bool valid;
 };
 struct total {
@@ -28,22 +28,144 @@ static void print_total(struct total t)
     fprintf(cc_output(), "\t%" PRIu64 "\t%" PRIu64 "\n", t.groups, t.bytes);
 }
 
+/* The histogram grows with the number of different multiplicities, even
+ * when a single file has millions of occurrences. */
+struct frequency {
+    uint64_t value;
+    struct total sum;
+};
+static int record(struct frequency **array, size_t *n, size_t *cap, uint64_t value, uint64_t size)
+{
+    size_t lo = 0, hi = *n;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if ((*array)[mid].value < value)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo == *n || (*array)[lo].value != value) {
+        if (*n == *cap) {
+            if (*cap > SIZE_MAX / 2 / sizeof(**array))
+                return -1;
+            size_t next = *cap ? *cap * 2 : 16;
+            struct frequency *v = realloc(*array, next * sizeof(*v));
+            if (!v)
+                return -1;
+            *array = v;
+            *cap = next;
+        }
+        struct frequency *v = *array;
+        memmove(v + lo + 1, v + lo, (*n - lo) * sizeof(*v));
+        v[lo] = (struct frequency){.value = value};
+        (*n)++;
+    }
+    add(&(*array)[lo].sum, size);
+    return 0;
+}
+
+/* This optional, single-owner cache is for analysis only. It never contains
+ * row numbers or source paths and cannot authorize a copy. Scope order and
+ * the complete publication identity of every catalog must still match. */
+struct identity {
+    char uuid[37], token[37];
+};
+struct cc_summary {
+    struct total *pairs, *buckets, all, outside, only;
+    struct frequency *paths;
+    size_t length, count;
+    uint64_t unresolved;
+    char snapshot[65];
+    struct identity sources[];
+};
+
+void cc_compare_clear(struct cc_compare_cache *cache)
+{
+    struct cc_summary *s = cache->last;
+    if (!s)
+        return;
+    free(s->paths);
+    free(s->pairs);
+    free(s->buckets);
+    free(s);
+    cache->last = NULL;
+}
+
+static bool same_scope(const struct cc_summary *s, struct cursor *c, size_t count)
+{
+    if (!s || s->count != count)
+        return false;
+    for (size_t i = 0; i < count; ++i)
+        if (strcmp(s->sources[i].uuid, c[i].s->uuid) ||
+            strcmp(s->sources[i].token, c[i].s->info->token))
+            return false;
+    return true;
+}
+
+/* A changed plan can reuse catalog totals. Resolve its distinct, nonempty
+ * keys against the full selected catalogs, including keys originating on
+ * a source outside the selection. Large edits use the ordinary merge. */
+static int coverage(struct cc_project *p, struct cc_summary *s, struct cursor *c,
+                    struct cc_error *err)
+{
+    if (*p->snapshot && !strcmp(p->snapshot, s->snapshot))
+        return 0;
+    if (p->n > 8192)
+        return 1;
+    struct total outside = s->all, only = s->count ? s->buckets[1] : (struct total){0};
+    for (size_t i = 0; i < p->n; i++) {
+        const struct cc_selection *item = p->items + i;
+        if (cc_cancelled)
+            return cc_fail(err, "Cancelled");
+        if (item->kind != CC_FILE || !item->key.size)
+            continue;
+        size_t hits = 0;
+        for (size_t j = 0; j < s->count && hits < 2; j++) {
+            struct cc_group g;
+            int found = cc_find(c[j].s->catalog, &item->key, &g, err);
+            if (found < 0)
+                return -1;
+            if (!found)
+                hits++;
+        }
+        if (!hits)
+            continue;
+        if (!outside.groups || outside.bytes < item->key.size ||
+            (hits == 1 && (!only.groups || only.bytes < item->key.size)))
+            return 1;
+        outside.groups--;
+        outside.bytes -= item->key.size;
+        if (hits == 1) {
+            only.groups--;
+            only.bytes -= item->key.size;
+        }
+    }
+    s->outside = outside;
+    s->only = only;
+    memcpy(s->snapshot, p->snapshot, sizeof(s->snapshot));
+    return 0;
+}
+
 /* Exact merge over independent streams. A cursor only advances if it
  * contributed to this key. Unrelated local row positions never line up. */
 static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint64_t limit,
-                 cc_match_fn visit, void *context, struct cc_error *err)
+                 cc_match_fn visit, void *context, bool capacity, struct cc_error *err)
 {
     size_t count = n ? (size_t)n : p->count;
     if (count > p->count || count > 4096)
         return cc_fail(err, "Invalid comparison size");
     struct cursor *c = calloc(count + 1, sizeof(*c));
-    struct total *pairs = calloc(count * count + 1, sizeof(*pairs));
-    struct total *buckets = calloc(count + 1, sizeof(*buckets));
-    struct total *paths = NULL, all = {0}, outside = {0}, only = {0};
+    struct cc_compare_cache *cache = cc_active_job && !visit ? cc_active_job->comparisons : NULL;
+    struct cc_summary *prior = cache ? cache->last : NULL;
+    bool reused = false;
+    struct total *pairs = NULL, *buckets = NULL;
+    struct total all = {0}, outside = {0}, only = {0};
+    struct frequency *paths = NULL;
+    size_t cap = 0;
     size_t length = 0, *members = calloc(count + 1, sizeof(*members));
-    uint64_t pending = 0;
+    uint64_t pending = 0, unresolved = 0;
     int rc = -1;
-    if (!c || !pairs || !buckets || !members)
+    if (!c || !members)
         goto oom;
     for (size_t i = 0; i < count; i++) {
         int id = n ? cc_source_id(p, ids[i]) : (int)i;
@@ -58,9 +180,39 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
                 goto done;
             }
         pending += c[i].s->info->unverified;
+        c[i].remaining = c[i].s->info->logical_bytes;
+    }
+    if (cc_cancelled) {
+        cc_fail(err, "Cancelled");
+        goto done;
+    }
+    if (same_scope(prior, c, count)) {
+        int result = coverage(p, prior, c, err);
+        if (result < 0)
+            goto done;
+        if (!result) {
+            cache->hits++;
+            reused = true;
+            all = prior->all;
+            unresolved = prior->unresolved;
+            outside = prior->outside;
+            only = prior->only;
+            pairs = prior->pairs;
+            buckets = prior->buckets;
+            paths = prior->paths;
+            length = prior->length;
+            goto emit;
+        }
+    }
+    if (!visit) {
+        pairs = calloc(count * count + 1, sizeof(*pairs));
+        buckets = calloc(count + 1, sizeof(*buckets));
+        if (!pairs || !buckets)
+            goto oom;
+    }
+    for (size_t i = 0; i < count; i++)
         if (merge_next(c + i, err))
             goto done;
-    }
     for (;;) {
         if (cc_cancelled) {
             cc_fail(err, "Cancelled");
@@ -85,9 +237,20 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
             }
             if (!k && visit)
                 first = c[i].current;
+            /* Unverified files have a length but no digest group. Subtract
+             * every verified occurrence, including local repeats, before
+             * computing the upper bound. Never count duplicates as unknown. */
+            if (c[i].s->info->unverified) {
+                if (key.size && c[i].current.count > c[i].remaining / key.size) {
+                    cc_fail(err, "Verified occurrences exceed the source inventory");
+                    goto done;
+                }
+                c[i].remaining -= c[i].current.count * key.size;
+            }
             occurrences += c[i].current.count;
-            for (size_t j = 0; j < k; j++)
-                add(pairs + members[j] * count + i, key.size);
+            if (!visit)
+                for (size_t j = 0; j < k; j++)
+                    add(pairs + members[j] * count + i, key.size);
             members[k++] = i;
             if (merge_next(c + i, err))
                 goto done;
@@ -115,18 +278,8 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
         }
         add(&all, key.size);
         add(buckets + k, key.size);
-        if (occurrences >= length) {
-            size_t cap = occurrences + 16;
-            if (cap > SIZE_MAX / sizeof(*paths))
-                goto oom;
-            struct total *tmp = realloc(paths, cap * sizeof(*paths));
-            if (!tmp)
-                goto oom;
-            memset(tmp + length, 0, (cap - length) * sizeof(*tmp));
-            paths = tmp;
-            length = cap;
-        }
-        add(paths + occurrences, key.size);
+        if (record(&paths, &length, &cap, occurrences, key.size))
+            goto oom;
         struct cc_entry e = {.key = key, .verified = true, .kind = CC_FILE};
         if (!cc_covered(p, &e, 0)) {
             add(&outside, key.size);
@@ -141,6 +294,41 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
         rc = 0;
         goto done;
     }
+    for (size_t i = 0; i < count; i++) {
+        if (!c[i].s->info->unverified)
+            continue;
+        if (UINT64_MAX - all.bytes - unresolved < c[i].remaining) {
+            cc_fail(err, "Capacity range exceeds 64-bit totals");
+            goto done;
+        }
+        unresolved += c[i].remaining;
+    }
+    if (cache) {
+        cache->merges++;
+        if (count <= 128 && length <= 65536) {
+            struct cc_summary *next = calloc(1, sizeof(*next) + count * sizeof(*next->sources));
+            if (next) {
+                next->all = all;
+                next->unresolved = unresolved;
+                next->outside = outside;
+                next->only = only;
+                next->pairs = pairs;
+                next->buckets = buckets;
+                next->paths = paths;
+                next->length = length;
+                next->count = count;
+                memcpy(next->snapshot, p->snapshot, sizeof(next->snapshot));
+                for (size_t i = 0; i < count; i++) {
+                    snprintf(next->sources[i].uuid, 37, "%s", c[i].s->uuid);
+                    memcpy(next->sources[i].token, c[i].s->info->token, 37);
+                }
+                cc_compare_clear(cache);
+                cache->last = next;
+                reused = true;
+            }
+        }
+    }
+emit:
     fprintf(cc_output(), "total");
     print_total(all);
     for (size_t i = 0; i < count; i++)
@@ -152,11 +340,10 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
         fprintf(cc_output(), "bucket\t%zu", i);
         print_total(buckets[i]);
     }
-    for (size_t i = 1; i < length; i++)
-        if (paths[i].groups) {
-            fprintf(cc_output(), "paths\t%zu", i);
-            print_total(paths[i]);
-        }
+    for (size_t i = 0; i < length; i++) {
+        fprintf(cc_output(), "paths\t%" PRIu64, paths[i].value);
+        print_total(paths[i].sum);
+    }
     for (size_t i = 0; i < count; i++) {
         fprintf(cc_output(), "shared\t%s", c[i].s->uuid);
         print_total(pairs[i * (count + 1)]);
@@ -166,25 +353,34 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
     fprintf(cc_output(), "single-outside");
     print_total(only);
     fprintf(cc_output(), "unverified\t%" PRIu64 "\n", pending);
+    if (capacity)
+        fprintf(cc_output(), "range\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\n", all.bytes,
+                unresolved, pending);
     rc = 0;
     goto done;
 oom:
     cc_fail(err, "Out of memory");
 done:
     free(c);
-    free(pairs);
-    free(buckets);
-    free(paths);
+    if (!reused) {
+        free(pairs);
+        free(buckets);
+        free(paths);
+    }
     free(members);
     return rc;
 }
 
 int cc_compare(struct cc_project *p, int n, char **ids, struct cc_error *err)
 {
-    return merge(p, n, ids, 0, 0, NULL, NULL, err);
+    return merge(p, n, ids, 0, 0, NULL, NULL, false, err);
+}
+int cc_capacity(struct cc_project *p, int n, char **ids, struct cc_error *err)
+{
+    return merge(p, n, ids, 0, 0, NULL, NULL, true, err);
 }
 int cc_content(struct cc_project *p, uint64_t offset, uint64_t limit, cc_match_fn visit,
                void *context, struct cc_error *err)
 {
-    return merge(p, 0, NULL, offset, limit, visit, context, err);
+    return merge(p, 0, NULL, offset, limit, visit, context, false, err);
 }

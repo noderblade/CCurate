@@ -26,6 +26,7 @@ static const char help[] =
     "ccurate usage PROJECT UUID DIRECTORY [LIMIT]\n"
     "ccurate search PROJECT QUERY OFFSET LIMIT\n"
     "ccurate compare PROJECT [UUID ...]\n"
+    "ccurate capacity PROJECT [UUID ...]\n"
     "ccurate exposure PROJECT UUID [UUID ...]\n"
     "ccurate donors PROJECT\n"
     "ccurate content PROJECT OFFSET LIMIT\n"

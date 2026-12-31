@@ -60,6 +60,7 @@ typedef int (*cc_match_fn)(const char *uuid, struct cc_entry *entry, uint64_t pa
                            void *context);
 int cc_content(struct cc_project *p, uint64_t offset, uint64_t limit, cc_match_fn visit,
                void *context, struct cc_error *err);
+int cc_capacity(struct cc_project *p, int n, char **ids, struct cc_error *err);
 int cc_compare(struct cc_project *p, int n, char **ids, struct cc_error *err);
 int cc_matches(struct cc_project *p, const struct cc_key *key, struct cc_placement *item,
                uint64_t *paths, uint64_t *sources, struct cc_error *err);

@@ -253,6 +253,8 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
         return cc_exposure(p, n, args, err);
     if (!strcmp(op, "donors") && n == 0)
         return cc_donors(p, err);
+    if (!strcmp(op, "capacity"))
+        return cc_capacity(p, n, args, err);
     if (!strcmp(op, "compare"))
         return cc_compare(p, n, args, err);
     if (!strcmp(op, "content") && n == 2) {

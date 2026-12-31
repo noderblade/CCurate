@@ -57,7 +57,14 @@ struct cc_review {
     int fd;
     char uuid[37];
 };
+/* Optional, zero-initialized, single-owner aggregate cache. */
+struct cc_compare_cache {
+    struct cc_summary *last;
+    uint64_t hits, merges;
+};
+void cc_compare_clear(struct cc_compare_cache *cache);
 struct cc_job {
+    struct cc_compare_cache *comparisons;
     struct cc_review *target;
     FILE *output;
     const char *expected;

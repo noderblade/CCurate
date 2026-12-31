@@ -139,7 +139,17 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                                  .progress = record_progress,
                                  .context = op,
                                  .cancel = &op->cancelled};
+            /* A restored workspace can open three views of the same data.
+             * Serialize only aggregate work, never GUI or file navigation. */
+            static GMutex compare_lock;
+            static struct cc_compare_cache last;
+            if (!strcmp(op->args[1], "compare") || !strcmp(op->args[1], "capacity")) {
+                g_mutex_lock(&compare_lock);
+                job.comparisons = &last;
+            }
             int rc = cc_run(&job, g_strv_length(op->args), op->args, &err);
+            if (job.comparisons)
+                g_mutex_unlock(&compare_lock);
             if (fclose(out))
                 rc = cc_fail(&err, "Cannot finish writing results");
             if (rc)
@@ -201,8 +211,8 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         }
         p = NULL;
     }
-    if ((mutation && strcmp(argv[1], "locate")) || !strcmp(argv[1], "impact") ||
-        !strcmp(argv[1], "preflight"))
+    if ((mutation && strcmp(argv[1], "locate")) || !strcmp(argv[1], "compare") ||
+        !strcmp(argv[1], "capacity") || !strcmp(argv[1], "impact") || !strcmp(argv[1], "preflight"))
         g_strlcpy(op->snapshot, d->snapshot, sizeof(op->snapshot));
     op->generation = d->generation;
     op->done = done;
