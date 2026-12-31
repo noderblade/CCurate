@@ -16,6 +16,15 @@ def run(*args, expected=0):
 
 with tempfile.TemporaryDirectory() as temp:
     os.chdir(temp)
+    for name in ('usage', 'usage-groups', 'restore', 'similarity', 'execute', 'gui', 'approve'):
+        page = run('help', name)
+        assert page == run(name, '--help')
+        assert name in page[0] and len(page) < len(run('--help'))
+    assert 'reverse-' in ' '.join(run('help', 'usage'))
+    assert '--report' in ' '.join(run('help', 'usage-groups'))
+    run('help', 'unknown-command', expected=1)
+    assert not list(Path('.').iterdir())
+
     for folder in ('a', 'b', 'a/tree', 'a/tree/sub'):
         Path(folder).mkdir()
     for path in ('a/tree/photo.JPG', 'a/tree/sub/photo.jpg', 'a/tree/a.txt', 'a/tree/b.txt',

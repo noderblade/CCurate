@@ -61,7 +61,9 @@ hints. An older CCC2 entry reads as unobserved until a fresh content read.
 Bits 16 through 19 encode the last stable file-read issue and bits 20 through 23
 encode the extended-attribute issue. Values follow the portable categories in
 [base.h](../../include/ccurate/base.h). Bit 24 marks a typed embedded field
-trailer. Bit 25 records incomplete optional header coverage. Higher bits are zero.
+trailer. Bit 25 records incomplete optional header coverage. Bit 26 records
+that the source does not support listing extended attributes. This is
+distinct from a denial or an empty list. Higher bits are zero.
 
 The first 32 bytes identify candidate signatures. For supported headers the
 scanner observes up to 256 KiB of the same SHA-512 input stream. Reused
@@ -138,6 +140,9 @@ a pinned root and no-follow component traversal. Missing, unreadable and
 unstable observations cannot replace a row. A correction reuses the full
 index rewrite and verification path but retains unrelated source observations
 and the prior scan time. A different canonical binding requires a refresh.
+An explicit retry can revoke a verified observation when a file with
+incomplete metadata becomes locked or missing. A missing file retains
+its last observed size and requires a stable parent listing to remove.
 Until publication, the scan keeps its source root open. Before replacement
 the writer checks that the current root still matches this open directory,
 and reopens each corrected path to validate its observed object and times.

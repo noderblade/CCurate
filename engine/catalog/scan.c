@@ -42,6 +42,7 @@ struct scan {
     struct cc_folder_check *check;
     bool force, trusted_root, evidence;
     uint64_t retained, previous, end;
+    uint32_t reuse_row;
     uint64_t prior_files, kept_files, kept_bytes, kept_unverified, kept_rows;
     int64_t started, last_progress;
     uint64_t hashed, reused, metadata_partial, retries;
@@ -92,9 +93,11 @@ static uint8_t attributes(int fd, struct cc_entry *e)
 #endif
     ssize_t len = list_keys(fd, NULL, 0);
     if (len <= 0) {
-        return len == 0 || errno == ENOTSUP || errno == ENOSYS
-                   ? CC_ATTR_OK
-                   : attribute_failure(CC_ATTR_LIST);
+        if (len < 0 && (errno == ENOTSUP || errno == ENOSYS)) {
+            e->meta_flags |= CC_META_NO_XATTR;
+            return CC_ATTR_OK;
+        }
+        return len == 0 ? CC_ATTR_OK : attribute_failure(CC_ATTR_LIST);
     }
     char *keys = malloc((size_t)len);
     if (!keys) {
@@ -143,8 +146,8 @@ done:
     return rc;
 #else
     (void)fd;
-    (void)e;
-    return 0;
+    e->meta_flags |= CC_META_NO_XATTR;
+    return CC_ATTR_OK;
 #endif
 }
 
@@ -200,10 +203,34 @@ static void reading(void *data, uint64_t bytes)
                 eta, e->path ? e->path : "selected file");
 }
 
+/* The live names and the prior direct children have the same byte order.
+ * Leave a matching child at the cursor until the stability checks pass.
+ * The retained digest runs supply the hash later, in sequential order. */
+static int prior_file(struct scan *s, const char *name, struct cc_entry *prior, struct cc_error *err)
+{
+    while (s->previous < s->end) {
+        uint32_t parent;
+        if (cc_read_entry(s->old, (uint32_t)s->previous, prior, &parent, err)) {
+            return -1;
+        }
+        int order = strcmp(prior->path, name);
+        if (!order && prior->kind == CC_FILE) {
+            return 0;
+        }
+        cc_entry_clear(prior);
+        if (order >= 0) {
+            break;
+        }
+        ++s->previous;
+    }
+    return 1;
+}
+
 static int file_read(struct scan *s, int parent, const char *name, const struct stat *st,
                      struct cc_entry *e, struct cc_error *err)
 {
     s->unstable = false;
+    s->reuse_row = CC_NONE;
     int flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
 #ifdef O_NOATIME
     int fd = openat(parent, name, flags | O_NOATIME);
@@ -245,17 +272,21 @@ static int file_read(struct scan *s, int parent, const char *name, const struct 
     }
     capture_attributes(fd, e);
     bool reuse = false;
+    uint32_t retained = CC_NONE;
     uint8_t hint = 0;
     struct cc_key key = {0};
     if (s->old && !s->force) {
-        struct cc_entry prior;
-        int found = cc_lookup(s->old, e->path, &prior, err);
+        struct cc_entry prior = {0};
+        bool mapped = s->trusted_root && !s->builder->confirmed && s->builder->sort.retained;
+        int found = mapped ? prior_file(s, name, &prior, err)
+                           : cc_lookup(s->old, e->path, &prior, err);
         if (found < 0) {
             rc = -1;
             goto done;
         }
         if (!found && prior.verified && prior.key.size == e->key.size &&
             prior.mtime_ns == e->mtime_ns && prior.ctime_ns == e->ctime_ns) {
+            retained = mapped ? prior.row : CC_NONE;
             key = prior.key;
             hint = prior.format_hint;
             cc_reuse_fields(&prior, e, fd);
@@ -283,7 +314,7 @@ static int file_read(struct scan *s, int parent, const char *name, const struct 
         free(e->metadata);
         e->metadata = NULL;
         e->metadata_size = 0;
-        e->meta_flags &= ~(CC_META_EMBEDDED | CC_META_HEADER_PARTIAL);
+        e->meta_flags &= ~CC_META_EXTENDED;
         s->unstable = true;
         e->meta_flags |= CC_META_PARTIAL;
         goto done;
@@ -297,6 +328,7 @@ static int file_read(struct scan *s, int parent, const char *name, const struct 
         goto done;
     }
     if (reuse) {
+        s->reuse_row = retained;
         ++s->reused;
     } else {
         s->hashed += key.size;
@@ -545,7 +577,11 @@ static int observe(struct scan *s, int fd, const char *name, struct cc_error *er
         if (s->unstable) {
             cc_progress("Still changing. Pending verification for %s\n", e.path);
         }
-        if (root_evidence(s, &e, err)) {
+        if (s->reuse_row != CC_NONE) {
+            ++s->previous;
+            ++s->retained;
+            s->evidence = true;
+        } else if (root_evidence(s, &e, err)) {
             goto done;
         }
     } else if (S_ISLNK(st.st_mode)) {
@@ -556,7 +592,14 @@ static int observe(struct scan *s, int fd, const char *name, struct cc_error *er
     } else {
         e.kind = CC_SPECIAL;
     }
-    rc = cc_builder_push(s->builder, &e, s->head->row, name, err);
+    if (e.kind == CC_FILE && s->reuse_row != CC_NONE) {
+        struct cc_entry retained = e;
+        retained.path = (char *)name;
+        retained.row = s->reuse_row;
+        rc = cc_retain_row(s->builder, &retained, s->head->row, err);
+    } else {
+        rc = cc_builder_push(s->builder, &e, s->head->row, name, err);
+    }
     if (!rc) {
         s->metadata_partial += !!(e.meta_flags & CC_META_INCOMPLETE);
         report_scan(s, false, e.path);
@@ -889,6 +932,12 @@ int cc_scan_inventory(struct cc_builder *b, struct cc_catalog *old, bool force,
         /* Never use a cached hash to establish continuity at an uncertain root. */
         s.force |= !s.trusted_root;
     }
+    if (old && !s.force && s.trusted_root && !b->folder && !b->confirmed) {
+        cc_progress("Verifying the source catalog before reusing digests\n");
+        if (cc_retain_begin(b, old, err)) {
+            return -1;
+        }
+    }
     int rc = b->folder ? scan_folder(&s, err) : enqueue(&s, &st, "", CC_NONE, err);
     while (s.head) {
         if (!rc) {
@@ -951,12 +1000,19 @@ int cc_check_source(struct cc_builder *b, struct cc_error *err)
         struct cc_update *u = &b->updates[i];
         const char *name = strrchr(u->path, '/');
         int parent = open_parent(b->source_fd, u->path);
-        int fd = parent < 0 ? -1
-                            : openat(parent, name ? name + 1 : u->path,
-                                     O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
-        bool stable = fd >= 0 && !fstat(fd, &current) && cc_stat_unchanged(&u->expected, &current);
-        if (fd >= 0) {
-            close(fd);
+        const char *leaf = name ? name + 1 : u->path;
+        bool stable = false;
+        if (parent >= 0 && u->missing) {
+            stable = fstatat(parent, leaf, &current, AT_SYMLINK_NOFOLLOW) && errno == ENOENT;
+        } else if (parent >= 0 && !u->entry.verified) {
+            stable = !fstatat(parent, leaf, &current, AT_SYMLINK_NOFOLLOW) &&
+                     cc_stat_unchanged(&u->expected, &current);
+        } else if (parent >= 0) {
+            int fd = openat(parent, leaf, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+            stable = fd >= 0 && !fstat(fd, &current) && cc_stat_unchanged(&u->expected, &current);
+            if (fd >= 0) {
+                close(fd);
+            }
         }
         if (parent >= 0) {
             close(parent);
@@ -972,27 +1028,44 @@ int cc_check_source(struct cc_builder *b, struct cc_error *err)
     return 0;
 }
 
-static int correction(int root, const char *path, uint64_t row, struct cc_update *update,
-                      struct cc_error *err)
+static int correction(int root, const char *path, const struct cc_entry *prior, bool retry,
+                      struct cc_update *update, struct cc_error *err)
 {
     struct cc_entry *out = &update->entry;
     int fd = open_parent(root, path);
     if (fd < 0) {
-        return 0;
+        return retry ? cc_fail(err, "Cannot reach the parent of %s. Refresh its folder", path) : 0;
     }
     const char *name = strrchr(path, '/');
     name = name ? name + 1 : path;
     struct stat st;
     int rc = 0;
-    if (!fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode) && st.st_size >= 0) {
+    int status = fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW);
+    if (!status && S_ISREG(st.st_mode) && st.st_size >= 0) {
         struct scan s = {.force = true};
         update->path = path;
         update->expected = st;
         out->kind = CC_FILE;
-        out->row = row;
+        out->row = prior->row;
         out->key.size = (uint64_t)st.st_size;
         record_stat(fd, name, st, out);
+        out->path = (char *)path;
         rc = file_read(&s, fd, name, &st, out, err);
+        out->path = NULL;
+    } else if (retry && status && errno == ENOENT) {
+        /* Do not delete the row from a single-path observation. Keep its
+         * last known length as pending and discard any prior digest. */
+        update->path = path;
+        update->missing = true;
+        out->kind = CC_FILE;
+        out->row = prior->row;
+        out->mode = prior->mode;
+        out->key.size = prior->key.size;
+        out->read_issue = CC_READ_MISSING;
+        out->attribute_issue = CC_ATTR_UNOBSERVED;
+        out->meta_flags = CC_META_PARTIAL;
+    } else if (retry) {
+        rc = cc_fail(err, "Cannot confirm a regular file at %s. Refresh its folder", path);
     }
     close(fd);
     return rc;
@@ -1053,9 +1126,9 @@ static bool same_observation(const struct cc_entry *a, const struct cc_entry *b)
            (!a->metadata_size || !memcmp(a->metadata, b->metadata, a->metadata_size));
 }
 
-int cc_correct_open(const char *file, struct cc_catalog *old, const char *binding,
-                    const char *const *paths, size_t count, const struct cc_root_hint *expected,
-                    int pinned_root, char published[37], struct cc_error *err)
+static int corrections(const char *file, struct cc_catalog *old, const char *binding,
+                       const char *const *paths, size_t count, const struct cc_root_hint *expected,
+                       int pinned_root, char published[37], bool retry, struct cc_error *err)
 {
     if (published) {
         *published = 0;
@@ -1125,8 +1198,9 @@ int cc_correct_open(const char *file, struct cc_catalog *old, const char *bindin
             continue;
         }
         struct cc_update fresh = {0};
-        rc = correction(root, paths[i], prior.row, &fresh, err);
-        if (!rc && fresh.entry.verified && !same_observation(&fresh.entry, &prior)) {
+        rc = correction(root, paths[i], &prior, retry, &fresh, err);
+        if (!rc && (fresh.entry.verified || (retry && fresh.entry.read_issue)) &&
+            !same_observation(&fresh.entry, &prior)) {
             edits[n++] = fresh;
         } else {
             cc_entry_clear(&fresh.entry);
@@ -1171,6 +1245,21 @@ done:
         close(root);
     }
     return rc;
+}
+
+int cc_correct_open(const char *file, struct cc_catalog *old, const char *binding,
+                    const char *const *paths, size_t count, const struct cc_root_hint *expected,
+                    int pinned_root, char published[37], struct cc_error *err)
+{
+    return corrections(file, old, binding, paths, count, expected, pinned_root, published, false,
+                       err);
+}
+
+int cc_retry_open(const char *file, struct cc_catalog *old, const char *binding,
+                  const char *const *paths, size_t count, const struct cc_root_hint *expected,
+                  struct cc_error *err)
+{
+    return corrections(file, old, binding, paths, count, expected, -1, NULL, true, err);
 }
 
 int cc_correct_guarded(const char *file, const char *binding, const char *const *paths,

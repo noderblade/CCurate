@@ -150,6 +150,7 @@ $(OUT)/desktop-jobs: tests/desktop_jobs.c $(desktop_test_objects) $(lib)
 	$(compile) $(shell $(PKG_CONFIG) --cflags gtk4) $< $(desktop_test_objects) $(lib) $(LDFLAGS) -o $@ $(shell $(PKG_CONFIG) --libs gtk4) -lm -lcrypto -lzstd $(LDLIBS)
 check-desktop-jobs: all $(OUT)/desktop-jobs
 	python3 tests/desktop_jobs.py $(OUT)
+	python3 tests/wide_comparison.py $(OUT)
 -include $(OUT)/desktop-jobs.d
 
 include engine/windows/reader.mk

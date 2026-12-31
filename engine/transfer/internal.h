@@ -95,6 +95,8 @@ int cc_sync(int fd);
 bool cc_log_only(const struct cc_entry *e);
 bool cc_metadata_supported(const struct cc_entry *entry);
 int cc_stream(int src, int dst, const struct cc_entry *entry, bool *changed, struct cc_error *err);
+int cc_open_archive(struct cc_book *book, const char *path, struct cc_error *err);
+bool cc_archive_in_scope(const char *subtree, const char *path);
 int cc_book_open(struct cc_book *book, const char *target, bool exclusive, struct cc_error *err);
 int cc_book_snapshot(struct cc_book *book, const char *target, struct cc_error *err);
 int cc_snapshot_check(const struct cc_book *book, struct cc_error *err);

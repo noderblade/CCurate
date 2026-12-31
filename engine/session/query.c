@@ -350,8 +350,56 @@ static void embedded_bytes(const uint8_t *bytes, size_t count)
     }
 }
 
+static void attribute_details(const struct cc_entry *e)
+{
+    if (e->kind == CC_FILE && !e->verified) {
+        fprintf(cc_output(), "attribute\tunavailable\tFile read\t%s\t\n", cc_read_problem(e));
+    }
+    const char *reason = cc_attribute_problem(e);
+    if (*reason) {
+        fprintf(cc_output(), "attribute\tunavailable\tAttributes\t%s\t\n", reason);
+    }
+    if (!e->btime_ns) {
+        fputs("attribute\tscope\tCreation time\tNo nonzero value recorded.\t\n", cc_output());
+    }
+    if (e->kind == CC_SPECIAL || e->kind == CC_LINK) {
+        fputs("attribute\tscope\tScope\tDescriptive metadata only. Entry not followed.\t\n",
+              cc_output());
+    }
+    size_t at = 0, count = 0;
+    struct cc_field field;
+    while (cc_next_attribute(e, &at, &field)) {
+        if (++count > 64 || field.name_size > 512) {
+            fputs("attribute\tscope\tDisplay limit\tMore attributes in the catalog.\t\n",
+                  cc_output());
+            break;
+        }
+        if (!field.name_size) {
+            fputs("attribute\ttext\tLink target\t", cc_output());
+            if (field.size <= 4096) {
+                embedded_bytes(field.data, field.size);
+            } else {
+                fprintf(cc_output(), "%zu bytes in catalog", field.size);
+            }
+            fputs("\t\n", cc_output());
+            continue;
+        }
+        fputs("attribute\tbinary\t", cc_output());
+        embedded_bytes(field.name, field.name_size);
+        fprintf(cc_output(), "\t%zu bytes%s\t", field.size,
+                field.size > 256 ? " in catalog" : "");
+        if (field.size <= 256) {
+            for (size_t i = 0; i < field.size; ++i) {
+                fprintf(cc_output(), "%02x", (unsigned)field.data[i]);
+            }
+        }
+        fputc('\n', cc_output());
+    }
+}
+
 static void embedded_details(const struct cc_entry *e)
 {
+    attribute_details(e);
     if (e->kind != CC_FILE)
         return;
     const char *reason = cc_header_problem(e);

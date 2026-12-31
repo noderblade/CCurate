@@ -96,6 +96,10 @@ static void highlight_source(struct desk *d, struct page *p)
 static void switch_tab(GtkNotebook *book, GtkWidget *child, guint pos, gpointer data)
 {
     struct desk *d = data;
+    if (d->closing || !gtk_widget_get_root(GTK_WIDGET(book)) ||
+        gtk_widget_in_destruction(GTK_WIDGET(book))) {
+        return;
+    }
     struct page *p = g_object_get_data(G_OBJECT(child), "page");
     (void)pos;
     d->active = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(book), "group"));
@@ -1391,11 +1395,15 @@ static void close_views(struct desk *d)
         reattach(d, i);
     for (int i = 0; i < d->n_groups; i++) {
         GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
+        /* Teardown selects adjacent pages as each old tab is removed.
+         * Do not turn those transient selections into new catalog queries. */
+        g_signal_handlers_block_by_func(book, switch_tab, d);
         while (gtk_notebook_get_n_pages(book)) {
             GtkWidget *w = gtk_notebook_get_nth_page(book, -1);
             release_checked_target(g_object_get_data(G_OBJECT(w), "page"));
             gtk_notebook_remove_page(book, -1);
         }
+        g_signal_handlers_unblock_by_func(book, switch_tab, d);
     }
 }
 

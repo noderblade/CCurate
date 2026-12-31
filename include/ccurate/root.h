@@ -37,6 +37,11 @@ int cc_check_folder(struct cc_catalog *old, const char *root, const char *folder
 int cc_correct_open(const char *file, struct cc_catalog *old, const char *binding,
                     const char *const *paths, size_t count, const struct cc_root_hint *expected,
                     int pinned_root, char published[37], struct cc_error *err);
+/* Explicit retries can replace stale positive evidence with a pending
+ * observation. Automatic donor corrections require a new verified read. */
+int cc_retry_open(const char *file, struct cc_catalog *old, const char *binding,
+                  const char *const *paths, size_t count, const struct cc_root_hint *expected,
+                  struct cc_error *err);
 int cc_correct_guarded(const char *file, const char *binding, const char *const *paths,
                        size_t count, const struct cc_root_hint *expected, int pinned_root,
                        struct cc_error *err);

@@ -267,6 +267,12 @@ def main():
     os.rename('disk-6.ccs', 'unavailable.ccs')
     run('compare', PROJECT, expected=1)
     run('compare', PROJECT, ids[6], ids[8], expected=1)
+    available = tuple(i for i in ALL if i != 6)
+    partial = rows('compare', PROJECT, '--explorer')
+    assert ['partial', '9', '10'] in partial
+    assert partial[0] == ['total', *totals(groups(files, available))]
+    assert not any(row[0] in ('single-outside', 'pair') for row in partial)
+    assert {row[1] for row in partial if row[0] == 'shared'} == {ids[i] for i in available}
     check_scope(files, ids, (9, 0, 3, 5), plan)
     check_filters(files, ids, (9, 0, 3, 5), plan)
     os.rename('unavailable.ccs', 'disk-6.ccs')
@@ -274,7 +280,57 @@ def main():
     print('Ten-catalog byte oracle passed all 45 pairs, projections, offline edits and replacements')
 
 
+def wide():
+    run('init', PROJECT, 'Wide sparse comparisons')
+    selection = tuple(range(70))
+    files = [{} for _ in selection]
+    for i in range(70):
+        files[i]['local'] = f'private {i}'.encode()
+    for i in (0, 17, 63, 64, 69):
+        files[i]['shared'] = b'five sources'
+    for i in (0, 69):
+        files[i]['pair'] = b'exact pair'
+    files[69]['alias'] = files[69]['pair']
+    ids = []
+    for i in selection:
+        Path(source(i)).mkdir()
+        for name, data in files[i].items():
+            Path(source(i), name).write_bytes(data)
+        ids.append(scan(PROJECT, source(i)))
+    for scope in (selection[:17], selection, selection[::-1]):
+        check_scope(files, ids, scope, set())
+    check_filters(files, ids, (0, 69) + selection[1:-1], set())
+    details = rows('compare', PROJECT, '--sets', '65', '24')
+    masks = [int(r[1]) for r in details if r[0] == 'combination']
+    assert masks == sorted([1 << i for i in selection[65:]] +
+                           [(1 << 69) + 1, sum(1 << i for i in (0, 17, 63, 64, 69))])
+    assert details[-1] == ['combinations', '72']
+    pair_rows = [r for r in details if r[0] == 'pair']
+    links = [['link', str(ids.index(r[1])), str(ids.index(r[2])), r[4], str(int(r[4]) - int(r[6]))]
+             for r in pair_rows if int(r[3])]
+    for y, x in ((0, 0), (0, 60), (60, 0), (60, 60)):
+        panel = rows('compare', PROJECT, '--sets', '65', '24', '--panel', str(y), str(x), '12')
+        assert [r for r in panel if r[0] == 'link'] == links
+        visible = [r for r in pair_rows if
+                   ((y <= ids.index(r[1]) < y + 12 and x <= ids.index(r[2]) < x + 12) or
+                    (y <= ids.index(r[2]) < y + 12 and x <= ids.index(r[1]) < x + 12))]
+        assert sorted(r for r in panel if r[0] == 'pair') == sorted(visible)
+    isolated = [ids[i] for i in range(1, 60) if i != 17]
+    panel = rows('compare', PROJECT, '--sets', '0', '24', '--panel', '0', '0', '12', *isolated)
+    assert not any(r[0] == 'link' for r in panel)
+    assert sum(r[0] == 'pair' for r in panel) == 66
+    for bad in (('0', '0', '0'), ('0', '0', '25'), ('-1', '0', '12'), ('1', '0', '12')):
+        run('compare', PROJECT, '--sets', '0', '24', '--panel', *bad, expected=1)
+    for i in selection:
+        os.rename(source(i) + '.ccs', source(i) + '.offline')
+    assert rows('compare', PROJECT, '--explorer') == [['partial', '0', '70']]
+    print('Wide comparisons passed 70 sources, reversed order, high bits and exact-pair links')
+
+
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as work:
         os.chdir(work)
         main()
+    with tempfile.TemporaryDirectory() as work:
+        os.chdir(work)
+        wide()

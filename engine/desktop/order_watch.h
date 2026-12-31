@@ -1,0 +1,12 @@
+#ifndef CC_ORDER_WATCH_H
+#define CC_ORDER_WATCH_H
+
+#include "ui.h"
+
+void cc_order_panel(struct page *p, GtkWidget *box, GtkWidget *slots);
+void cc_order_event(struct desk *d, const char *verb, const char *target, gboolean starting,
+                    int result);
+void cc_order_mount_changed(struct page *p, const char *path);
+void cc_order_observed(struct page *p, char **lines);
+
+#endif

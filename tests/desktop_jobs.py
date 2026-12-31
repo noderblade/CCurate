@@ -117,8 +117,11 @@ def workspace_case(folder, binaries):
     env = dict(os.environ, XDG_CONFIG_HOME=str(folder / 'config'),
                XDG_STATE_HOME=str(folder / 'state'), GTK_A11Y='none', CC_TEST_MANY_TABS='1',
                GSK_RENDERER='cairo', G_DEBUG='fatal-criticals')
-    subprocess.run((binaries / 'desktop-jobs', project), cwd=folder, env=env, check=True,
-                   timeout=290 if count else 60)
+    rounds = int(os.environ.get('CC_WORKSPACE_ROUNDS', '1'))
+    assert rounds >= 1
+    for _ in range(rounds):
+        subprocess.run((binaries / 'desktop-jobs', project), cwd=folder, env=env, check=True,
+                       timeout=290 if count else 60)
     assert before == (run('plan', project), run('compare', project))
 
 

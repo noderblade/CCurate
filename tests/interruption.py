@@ -16,6 +16,7 @@ from system import binary, rows, run, scan
 # No runtime switches, fault handling hooks or test paths enter the shipped CLI.
 wrappers = r"""
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -27,6 +28,36 @@ wrappers = r"""
 int __real_linkat(int oldfd, const char *old, int newfd, const char *name, int flags);
 int __real_fchmod(int fd, mode_t mode);
 #include "engine/transfer/internal.h"
+
+struct dirent64 *__real_readdir64(DIR *dir);
+struct dirent64 *__wrap_readdir64(DIR *dir)
+{
+    static unsigned seen;
+    struct dirent64 *item = __real_readdir64(dir);
+    if (getenv("CC_TEST_SCAN_LISTING") && item && item->d_name[0] != '.' && ++seen == 2) {
+        errno = EIO;
+        return NULL;
+    }
+    return item;
+}
+
+ssize_t __real_flistxattr(int fd, char *keys, size_t length);
+ssize_t __wrap_flistxattr(int fd, char *keys, size_t length)
+{
+    struct stat s;
+    const char *fault = getenv("CC_TEST_SCAN_ATTR");
+    if (fault && !fstat(fd, &s) && S_ISREG(s.st_mode) && s.st_size == 17) {
+        if (!strcmp(fault, "disconnect")) {
+            if (rename("source", "removed") || mkdir("source", 0700)) {
+                _exit(80);
+            }
+        } else {
+            errno = !strcmp(fault, "denied") ? EACCES : ENOTSUP;
+            return -1;
+        }
+    }
+    return __real_flistxattr(fd, keys, length);
+}
 
 int __real_cc_verify_fd(int fd, const struct cc_entry *entry, struct cc_error *error);
 int __wrap_cc_verify_fd(int fd, const struct cc_entry *entry, struct cc_error *error)
@@ -46,6 +77,31 @@ int __wrap_cc_verify_observation(int root, const char *path, const struct cc_ent
     if (getenv("CC_TEST_STOP_CHECK") && ++visits == 2)
         raise(SIGINT);
     return __real_cc_verify_observation(root, path, entry, metadata, reason, error);
+}
+
+int __real_cc_sync(int fd);
+int __wrap_cc_sync(int fd)
+{
+    int rc = __real_cc_sync(fd);
+    if (!rc && getenv("CC_TEST_EARLY_REPLACE") && !access("early/tree", F_OK) &&
+        access("early/saved", F_OK)) {
+        if (rename("early/tree", "early/saved") || mkdir("early/tree", 0700))
+            abort();
+    }
+    return rc;
+}
+
+int __real_cc_discard(int dir, const char *name, int owned);
+int __wrap_cc_discard(int dir, const char *name, int owned)
+{
+    int rc = __real_cc_discard(dir, name, owned);
+    if (!rc && getenv("CC_TEST_REPLACE_RESTORE")) {
+        if (rename("swap/tree", "swap/saved") || mkdir("swap/tree", 0700))
+            abort();
+    }
+    if (!rc && getenv("CC_TEST_CANCEL_RESTORE"))
+        raise(SIGINT);
+    return rc;
 }
 
 int __wrap_linkat(int oldfd, const char *old, int newfd, const char *name, int flags)
@@ -83,10 +139,49 @@ def wrapped_cli():
     cmd = compiler + options + ['-std=c11', '-Wall', '-Wextra', '-Werror', '-x', 'c', '-', '-x',
                                 'none', str(out / 'engine/cli/main.o'), str(out / 'libccurate.a'),
                                 '-Wl,--wrap=cc_verify_observation', '-Wl,--wrap=cc_verify_fd',
+                                '-Wl,--wrap=cc_discard', '-Wl,--wrap=cc_sync',
+                                '-Wl,--wrap=flistxattr', '-Wl,--wrap=readdir64',
                                 '-Wl,--wrap=linkat', '-Wl,--wrap=fchmod', '-lcrypto', '-lzstd',
                                 '-lm', '-pthread', '-o', 'interrupt']
     subprocess.run(cmd, check=True, input=wrappers.encode(), timeout=60)
     return Path('interrupt').resolve()
+
+
+def interrupted_scan(tool):
+    Path('scan').mkdir()
+    os.chdir('scan')
+    try:
+        Path('source').mkdir()
+        Path('source/a').write_bytes(b'a' * 17)
+        Path('source/b').write_bytes(b'another file')
+        run('init', 'session', 'Interrupted source')
+        identifier = scan('session', 'source')
+        before = [Path(file).read_bytes() for file in ('source.ccs', 'session')]
+
+        def refresh(name, value, code):
+            proc = subprocess.run([tool, 'incremental', 'session', identifier],
+                                  env={**os.environ, name: value}, capture_output=True, timeout=60)
+            assert proc.returncode == code and b'runtime error:' not in proc.stderr, proc
+            if code:
+                assert before == [Path(file).read_bytes() for file in ('source.ccs', 'session')]
+
+        refresh('CC_TEST_SCAN_LISTING', 'error', 1)
+        refresh('CC_TEST_SCAN_ATTR', 'disconnect', 1)
+        Path('source').rmdir()
+        Path('removed').rename('source')
+        refresh('CC_TEST_SCAN_ATTR', 'denied', 0)
+        issue, = rows('unverified', 'session', identifier, '0', '--details')
+        assert issue[:4] == ['metadata', '17', 'a', 'Verified'] and 'denied' in issue[4], issue
+        assert rows('retry', 'session', identifier, 'a') == [['resolved', '1', '0']]
+        refresh('CC_TEST_SCAN_ATTR', 'unsupported', 0)
+        assert not rows('unverified', 'session', identifier, '0', '--details')
+        details = rows('locations', 'session', identifier, 'a', '0', '1', '--embedded')
+        assert details[0][4] == '1'
+        assert any(row[0] == 'attribute' and 'unsupported' in row[3] for row in details)
+        run('verify', 'source.ccs')
+    finally:
+        os.chdir('..')
+    print('Interrupted source listing, replaced root and independently denied metadata passed')
 
 
 def limited_write():
@@ -189,6 +284,27 @@ def exercise(tool, case):
         assert os.listdir('target/.ccurate') == ['archive.ccr']
         facts = [json.loads(row) for row in run('export', 'target').splitlines()]
         assert len(facts) == 2 and sum(bool(fact['supplier']) for fact in facts) == 1
+        if case == 'linked':
+            # A substitute directory must never receive the child.
+            Path('early').mkdir()
+            early = subprocess.run([tool, 'restore', 'target', identifier, 'early'],
+                                   env={**os.environ, 'CC_TEST_EARLY_REPLACE': '1'},
+                                   capture_output=True, timeout=60)
+            assert early.returncode == 1, early
+            assert not list(Path('early/tree').iterdir())
+            assert not list(Path('early/saved').iterdir())
+            # A directory replaced after publishing a verified child must
+            # never receive the original directory's permissions.
+            for destination, fault in [('swap', 'REPLACE'), ('cancel', 'CANCEL')]:
+                Path(destination).mkdir()
+                switched = subprocess.run([tool, 'restore', 'target', identifier, destination],
+                                          env={**os.environ, 'CC_TEST_' + fault + '_RESTORE': '1'},
+                                          capture_output=True, timeout=60)
+                assert switched.returncode == 1, switched
+                assert Path(destination, 'tree').stat().st_mode & 0o777 == 0o700
+                child = 'saved' if destination == 'swap' else 'tree'
+                assert Path(destination, child, 'critical-payload').read_bytes() == data
+                run('restore', 'target', identifier, destination, expected=1)
         run('restore', 'target', identifier, 'restore')
         restored = Path('restore/tree/critical-payload')
         assert restored.read_bytes() == data and os.getxattr(restored, 'user.original') == b'preserved'
@@ -207,6 +323,7 @@ if sys.platform == 'linux':
             os.chdir(work)
             os.environ['XDG_STATE_HOME'] = str(Path(work, 'state'))
             wrapped = wrapped_cli()
+            interrupted_scan(wrapped)
             for fault in ('linked', 'limited', 'metadata', 'permissions', 'bytes'):
                 exercise(wrapped, fault)
         finally:

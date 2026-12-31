@@ -1177,6 +1177,26 @@ static struct page *restored_tab(struct desk *d, int group, int pos)
     return g_object_get_data(G_OBJECT(w), "page");
 }
 
+static void painted(GdkFrameClock *clock, gpointer data)
+{
+    (void)clock;
+    *(gint64 *)data = g_get_monotonic_time();
+}
+
+static gint64 first_paint(GtkWidget *widget)
+{
+    while (!gtk_widget_get_mapped(widget))
+        pump("visible widget");
+    GdkFrameClock *clock = gtk_widget_get_frame_clock(widget);
+    gint64 stamp = 0;
+    gulong signal = g_signal_connect(clock, "after-paint", G_CALLBACK(painted), &stamp);
+    gtk_widget_queue_draw(widget);
+    while (!stamp)
+        pump("first paint");
+    g_signal_handler_disconnect(clock, signal);
+    return stamp;
+}
+
 static void large_workspace(struct desk *d)
 {
     g_assert_cmpuint(d->sources->len, ==, 10);
@@ -1189,9 +1209,10 @@ static void large_workspace(struct desk *d)
         pump("active folder");
     }
     gint64 active = g_get_monotonic_time();
+    gint64 frame = first_paint(current(d, main_group)->table);
     await_widget(current(d, lower_group), "KNOWN LOCATIONS", FALSE);
     await_widget(current(d, side_group), "›   Selected", TRUE);
-    gint64 visible = g_get_monotonic_time();
+    gint64 visible = first_paint(d->window);
     for (int i = 0; i < 10; ++i) {
         struct page *chart = restored_tab(d, main_group, i + 10);
         struct page *browser = restored_tab(d, main_group, i);
@@ -1230,15 +1251,18 @@ static void large_workspace(struct desk *d)
     g_assert_cmpuint(d->sources->len, ==, 10);
     g_assert_true(d->approved);
     g_assert_cmpuint(d->placements, ==, 1);
-    g_print("25-tab offline restart, active folder %.1f ms, visible groups %.1f ms. "
+    g_print("25-tab offline restart, active folder %.1f ms, painted %.1f ms, "
+            "visible groups painted %.1f ms. "
             "Hidden charts deferred. Reorder and split preserved approval.\n",
-            (active - started) / 1000., (visible - started) / 1000.);
+            (active - started) / 1000., (frame - started) / 1000., (visible - started) / 1000.);
 }
 
 #include "scan_attempts.h"
 #include "statistics_ui.h"
+#include "wide_comparison.h"
 #include "manual_resume.h"
 #include "archive_checks.h"
+#include "../engine/desktop/order_watch.h"
 
 static gboolean exercise(gpointer data)
 {
@@ -1253,6 +1277,11 @@ static gboolean exercise(gpointer data)
     struct page *first = g_object_get_data(G_OBJECT(w), "page");
     struct desk *d = desktop = first->desk;
     settle();
+    if (g_getenv("CC_TEST_WIDE")) {
+        check_wide_comparison(d);
+        gtk_window_destroy(GTK_WINDOW(d->window));
+        return G_SOURCE_REMOVE;
+    }
     if (g_getenv("CC_TEST_MANY_TABS")) {
         large_workspace(d);
         gtk_window_destroy(GTK_WINDOW(d->window));
@@ -1343,6 +1372,7 @@ static gboolean exercise(gpointer data)
     click(queue, "Verify migration");
     settle();
     await_widget(queue, "Migration incomplete or unconfirmed", FALSE);
+    await_widget(queue, "101 pending reads", FALSE);
     click(queue, "Offline progress");
     await_widget(queue, "0 of 101 placements recorded", FALSE);
     click(queue, "Order remaining reads");
@@ -1371,10 +1401,26 @@ static gboolean exercise(gpointer data)
     click(queue, "Verify migration");
     settle();
     await_widget(queue, "All approved placements verified", FALSE);
+    await_widget(queue, "0 pending reads", FALSE);
+    await_widget(queue, "Finished reading this source", FALSE);
+    cc_order_mount_changed(queue, a);
+    await_widget(queue, "Updating remaining source reads", FALSE);
+    await_widget(queue, "0 pending reads", FALSE);
+    click(queue, "Stop following");
+    g_assert_null(find_widget(queue->content, "0 pending reads", FALSE));
+    g_assert_nonnull(find_widget(queue->content, "All approved placements verified", FALSE));
     click(queue, "Offline progress");
     await_widget(queue, "101 copied    /    0 reused", FALSE);
     click(queue, "Order remaining reads");
     await_widget(queue, "0 OUTPUTS", FALSE);
+    cc_order_mount_changed(queue, target);
+    await_widget(queue, "Destination mount changed", FALSE);
+    g_assert_null(g_object_get_data(G_OBJECT(queue->box), "follow-order"));
+    g_assert_null(g_object_get_data(G_OBJECT(queue->box), "checked-target"));
+    cc_order_event(d, "execute", target, TRUE, 0);
+    cc_order_event(d, "execute", target, FALSE, -1);
+    await_widget(queue, "Last local checkpoint", FALSE);
+    g_assert_null(g_object_get_data(G_OBJECT(queue->box), "follow-order"));
     GtkCheckButton *follow = g_object_get_data(G_OBJECT(queue->activity_text), "follow");
     gtk_check_button_set_active(follow, FALSE);
     message(d, "New event while reading older entries");
@@ -1425,6 +1471,7 @@ static gboolean exercise(gpointer data)
     g_autofree char *project_parent = g_path_get_dirname(a);
     g_assert_false(cc_separate_destination(d, project_parent, TRUE));
     g_assert_true(cc_separate_destination(d, target, TRUE));
+    check_restore(physical, target);
     gtk_expander_set_expanded(g_object_get_data(G_OBJECT(physical->box), "archive-index"), FALSE);
     click(physical, "Inspect physical archive");
     settle();

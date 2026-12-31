@@ -72,6 +72,7 @@ struct cc_update {
     struct cc_entry entry;
     struct stat expected;
     const char *path;
+    bool missing;
 };
 struct cc_builder {
     struct cc_info info;

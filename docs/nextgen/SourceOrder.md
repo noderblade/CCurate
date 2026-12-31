@@ -4,9 +4,11 @@ Use **Suggest source order** when planning and **Order remaining reads** after s
 
 For example, A has a photo. B has the same photo under a different name and the only copy of a video. D has another unique file. With all three disks offline and one slot available, CCurate suggests B and D. A is optional because B can supply both the photo and the video. The photo keeps the approved output name and metadata. With two slots B and D fit in the same round. If A is already available, it can supply the photo first, reducing the work later requested from B.
 
-The suggested order never restricts execution. Reconnect any useful disk and run or resume the approved job. Rerun the report after a connection, disconnection, failure, refresh or copy attempt. It reads a point-in-time view. There is no background mount watcher in the CLI.
+The suggested order never restricts execution. Reconnect any useful disk and run or resume the approved job. **Copy jobs** updates its remaining-read summary after a copy attempt, migration verification, a change to the number of source slots, or a reported source mount change. It starts following after an explicit copy, migration check or remaining-read report. Use **Stop following** to cancel a pending summary and stop watching the current result. The next explicit operation starts a fresh observation. The summary runs separately from destination confirmation. It never authorizes or starts copying.
 
-**No reads needed** means no remaining reads in the reported scope currently depend on that source. An optional source can still replace another supplier. A pending transfer or verification can still be using a drive. Wait for all active operations to stop and use the operating system's eject procedure before disconnecting anything.
+A destination mount change invalidates the checked target and stops further automatic reads of that archive. After a blocking error the summary uses only the last local checkpoint. Recheck the intended destination before continuing. Some systems and network shares do not send mount notifications. Use **Refresh sources** and **Order remaining reads** after changing such a connection, or to reopen the detailed path list. The CLI reports a point-in-time view without monitoring mounts.
+
+**Finished reading this source** and **No reads needed** mean no remaining reads in the reported scope currently depend on that source. An optional source can still replace another supplier. A pending transfer or verification can still be using a drive. Wait for all active operations to stop and use the operating system's eject procedure before disconnecting anything.
 
 ## Commands
 

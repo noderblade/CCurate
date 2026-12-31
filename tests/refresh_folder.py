@@ -223,3 +223,38 @@ with tempfile.TemporaryDirectory() as work:
                     {'scope'})
     assert rows('status', 'q')[1][13] == 'changed'
     print('Shared mount reuse, retained stale binding and full-source reconciliation passed')
+
+
+# Live and retained siblings move to new row numbers in both directions.
+# A file replacing a directory cannot inherit a child occurrence or digest.
+with tempfile.TemporaryDirectory() as work:
+    os.chdir(work)
+    dirs = {'B', 'B/nested', 'M', 'R', 'R/retired'}
+    files = {'A': b'was a file', 'B/drop': b'drop', 'B/nested/zero': b'',
+             'M/anchor': b'anchor', 'R/retired/child': b'stale'}
+    for i in range(310):
+        files[f'B/nested/f-{i:04d}'] = b'anchor' if i % 2 else str(i).encode()
+        files[f'M/f-{i:04d}'] = b'anchor' if i % 2 else str(i).encode()
+    for path in dirs:
+        (Path('A') / path).mkdir(parents=True, exist_ok=True)
+    for path, data in files.items():
+        (Path('A') / path).write_bytes(data)
+    run('init', 'p', 'Full incremental')
+    a = scan('p', 'A')
+    for path in ('A', 'B/drop', 'R/retired/child'):
+        (Path('A') / path).unlink()
+        del files[path]
+    Path('A/R/retired').rmdir()
+    dirs.remove('R/retired')
+    for path in ('A/early', 'A', 'N'):
+        (Path('A') / path).mkdir(parents=True, exist_ok=True)
+        dirs.add(path)
+    for path, data in {'A/early/f': b'anchor', 'R/retired': b'later', 'M/f-0024': b'new',
+                       'B/nested/f-0309': b'', 'N/f': b'anchor'}.items():
+        (Path('A') / path).write_bytes(data)
+        files[path] = data
+    run('incremental', 'p', a)
+    check_inventory(a, files, dirs)
+    run('incremental', 'p', a)
+    check_inventory(a, files, dirs)
+    print('Incremental digest reuse across moved rows, new directories and file type changes passed')

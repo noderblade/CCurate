@@ -11,6 +11,9 @@
 
 static const char help[] =
     "CCurate  /  nextgen\n"
+    "ccurate help [COMMAND]\n"
+    "  Use ccurate COMMAND --help for individual commands.\n"
+    "  Exit 0 completed, 1 failed, 2 incomplete or requires attention. See diagnostics on stderr.\n"
     "ccurate [gui [PROJECT]]\n"
     "ccurate init PROJECT NAME [--catalog CATALOG | --source MOUNTED_ROOT]\n"
     "  --source checks the project location. Start scanning separately.\n"
@@ -59,10 +62,12 @@ static const char help[] =
     "  FILTER   Literal name fragment. Pass an empty string for all entries.\n"
     "ccurate usage PROJECT UUID DIRECTORY [LIMIT]\n"
     "ccurate usage PROJECT --tree DEPTH ORDER all|eligible AFTER SCOPE UUID|- DIRECTORY [ARGS]\n"
-    "  DEPTH 1..5, ORDER bytes|files|name|distinct|repeats, AFTER - or last page cursor.\n"
+    "  DEPTH 1..5, ORDER bytes|files|name|distinct|repeats|unverified.\n"
+    "  Prefix reverse- to reverse the whole order. AFTER - or last page cursor.\n"
     "  SCOPE source [NAME_FILTER], project, plan, sources UUID..., selection UUID PATH..., search QUERY.\n"
     "ccurate usage-groups PROJECT UUID DIRECTORY extension|year|created|size|copies|status|format "
-    "[OFFSET LIMIT [BUCKET]]\n"
+    "[OFFSET LIMIT [--report QUERY] [BUCKET]]\n"
+    "  --report adds repeated bytes, potential growth and unverified bytes. Pass '' for all rows.\n"
     "ccurate search PROJECT QUERY [ORDER] OFFSET LIMIT\n"
     "  QUERY    Literal path fragment, or '? ext:raw,cr2 year:2008..2015 size:10MiB.. sources:1 "
     "plan:out'\n"
@@ -141,7 +146,69 @@ static const char help[] =
     "ccurate audit-run STATE TARGET [due|all|path RELATIVE_PATH]\n"
     "  Keep audit state outside all source and destination trees. Run checks explicitly.\n"
     "ccurate export TARGET [jsonl|csv|html]\n"
-    "ccurate restore-check|restore TARGET UUID NEW_ROOT [SUBTREE]\n";
+    "ccurate restore-check TARGET UUID NEW_ROOT [SUBTREE]\n"
+    "ccurate restore TARGET UUID NEW_ROOT [SUBTREE] [--review TOKEN]\n";
+
+/* Keep the short and full forms in one place. Alternatives share a synopsis
+ * and indented lines describe that synopsis, including examples and gates. */
+static bool alternative(const char *line, const char *name)
+{
+    size_t n = strlen(name);
+    if (!strncmp(line, "[gui ", 5)) {
+        return !strcmp(name, "gui");
+    }
+    while (*line) {
+        size_t length = strcspn(line, "| \n");
+        if (length == n && !memcmp(line, name, n)) {
+            return true;
+        }
+        if (line[length] != '|') {
+            break;
+        }
+        line += length + 1;
+    }
+    return false;
+}
+
+static int command_help(const char *name, struct cc_error *err)
+{
+    if (!name) {
+        fputs(help, stdout);
+        return 0;
+    }
+    bool selected = false, found = false;
+    for (const char *line = help; *line;) {
+        const char *end = strchr(line, '\n');
+        size_t size = end ? (size_t)(end - line) + 1 : strlen(line);
+        if (!strncmp(line, "ccurate ", 8)) {
+            selected = alternative(line + 8, name);
+        }
+        if (selected) {
+            fwrite(line, 1, size, stdout);
+            found = true;
+        }
+        line += size;
+    }
+    if (!found) {
+        return cc_fail(err, "Unknown command. Run ccurate help to list the available commands.");
+    }
+    if (!strcmp(name, "preflight") || !strcmp(name, "execute") ||
+        !strcmp(name, "job-progress") || !strcmp(name, "job-status")) {
+        fputs("\nPreflight reads the destination. Execute can write an approved plan.\n"
+              "Use job-progress offline for the last local checkpoint. Use job-status with\n"
+              "the bound target for current evidence. Exit 2 requires attention.\n", stdout);
+    } else if (!strcmp(name, "quality") || !strcmp(name, "similarity")) {
+        fputs("\nUse scope PROJECT --analysis to review the intended input first.\n"
+              "A scan interrupts the analysis. Review the same scope before resuming.\n", stdout);
+    } else if (!strcmp(name, "remove") || !strcmp(name, "move") || !strcmp(name, "add")) {
+        fputs("\nChanges the virtual output. Review impact before editing an approved plan.\n",
+              stdout);
+    } else if (!strcmp(name, "restore-check") || !strcmp(name, "restore")) {
+        fputs("\nRestore-check previews original names. Restore writes into a separate new root.\n",
+              stdout);
+    }
+    return 0;
+}
 
 static const char *executable;
 
@@ -176,16 +243,18 @@ static void cancel(int sig)
 }
 static int dispatch(int argc, char **argv, struct cc_error *err)
 {
+    if (argc >= 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "help"))) {
+        return command_help(argc > 2 ? argv[2] : NULL, err);
+    }
+    if (argc == 3 && !strcmp(argv[2], "--help")) {
+        return command_help(argv[1], err);
+    }
     if (argc == 1 || !strcmp(argv[1], "gui")) {
         char *path = sibling("ccurate-gui");
         if (path)
             execl(path, path, argc > 2 ? argv[2] : NULL, (char *)NULL);
         free(path);
         return cc_fail(err, "Cannot launch ccurate-gui");
-    }
-    if (!strcmp(argv[1], "--help") || !strcmp(argv[1], "help")) {
-        fputs(help, stdout);
-        return 0;
     }
     if (argc >= 5 && (!strcmp(argv[1], "quality") || !strcmp(argv[1], "similarity"))) {
         char *tool = sibling("ccurate-media");
@@ -195,7 +264,13 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
         return cc_fail(err, "Cannot launch media helper");
     }
     struct cc_job job = {.output = stdout, .review_token = ""};
-    if (!strcmp(argv[1], "execute") && argc == 6 && !strcmp(argv[4], "--review")) {
+    if (!strcmp(argv[1], "restore") && (argc == 7 || argc == 8) &&
+        !strcmp(argv[argc - 2], "--review")) {
+        if (strlen(argv[argc - 1]) != 64)
+            return cc_fail(err, "Pass the review token from restore-check");
+        job.review_token = argv[argc - 1];
+        argc -= 2;
+    } else if (!strcmp(argv[1], "execute") && argc == 6 && !strcmp(argv[4], "--review")) {
         if (strlen(argv[5]) != 64)
             return cc_fail(err, "Pass the review token from preflight");
         job.review_token = argv[5];

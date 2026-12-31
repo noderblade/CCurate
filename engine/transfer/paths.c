@@ -9,6 +9,10 @@ static uint32_t le32(const uint8_t *p)
 
 #ifndef _WIN32
 #include <openssl/evp.h>
+#ifdef __linux__
+#include <linux/posix_acl.h>
+#include <linux/posix_acl_xattr.h>
+#endif
 #if defined(__linux__) || defined(__APPLE__)
 #include <sys/xattr.h>
 #endif
@@ -293,8 +297,73 @@ bool cc_log_only(const struct cc_entry *e)
     return false;
 }
 
-static bool supported(const uint8_t *name, size_t n)
+static bool acl_name(const uint8_t *name, size_t n)
 {
+    static const char access_name[] = "system.posix_acl_access";
+    static const char default_name[] = "system.posix_acl_default";
+    return (n == sizeof(access_name) - 1 && !memcmp(name, access_name, n)) ||
+           (n == sizeof(default_name) - 1 && !memcmp(name, default_name, n));
+}
+
+#ifdef __linux__
+/* Replay only native POSIX ACLs with the approved numeric ownership and
+ * matching access mode. The kernel checks the full ACL, including IDs.
+ * A default ACL describes future children, not the directory's own mode. */
+static bool approved_acl(const struct cc_entry *e, const uint8_t *name, size_t n, size_t size)
+{
+    const uint8_t *data = name + n;
+    if ((e->meta_flags & CC_META_LOCAL_OWNER) || size < 28 || (size - 4) % 8 ||
+        le32(data) != POSIX_ACL_XATTR_VERSION) {
+        return false;
+    }
+    bool defaults = n == sizeof("system.posix_acl_default") - 1;
+    if (defaults && e->kind != CC_DIR) {
+        return false;
+    }
+    unsigned owner = 8, group = 8, mask = 8, other = 8;
+    for (size_t i = 4; i < size; i += 8) {
+        unsigned entry = le32(data + i);
+        unsigned perm = entry >> 16;
+        if (perm > 7) {
+            return false;
+        }
+        switch (entry & 65535) {
+        case ACL_USER_OBJ:
+            owner = perm;
+            break;
+        case ACL_GROUP_OBJ:
+            group = perm;
+            break;
+        case ACL_MASK:
+            mask = perm;
+            break;
+        case ACL_OTHER:
+            other = perm;
+            break;
+        case ACL_USER:
+        case ACL_GROUP:
+            break;
+        default:
+            return false;
+        }
+    }
+    return owner <= 7 && group <= 7 && other <= 7 &&
+           (defaults || (owner == ((e->mode >> 6) & 7) &&
+                         (mask <= 7 ? mask : group) == ((e->mode >> 3) & 7) &&
+                         other == (e->mode & 7)));
+}
+#endif
+
+static bool supported(const struct cc_entry *e, const uint8_t *name, size_t n, size_t size)
+{
+#ifdef __linux__
+    if (acl_name(name, n)) {
+        return approved_acl(e, name, n, size);
+    }
+#else
+    (void)e;
+    (void)size;
+#endif
 #if defined(__linux__) || defined(__APPLE__)
     if (n > 5 && !memcmp(name, "user.", 5)) {
         return true;
@@ -328,7 +397,7 @@ bool cc_metadata_supported(const struct cc_entry *e)
     size_t n = cc_attribute_size(e);
     while (n) {
         size_t name = le32(p), size = le32(p + 4);
-        if (!recorded_only(p + 8, name) && !supported(p + 8, name)) {
+        if (!recorded_only(p + 8, name) && !supported(e, p + 8, name, size)) {
             return false;
         }
         n -= 8 + name + size;
@@ -372,8 +441,11 @@ static bool portable_names_match(int fd, const struct cc_entry *e)
             break;
         }
         i += len + 1;
-        if (len < 6 || memcmp(key, "user.", 5) || recorded_only((const uint8_t *)key, len))
+        bool user = len > 5 && !memcmp(key, "user.", 5);
+        if ((!user && !acl_name((const uint8_t *)key, len)) ||
+            recorded_only((const uint8_t *)key, len)) {
             continue;
+        }
         ok = false;
         for (size_t j = 0; j < cc_attribute_size(e);) {
             const uint8_t *p = e->metadata + j;
@@ -433,25 +505,17 @@ int cc_parent_time(struct cc_book *book, int parent, const char *path, struct cc
     return 0;
 }
 
-int cc_metadata(int fd, const struct cc_entry *e, bool apply, struct cc_error *err)
+static int extended_metadata(int fd, const struct cc_entry *e, bool apply, bool *has_acl,
+                             struct cc_error *err)
 {
-    struct stat s;
-    struct timespec t[2] = {timestamp(e->atime_ns), timestamp(e->mtime_ns)};
-    bool local = e->meta_flags & CC_META_LOCAL_OWNER;
-    if (fstat(fd, &s) || (e->mode & 07000) || (e->meta_flags & CC_META_PARTIAL) ||
-        (local ? s.st_uid != geteuid() : s.st_uid != e->uid || s.st_gid != e->gid)) {
-        return cc_fail(err, "Ownership or privileged mode needs explicit resolution: %s", e->path);
-    }
-    if (!cc_metadata_valid(e)) {
-        return cc_fail(err, "Invalid extended metadata for %s", e->path);
-    }
     const uint8_t *p = e->metadata;
     size_t n = cc_attribute_size(e);
     while (n) {
         size_t name = le32(p), size = le32(p + 4);
         bool match = recorded_only(p + 8, name);
+        *has_acl |= acl_name(p + 8, name);
 #if defined(__linux__) || defined(__APPLE__)
-        if (!match && supported(p + 8, name)) {
+        if (!match && supported(e, p + 8, name, size)) {
             char *key = strndup((const char *)p + 8, name);
             void *data = malloc(size ? size : 1);
 #ifdef __APPLE__
@@ -474,12 +538,35 @@ int cc_metadata(int fd, const struct cc_entry *e, bool apply, struct cc_error *e
         p += 8 + name + size;
     }
     if (!portable_names_match(fd, e))
-        return cc_fail(err, "Unexpected or unreadable user attributes: %s", e->path);
+        return cc_fail(err, "Unexpected or unreadable attributes or ACL: %s", e->path);
+    return 0;
+}
+
+int cc_metadata(int fd, const struct cc_entry *e, bool apply, struct cc_error *err)
+{
+    struct stat s;
+    struct timespec t[2] = {timestamp(e->atime_ns), timestamp(e->mtime_ns)};
+    bool local = e->meta_flags & CC_META_LOCAL_OWNER;
+    if (fstat(fd, &s) || (e->mode & 07000) || (e->meta_flags & CC_META_PARTIAL) ||
+        (local ? s.st_uid != geteuid() : s.st_uid != e->uid || s.st_gid != e->gid)) {
+        return cc_fail(err, "Ownership or privileged mode needs explicit resolution: %s", e->path);
+    }
+    if (!cc_metadata_valid(e)) {
+        return cc_fail(err, "Invalid extended metadata for %s", e->path);
+    }
+    bool has_acl = false;
+    if (extended_metadata(fd, e, apply, &has_acl, err)) {
+        return -1;
+    }
     bool keep_time = !(e->meta_flags & CC_META_NEW_FOLDER);
     if ((apply && (fchmod(fd, e->mode & 0777) || (keep_time && futimens(fd, t)))) ||
         fstat(fd, &s) || (s.st_mode & 07777) != (e->mode & 07777) ||
         (keep_time && (s.CC_MTIME.tv_sec != t[1].tv_sec || s.CC_MTIME.tv_nsec != t[1].tv_nsec))) {
         return cc_fail(err, "Mode or modification time does not match: %s", e->path);
+    }
+    /* chmod can change ACL masks. Recheck the approved bytes afterwards. */
+    if (apply && has_acl) {
+        return extended_metadata(fd, e, false, &has_acl, err);
     }
     return 0;
 }

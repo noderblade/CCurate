@@ -332,7 +332,20 @@ static void picked(GtkWidget *button, gpointer data)
         gtk_widget_remove_css_class(w, "selected");
     gtk_widget_add_css_class(gtk_widget_get_parent(gtk_widget_get_parent(button)), "selected");
     int active = d->active;
-    show(d, preview, NULL, lower_group);
+    /* At high magnification a new bottom split would displace the file
+     * being marked. Follow existing previews, and let F3 open a new one. */
+    if (d->scale < 250) {
+        show(d, preview, NULL, lower_group);
+    } else {
+        for (int i = 0; i < d->n_groups; ++i) {
+            GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
+            GtkWidget *view = gtk_notebook_get_nth_page(book, gtk_notebook_get_current_page(book));
+            struct page *tab = view ? g_object_get_data(G_OBJECT(view), "page") : NULL;
+            if (tab && tab->type == preview && !tab->pinned) {
+                render(tab);
+            }
+        }
+    }
     show_details(d, FALSE);
     d->active = active;
     cc_statistics_follow(p);
@@ -959,6 +972,25 @@ static void apply_width(struct page *p, GtkWidget *header, int i)
     }
 }
 
+static void arrange_review(struct page *p)
+{
+    if (!p->summary || !p->apply || !p->entry || !p->review ||
+        gtk_widget_get_parent(p->summary) != p->review ||
+        gtk_widget_get_parent(p->apply) != p->actions) {
+        return;
+    }
+    gboolean large = p->desk->scale >= 250;
+    gtk_label_set_lines(GTK_LABEL(p->summary), large ? 1 : -1);
+    GtkWidget *anchor = g_object_get_data(G_OBJECT(p->review), "summary-anchor");
+    if (anchor && gtk_widget_get_parent(anchor) == p->review) {
+        gtk_box_reorder_child_after(GTK_BOX(p->review), p->summary, large ? NULL : anchor);
+    }
+    GtkWidget *last = gtk_widget_get_last_child(p->actions);
+    if (large || last != p->apply) {
+        gtk_box_reorder_child_after(GTK_BOX(p->actions), p->apply, large ? p->entry : last);
+    }
+}
+
 void cc_scale_columns(struct desk *d)
 {
     for (int group = 0; group < d->n_groups; ++group) {
@@ -969,7 +1001,11 @@ void cc_scale_columns(struct desk *d)
         for (int j = 0; j < gtk_notebook_get_n_pages(book); ++j) {
             GtkWidget *box = gtk_notebook_get_nth_page(book, j);
             struct page *p = g_object_get_data(G_OBJECT(box), "page");
-            if (!p || (p->type != files && p->type != search) || !p->headings || !p->table) {
+            if (!p || (p->type != files && p->type != search)) {
+                continue;
+            }
+            arrange_review(p);
+            if (!p->headings || !p->table) {
                 continue;
             }
             /* Files and Find show the date and source at different positions. */
@@ -1829,7 +1865,9 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
         heading(p, 7, "MODE", 74);
     }
     guint n = 0;
-    GtkWidget *list = p->table = column(p->content, 0);
+    /* Build the bounded page off the widget tree. Rooting every cell during
+     * insertion triggers style, focus and size work for incomplete rows. */
+    GtkWidget *list = p->table = column(NULL, 0);
     for (char **line = lines; *line; line++) {
         gboolean is_find = p->type == search;
         g_auto(GStrv) entry = fields(*line, is_find ? 10 : 15);
@@ -1977,6 +2015,7 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
                 gtk_editable_set_text(GTK_EDITABLE(p->entry), dest);
         }
     }
+    gtk_box_append(GTK_BOX(p->content), list);
     guint advance = GPOINTER_TO_UINT(g_object_steal_data(G_OBJECT(p->entry), "advance-target"));
     if (target_index) {
         focus_result(p, target_index - 1);
@@ -2317,18 +2356,19 @@ static void catalog_details(struct page *p, GtkWidget *paths, char **file, char 
     }
 }
 
-static void embedded_details(GtkWidget *paths, char **lines, gboolean expanded)
+static void observation_details(GtkWidget *paths, char **lines, gboolean expanded,
+                                const char *prefix, const char *title)
 {
     GtkWidget *list = NULL;
     for (char **item = lines; *item; ++item) {
-        if (!g_str_has_prefix(*item, "embedded\t"))
+        if (!g_str_has_prefix(*item, prefix))
             continue;
         g_auto(GStrv) field = fields(*item, 5);
         if (!field)
             continue;
         gboolean warning = !strcmp(field[1], "partial") || !strcmp(field[1], "unavailable");
         if (!list) {
-            GtkWidget *details = put(paths, gtk_expander_new("Embedded metadata"), NULL);
+            GtkWidget *details = put(paths, gtk_expander_new(title), NULL);
             list = column(NULL, 4);
             gtk_expander_set_child(GTK_EXPANDER(details), list);
             gtk_expander_set_expanded(GTK_EXPANDER(details), expanded || warning);
@@ -2390,7 +2430,9 @@ static void locations(struct desk *d, struct page *p, char **lines, const char *
     GtkWidget *paths = stretch(column(line, 6));
     catalog_details(p, paths, file, observed);
     lines += 2;
-    embedded_details(paths, lines, p->type == file_details);
+    observation_details(paths, lines, p->type == file_details, "attribute\t",
+                        "File system observations");
+    observation_details(paths, lines, p->type == file_details, "embedded\t", "Embedded metadata");
     GtkWidget *bar = row(paths, 8);
     stretch(caption(bar, "small", "KNOWN LOCATIONS    /    PAGE %" G_GUINT64_FORMAT,
                     1 + p->offset / visible_count));
@@ -2664,7 +2706,9 @@ void browse(struct page *p)
         GtkWidget *popover = gtk_popover_new();
         gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);
         g_signal_connect(popover, "show", G_CALLBACK(inspect_marks), p);
+        g_object_set_data(G_OBJECT(p->review), "summary-anchor", gtk_widget_get_last_child(p->review));
         p->summary = stretch(caption(p->review, "mint", " "));
+        arrange_review(p);
         action(p->review, "Clear", "border", G_CALLBACK(clear_marks), p);
         g_signal_connect(p->entry, "changed", G_CALLBACK(batch_destination), p);
         mark_state(p);

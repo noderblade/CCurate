@@ -39,3 +39,13 @@ ccurate scope project.ccp --statistics audit-file "$A" Photos/pic.jpg "$TARGET"
 ```
 
 The first argument after a metric is the contributor offset. The summary emits metric names, path or group counts and bytes. Use any emitted metric name at the same scope to inspect its rows.
+
+## Comparing a selection
+
+Use **Select sources** in Compare. The header shows the selected and project source counts separately. The graph, matrix, pair list and combination pages all use the same checked order. The matrix diagonal opens all distinct groups on that source. An off-diagonal cell or graph link opens the intersection including matches on additional checked sources. **Only these two** excludes those additional matches. Percentages use each endpoint's distinct verified bytes.
+
+With more than twelve sources, choose row and column ranges and press **Show block**. The keyboard-accessible pair list follows that block. **Enlarge graph** makes closely spaced nodes easier to inspect. Matrix navigation never narrows the graph, distributions or exact combination pages.
+
+A missing catalog stays in the expected count. Positive matches among available catalogs remain inspectable. Unverified paths and missing catalogs prevent a claim that no other checked source contains a group. The panel withholds exact sets and differences in that case. An offline source with an accessible catalog still contributes its indexed content.
+
+For scripts, `compare PROJECT --sets OFFSET LIMIT [UUID ...]` emits decimal membership masks. Bit zero denotes the first selected UUID. Use an arbitrary-precision integer for large selections. The engine stores observed combinations for more than sixteen sources and merges sorted temporary runs when the histogram fills. No project conversion is required. The CLI rejects an explicitly requested missing catalog.

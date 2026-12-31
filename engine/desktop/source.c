@@ -703,9 +703,10 @@ static void pending_loaded(struct desk *d, struct page *p, char **lines, const c
         if (*record[4]) {
             scan_warning(item, "sub", record[4]);
         }
-        if (file_pending) {
+        if (file_pending || !strcmp(record[3], "Verified")) {
             GtkWidget *retry =
-                action(line_box, "Retry file", "border", G_CALLBACK(retry_files), p);
+                action(line_box, file_pending ? "Retry file" : "Retry file and metadata",
+                       "border", G_CALLBACK(retry_files), p);
             gtk_widget_set_sensitive(retry, online);
             g_object_set_data_full(G_OBJECT(item), "pending-path", g_strdup(record[2]), g_free);
             g_object_set_data_full(G_OBJECT(retry), "path", g_strdup(record[2]), g_free);

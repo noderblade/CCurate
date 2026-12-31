@@ -28,7 +28,7 @@ int cc_read_entry(struct cc_catalog *c, uint32_t row, struct cc_entry *e, uint32
     e->kind = flags & 0xff;
     e->verified = (flags & 0x100) != 0;
     e->meta_flags = (flags >> 9) & (CC_META_PARTIAL | CC_META_LOCAL_OWNER);
-    e->meta_flags |= (flags >> 21) & (CC_META_EMBEDDED | CC_META_HEADER_PARTIAL);
+    e->meta_flags |= (flags >> 21) & CC_META_EXTENDED;
     e->format_hint = (flags >> 11) & 31;
     e->read_issue = (flags >> 16) & 15;
     e->attribute_issue = (flags >> 20) & 15;
@@ -43,10 +43,12 @@ int cc_read_entry(struct cc_catalog *c, uint32_t row, struct cc_entry *e, uint32
     e->ctime_ns = (int64_t)cc_get64(p + 48);
     e->btime_ns = (int64_t)cc_get64(p + 56);
     if ((*parent != CC_NONE && *parent >= row) || !cc_format_name(e->format_hint) ||
-        (flags >> 26) ||
+        (flags >> 27) ||
+        ((e->meta_flags & CC_META_NO_XATTR) && (e->meta_flags & CC_META_PARTIAL)) ||
         ((e->meta_flags & (CC_META_EMBEDDED | CC_META_HEADER_PARTIAL)) &&
          (!e->verified || !e->key.size || !e->format_hint)) ||
-        ((e->meta_flags & CC_META_EMBEDDED) && !e->metadata_size) || e->read_issue > CC_READ_STAT || e->attribute_issue > CC_ATTR_CHANGED ||
+        ((e->meta_flags & CC_META_EMBEDDED) && !e->metadata_size) ||
+        e->read_issue > CC_READ_STAT || e->attribute_issue > CC_ATTR_CHANGED ||
         (e->read_issue && (e->verified || e->kind != CC_FILE)) ||
         (e->attribute_issue && !(e->meta_flags & CC_META_PARTIAL)) ||
         (e->format_hint && (!e->verified || !e->key.size)) || e->kind < CC_FILE ||
@@ -73,15 +75,13 @@ int cc_read_entry(struct cc_catalog *c, uint32_t row, struct cc_entry *e, uint32
             cc_entry_clear(e);
             return cc_fail(err, "Invalid embedded fields at row %u", row);
         }
-        size_t remaining = cc_attribute_size(&view), i = 0;
-        while (remaining) {
-            uint64_t len = remaining >= 8 ? 8ull + cc_get32(p + i) + cc_get32(p + i + 4) : 0;
-            if (!len || len > remaining || (!cc_get32(p + i) && e->kind != CC_LINK)) {
+        size_t at = 0;
+        struct cc_field field;
+        while (at < cc_attribute_size(&view)) {
+            if (!cc_next_attribute(&view, &at, &field)) {
                 cc_entry_clear(e);
                 return cc_fail(err, "Invalid attributes at row %u", row);
             }
-            i += len;
-            remaining -= len;
         }
         e->metadata = malloc(e->metadata_size);
         if (e->metadata) {

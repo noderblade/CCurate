@@ -1,5 +1,7 @@
 """Source replacement, approval and metadata tests using disposable roots."""
+import errno
 import hashlib
+import struct
 import json
 import os
 from pathlib import Path
@@ -129,3 +131,56 @@ if sys.platform == 'linux':
         assert b'source-only' in attrs and kept in attrs
         assert all(r['owner_policy'] == 'numeric' and not r['metadata_partial'] for r in records)
         print('Case, UTF-8, literal colons, portable attributes and excluded streams passed')
+
+
+def access_list(user):
+    # A Linux V2 ACL with one named user. The group class stays read-only.
+    undefined = 0xffffffff
+    entries = [(1, 6, undefined), (2, user, os.getuid()), (4, 4, undefined),
+               (16, 4, undefined), (32, 0, undefined)]
+    return struct.pack('<I', 2) + b''.join(struct.pack('<HHI', *e) for e in entries)
+
+
+def acl_roundtrip():
+    Path('A/tree').mkdir(parents=True)
+    Path('A/tree/a').write_bytes(b'payload')
+    Path('A/tree/plain').write_bytes(b'second')
+    Path('A/tree/plain').chmod(0o640)
+    Path('out').mkdir()
+    Path('restore').mkdir()
+    access = 'system.posix_acl_access'
+    defaults = 'system.posix_acl_default'
+    try:
+        os.setxattr('A/tree/a', access, access_list(0))
+        os.setxattr('A/tree', defaults, access_list(0))
+    except OSError as error:
+        if error.errno in (errno.ENOTSUP, errno.ENOSYS):
+            print('Source filesystem does not support POSIX ACLs')
+            return
+        raise
+    run('init', 'p', 'Native ACL evidence')
+    source = scan('p', 'A')
+    run('add', 'p', source, 'tree', 'tree')
+    run('approve', 'p')
+    run('preflight', 'p', 'out')
+    first_copy('p', 'out')
+    run('audit', 'out')
+    run('restore', 'out', source, 'restore')
+    for root in ('out', 'restore'):
+        assert os.getxattr(Path(root, 'tree/a'), access) == access_list(0)
+        assert os.getxattr(Path(root, 'tree'), defaults) == access_list(0)
+        assert access not in os.listxattr(Path(root, 'tree/plain'))
+    # Both mutations keep the displayed mode. The ACL itself is evidence.
+    os.setxattr('out/tree/a', access, access_list(4))
+    run('audit', 'out', expected=1)
+    os.setxattr('out/tree/a', access, access_list(0))
+    run('audit', 'out')
+    os.setxattr('out/tree/plain', access, access_list(0))
+    run('audit', 'out', expected=1)
+    print('Linux named-user and default ACLs, exact restore and audit passed')
+
+
+if sys.platform == 'linux':
+    with tempfile.TemporaryDirectory() as work:
+        os.chdir(work)
+        acl_roundtrip()

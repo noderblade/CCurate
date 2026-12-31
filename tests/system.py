@@ -156,9 +156,35 @@ def workflow():
     assert Path('A.ccs').exists()
     for path in ('session', 'A.ccs', 'B.ccs', 'C.ccs'):
         Path(path).unlink()
-    run('restore-check', 'output', a, 'restore')
+    # The archive alone must account for both original names, even when
+    # their one shared payload is absent and a restore path already exists.
+    archived = Path('output/portraits/today')
+    archived.rename('held')
+    Path('restore/second').write_bytes(b'preserve this file')
+    report = run('restore-check', 'output', a, 'restore', expected=1)
+    summary, = [line.split('\t') for line in report.splitlines()
+                if line.startswith('restore-summary\t')]
+    assert summary[1:8] == ['2', '0', '0', '16', '2', '1', '0'], summary
+    assert report.count('restore-issue\t') == 3, report
+    run('restore', 'output', a, 'restore', expected=1)
+    assert Path('restore/second').read_bytes() == b'preserve this file'
+    Path('restore/second').unlink()
+    Path('held').rename(archived)
+    check = rows('restore-check', 'output', a, 'restore')
     assert not list(Path('restore').iterdir())
-    run('restore', 'output', a, 'restore')
+    run('restore', 'output', a, 'restore', '--review', '0' * 64, expected=1)
+    token = next((r[1] for r in check if r[0] == 'review'), None)
+    if token:  # Requires a high-resolution birth time on the working directory.
+        run('restore', 'output', a, 'restore', 'second', '--review', token, expected=1)
+        Path('restore').rename('saved')
+        Path('restore').mkdir()
+        run('restore', 'output', a, 'restore', '--review', token, expected=1)
+        assert not list(Path('restore').iterdir()) and not list(Path('saved').iterdir())
+        Path('restore').rmdir()
+        Path('saved').rename('restore')
+        run('restore', 'output', a, 'restore', '--review', token)
+    else:
+        run('restore', 'output', a, 'restore')
     assert Path('restore/photos/a').read_bytes() == Path('restore/second').read_bytes() == data
     print('Offline deduplication, alternate donor, target identity, stale approval and restore passed')
 

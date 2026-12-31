@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #endif
 #include "ccurate/project.h"
+#include "../engine/compare/sets.h"
 #include <dirent.h>
 #include <fcntl.h>
 #include <ftw.h>
@@ -117,6 +118,11 @@ static void test_cache(char *uuid)
     check(!run("add", "project", uuid, "input", "same"));
     check_compare(alternate, true);
     check(strstr(output, "outside\t0\t0\n"));
+    check_compare(NULL, true);
+    check_compare(alternate, true);
+    check_compare(NULL, true);
+    check_compare(uuid, false);
+    check_compare(alternate, false);
     check_compare(NULL, false);
     f = fopen("second/copy", "wb");
     check(f && fputs("different data", f) >= 0 && !fclose(f));
@@ -743,10 +749,47 @@ static void test_simultaneous_scans(void)
     check(!chdir(".."));
 }
 
+/* The deliberately tiny budget forces many merge levels. Every key
+ * reappears after a spill and has a bit beyond the first machine word. */
+static void test_wide_sets(void)
+{
+    struct cc_sets *sets = cc_sets_new(70, 1024);
+    check(sets);
+    for (size_t pass = 0; pass < 3; ++pass) {
+        for (size_t i = 0; i < 300; ++i) {
+            size_t members[10] = {69};
+            size_t n = 1;
+            for (size_t j = 0; j < 9; ++j)
+                if (i & (1u << j))
+                    members[n++] = j;
+            check(!cc_sets_add(sets, members, n, pass + 1, &error));
+        }
+    }
+    check(!cc_sets_finish(sets, &error));
+    char *result = NULL;
+    size_t size = 0;
+    job.output = open_memstream(&result, &size);
+    check(job.output);
+    cc_active_job = &job;
+    check(!cc_sets_page(sets, 299, 2, &error));
+    check(!cc_sets_page(sets, 0, 1, &error));
+    cc_cancelled = 1;
+    check(cc_sets_page(sets, 1, 2, &error) < 0);
+    cc_cancelled = 0;
+    cc_active_job = NULL;
+    check(!fclose(job.output));
+    job.output = NULL;
+    check(!strcmp(result, "combination\t590295810358705652011\t3\t6\ncombinations\t300\n"
+                          "combination\t590295810358705651712\t3\t6\ncombinations\t300\n"));
+    free(result);
+    cc_sets_free(sets);
+}
+
 int main(void)
 {
     char temp[] = "/tmp/ccurate-session-XXXXXX";
     check(mkdtemp(temp) && !chdir(temp));
+    test_wide_sets();
     test_simultaneous_scans();
     check(!mkdir("source", 0700) && !mkdir("target", 0700));
     FILE *source = fopen("source/input", "wb");

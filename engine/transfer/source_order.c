@@ -14,6 +14,10 @@ static int classify(struct cc_project *p, const struct cc_book *book, uint8_t *s
     if (book->db < 0 || strcmp(p->archive, book->uuid))
         return cc_fail(err, "Reconnect the bound destination before checking remaining reads");
     for (size_t i = 0; i < book->count; i++) {
+        if (cc_cancelled) {
+            cc_fail(err, "Source order cancelled");
+            goto done;
+        }
         const struct cc_operation *op = book->ops + i;
         const struct cc_selection *a = cc_destination(p, op->item.dest);
         if (!a || (!a->n_facts && a->source != CC_NO_SOURCE)) {

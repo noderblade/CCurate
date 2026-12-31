@@ -122,7 +122,7 @@ static int push_row(struct cc_builder *b, const struct cc_entry *e, uint32_t par
     cc_put32(p, parent);
     cc_put32(p + 4, (uint32_t)e->kind | ((uint32_t)e->verified << 8) |
                         ((e->meta_flags & (CC_META_PARTIAL | CC_META_LOCAL_OWNER)) << 9) |
-                        ((e->meta_flags & (CC_META_EMBEDDED | CC_META_HEADER_PARTIAL)) << 21) |
+                        ((e->meta_flags & CC_META_EXTENDED) << 21) |
                         ((uint32_t)e->format_hint << 11) | ((uint32_t)e->read_issue << 16) |
                         ((uint32_t)e->attribute_issue << 20));
     cc_put32(p + 8, e->mode);

@@ -319,7 +319,8 @@ void cc_statistics_display(struct desk *d, struct page *p, char **lines, const c
     g_autoptr(GHashTable) states = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
     g_auto(GStrv) entry = NULL;
     guint64 total = 0;
-    gboolean partial = FALSE;
+    gboolean partial = FALSE, unresolved = FALSE;
+    gboolean narrowed = p->usage_scope == SOURCES || p->usage_scope == COMPARED;
     GtkWidget *sources = column(NULL, 4);
     for (char **line = lines; *line; ++line) {
         if (g_str_has_prefix(*line, "complete\t")) {
@@ -336,6 +337,8 @@ void cc_statistics_display(struct desk *d, struct page *p, char **lines, const c
                 continue;
             }
             char **s = lookup(d, r[1]);
+            if (!narrowed || !strcmp(r[2], "1"))
+                unresolved |= strcmp(r[5], "0") != 0 || !strcmp(r[3], "missing");
             g_autofree char *when = timestamp(r[4], FALSE);
             g_hash_table_insert(states, g_strdup(r[1]), g_strdup(r[3]));
             const char *where = !strcmp(r[2], "1") ? "Inside" : "Reference";
@@ -351,18 +354,21 @@ void cc_statistics_display(struct desk *d, struct page *p, char **lines, const c
         caption(box, "sub", "%s plan    /    placement totals only",
                 d->approved ? "Approved" : "Draft");
     } else {
-        const char *scope = p->usage_scope == SOURCES || p->usage_scope == COMPARED
-                                ? "Selected comparison scope"
-                                : "Project catalogs";
+        const char *scope = narrowed ? "Selected comparison scope" : "Project catalogs";
         caption(box, "sub", "%s    /    matches use size and SHA-512", scope);
         if (partial) {
             caption(box, "gold",
                     "Missing catalogs. Matches are lower bounds, exclusivity unknown.");
+        } else if (unresolved) {
+            caption(box, "gold", "Incomplete coverage. Verified matches can increase.");
         }
     }
     gboolean file = entry && !strcmp(entry[1], "file");
     if (p->usage_mode) {
-        const char *title = cc_statistics_metric(cc_statistics_key(p->usage_mode));
+        const char *key = cc_statistics_key(p->usage_mode);
+        const char *title = (partial || unresolved) && !strcmp(key, "exclusive")
+                                ? "Seen on one available source"
+                                : cc_statistics_metric(key);
         action(p->header, "Summary", "link", G_CALLBACK(cc_statistics_drill), p);
         pager(box, p, title, total);
         for (char **line = lines; *line; ++line) {
@@ -386,7 +392,7 @@ void cc_statistics_display(struct desk *d, struct page *p, char **lines, const c
             if (g_str_has_prefix(*line, "metric\t")) {
                 g_auto(GStrv) r = fields(*line, 4);
                 if (r) {
-                    metric_row(box, p, r, partial);
+                    metric_row(box, p, r, partial || unresolved);
                 }
             }
         }

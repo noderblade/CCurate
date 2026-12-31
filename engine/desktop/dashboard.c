@@ -48,6 +48,13 @@ static struct point position(guint i, guint n, double w, double h)
     return (struct point){w / 2 + cos(angle) * (w * .36), h / 2 + sin(angle) * (h * .38)};
 }
 
+/* Reserve a clickable segment between two adjacent nodes even when
+ * every checked source has a neighbor on each side. */
+static double node_radius(guint n, double w, double h)
+{
+    return n < 2 ? 22. : MIN(22., .24 * MIN(w, h) * sin(G_PI / n));
+}
+
 static void text_at(cairo_t *cr, double x, double y, const char *text, int size)
 {
     cairo_text_extents_t ext = {0};
@@ -131,7 +138,8 @@ static void draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data)
                 cairo_set_source_rgb(cr, 1, .79, .43);
             else
                 cairo_set_source_rgba(cr, .48, .72, 1, plot->highlighted ? .25 : .72);
-            cairo_set_line_width(cr, 1 + sqrt(e.bytes / plot->max) * 8);
+            cairo_set_line_width(
+                cr, MIN(MAX(1., node_radius(n, w, h)), 1 + sqrt(e.bytes / plot->max) * 8));
             cairo_move_to(cr, a.x, a.y);
             cairo_line_to(cr, b.x, b.y);
             cairo_stroke(cr);
@@ -159,10 +167,15 @@ static void draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data)
             struct point a = position(i, n, w, h);
             const double *c = colors[i % G_N_ELEMENTS(colors)];
             cairo_set_source_rgb(cr, c[0], c[1], c[2]);
-            cairo_arc(cr, a.x, a.y, 22, 0, G_PI * 2);
+            double radius = node_radius(n, w, h);
+            gboolean focused = plot->focus_id == i + 1;
+            cairo_arc(cr, a.x, a.y, focused ? 22. : MAX(.5, radius), 0, G_PI * 2);
             cairo_fill(cr);
-            cairo_set_source_rgb(cr, .09, .14, .20);
-            text_at(cr, a.x, a.y, g_ptr_array_index(plot->labels, i), 16);
+            if (radius >= 8. || focused) {
+                cairo_set_source_rgb(cr, .09, .14, .20);
+                text_at(cr, a.x, a.y, g_ptr_array_index(plot->labels, i),
+                        focused ? 16 : MIN(16., radius));
+            }
         }
 }
 
@@ -294,9 +307,10 @@ static void graph_summary(struct plot *plot)
         }
         g_autofree char *size =
             g_format_size_full((guint64)plot->threshold, G_FORMAT_SIZE_IEC_UNITS);
-        message = g_strdup_printf("%u links shown    ·    %u hidden    ·    %u with no verified "
+        message = g_strdup_printf("%u %s shown    ·    %u hidden    ·    %u with no verified "
                                   "overlap    /    Minimum %s",
-                                  shown, nonzero - shown, plot->edges->len - nonzero, size);
+                                  shown, shown == 1 ? "link" : "links", nonzero - shown,
+                                  plot->ids->len * (plot->ids->len - 1) / 2 - nonzero, size);
     }
     gtk_label_set_text(GTK_LABEL(plot->summary), message);
     gtk_widget_set_tooltip_text(plot->summary, message);
@@ -353,7 +367,9 @@ static void inspect_edge(GtkGestureClick *gesture, gint count, double x, double 
     for (guint i = 0; i < plot->ids->len; ++i) {
         struct point a = position(i, plot->ids->len, gtk_widget_get_width(plot->canvas),
                                   gtk_widget_get_height(plot->canvas));
-        if (hypot(a.x - x, a.y - y) <= 22) {
+        if (hypot(a.x - x, a.y - y) <= node_radius(plot->ids->len,
+                                                   gtk_widget_get_width(plot->canvas),
+                                                   gtk_widget_get_height(plot->canvas))) {
             if (count == 2) {
                 show(plot->desk, scan, g_ptr_array_index(plot->ids, i), main_group);
             } else {
@@ -373,6 +389,14 @@ static void inspect_edge(GtkGestureClick *gesture, gint count, double x, double 
     filter_matches(plot->desk, g_ptr_array_index(plot->ids, 0), query);
 }
 
+static void enlarge_graph(GtkToggleButton *toggle, gpointer data)
+{
+    struct plot *plot = data;
+    gboolean enlarged = gtk_toggle_button_get_active(toggle);
+    gint side = MIN(3072, 27 * plot->ids->len);
+    gtk_widget_set_size_request(plot->canvas, enlarged ? side : 430, enlarged ? side : 340);
+}
+
 static void graph_controls(GtkWidget *box, struct plot *plot)
 {
     GtkWidget *line = row(box, 12);
@@ -386,6 +410,11 @@ static void graph_controls(GtkWidget *box, struct plot *plot)
         gtk_string_list_append(options, valid);
     }
     plot->focus = put(line, gtk_drop_down_new(G_LIST_MODEL(options), NULL), NULL);
+    if (plot->ids->len > 12) {
+        gtk_drop_down_set_enable_search(GTK_DROP_DOWN(plot->focus), TRUE);
+        GtkWidget *zoom = put(line, gtk_toggle_button_new_with_label("Enlarge graph"), "border");
+        g_signal_connect(zoom, "toggled", G_CALLBACK(enlarge_graph), plot);
+    }
     caption(line, "small", "MINIMUM OVERLAP");
     plot->minimum =
         stretch(put(line, gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0, 100, 1), NULL));
@@ -402,13 +431,26 @@ static void graph_controls(GtkWidget *box, struct plot *plot)
     graph_summary(plot);
 }
 
-/* Persist the filter and the exact selected UUIDs in the result tab.
- * The current focus and later graph changes cannot broaden that scope. */
+/* Buttons share one immutable selection. Build the serialized query only
+ * when opening a tab, otherwise a matrix of links duplicates every UUID. */
+static void open_group(GtkWidget *button, gpointer data)
+{
+    struct plot scope = {.ids = g_object_get_data(G_OBJECT(button), "ids")};
+    const char *metric = g_object_get_data(G_OBJECT(button), "metric");
+    const char *value = g_object_get_data(G_OBJECT(button), "value");
+    g_autofree char *query = group_query(&scope, metric, value);
+    filter_matches(data, g_ptr_array_index(scope.ids, 0), query);
+}
+
 static GtkWidget *group_button(struct plot *plot, const char *title, const char *metric,
                                const char *value)
 {
-    g_autofree char *query = group_query(plot, metric, value);
-    return pair_button(plot->desk, title, g_ptr_array_index(plot->ids, 0), query);
+    GtkWidget *button = action(NULL, title, "link", G_CALLBACK(open_group), plot->desk);
+    g_object_set_data_full(G_OBJECT(button), "ids", g_ptr_array_ref(plot->ids),
+                           (GDestroyNotify)g_ptr_array_unref);
+    g_object_set_data_full(G_OBJECT(button), "metric", g_strdup(metric), g_free);
+    g_object_set_data_full(G_OBJECT(button), "value", g_strdup(value), g_free);
+    return button;
 }
 
 static char *coverage_text(guint64 shared, char **source)
@@ -465,11 +507,25 @@ static void combination_controls(struct page *p, GtkWidget *box, guint64 total)
 
 static void combination_row(GtkWidget *box, struct plot *plot, char **entry)
 {
-    guint64 mask = g_ascii_strtoull(entry[1], NULL, 10);
+    /* Membership follows the checked order and may exceed 64 bits. */
+    guint width = (plot->ids->len + 7) / 8;
+    g_autofree guint8 *mask = g_malloc0(width);
+    for (const char *digit = entry[1]; *digit; ++digit) {
+        if (!g_ascii_isdigit(*digit))
+            return;
+        guint carry = *digit - '0';
+        for (guint j = 0; j < width; ++j) {
+            carry += 10u * mask[j];
+            mask[j] = carry & 255;
+            carry >>= 8;
+        }
+        if (carry)
+            return;
+    }
     g_autoptr(GString) ids = g_string_new(NULL);
     g_autoptr(GString) title = g_string_new(NULL);
-    for (guint i = 0; i < plot->ids->len && mask; ++i, mask >>= 1) {
-        if (mask & 1) {
+    for (guint i = 0; i < plot->ids->len; ++i) {
+        if (mask[i / 8] & (1u << (i % 8))) {
             char *id = g_ptr_array_index(plot->ids, i);
             char **source = lookup(plot->desk, id);
             g_string_append_printf(ids, "%s%s", ids->len ? "," : "", id);
@@ -479,35 +535,148 @@ static void combination_row(GtkWidget *box, struct plot *plot, char **entry)
     }
     g_autofree char *bytes = size_text(entry[3]);
     GtkWidget *line = row(box, 10);
-    stretch(put(line, group_button(plot, title->str, "only", ids->str), NULL));
+    GtkWidget *button = stretch(put(line, group_button(plot, title->str, "only", ids->str), NULL));
+    GtkWidget *text = gtk_button_get_child(GTK_BUTTON(button));
+    if (GTK_IS_LABEL(text)) {
+        gtk_label_set_ellipsize(GTK_LABEL(text), PANGO_ELLIPSIZE_END);
+        gtk_label_set_max_width_chars(GTK_LABEL(text), 80);
+        gtk_widget_set_tooltip_text(button, title->str);
+    }
     caption(line, "sub", "%s groups    /    %s", entry[2], bytes);
+}
+
+enum { matrix_side = 12 };
+
+static gboolean missing_catalog(char **s)
+{
+    return s[field_count] && !strcmp(s[field_count], "missing");
+}
+
+static guint block_start(struct page *p, const char *axis, guint count)
+{
+    guint start = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(p->box), axis));
+    return start < count ? start : 0;
+}
+
+static void switch_block(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    const char *axis[] = {"rows", "columns"};
+    for (guint i = 0; i < G_N_ELEMENTS(axis); ++i) {
+        GtkDropDown *choice = g_object_get_data(G_OBJECT(button), axis[i]);
+        guint start = gtk_drop_down_get_selected(choice) * matrix_side;
+        g_object_set_data(G_OBJECT(p->box), axis[i], GUINT_TO_POINTER(start));
+    }
+    render(p);
+}
+
+static GtkWidget *choose_block(GtkWidget *line, struct plot *plot, guint start)
+{
+    GtkStringList *options = gtk_string_list_new(NULL);
+    for (guint i = 0; i < plot->ids->len; i += matrix_side) {
+        guint end = MIN(plot->ids->len, i + matrix_side) - 1;
+        g_autofree char *range =
+            g_strdup_printf("%s – %s", (char *)g_ptr_array_index(plot->labels, i),
+                            (char *)g_ptr_array_index(plot->labels, end));
+        gtk_string_list_append(options, range);
+    }
+    GtkWidget *drop = put(line, gtk_drop_down_new(G_LIST_MODEL(options), NULL), NULL);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(drop), start / matrix_side);
+    return drop;
+}
+
+static void matrix_controls(struct page *p, GtkWidget *matrix, struct plot *plot, guint top,
+                            guint left)
+{
+    if (plot->ids->len <= matrix_side)
+        return;
+    GtkWidget *line = row(matrix, 8);
+    caption(line, "small", "ROWS");
+    GtkWidget *rows = choose_block(line, plot, top);
+    caption(line, "small", "COLUMNS");
+    GtkWidget *columns = choose_block(line, plot, left);
+    GtkWidget *go = action(line, "Show block", "border", G_CALLBACK(switch_block), p);
+    g_object_set_data(G_OBJECT(go), "rows", rows);
+    g_object_set_data(G_OBJECT(go), "columns", columns);
+    caption(matrix, "sub",
+            "The pair list follows the visible block. The graph and combinations use the whole "
+            "selection.");
+}
+
+static void matrix_entry(GtkWidget *grid, struct plot *plot, const char *label_text,
+                         const char *pair, guint top, guint left, guint a, guint b)
+{
+    if (a >= top && a - top < matrix_side && b >= left && b - left < matrix_side)
+        gtk_grid_attach(GTK_GRID(grid), group_button(plot, label_text, "contains", pair),
+                        b - left + 1, a - top + 1, 1, 1);
 }
 
 static void compare_rows(struct desk *d, struct page *p, char **lines)
 {
     GtkWidget *box = p->content;
-    GtkWidget *graph = card(box, "Shared content    /    Checked sources");
+    guint available = 0, selected = 0;
+    gboolean partial = FALSE;
+    for (guint i = 0; i < d->sources->len; ++i) {
+        char **s = g_ptr_array_index(d->sources, i);
+        if (!g_hash_table_contains(p->omit, s[uuid])) {
+            ++selected;
+            available += !missing_catalog(s);
+            partial |= missing_catalog(s) || strcmp(s[pending], "0");
+        }
+    }
+    if (available < selected) {
+        caption(box, "gold",
+                "%u of %u checked catalogs available. Missing contributions are unknown.",
+                available, selected);
+        for (guint i = 0; i < d->sources->len; ++i) {
+            char **s = g_ptr_array_index(d->sources, i);
+            if (!g_hash_table_contains(p->omit, s[uuid]) && missing_catalog(s)) {
+                g_autofree char *title = g_strdup_printf("%s    /    Locate catalog", s[label]);
+                link_view(box, d, scan, s[uuid], title, "link");
+            }
+        }
+        if (!available)
+            return;
+    }
+    guint top = block_start(p, "rows", available);
+    guint left = block_start(p, "columns", available);
+    GtkWidget *graph = card(box, partial ? "Verified overlap    /    Partial coverage"
+                                         : "Shared content    /    Checked sources");
     GtkWidget *plot_row = row(graph, 20);
-    struct plot *plot = chart(stretch(plot_row), TRUE, NULL);
+    GtkWidget *surface = stretch(plot_row);
+    if (available > 12) {
+        GtkWidget *frame = stretch(put(plot_row, gtk_scrolled_window_new(), NULL));
+        gtk_widget_set_size_request(frame, 430, 340);
+        surface = column(NULL, 0);
+        gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(frame), surface);
+    }
+    struct plot *plot = chart(surface, TRUE, NULL);
     plot->desk = d;
-    GtkWidget *area = gtk_widget_get_first_child(plot_row);
+    GtkWidget *area = plot->canvas;
     GtkGesture *press = gtk_gesture_click_new();
     g_signal_connect(press, "released", G_CALLBACK(inspect_edge), plot);
     gtk_widget_add_controller(area, GTK_EVENT_CONTROLLER(press));
     gtk_widget_set_cursor_from_name(area, "pointer");
-    GtkWidget *legend = column(plot_row, 6);
+    GtkWidget *legend = column(NULL, 6);
+    if (available > 6) {
+        GtkWidget *scroll = stretch(put(plot_row, gtk_scrolled_window_new(), NULL));
+        gtk_widget_set_size_request(scroll, 230, 260);
+        gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), legend);
+    } else {
+        put(plot_row, legend, NULL);
+    }
     GtkWidget *matrix = card(box, "Pair matrix    /    Select a cell to inspect shared files");
-    GtkWidget *grid = put(matrix, gtk_grid_new(), NULL);
+    GtkWidget *grid = gtk_grid_new();
     gtk_grid_set_column_spacing(GTK_GRID(grid), 8);
     gtk_grid_set_row_spacing(GTK_GRID(grid), 6);
     for (guint i = 0; i < d->sources->len; i++) {
         char **s = g_ptr_array_index(d->sources, i);
-        if (g_hash_table_contains(p->omit, s[uuid]))
+        if (g_hash_table_contains(p->omit, s[uuid]) || missing_catalog(s))
             continue;
         char *letter = i < 26 ? g_strdup_printf("%c", 'A' + i) : g_strdup_printf("%u", i + 1);
         g_ptr_array_add(plot->labels, letter);
         g_ptr_array_add(plot->ids, g_strdup(s[uuid]));
-        int n = (int)plot->ids->len;
+        guint n = plot->ids->len - 1;
         g_autofree char *title = g_strdup_printf("%s    %s", letter, s[label]);
         GtkWidget *source = row(legend, 8);
         stretch(link_view(source, d, files, s[uuid], title, "link"));
@@ -521,15 +690,32 @@ static void compare_rows(struct desk *d, struct page *p, char **lines)
         caption(legend, strcmp(s[pending], "0") ? "gold" : "sub",
                 "Full scan  %s   ·   %s   ·   %s unverified", when, *s[root] ? "online" : "offline",
                 s[pending]);
-        gtk_grid_attach(GTK_GRID(grid), caption(NULL, "strong", "%s", letter), n, 0, 1, 1);
-        gtk_grid_attach(GTK_GRID(grid), caption(NULL, "strong", "%s", title), 0, n, 1, 1);
-        g_autofree char *bytes = size_text(s[distinct]);
-        gtk_grid_attach(GTK_GRID(grid), caption(NULL, "mint", "%s", bytes), n, n, 1, 1);
+        if (n >= left && n - left < matrix_side)
+            gtk_grid_attach(GTK_GRID(grid), caption(NULL, "strong", "%s", letter), n - left + 1, 0,
+                            1, 1);
+        if (n >= top && n - top < matrix_side) {
+            gtk_grid_attach(GTK_GRID(grid), caption(NULL, "strong", "%s", title), 0, n - top + 1, 1,
+                            1);
+            if (left == top) {
+                g_autofree char *bytes = size_text(s[distinct]);
+                gtk_grid_attach(GTK_GRID(grid), group_button(plot, bytes, "contains", s[uuid]),
+                                n - left + 1, n - top + 1, 1, 1);
+            }
+        }
     }
+    matrix_controls(p, matrix, plot, top, left);
+    GtkWidget *scroll = put(matrix, gtk_scrolled_window_new(), NULL);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_AUTOMATIC,
+                                   GTK_POLICY_NEVER);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), grid);
     GtkWidget *counts = row(box, 10);
     GtkWidget *buckets = card(counts, "Copies by source count");
     GtkWidget *paths = card(counts, "Copies by path count");
     GtkWidget *sets = card(box, "Exact source combinations    /    Checked sources");
+    if (partial)
+        caption(sets, "gold",
+                "Exact combinations and differences require complete coverage. Counts below are "
+                "verified lower bounds.");
     GtkWidget *pairs = card(box, "Pair comparison    /    Distinct bytes counted once per pair");
     guint64 remaining_count[2] = {0}, remaining_size[2] = {0};
     for (char **item = lines; *item; item++) {
@@ -542,16 +728,14 @@ static void compare_rows(struct desk *d, struct page *p, char **lines)
                     entry[1]);
             caption(sets, "gold", "Partial coverage    ·    %s unverified files excluded",
                     entry[1]);
-        } else if (!strcmp(entry[0], "single-outside") && entry[2]) {
+        } else if (!partial && !strcmp(entry[0], "single-outside") && entry[2]) {
             g_autofree char *amount = size_text(entry[2]);
             g_autofree char *name =
                 g_strdup_printf("One checked source, outside the plan    ·    %s groups    /    %s",
                                 entry[1], amount);
             put(graph, group_button(plot, name, "unplanned", "1"), NULL);
-        } else if (!strcmp(entry[0], "combinations")) {
+        } else if (!partial && !strcmp(entry[0], "combinations")) {
             combination_controls(p, sets, g_ascii_strtoull(entry[1], NULL, 10));
-        } else if (!strcmp(entry[0], "combination-limit")) {
-            caption(sets, "sub", "Select up to %s sources for the complete breakdown.", entry[1]);
         } else if (!strcmp(entry[0], "total") && entry[2]) {
             remaining_count[0] = remaining_count[1] = g_ascii_strtoull(entry[1], NULL, 10);
             remaining_size[0] = remaining_size[1] = g_ascii_strtoull(entry[2], NULL, 10);
@@ -568,8 +752,10 @@ static void compare_rows(struct desk *d, struct page *p, char **lines)
             g_autofree char *amount = size_text(entry[3]);
             g_autofree char *name =
                 g_strdup_printf("Exactly %s   ·   %s   /   %s", entry[1], entry[2], amount);
-            stretch(put(line, group_button(plot, name, by_source ? "sources" : "paths", entry[1]),
-                        NULL));
+            if (!partial)
+                stretch(put(line,
+                            group_button(plot, name, by_source ? "sources" : "paths", entry[1]),
+                            NULL));
             g_autofree char *total =
                 g_format_size_full(remaining_size[index], G_FORMAT_SIZE_IEC_UNITS);
             g_autofree char *at_least = g_strdup_printf("≥ %s   ·   %" G_GUINT64_FORMAT "   /   %s",
@@ -580,39 +766,47 @@ static void compare_rows(struct desk *d, struct page *p, char **lines)
                     NULL));
             remaining_count[index] -= g_ascii_strtoull(entry[2], NULL, 10);
             remaining_size[index] -= g_ascii_strtoull(entry[3], NULL, 10);
-        } else if (!strcmp(entry[0], "combination")) {
+        } else if (!partial && !strcmp(entry[0], "combination")) {
             combination_row(sets, plot, entry);
+        } else if (!strcmp(entry[0], "link") && entry[4]) {
+            guint a = g_ascii_strtoull(entry[1], NULL, 10);
+            guint b = g_ascii_strtoull(entry[2], NULL, 10);
+            if (a >= plot->ids->len || b >= plot->ids->len)
+                continue;
+            edge(plot, a, b, g_ascii_strtoull(entry[3], NULL, 10));
+            struct edge *current_edge =
+                &g_array_index(plot->edges, struct edge, plot->edges->len - 1);
+            current_edge->elsewhere = partial ? G_MAXUINT64 : g_ascii_strtoull(entry[4], NULL, 10);
         } else if (!strcmp(entry[0], "pair") && entry[4]) {
             guint a = source_number(plot, entry[1]), b = source_number(plot, entry[2]);
             if (a >= plot->ids->len || b >= plot->ids->len)
                 continue;
             guint64 bytes = g_ascii_strtoull(entry[4], NULL, 10);
-            edge(plot, a, b, bytes);
             char **sa = lookup(d, entry[1]), **sb = lookup(d, entry[2]);
             g_autofree char *size = size_text(entry[4]);
-            g_autofree char *name = g_strdup_printf("%s    ↔    %s      /      %s files    ·    %s",
+            g_autofree char *name = g_strdup_printf("%s    ↔    %s      /      %s groups    ·    %s",
                                                     sa[label], sb[label], entry[3], size);
             GtkWidget *line = row(pairs, 10);
             g_autofree char *only = g_strdup_printf("%s,%s", entry[1], entry[2]);
             stretch(put(line, group_button(plot, name, "contains", only), NULL));
-            g_autofree char *left = coverage_text(bytes, sa);
+            g_autofree char *ratio_left = coverage_text(bytes, sa);
             g_autofree char *right = coverage_text(bytes, sb);
             caption(line, "sub", "%s  %s   /   %s  %s", (char *)g_ptr_array_index(plot->labels, a),
-                    left, (char *)g_ptr_array_index(plot->labels, b), right);
+                    ratio_left, (char *)g_ptr_array_index(plot->labels, b), right);
             guint64 shared_count = g_ascii_strtoull(entry[3], NULL, 10);
-            struct edge *current_edge =
-                &g_array_index(plot->edges, struct edge, plot->edges->len - 1);
-            current_edge->elsewhere = G_MAXUINT64;
+            matrix_entry(grid, plot, size, only, top, left, a, b);
+            matrix_entry(grid, plot, size, only, top, left, b, a);
+            if (partial)
+                continue;
             GtkWidget *subsets = row(pairs, 6);
             put(subsets, group_button(plot, "Only these two", "only", only), NULL);
             if (entry[5] && entry[6]) {
                 guint64 only_count = g_ascii_strtoull(entry[5], NULL, 10);
                 guint64 only_size = g_ascii_strtoull(entry[6], NULL, 10);
-                current_edge->elsewhere = bytes - MIN(bytes, only_size);
+                guint64 elsewhere = bytes - MIN(bytes, only_size);
                 g_autofree char *local = size_text(entry[6]);
                 caption(subsets, "sub", "%s   /   %s", entry[5], local);
-                g_autofree char *extra =
-                    g_format_size_full(current_edge->elsewhere, G_FORMAT_SIZE_IEC_UNITS);
+                g_autofree char *extra = g_format_size_full(elsewhere, G_FORMAT_SIZE_IEC_UNITS);
                 g_autofree char *text =
                     g_strdup_printf("Also on others   ·   %" G_GUINT64_FORMAT "   /   %s",
                                     shared_count - MIN(shared_count, only_count), extra);
@@ -623,10 +817,6 @@ static void compare_rows(struct desk *d, struct page *p, char **lines)
             GtkWidget *differences = row(pairs, 14);
             difference(differences, plot, a, b, bytes, shared_count);
             difference(differences, plot, b, a, bytes, shared_count);
-            gtk_grid_attach(GTK_GRID(grid), group_button(plot, size, "contains", only), a + 1,
-                            b + 1, 1, 1);
-            gtk_grid_attach(GTK_GRID(grid), group_button(plot, size, "contains", only), b + 1,
-                            a + 1, 1, 1);
         }
     }
     graph_controls(graph, plot);
@@ -634,8 +824,7 @@ static void compare_rows(struct desk *d, struct page *p, char **lines)
             "Select a node to focus or double-click it for details. Select a link to inspect "
             "shared files.");
     caption(pairs, "sub",
-            "Percentages show the fraction of each source’s distinct bytes. Exclusive matches use "
-            "the checked sources.");
+            "Percentages show the fraction of each source’s verified distinct bytes.");
 }
 
 static void toggle_chart(GtkWidget *button, gpointer data)
@@ -1066,21 +1255,33 @@ static GtkWidget *inventory_cell(struct plot *scope, const char *metric, const c
     return button;
 }
 
-static void inventory(struct desk *d, GtkWidget *parent, char **lines)
+static void inventory(struct desk *d, GtkWidget *parent, char **lines, gboolean partial)
 {
     GtkWidget *box = card(parent, "Source inventory");
     GtkWidget *options = row(box, 12);
     GtkWidget *units =
         put(options, gtk_toggle_button_new_with_label("Show group counts"), "border");
-    stretch(caption(options, "sub",
-                    "Distinct, shared and only here use verified content across the project."));
+    stretch(caption(
+        options, "sub", "%s",
+        partial ? "Available verified content. Exclusive totals are unknown."
+                : "Distinct, shared and only here use verified content across the project."));
     GtkWidget *grid = put(box, gtk_grid_new(), NULL);
     g_signal_connect(units, "toggled", G_CALLBACK(inventory_units), grid);
-    g_autoptr(GPtrArray) ids = g_ptr_array_new();
+    g_autoptr(GPtrArray) ids = g_ptr_array_new_with_free_func(g_free);
     struct plot scope = {.desk = d, .ids = ids};
     for (guint i = 0; i < d->sources->len; ++i) {
         char **s = g_ptr_array_index(d->sources, i);
-        g_ptr_array_add(ids, s[uuid]);
+        if (!missing_catalog(s))
+            g_ptr_array_add(ids, g_strdup(s[uuid]));
+    }
+    g_autoptr(GHashTable) by_id =
+        g_hash_table_new_full(g_str_hash, g_str_equal, NULL, (GDestroyNotify)g_strfreev);
+    for (char **line = lines; *line; ++line) {
+        if (g_str_has_prefix(*line, "shared\t")) {
+            char **entry = fields(*line, 4);
+            if (entry)
+                g_hash_table_insert(by_id, entry[1], entry);
+        }
     }
     gtk_grid_set_column_spacing(GTK_GRID(grid), 16);
     gtk_grid_set_row_spacing(GTK_GRID(grid), 9);
@@ -1092,30 +1293,33 @@ static void inventory(struct desk *d, GtkWidget *parent, char **lines)
     }
     for (guint i = 0; i < d->sources->len; i++) {
         char **s = g_ptr_array_index(d->sources, i);
+        if (missing_catalog(s)) {
+            gtk_grid_attach(GTK_GRID(grid), link_view(NULL, d, scan, s[uuid], s[label], "link"), 0,
+                            i + 1, 1, 1);
+            gtk_grid_attach(GTK_GRID(grid),
+                            caption(NULL, "gold", "Missing catalog    /    Unknown contribution"),
+                            1, i + 1, 7, 1);
+            continue;
+        }
         g_autofree char *db = size_text(s[catalog_size]);
         g_autofree char *all = size_text(s[logical]);
         g_autofree char *unique = size_text(s[distinct]);
         g_autofree char *shared = NULL, *common = NULL, *local = NULL, *exclusive = NULL;
-        for (char **line = lines; *line; line++) {
-            if (!g_str_has_prefix(*line, "shared\t"))
-                continue;
-            g_auto(GStrv) e = fields(*line, 4);
-            if (e && !strcmp(e[1], s[uuid])) {
-                guint64 total = g_ascii_strtoull(s[distinct], NULL, 10);
-                guint64 part = g_ascii_strtoull(e[3], NULL, 10);
-                guint64 n = g_ascii_strtoull(s[groups], NULL, 10);
-                guint64 overlap = g_ascii_strtoull(e[2], NULL, 10);
-                if (part > total || overlap > n) {
-                    break;
-                }
+        char **e = g_hash_table_lookup(by_id, s[uuid]);
+        if (e) {
+            guint64 total = g_ascii_strtoull(s[distinct], NULL, 10);
+            guint64 part = g_ascii_strtoull(e[3], NULL, 10);
+            guint64 n = g_ascii_strtoull(s[groups], NULL, 10);
+            guint64 overlap = g_ascii_strtoull(e[2], NULL, 10);
+            if (part <= total && overlap <= n) {
                 shared = size_text(e[3]);
                 common = g_strdup(e[2]);
-                local = g_format_size_full(total - part, G_FORMAT_SIZE_IEC_UNITS);
-                exclusive = g_strdup_printf("%" G_GUINT64_FORMAT, n - overlap);
-                if (e[4]) {
-                    cc_statistics_overlap(d, s, e);
+                if (!partial) {
+                    local = g_format_size_full(total - part, G_FORMAT_SIZE_IEC_UNITS);
+                    exclusive = g_strdup_printf("%" G_GUINT64_FORMAT, n - overlap);
                 }
-                break;
+                if (e[4])
+                    cc_statistics_overlap(d, s, e);
             }
         }
         g_autofree char *unverified = g_strdup_printf("? source:%s status:unverified", s[uuid]);
@@ -1136,6 +1340,8 @@ static void inventory(struct desk *d, GtkWidget *parent, char **lines)
     }
     caption(box, "sub",
             "Project totals count shared content once. Catalog size is the index file.");
+    if (partial)
+        return;
     GtkWidget *unplanned = row(box, 6);
     caption(unplanned, "small", "ONE SOURCE, OUTSIDE THE PLAN");
     for (guint i = 0; i < d->sources->len; i++) {
@@ -1162,14 +1368,24 @@ static void overview_rows(struct desk *d, struct page *p, char **lines, const ch
         return;
     }
     g_auto(GStrv) total = lines[0] ? fields(lines[0], 3) : NULL;
+    if (total && !strcmp(total[0], "partial")) {
+        caption(p->content, "title", "%s", d->name);
+        caption(p->content, "gold", "%s of %s catalogs available. Project totals unknown.",
+                total[1], total[2]);
+        inventory(d, p->content, lines, TRUE);
+        return;
+    }
     if (!total || strcmp(total[0], "total")) {
         caption(p->content, "gold", "No comparison result available");
         return;
     }
     guint64 bytes = g_ascii_strtoull(total[2], NULL, 10), on_one = 0, unverified = 0;
     guint64 outside = bytes;
+    guint available = d->sources->len;
     for (char **item = lines; *item; item++) {
         g_auto(GStrv) b = fields(*item, 3);
+        if (b && !strcmp(b[0], "partial"))
+            available = g_ascii_strtoull(b[1], NULL, 10);
         if (b && !strcmp(b[0], "single-outside"))
             on_one = g_ascii_strtoull(b[2], NULL, 10);
         if (b && !strcmp(b[0], "outside"))
@@ -1190,6 +1406,21 @@ static void overview_rows(struct desk *d, struct page *p, char **lines, const ch
     caption(box, "sub", "%u %s    /    %s distinct verified %s    /    %s", d->sources->len,
             d->sources->len == 1 ? "source" : "sources", total[1],
             !strcmp(total[1], "1") ? "file" : "files", d->approved ? "Approved" : "Draft");
+    if (available < d->sources->len || unverified || d->unavailable) {
+        caption(box, "gold",
+                "%u of %u catalogs available    /    %" G_GUINT64_FORMAT
+                " known unverified files. Missing content and exclusivity are unknown.",
+                available, d->sources->len, unverified);
+        GtkWidget *known = card(box, "Verified content    /    Lower bounds");
+        measure(known, "Distinct", bytes, "mint");
+        measure(known, "In the plan", bytes - MIN(bytes, outside), "mint");
+        measure(known, "Outside the plan", outside, "gold");
+        link_view(known, d, compare, NULL, "Inspect verified overlaps", "link");
+        if (!d->unavailable)
+            link_view(known, d, capacity, NULL, "Estimate capacity range", "link");
+        inventory(d, box, lines, TRUE);
+        return;
+    }
     GtkWidget *cards = row(box, 14);
     GtkWidget *chart_box = card(cards, "All distinct content");
     GtkWidget *line = row(chart_box, 16);
@@ -1212,7 +1443,7 @@ static void overview_rows(struct desk *d, struct page *p, char **lines, const ch
     caption(planning, "link", "≈ %.2f GB", bytes / 1e9);
     caption(planning, "sub", "Before overhead and free space.");
     link_view(planning, d, capacity, NULL, "Test a drive size", "primary");
-    inventory(d, box, lines);
+    inventory(d, box, lines, FALSE);
 }
 
 static void show_folder(GtkWidget *button, gpointer data)
@@ -1235,6 +1466,8 @@ static void compare_scope(GtkWidget *button, gpointer data)
     GtkWidget *checks = g_object_get_data(G_OBJECT(button), "checks");
     p->offset = 0;
     g_hash_table_remove_all(p->omit);
+    g_object_set_data(G_OBJECT(p->box), "rows", NULL);
+    g_object_set_data(G_OBJECT(p->box), "columns", NULL);
     for (GtkWidget *w = gtk_widget_get_first_child(checks); w; w = gtk_widget_get_next_sibling(w)) {
         const char *id = g_object_get_data(G_OBJECT(w), "uuid");
         if (!gtk_check_button_get_active(GTK_CHECK_BUTTON(w)))
@@ -1309,28 +1542,47 @@ void dashboard(struct page *p)
         g_ptr_array_add(args, d->cli);
         g_ptr_array_add(args, "compare");
         g_ptr_array_add(args, d->project);
+        guint selected = 0;
         for (guint i = 0; i < d->sources->len; i++) {
             char **s = g_ptr_array_index(d->sources, i);
             g_autofree char *valid = g_utf8_make_valid(s[label], -1);
-            GtkWidget *check = put(checks, gtk_check_button_new_with_label(valid), NULL);
+            g_autofree char *title = missing_catalog(s)
+                                         ? g_strdup_printf("%s   ·   Missing catalog", valid)
+                                         : g_strdup(valid);
+            GtkWidget *check = put(checks, gtk_check_button_new_with_label(title), NULL);
             g_object_set_data_full(G_OBJECT(check), "uuid", g_strdup(s[uuid]), g_free);
             if (!g_hash_table_contains(p->omit, s[uuid])) {
-                g_ptr_array_add(args, s[uuid]);
+                ++selected;
+                if (!missing_catalog(s))
+                    g_ptr_array_add(args, s[uuid]);
                 gtk_check_button_set_active(GTK_CHECK_BUTTON(check), TRUE);
             }
         }
-        caption(p->header, "sub", "%u of %u sources", args->len - 3, d->sources->len);
+        caption(p->header, "sub", "Compare · %u sources    /    Project · %u sources", selected,
+                d->sources->len);
         cc_usage_button(p->header, p);
-        if (args->len < 4) {
-            caption(p->content, "gold", "Select at least one source");
+        guint available = args->len - 3;
+        if (!available) {
+            if (selected)
+                compare_rows(d, p, NULL);
+            else
+                caption(p->content, "gold", "Select at least one source");
             return;
         }
-        report_menu(p, p->header);
+        if (available == selected)
+            report_menu(p, p->header);
         g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
         g_ptr_array_insert(args, 3, "--sets");
         g_ptr_array_insert(args, 4, offset);
         g_autofree char *limit = g_strdup_printf("%d", combination_page);
         g_ptr_array_insert(args, 5, limit);
+        g_autofree char *top = g_strdup_printf("%u", block_start(p, "rows", available));
+        g_autofree char *left = g_strdup_printf("%u", block_start(p, "columns", available));
+        g_autofree char *side = g_strdup_printf("%u", matrix_side);
+        g_ptr_array_insert(args, 6, "--panel");
+        g_ptr_array_insert(args, 7, top);
+        g_ptr_array_insert(args, 8, left);
+        g_ptr_array_insert(args, 9, side);
         g_ptr_array_add(args, NULL);
         submit(d, p, overview_rows, (const char **)args->pdata);
     } else {

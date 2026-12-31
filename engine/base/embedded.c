@@ -37,6 +37,10 @@ bool cc_next_field(const struct cc_entry *e, size_t *at, struct cc_field *field)
 
 bool cc_embedded_valid(const struct cc_entry *e)
 {
+    if ((e->meta_flags & CC_META_NO_XATTR) &&
+        (cc_attribute_size(e) || e->meta_flags & CC_META_PARTIAL)) {
+        return false;
+    }
     if (!(e->meta_flags & CC_META_EMBEDDED))
         return !(e->meta_flags & CC_META_HEADER_PARTIAL) || e->kind == CC_FILE;
     if (e->kind != CC_FILE || !e->metadata || e->metadata_size < 5)
@@ -78,26 +82,35 @@ static uint32_t le32(const uint8_t *p)
     return p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+bool cc_next_attribute(const struct cc_entry *e, size_t *at, struct cc_field *field)
+{
+    size_t end = cc_attribute_size(e);
+    if (!e->metadata || *at > end || end - *at < 8) {
+        return false;
+    }
+    const uint8_t *p = e->metadata + *at;
+    size_t name = le32(p), size = le32(p + 4), left = end - *at - 8;
+    if (name > left || size > left - name || memchr(p + 8, 0, name) ||
+        (!name && e->kind != CC_LINK)) {
+        return false;
+    }
+    *field = (struct cc_field){.name = p + 8, .name_size = name, .data = p + 8 + name,
+                               .size = size, .type = name ? CC_BINARY : CC_TEXT};
+    *at += 8 + name + size;
+    return true;
+}
+
 bool cc_metadata_valid(const struct cc_entry *e)
 {
     if (!e || !cc_embedded_valid(e)) {
         return false;
     }
-    size_t n = cc_attribute_size(e);
-    const uint8_t *p = e->metadata;
-    if (n && !p) {
-        return false;
-    }
-    while (n) {
-        if (n < 8) {
+    size_t n = cc_attribute_size(e), at = 0;
+    struct cc_field field;
+    while (at < n) {
+        if (!cc_next_attribute(e, &at, &field) || !field.name_size) {
             return false;
         }
-        size_t name = le32(p), size = le32(p + 4);
-        if (!name || name > n - 8 || size > n - 8 - name || memchr(p + 8, 0, name)) {
-            return false;
-        }
-        n -= 8 + name + size;
-        p += 8 + name + size;
     }
     return true;
 }

@@ -132,6 +132,7 @@ with tempfile.TemporaryDirectory() as temp:
     (source / 'oversize').write_bytes(tagged_png(b'Description', b'x' * 17000))
     tags = struct.pack('<I', 4) + b'Test' + struct.pack('<II', 1, 12) + b'ARTIST=Alice'
     (source / 'sound').write_bytes(b'fLaC\x84' + len(tags).to_bytes(3, 'big') + tags)
+    os.symlink('img', source / 'shortcut')
     have_xattr = False
     if hasattr(os, 'setxattr') and sys.platform == 'linux':
         try:
@@ -150,6 +151,14 @@ with tempfile.TemporaryDirectory() as temp:
         return {key: (kind, value, raw) for row, kind, key, value, raw in
                 (r for r in lines if r[0] == 'embedded')}
 
+    def observations(name):
+        lines = run('locations', 'p', uid, name, '0', '1', '--embedded')
+        return {key: (kind, value, raw) for row, kind, key, value, raw in
+                (r for r in lines if r[0] == 'attribute')}
+
+    assert observations('shortcut')['Link target'][1] == 'img'
+    if have_xattr:
+        assert observations('img')['user.note'][2] == b'kept independently'.hex()
     details = metadata('img')
     assert details['Make'] == ('text', 'ABC', '41424300')
     assert details['DateTimeOriginal'][2] == captured.hex()
@@ -181,7 +190,25 @@ with tempfile.TemporaryDirectory() as temp:
     failed = next(row for row in report if row['path'] == 'bad')
     assert failed['embedded_issue'] and failed['metadata_partial']
     (source / 'bad').write_bytes(tagged_png(b'Author', b'Replacement'))
-    run('incremental', 'p', uid)
+    assert run('retry', 'p', uid, 'bad') == [['resolved', '1', '1']]
     assert metadata('bad')['Author'][1] == 'Replacement'
     assert 'Make' not in metadata('bad')
+    import fcntl
+    with open(source / 'oversize', 'rb') as busy:
+        fcntl.flock(busy, fcntl.LOCK_EX)
+        run('retry', 'p', uid, 'oversize', fail=True)
+        unread, = run('unverified', 'p', uid, '0', '--details')
+        assert unread[2] == 'oversize' and 'Locked' in unread[3]
+        assert observations('oversize')['File read'][1] == unread[3]
+        assert observations('oversize')['Attributes'][1] == unread[4]
+        assert run('locations', 'p', uid, 'oversize', '0', '1', '--embedded')[0][4] == '0'
+    (source / 'oversize').unlink()
+    run('retry', 'p', uid, 'oversize', fail=True)
+    missing, = run('unverified', 'p', uid, '0', '--details')
+    assert missing[2] == 'oversize' and 'Missing' in missing[3]
+    assert run('locations', 'p', uid, 'oversize', '0', '1', '--embedded')[0][4] == '0'
+    (source / 'oversize').write_bytes(encoded)
+    assert run('retry', 'p', uid, 'oversize') == [['verified', '1', '0']]
+    assert not run('unverified', 'p', uid, '0', '--details')
+    run('verify', 'a.cci')
     print('Independent offline header fields, optional failures, retry and archive facts passed.')

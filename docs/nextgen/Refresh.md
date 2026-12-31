@@ -73,14 +73,15 @@ The same merge handles offline exclusions and donor corrections. The tests in `t
 
 ## Retry unresolved files
 
-Use **Scan and details** for the selected source. The catalog retains every unverified regular file across restarts. A retry reads the selected files again, checks for stable content and republishes only successful corrections. If identity is uncertain, the application can check a separate file for evidence of the original root. A missing path stays unresolved until a successful listing confirms its absence.
+Use **Scan and details** for the selected source. The catalog retains every unverified regular file across restarts. Retry a single unresolved file, a file with incomplete metadata, or the files on the current page. Each retry reads the selected files again and checks for stable content. A new lock or missing file replaces an earlier verified observation with an unresolved one, so an outdated digest cannot be offered as a verified copy. If identity is uncertain, the application can check a separate file for evidence of the original root. A missing path stays unresolved until a successful listing confirms its absence.
 
 ```sh
 ccurate unverified PROJECT SOURCE_UUID 0
+ccurate unverified PROJECT SOURCE_UUID 0 --details
 ccurate retry PROJECT SOURCE_UUID 'Photos/2024/one.jpg' 'Photos/2024/two.jpg'
 ```
 
-The first command returns up to 64 pending files and inspects up to 65,536 catalog rows per page. Pass the row number in a `next` record to continue. Retry accepts up to 64 unresolved files. Its result gives the number resolved and the number still pending in the source. An entirely unsuccessful retry reports an error.
+The first command returns up to 64 pending files and inspects up to 65,536 catalog rows per page. Pass the row number in a `next` record to continue. With `--details`, the result also includes incomplete metadata and the reasons observed during scanning. Retry accepts up to 64 unresolved files. Its result counts newly verified files and remaining unverified files, or resolved issues and remaining issues if only metadata changed. When no issue clears the command reports an error. Reopen Scan to see any new reasons.
 
 ## Change exclusions offline
 

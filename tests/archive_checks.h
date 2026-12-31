@@ -66,3 +66,40 @@ static void check_location_proposal(struct page *queue, const char *source_root,
     (void)target;
 #endif
 }
+
+static void check_restore(struct page *physical, const char *target_path)
+{
+    GObject *page_box = G_OBJECT(physical->box);
+    g_autofree char *folder = g_strconcat(target_path, "-restore-test", NULL);
+    g_autofree char *leaf = g_build_filename(folder, "private-000", NULL);
+    g_autofree char *saved = g_strconcat(folder, "-saved", NULL);
+    g_autofree char *source_id = g_strdup(
+        gtk_editable_get_text(g_object_get_data(page_box, "source")));
+    g_assert_cmpint(g_mkdir_with_parents(folder, 0700), ==, 0);
+    gtk_editable_set_text(g_object_get_data(page_box, "to"), folder);
+    g_assert_true(g_file_set_contents(leaf, "existing", -1, NULL));
+    click(physical, "Check restore");
+    await_widget(physical, "Existing or unsafe restore path", FALSE);
+    g_assert_null(find_widget(physical->content, "Write original paths", TRUE));
+    g_assert_null(g_object_get_data(page_box, "checked-target"));
+    g_assert_cmpint(remove(leaf), ==, 0);
+    click(physical, "Check restore");
+    await_widget(physical, "Restore preview    /    Files 1", FALSE);
+    click(physical, "Cancel restore");
+    g_assert_null(g_object_get_data(page_box, "checked-target"));
+    click(physical, "Check restore");
+    await_widget(physical, "Write original paths", TRUE);
+    g_assert_cmpint(rename(folder, saved), ==, 0);
+    g_assert_cmpint(g_mkdir_with_parents(folder, 0700), ==, 0);
+    click(physical, "Write original paths");
+    settle();
+    g_assert_false(g_file_test(leaf, G_FILE_TEST_EXISTS));
+    gtk_editable_set_text(g_object_get_data(page_box, "source"), source_id);
+    gtk_editable_set_text(g_object_get_data(page_box, "subtree"), "private-000");
+    gtk_editable_set_text(g_object_get_data(page_box, "to"), folder);
+    click(physical, "Check restore");
+    await_widget(physical, "Write original paths", TRUE);
+    click(physical, "Write original paths");
+    settle();
+    g_assert_true(g_file_test(leaf, G_FILE_TEST_IS_REGULAR));
+}

@@ -1,4 +1,5 @@
 #include "ccurate/project.h"
+#include "sets.h"
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
@@ -72,28 +73,38 @@ struct identity {
     uint64_t unresolved;
 };
 /* A dense membership histogram costs at most 1 MiB and makes pagination
- * independent of the number of files. Wider scopes retain normal comparisons. */
+ * independent of the number of files. Wider scopes store only observed
+ * memberships and spill sorted runs once the in-memory table fills. */
 enum { set_bits = 16 };
 
 struct cc_summary {
+    struct cc_summary *older;
     struct total *pairs, *buckets, *sets, all, outside, only;
     struct frequency *paths;
+    struct cc_sets *wide;
     size_t length, count;
     uint64_t unresolved;
     char snapshot[65];
     struct identity sources[];
 };
 
-void cc_compare_clear(struct cc_compare_cache *cache)
+static void release_summary(struct cc_summary *s)
 {
-    struct cc_summary *s = cache->last;
     if (!s)
         return;
     free(s->paths);
     free(s->pairs);
     free(s->buckets);
     free(s->sets);
+    cc_sets_free(s->wide);
     free(s);
+}
+
+void cc_compare_clear(struct cc_compare_cache *cache)
+{
+    if (cache->last)
+        release_summary(cache->last->older);
+    release_summary(cache->last);
     cache->last = NULL;
 }
 
@@ -157,6 +168,7 @@ static int coverage(struct cc_project *p, struct cc_summary *s, struct cursor *c
 struct group_filter {
     cc_group_fn visit;
     bool pair, single, explorer;
+    size_t top, left, side;
     uint64_t value;
     bool paths, minimum, contains, extra, except, unplanned;
     size_t first;
@@ -226,6 +238,52 @@ static bool annotate(const struct annotation *a, const struct cursor *c, struct 
     return found && a->marked_only;
 }
 
+static void print_pair(const struct cursor *c, const struct total *pairs, size_t count, size_t i,
+                       size_t j, bool exact)
+{
+    fprintf(cc_output(), "pair\t%s\t%s", c[i].s->uuid, c[j].s->uuid);
+    struct total pair = pairs[i * count + j];
+    if (exact) {
+        fprintf(cc_output(), "\t%" PRIu64 "\t%" PRIu64, pair.groups, pair.bytes);
+        print_total(pairs[j * count + i]);
+    } else {
+        print_total(pair);
+    }
+}
+
+/* The desktop needs all positive edges and just the visible matrix block.
+ * Keep an isolated node implicit and avoid formatting an empty square. */
+static int emit_pairs(const struct cursor *c, const struct total *pairs, size_t count,
+                      const struct group_filter *view, bool exact, struct cc_error *err)
+{
+    if (view && view->explorer)
+        return 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (cc_cancelled)
+            return cc_fail(err, "Comparison cancelled");
+        if (view && view->side && !pairs[i * (count + 1)].groups)
+            continue;
+        for (size_t j = i + 1; j < count; ++j) {
+            if (!view || !view->side) {
+                print_pair(c, pairs, count, i, j, exact);
+            } else if (pairs[i * count + j].groups) {
+                uint64_t bytes = pairs[i * count + j].bytes;
+                fprintf(cc_output(), "link\t%zu\t%zu\t%" PRIu64 "\t%" PRIu64 "\n", i, j, bytes,
+                        bytes - pairs[j * count + i].bytes);
+            }
+        }
+    }
+    if (view && view->side) {
+        for (size_t i = view->top; i < count && i < view->top + view->side; ++i)
+            for (size_t j = view->left; j < count && j < view->left + view->side; ++j)
+                if (i < j)
+                    print_pair(c, pairs, count, i, j, true);
+                else if (i > j && view->top != view->left)
+                    print_pair(c, pairs, count, j, i, true);
+    }
+    return 0;
+}
+
 /* Exact merge over independent streams. A cursor only advances if it
  * contributed to this key. Unrelated local row positions never line up. */
 static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint64_t limit,
@@ -242,6 +300,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
     struct cc_summary *prior = cache ? cache->last : NULL;
     bool reused = false;
     struct total *pairs = NULL, *buckets = NULL, *sets = NULL;
+    struct cc_sets *wide = NULL;
     struct total all = {0}, outside = {0}, only = {0};
     struct frequency *paths = NULL;
     size_t cap = 0;
@@ -269,7 +328,15 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
         cc_fail(err, "Cancelled");
         goto done;
     }
-    if (same_scope(prior, c, count)) {
+    /* Keep one alternate scope. Opening a checked pair need not evict
+     * the project overview. Both entries require current publication tokens. */
+    if (prior && !same_scope(prior, c, count) && same_scope(prior->older, c, count)) {
+        cache->last = prior->older;
+        prior->older = NULL;
+        cache->last->older = prior;
+        prior = cache->last;
+    }
+    if (same_scope(prior, c, count) && (!limit || prior->sets || prior->wide)) {
         int result = coverage(p, prior, c, err);
         if (result < 0)
             goto done;
@@ -283,6 +350,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
             pairs = prior->pairs;
             buckets = prior->buckets;
             sets = prior->sets;
+            wide = prior->wide;
             paths = prior->paths;
             length = prior->length;
             for (size_t i = 0; i < count; ++i)
@@ -298,6 +366,11 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
             if (!sets) {
                 goto oom;
             }
+        }
+        if (count > set_bits && limit) {
+            wide = cc_sets_new(count, 4 * 1024 * 1024);
+            if (!wide)
+                goto oom;
         }
         if (!pairs || !buckets)
             goto oom;
@@ -316,8 +389,8 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
                 min = &c[i].current.key;
         if (!min || (listing && !limit))
             break;
-        if (cc_active_job && cc_active_job->progress &&
-            ((filter && filter->visit) || totals) && !(++examined & 65535))
+        if (cc_active_job && cc_active_job->progress && ((filter && filter->visit) || totals) &&
+            !(++examined & 65535))
             cc_progress("Comparing content    /    %" PRIu64 " distinct groups", examined);
         struct cc_group first = {0};
         struct cc_key key = *min;
@@ -395,6 +468,12 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
                 add(&outside, key.size);
             continue;
         }
+        /* Upper triangle holds every pair. The lower triangle holds
+         * exact pairs, leaving the diagonal for per-source overlap. */
+        if (k == 2)
+            add(&pairs[members[1] * count + members[0]], key.size);
+        if (wide && cc_sets_add(wide, members, k, key.size, err))
+            goto done;
         if (sets) {
             unsigned mask = 0;
             for (size_t j = 0; j < k; ++j) {
@@ -434,6 +513,8 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
         }
         unresolved += c[i].remaining;
     }
+    if (wide && cc_sets_finish(wide, err))
+        goto done;
     if (cache) {
         cache->merges++;
         if (count <= 128 && length <= 65536) {
@@ -446,6 +527,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
                 next->pairs = pairs;
                 next->buckets = buckets;
                 next->sets = sets;
+                next->wide = wide;
                 next->paths = paths;
                 next->length = length;
                 next->count = count;
@@ -455,7 +537,14 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
                     snprintf(next->sources[i].uuid, 37, "%s", c[i].s->uuid);
                     memcpy(next->sources[i].token, c[i].s->info->token, 37);
                 }
-                cc_compare_clear(cache);
+                if (same_scope(prior, c, count)) {
+                    next->older = prior->older;
+                    release_summary(prior);
+                } else if (prior) {
+                    release_summary(prior->older);
+                    prior->older = NULL;
+                    next->older = prior;
+                }
                 cache->last = next;
                 reused = true;
             }
@@ -464,17 +553,8 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
 emit:
     fprintf(cc_output(), "total");
     print_total(all);
-    for (size_t i = 0; i < count; i++)
-        for (size_t j = i + 1; j < count; j++) {
-            fprintf(cc_output(), "pair\t%s\t%s", c[i].s->uuid, c[j].s->uuid);
-            struct total pair = pairs[i * count + j];
-            if (limit && sets) {
-                fprintf(cc_output(), "\t%" PRIu64 "\t%" PRIu64, pair.groups, pair.bytes);
-                print_total(sets[(1u << i) | (1u << j)]);
-            } else {
-                print_total(pair);
-            }
-        }
+    if (emit_pairs(c, pairs, count, filter, limit != 0, err))
+        goto done;
     for (size_t i = 1; i <= count; i++) {
         fprintf(cc_output(), "bucket\t%zu", i);
         print_total(buckets[i]);
@@ -495,8 +575,12 @@ emit:
     }
     fprintf(cc_output(), "outside");
     print_total(outside);
-    fprintf(cc_output(), "single-outside");
-    print_total(only);
+    if (filter && filter->explorer && count < p->count) {
+        fprintf(cc_output(), "partial\t%zu\t%zu\n", count, p->count);
+    } else {
+        fprintf(cc_output(), "single-outside");
+        print_total(only);
+    }
     fprintf(cc_output(), "unverified\t%" PRIu64 "\n", pending);
     if (limit && sets) {
         size_t seen = 0;
@@ -510,8 +594,8 @@ emit:
             }
         }
         fprintf(cc_output(), "combinations\t%zu\n", seen);
-    } else if (limit) {
-        fprintf(cc_output(), "combination-limit\t%d\n", set_bits);
+    } else if (limit && wide && cc_sets_page(wide, offset, limit, err)) {
+        goto done;
     }
     if (capacity)
         fprintf(cc_output(), "range\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\n", all.bytes,
@@ -526,6 +610,7 @@ done:
         free(pairs);
         free(buckets);
         free(sets);
+        cc_sets_free(wide);
         free(paths);
     }
     free(members);
@@ -536,7 +621,22 @@ int cc_compare(struct cc_project *p, int n, char **ids, struct cc_error *err)
 {
     if (n == 1 && !strcmp(ids[0], "--explorer")) {
         struct group_filter filter = {.explorer = true};
-        return merge(p, 0, NULL, 0, 0, NULL, NULL, false, &filter, NULL, err);
+        if (!p->missing)
+            return merge(p, 0, NULL, 0, 0, NULL, NULL, false, &filter, NULL, err);
+        char **available = calloc(p->count, sizeof(*available));
+        if (!available)
+            return cc_fail(err, "Cannot collect available sources");
+        int count = 0;
+        for (size_t i = 0; i < p->count; ++i)
+            if (p->sources[i].catalog)
+                available[count++] = p->sources[i].uuid;
+        int rc = 0;
+        if (count)
+            rc = merge(p, count, available, 0, 0, NULL, NULL, false, &filter, NULL, err);
+        else
+            fprintf(cc_output(), "partial\t0\t%zu\n", p->count);
+        free(available);
+        return rc;
     }
     return merge(p, n, ids, 0, 0, NULL, NULL, false, NULL, NULL, err);
 }
@@ -545,6 +645,19 @@ int cc_combinations(struct cc_project *p, int n, char **ids, uint64_t offset, ui
 {
     if (!limit || limit > 1000) {
         return cc_fail(err, "Choose between 1 and 1000 combinations per page");
+    }
+    if (n >= 4 && !strcmp(ids[0], "--panel")) {
+        size_t v[3];
+        for (int i = 0; i < 3; ++i) {
+            const char *input = ids[i + 1];
+            if (!*input || input[strspn(input, "0123456789")] || strlen(input) > 4)
+                return cc_fail(err, "Invalid matrix position");
+            v[i] = strtoul(input, NULL, 10);
+        }
+        if (!v[2] || v[2] > 24 || v[0] % v[2] || v[1] % v[2])
+            return cc_fail(err, "Invalid matrix block");
+        struct group_filter view = {.top = v[0], .left = v[1], .side = v[2]};
+        return merge(p, n - 4, ids + 4, offset, limit, NULL, NULL, false, &view, NULL, err);
     }
     return merge(p, n, ids, offset, limit, NULL, NULL, false, NULL, NULL, err);
 }

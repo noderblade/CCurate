@@ -3,9 +3,7 @@
 #include "internal.h"
 
 #ifndef _WIN32
-#include <sys/file.h>
-
-static int open_archive(struct cc_book *book, const char *path, struct cc_error *err)
+int cc_open_archive(struct cc_book *book, const char *path, struct cc_error *err)
 {
     if (cc_book_open(book, path, false, err)) {
         return -1;
@@ -27,7 +25,7 @@ int cc_archive_evidence(const char *target, const char *expected, struct cc_key 
     if (!expected || !*expected) {
         return cc_fail(err, "This project has no bound archive");
     }
-    int rc = open_archive(&book, target, err);
+    int rc = cc_open_archive(&book, target, err);
     if (!rc && strcmp(expected, book.uuid)) {
         rc = cc_fail(err, "Archive identity differs from this project");
     }
@@ -73,7 +71,7 @@ int cc_archive_evidence(const char *target, const char *expected, struct cc_key 
     return rc;
 }
 
-static bool in_scope(const char *subtree, const char *path)
+bool cc_archive_in_scope(const char *subtree, const char *path)
 {
     if (!subtree) {
         return true;
@@ -85,7 +83,7 @@ static bool in_scope(const char *subtree, const char *path)
 static int verify(const char *target, bool audit, const char *subtree, struct cc_error *err)
 {
     struct cc_book book;
-    int rc = open_archive(&book, target, err);
+    int rc = cc_open_archive(&book, target, err);
     size_t matched = 0;
     for (size_t i = 0; !rc && audit && i < book.count; i++) {
         struct cc_operation *op = book.ops + i;
@@ -93,7 +91,7 @@ static int verify(const char *target, bool audit, const char *subtree, struct cc
             rc = cc_fail(err, "Archive audit cancelled");
             break;
         }
-        if (!in_scope(subtree, op->item.dest)) {
+        if (!cc_archive_in_scope(subtree, op->item.dest)) {
             continue;
         }
         matched++;
@@ -179,6 +177,9 @@ static void export_origin(FILE *out, const struct cc_operation *op, size_t j, bo
     fprintf(out, ",\"owner_policy\":\"%s\",\"metadata_partial\":%s",
             e->meta_flags & CC_META_LOCAL_OWNER ? "local" : "numeric",
             e->meta_flags & CC_META_INCOMPLETE ? "true" : "false");
+    if (e->meta_flags & CC_META_NO_XATTR) {
+        fputs(",\"extended_attributes\":\"unsupported\"", out);
+    }
     fprintf(out, ",\"chosen\":%s,\"eligible\":%s,\"supplier\":%s", j ? "false" : "true",
             o->eligible ? "true" : "false", op->supplier == j + 1 ? "true" : "false");
     fprintf(out,
@@ -199,7 +200,7 @@ static void export_origin(FILE *out, const struct cc_operation *op, size_t j, bo
 int cc_archive_export(const char *target, FILE *out, struct cc_error *err)
 {
     struct cc_book book;
-    int rc = open_archive(&book, target, err);
+    int rc = cc_open_archive(&book, target, err);
     for (size_t i = 0; !rc && i < book.count; i++) {
         const struct cc_operation *op = &book.ops[i];
         size_t rows = op->item.count ? op->item.count : 1;
@@ -336,7 +337,7 @@ int cc_archive_report(const char *target, FILE *out, const char *format, struct 
         return cc_fail(err, "Expected jsonl, csv or html");
     }
     struct cc_book book;
-    int rc = open_archive(&book, target, err);
+    int rc = cc_open_archive(&book, target, err);
     if (!rc) {
         if (html) {
             fputs("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">"
@@ -383,233 +384,6 @@ int cc_archive_report(const char *target, FILE *out, const char *format, struct 
     return rc;
 }
 
-struct restore_entry {
-    const struct cc_entry *entry;
-    const char *archive_path;
-};
-
-static int compare_entry(const void *a, const void *b)
-{
-    const struct restore_entry *x = a, *y = b;
-    return strcmp(x->entry->path, y->entry->path);
-}
-
-static int plan_restore(struct cc_book *book, const char *uuid, const char *subtree, int dest,
-                        const char *to, struct restore_entry **entries, size_t *n,
-                        struct cc_error *err)
-{
-    uint64_t need = 0;
-    size_t cap = 0;
-    if (cc_overlap(book->path, to) || cc_same_object(book->root, dest)) {
-        return cc_fail(err, "Restore requires a separate directory outside the archive");
-    }
-    for (size_t i = 0; i < book->nsources; i++) {
-        if (cc_overlap(book->sources[i].root, to)) {
-            return cc_fail(err, "Restore destination overlaps the original source");
-        }
-    }
-    for (size_t i = 0; i < book->count; i++) {
-        const struct cc_operation *op = book->ops + i;
-        bool verified = false;
-        for (size_t j = 0; j < op->item.count; j++) {
-            const struct cc_origin *o = op->item.origins + j;
-            const struct cc_entry *e = &o->entry;
-            if (cc_cancelled) {
-                return cc_fail(err, "Restore check cancelled");
-            }
-            if (strcmp(o->uuid, uuid) || !in_scope(subtree, e->path)) {
-                continue;
-            }
-            if (op->state != CC_COMPLETE) {
-                return cc_fail(err, "Cannot restore uncommitted placement: %s", op->item.dest);
-            }
-            if (!verified && cc_verify_path(book->root, op->item.dest, e, false, err)) {
-                return -1;
-            }
-            verified = true;
-            if (cc_cancelled || !cc_safe_dest(e->path) || !cc_metadata_supported(e)) {
-                return cc_fail(err, "Restore cancelled or metadata needs review: %s", e->path);
-            }
-            struct cc_parent parent;
-            gid_t group;
-            int rc = cc_restore_parent(dest, e->path, &parent, &group);
-            if (!rc) {
-                struct stat s;
-                bool missing =
-                    fstatat(parent.fd, parent.leaf, &s, AT_SYMLINK_NOFOLLOW) && errno == ENOENT;
-                close(parent.fd);
-                if (!missing) {
-                    return cc_fail(err, "Refusing to overwrite restore path: %s", e->path);
-                }
-            } else if (rc < 0) {
-                return cc_fail(err, "Invalid restore parent: %s", e->path);
-            }
-            if (!(e->meta_flags & CC_META_LOCAL_OWNER) && group != e->gid) {
-                return cc_fail(err, "Restore group ownership needs review: %s", e->path);
-            }
-            if (e->kind == CC_FILE) {
-                if (need > UINT64_MAX - e->key.size) {
-                    return cc_fail(err, "Restore size overflows");
-                }
-                need += e->key.size;
-            }
-            if (*n == cap) {
-                if (cap > SIZE_MAX / 2 / sizeof(**entries)) {
-                    return cc_fail(err, "Too many original paths to restore");
-                }
-                cap = cap ? cap * 2 : 32;
-                void *tmp = realloc(*entries, cap * sizeof(**entries));
-                if (!tmp) {
-                    return cc_fail(err, "Insufficient memory for restore preview");
-                }
-                *entries = tmp;
-            }
-            (*entries)[(*n)++] = (struct restore_entry){e, op->item.dest};
-        }
-    }
-    if (!*n) {
-        return cc_fail(err, "No recorded origins for source %s under %s", uuid,
-                       subtree ? subtree : "/");
-    }
-    qsort(*entries, *n, sizeof(**entries), compare_entry);
-    /* All selected outputs have been checked. The same empty marker or
-     * directory can legitimately represent one original more than once.
-     * Coalesce only identical recorded facts within this one source UUID. */
-    size_t kept = 0;
-    for (size_t i = 0; i < *n; i++) {
-        const struct cc_entry *e = (*entries)[i].entry;
-        if (kept && !strcmp(e->path, (*entries)[kept - 1].entry->path)) {
-            if ((e->kind == CC_FILE && e->key.size) ||
-                !cc_same_record(e, (*entries)[kept - 1].entry))
-                return cc_fail(err, "Conflicting original names: %s", e->path);
-            continue;
-        }
-        (*entries)[kept++] = (*entries)[i];
-    }
-    *n = kept;
-    for (size_t i = 0; i < *n; i++) {
-        const char *path = (*entries)[i].entry->path;
-        char *parent = strdup(path);
-        if (!parent) {
-            return cc_fail(err, "Insufficient memory for restore preview");
-        }
-        for (char *p = parent; *p; p++) {
-            if (*p != '/') {
-                continue;
-            }
-            *p = 0;
-            struct cc_entry e = {.path = parent};
-            struct restore_entry key = {.entry = &e};
-            struct restore_entry *hit = bsearch(&key, *entries, *n, sizeof(key), compare_entry);
-            *p = '/';
-            if (hit && hit->entry->kind != CC_DIR) {
-                free(parent);
-                return cc_fail(err, "File shadows original directory: %s", path);
-            }
-        }
-        free(parent);
-    }
-    if (cc_space(dest, need, err) || cc_book_check(book, err)) {
-        return -1;
-    }
-    return cc_bound(dest, to) ? 0 : cc_fail(err, "Restore destination disconnected");
-}
-
-static int restore_file(struct cc_book *book, int root, const char *to, struct cc_parent *parent,
-                        const struct restore_entry *item, struct cc_error *err)
-{
-    const struct cc_entry *e = item->entry;
-    char temp[37];
-    int src = cc_open_input(book->root, item->archive_path);
-    if (src < 0) {
-        return cc_fail(err, "Archive payload inaccessible: %s", item->archive_path);
-    }
-    int fd = cc_stage(parent->fd, temp, err);
-    if (fd < 0) {
-        close(src);
-        return -1;
-    }
-    int rc = -1;
-    bool changed;
-    if (cc_stream(src, fd, e, &changed, err) || cc_sync(fd) || cc_verify_fd(fd, e, err) ||
-        cc_metadata(fd, e, true, err) || cc_sync(fd) ||
-        !cc_under_parent(root, e->path, parent->fd) || !cc_bound(root, to) ||
-        cc_book_check(book, err) || linkat(parent->fd, temp, parent->fd, parent->leaf, 0) ||
-        cc_sync(parent->fd)) {
-        cc_fail(err, "Cannot safely restore %s", e->path);
-    } else {
-        int final = cc_open_input(root, e->path);
-        if (final >= 0 && cc_same_object(fd, final) && !cc_verify_fd(final, e, err)) {
-            rc = 0;
-        } else {
-            cc_fail(err, "Uncertain restore outcome at %s", e->path);
-        }
-        if (final >= 0) {
-            close(final);
-        }
-    }
-    if (cc_discard(parent->fd, temp, fd)) {
-        rc = cc_fail(err, "Restore staging cleanup needs review for %s", e->path);
-    }
-    close(src);
-    close(fd);
-    return rc;
-}
-
-static int restore(const char *target, const char *uuid, const char *subtree, const char *to,
-                   bool execute, struct cc_error *err)
-{
-    struct cc_book book;
-    struct restore_entry *items = NULL;
-    size_t count = 0;
-    int rc = open_archive(&book, target, err);
-    int root = !rc && to ? open(to, CC_DIR_FLAGS) : -1;
-    if (!rc && (!uuid || root < 0 || flock(root, LOCK_NB | (execute ? LOCK_EX : LOCK_SH)))) {
-        rc = cc_fail(err, "Restore directory missing, inaccessible or busy");
-    }
-    if (!rc) {
-        rc = plan_restore(&book, uuid, subtree, root, to, &items, &count, err);
-    }
-    /* Ascending order creates explicit directories before children. Leave
-     * them private until the reverse-order metadata pass. */
-    for (size_t i = 0; !rc && execute && i < count; i++) {
-        const struct cc_entry *e = items[i].entry;
-        struct cc_parent parent;
-        if (cc_cancelled || !cc_bound(root, to) || cc_book_check(&book, err) ||
-            cc_walk_parent(root, e->path, true, &parent)) {
-            rc = cc_fail(err, "Restore interrupted at %s", e->path);
-            break;
-        }
-        if (e->kind == CC_DIR) {
-            if (mkdirat(parent.fd, parent.leaf, 0700) || cc_sync(parent.fd)) {
-                rc = cc_fail(err, "Cannot restore directory: %s", e->path);
-            }
-        } else {
-            rc = restore_file(&book, root, to, &parent, items + i, err);
-        }
-        close(parent.fd);
-    }
-    while (!rc && execute && count) {
-        const struct cc_entry *e = items[--count].entry;
-        if (e->kind == CC_DIR) {
-            int fd = cc_open_input(root, e->path);
-            if (fd < 0 || !cc_bound(root, to) || cc_verify_fd(fd, e, err) ||
-                cc_metadata(fd, e, true, err) || cc_sync(fd)) {
-                rc = cc_fail(err, "Cannot confirm directory metadata: %s", e->path);
-            }
-            if (fd >= 0) {
-                close(fd);
-            }
-        }
-    }
-    if (root >= 0) {
-        close(root);
-    }
-    free(items);
-    cc_book_close(&book);
-    return rc;
-}
-
 #else
 int cc_archive_verify(const char *target, bool audit, struct cc_error *err)
 {
@@ -637,36 +411,7 @@ int cc_archive_report(const char *target, FILE *out, const char *format, struct 
     return cc_archive_export(target, out, err);
 }
 
-static int restore(const char *target, const char *uuid, const char *subtree, const char *to,
-                   bool execute, struct cc_error *err)
-{
-    (void)target;
-    (void)uuid;
-    (void)subtree;
-    (void)to;
-    (void)execute;
-    return cc_fail(err, "Windows restore guarantees have not been verified");
-}
 #endif
-
-int cc_restore_check(const char *target, const char *uuid, const char *to, struct cc_error *err)
-{
-    return restore(target, uuid, NULL, to, false, err);
-}
-
-int cc_restore(const char *target, const char *uuid, const char *to, struct cc_error *err)
-{
-    return restore(target, uuid, NULL, to, true, err);
-}
-
-int cc_restore_scope(const char *target, const char *uuid, const char *subtree, const char *to,
-                     bool execute, struct cc_error *err)
-{
-    if (!subtree || !cc_valid_path(subtree)) {
-        return cc_fail(err, "Choose a safe relative source path to restore");
-    }
-    return restore(target, uuid, subtree, to, execute, err);
-}
 
 int cc_archive_identity(const char *target, char uuid[37], struct cc_error *err)
 {

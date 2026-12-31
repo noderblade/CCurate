@@ -8,7 +8,7 @@
 
 /* Stable categories can be opened on an OS whose errno values differ.
  * The observation describes the last publication, not a live check. */
-static const char *read_issue(const struct cc_entry *e)
+const char *cc_read_problem(const struct cc_entry *e)
 {
     switch (e->read_issue) {
     case CC_READ_DENIED: return "Access denied. Check read permission.";
@@ -24,8 +24,11 @@ static const char *read_issue(const struct cc_entry *e)
     }
 }
 
-static const char *attribute_issue(const struct cc_entry *e)
+const char *cc_attribute_problem(const struct cc_entry *e)
 {
+    if (e->meta_flags & CC_META_NO_XATTR) {
+        return "Extended attributes are unsupported on this source.";
+    }
     switch (e->attribute_issue) {
     case CC_ATTR_UNOBSERVED: return "Extended attributes could not be inspected.";
     case CC_ATTR_DENIED: return "Permission denied reading extended attributes.";
@@ -66,8 +69,8 @@ int cc_pending_rows(const struct cc_source *s, uint64_t start, bool details,
             fprintf(cc_output(), "%s\t%" PRIu64 "\t", pending ? "pending" : "metadata", e.key.size);
             escaped(e.path);
             if (details) {
-                const char *attrs = attribute_issue(&e), *tags = cc_header_problem(&e);
-                fprintf(cc_output(), "\t%s\t%s%s%s", read_issue(&e), attrs,
+                const char *attrs = cc_attribute_problem(&e), *tags = cc_header_problem(&e);
+                fprintf(cc_output(), "\t%s\t%s%s%s", cc_read_problem(&e), attrs,
                         *attrs && *tags ? " " : "", tags);
             }
             fputc('\n', cc_output());
@@ -88,7 +91,7 @@ int cc_retry_pending(const struct cc_source *s, const char *const *paths, size_t
         return cc_fail(err, "Reconnect the same source and refresh any changed catalog first");
     }
     if (!count || count > 64) {
-        return cc_fail(err, "Choose between 1 and 64 unverified paths");
+        return cc_fail(err, "Choose between 1 and 64 unresolved files");
     }
     for (size_t i = 0; i < count; ++i) {
         if (cc_cancelled || !cc_valid_path(paths[i])) {
@@ -96,10 +99,11 @@ int cc_retry_pending(const struct cc_source *s, const char *const *paths, size_t
         }
         struct cc_entry e = {0};
         int found = cc_lookup(s->catalog, paths[i], &e, err);
-        bool pending = !found && e.kind == CC_FILE && !e.verified;
+        bool pending = !found && e.kind == CC_FILE &&
+                       (!e.verified || (e.meta_flags & CC_META_INCOMPLETE));
         cc_entry_clear(&e);
         if (!pending) {
-            return found < 0 ? -1 : cc_fail(err, "Choose only currently unverified files");
+            return found < 0 ? -1 : cc_fail(err, "Choose only files with unresolved content or metadata");
         }
         for (size_t j = 0; j < i; ++j) {
             if (!strcmp(paths[i], paths[j])) {
@@ -107,8 +111,10 @@ int cc_retry_pending(const struct cc_source *s, const char *const *paths, size_t
             }
         }
     }
-    cc_progress("Retrying %zu unverified files\n", count);
-    return cc_correct_bound(s, paths, count, NULL, err);
+    cc_progress("Retrying %zu unresolved files\n", count);
+    struct cc_root_hint expected = {.birth_ns = s->root_birth_ns};
+    memcpy(expected.volume, s->volume, sizeof(expected.volume));
+    return cc_retry_open(s->file, s->catalog, s->binding, paths, count, &expected, err);
 }
 
 static bool affected(const struct cc_project *p, const struct cc_selection *item, size_t id,

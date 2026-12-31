@@ -521,15 +521,57 @@ static void restore_now(GtkWidget *button, gpointer data)
         message(d, "Choose a restore folder separate from every project source.");
         return;
     }
-    request(d, NULL, changed, "restore", from, id, to, *subtree ? subtree : NULL, NULL);
+    request(d, p, changed, "restore", from, id, to, *subtree ? subtree : NULL, NULL);
+}
+
+static void release_restore(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct page *p = data;
+    g_object_set_data(G_OBJECT(p->box), "checked-target", NULL);
+    clear_box(g_object_get_data(G_OBJECT(p->box), "report"));
 }
 
 static void restore_ready(struct desk *d, struct page *p, char **lines, const char *error)
 {
-    report(d, p, lines, error);
-    if (error)
-        return;
+    (void)d;
     GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
+    clear_box(box);
+    gboolean complete = FALSE;
+    for (char **s = lines; s && *s; ++s) {
+        g_auto(GStrv) f = fields(*s, 1);
+        if (!f)
+            continue;
+        if (!strcmp(f[0], "restore-summary") && g_strv_length(f) == 10) {
+            g_autofree char *size = size_text(f[4]);
+            caption(box, "strong", "Restore preview    /    Files %s    /    Empty %s    /    Folders %s",
+                    f[1], f[3], f[2]);
+            caption(box, "mono", "Payload to write    %s    /    %s bytes", size, f[4]);
+            caption(box, error ? "gold" : "sub",
+                    "%s unavailable    /    %s path conflicts    /    %s unsupported metadata",
+                    f[5], f[6], f[7]);
+            if (strcmp(f[8], "0"))
+                caption(box, "gold", "%s paths keep recorded-only attributes or use local ownership.",
+                        f[8]);
+            if (strcmp(f[9], "0"))
+                caption(box, "small", "ISSUES    /    %s EXAMPLES    /    ORIGINAL → ARCHIVE", f[9]);
+            complete = TRUE;
+        } else if (g_str_has_prefix(f[0], "Available bytes    ")) {
+            caption(box, "sub", "%s. Allow extra space for metadata and rounding.", f[0]);
+        }
+    }
+    for (char **s = lines; s && *s; ++s) {
+        g_auto(GStrv) f = fields(*s, 4);
+        if (!f || strcmp(f[0], "restore-issue"))
+            continue;
+        g_autofree char *path = cc_display_path(f[2]);
+        g_autofree char *recorded = cc_display_path(f[3]);
+        caption(box, "gold", "%s    /    %s → %s", f[1], path, recorded);
+    }
+    if (error || !complete || !g_object_get_data(G_OBJECT(p->box), "checked-target")) {
+        caption(box, "gold", "%s", error ? error : "Check the restore destination again.");
+        return;
+    }
     const char *from = g_object_get_data(G_OBJECT(p->box), "archive-checked");
     const char *id = g_object_get_data(G_OBJECT(p->box), "source-checked");
     const char *to = g_object_get_data(G_OBJECT(p->box), "to-checked");
@@ -537,7 +579,9 @@ static void restore_ready(struct desk *d, struct page *p, char **lines, const ch
     g_autofree char *display = g_uri_escape_string(subtree, "/", TRUE);
     caption(box, "gold", "Restore %s / %s to %s?", id, *subtree ? display : "all recorded paths",
             to);
-    GtkWidget *button = action(box, "Write original paths", "primary", G_CALLBACK(restore_now), p);
+    GtkWidget *bar = row(box, 6);
+    action(bar, "Cancel restore", "border", G_CALLBACK(release_restore), p);
+    GtkWidget *button = action(bar, "Write original paths", "primary", G_CALLBACK(restore_now), p);
     g_object_set_data_full(G_OBJECT(button), "subtree", g_strdup(subtree), g_free);
     g_object_set_data_full(G_OBJECT(button), "archive", g_strdup(from), g_free);
     g_object_set_data_full(G_OBJECT(button), "source", g_strdup(id), g_free);
@@ -565,6 +609,7 @@ static void restore_check(GtkWidget *button, gpointer data)
     }
     const char *subtree = restore_path(p);
     g_object_set_data_full(G_OBJECT(p->box), "subtree-checked", g_strdup(subtree), g_free);
+    clear_box(g_object_get_data(G_OBJECT(p->box), "report"));
     request(p->desk, p, restore_ready, "restore-check", from, id, to, *subtree ? subtree : NULL,
             NULL);
 }

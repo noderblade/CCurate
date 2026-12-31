@@ -101,6 +101,10 @@ char *appearance_css(struct desk *d)
             ".cc .welcome button {font-size:%dpx;}",
             px(d, 14), px(d, 12), px(d, 13), px(d, 26), px(d, 48), px(d, 20), px(d, 16), px(d, 18));
     }
+    if (d->scale >= 250)
+        g_string_append(css, ".cc .pad,.cc .card,.cc .band,.cc .side {padding:2px 3px;}"
+                            ".cc button,.cc button.primary,.cc entry {padding:1px 5px;}"
+                            ".cc notebook tab {padding:0 2px;}");
     if (d->compact)
         g_string_append(
             css, ".cc button, .cc entry, .cc button.primary {padding:2px 6px;min-height:16px;}"

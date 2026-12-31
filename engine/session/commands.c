@@ -554,6 +554,7 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         err->message[0] = 0;
     }
     int rc = 0;
+    bool unresolved_retry = false;
     if (is("prefer") && n == 3)
         rc = cc_prefer(p, v[0], v[1], v[2], err);
     else if (is("prefer-many") && n >= 3 && n % 3 == 0)
@@ -727,6 +728,9 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
             if (hold(s->file, true, err) < 0 || publication(s, before_edit, err))
                 return -1;
             uint64_t pending = s->info->unverified;
+            uint64_t issues = s->info->issues;
+            char token[37];
+            memcpy(token, s->info->token, sizeof(token));
             if (is("retry")) {
                 rc = cc_retry_pending(s, (const char *const *)(v + 1), n - 1, err);
             } else if (is("include")) {
@@ -745,14 +749,22 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
             if (!rc)
                 rc = publication(s, scan && n == 1 ? after_scan : after_edit, err);
             if (!rc && is("retry")) {
-                if (s->info->unverified >= pending) {
-                    return cc_fail(
-                        err, "Still unverified. Check the source, permissions and open files");
+                if (!strcmp(token, s->info->token)) {
+                    return cc_fail(err, "Still unresolved. Check the mount and review the file reasons");
                 }
-                fprintf(cc_output(), "verified\t%" PRIu64 "\t%" PRIu64 "\n",
-                        pending - s->info->unverified, s->info->unverified);
-                cc_progress("Verified %" PRIu64 " files, %" PRIu64 " still pending\n",
+                if (s->info->unverified < pending) {
+                    fprintf(cc_output(), "verified\t%" PRIu64 "\t%" PRIu64 "\n",
                             pending - s->info->unverified, s->info->unverified);
+                } else if (s->info->issues < issues) {
+                    fprintf(cc_output(), "resolved\t%" PRIu64 "\t%" PRIu64 "\n",
+                            issues - s->info->issues, s->info->issues);
+                } else {
+                    /* The file may now be locked or missing. Persist this
+                     * publication even though no requested issue cleared. */
+                    unresolved_retry = true;
+                }
+                cc_progress("Unverified files: %" PRIu64 ". Incomplete metadata: %" PRIu64 "\n",
+                            s->info->unverified, s->info->metadata_partial);
             }
             if (!rc && !is("describe"))
                 rc = cc_decision_prune(p, err);
@@ -761,7 +773,13 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         return query(p, op, n, v, err);
     if (!rc && cc_uuid(p->revision, err))
         return -1;
-    return rc ? rc : cc_project_store(file, p, false, err);
+    if (!rc) {
+        rc = cc_project_store(file, p, false, err);
+    }
+    if (!rc && unresolved_retry) {
+        return cc_fail(err, "File observations changed. Review the remaining issues in Scan");
+    }
+    return rc;
 #undef is
 }
 

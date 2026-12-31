@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "order_watch.h"
 
 enum { order_page = 100 };
 
@@ -63,8 +64,10 @@ static void show_order(struct desk *d, struct page *p, char **lines, const char 
         caption(box, "gold", "%s", error ? error : "Choose the source order again.");
         return;
     }
-    caption(box, "small", "SOURCE ORDER    /    %s",
-            p->type == jobs ? "REMAINING READS FROM THE LEDGER" : "ENTIRE PLAN");
+    cc_order_observed(p, lines);
+    GtkWidget *title = caption(box, "small", "SOURCE ORDER    /    %s",
+                               p->type == jobs ? "REMAINING READS FROM THE LEDGER" : "ENTIRE PLAN");
+    g_object_set_data(G_OBJECT(title), "order-details", GINT_TO_POINTER(1));
     caption(box, "sub",
             "Refresh after reconnecting. Wait for all jobs to stop before using OS eject.");
     if (p->type == jobs)
@@ -166,4 +169,6 @@ void source_order_controls(struct page *p, GtkWidget *box)
     g_object_set_data(G_OBJECT(p->box), "order-slots", slots);
     stretch(action(line, p->type == jobs ? "Order remaining reads" : "Suggest source order",
                    "border", G_CALLBACK(read_order), p));
+    if (p->type == jobs)
+        cc_order_panel(p, box, slots);
 }

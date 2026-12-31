@@ -460,14 +460,22 @@ void cc_statistics_overlap(struct desk *d, char **s, char **shared)
     source_link(box, d, s[uuid], "distinct", "Distinct", s[groups], distinct_size);
     source_link(box, d, s[uuid], "repeats", "Extra paths", n, known ? repeat_size : NULL);
     source_link(box, d, s[uuid], "shared", "Shared", shared ? shared[2] : NULL, common);
-    source_link(box, d, s[uuid], "exclusive", "Only here", only, local);
+    gboolean partial = d->unavailable;
+    for (guint i = 0; i < d->sources->len && !partial; ++i) {
+        char **row_data = g_ptr_array_index(d->sources, i);
+        partial = strcmp(row_data[pending], "0") != 0;
+    }
+    if (partial)
+        caption(box, "gold", "Exclusive coverage unknown");
+    else
+        source_link(box, d, s[uuid], "exclusive", "Only here", only, local);
     source_link(box, d, s[uuid], "pending", "Unverified", s[pending], known ? pending_size : NULL);
 }
 
 static void overlaps_ready(struct desk *d, struct page *p, char **lines, const char *error)
 {
     (void)p;
-    if (error || d->closing || d->unavailable) {
+    if (error || d->closing) {
         return;
     }
     for (char **line = lines; *line; ++line) {
@@ -487,8 +495,7 @@ static void source_visible(GtkWidget *widget, gpointer data)
 {
     (void)widget;
     struct desk *d = data;
-    if (!d->closing && !d->unavailable &&
-        !g_object_get_data(G_OBJECT(d->tree), "statistics-ready")) {
+    if (!d->closing && !g_object_get_data(G_OBJECT(d->tree), "statistics-ready")) {
         g_object_set_data(G_OBJECT(d->tree), "statistics-ready", GINT_TO_POINTER(1));
         request(d, NULL, overlaps_ready, "compare", d->project, "--explorer", NULL);
     }
@@ -502,9 +509,6 @@ void cc_statistics_source(GtkWidget *parent, struct desk *d, char **s)
     GtkWidget *box = column(parent, 0);
     g_hash_table_insert(d->stats, g_strdup(s[uuid]), box);
     cc_statistics_overlap(d, s, NULL);
-    if (d->unavailable) {
-        caption(box, "gold", "Incomplete project coverage");
-    }
     g_signal_connect(box, "map", G_CALLBACK(source_visible), d);
     if (gtk_widget_get_mapped(box)) {
         source_visible(box, d);

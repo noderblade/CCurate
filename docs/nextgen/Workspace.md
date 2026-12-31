@@ -105,3 +105,18 @@ ccurate hex PROJECT UUID RELATIVE_PATH 4096
 Use **Ctrl+H** outside an editor for original names in the executed archive. Choose **Preview copy** on a recorded file. The application checks the connected archive UUID, recorded path, live bytes and selected metadata before starting the media helper. **Ctrl+Enter** on a verified preview rechecks the file before handing it to the default application. An external program may edit the file. Detached indexes and unchecked imports are for inspection only.
 
 Use **Manage files** for physical changes to the archive bound to the current project. **F6** reviews a physical move, **F7** reviews creating one directory and **Ctrl+Delete** reviews removing a single eligible file. Confirmation is separate and begins on Cancel. Read [Archive recovery](Archive.md) before testing physical changes.
+
+## Commands and display recovery
+
+Use **F2** to find actions by name, shortcut or effect. A disabled action explains which view or selection it needs. **F9** accepts a command such as `scale 112.5`. Escape returns to the originating tab. In Appearance, adjust the scale, font, palette or density to preview changes. Choose Apply to keep the preview. Dismiss the popover to restore the previous settings.
+
+**Ctrl+Shift+T** reopens a tab when closing it was the last undoable layout change. Project changes invalidate old views. When a display disappears the workspace docks the affected windows and retains the floating sizes. **Layout → Restore floating groups** reopens the groups. The compositor determines their placement.
+
+## Measuring a filtered set
+
+1. Open a source in Disk Usage. Choose a grouping such as **Modified year (UTC)**.
+2. Enter a Find expression such as `? ext:raw,cr2 year:2008..2015 sources:1 plan:out`. Choose a measure and press **Apply**.
+3. Select a group to review its matching paths. **Back to groups** retains the expression. An empty query measures all files under the selected folder.
+4. **Potential plan growth** counts distinct verified nonempty content missing from the plan. **Repeated bytes** excludes unverified lengths. A single content group can appear in several buckets. Read the overall totals for the union.
+
+In the folder tree, press **Ctrl+S** to choose an order and **Ctrl+Shift+S** to reverse the whole directory. **Ctrl+Alt+C** chooses columns and **Ctrl+Alt+W** fits visible rows without reading source files. **Ctrl+Alt+L** cycles split sizes and stacked mode. **Backspace** restores the parent page and **F3** opens the contributing context. A selected item can be off the current page after a sort.

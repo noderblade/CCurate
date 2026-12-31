@@ -1,5 +1,6 @@
 #include "ccurate/project.h"
 #include "ui.h"
+#include "order_watch.h"
 #include "attempts.h"
 #include "manual_pause.h"
 #include <fcntl.h>
@@ -361,6 +362,9 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
         p = g_object_get_data(widget, "folder-branch");
     } else if (!p && widget && !strcmp(op->args[1], "check-folder")) {
         p = g_object_get_data(widget, "folder-query");
+    } else if (!p && widget && (!strcmp(op->args[1], "source-order") ||
+                                !strcmp(op->args[1], "job-progress"))) {
+        p = g_object_get_data(widget, "order-query");
     }
     g_auto(GStrv) lines = NULL;
     (void)source;
@@ -385,6 +389,9 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
             cc_scan_batch_free(op->batch);
 #endif
         sync_jobs(d, TRUE);
+        if (d->generation == op->generation && op->args[2])
+            cc_order_event(d, op->args[1], op->args[3], FALSE,
+                           op->error && !op->result ? -1 : op->result);
         if (!d->busy)
             gtk_spinner_stop(GTK_SPINNER(d->activity));
     }
@@ -443,7 +450,8 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
             g_autofree char *status = g_strdup_printf("%s    /    %s", op->args[1], op->error);
             diagnostic(d, "ERROR", status);
         }
-        if (p && !op->error && !strcmp(op->args[1], "preflight"))
+        if (p && !op->error && (!strcmp(op->args[1], "preflight") ||
+                                !strcmp(op->args[1], "restore-check")))
             g_object_set_data_full(widget, "checked-target", g_steal_pointer(&op->target),
                                    release_review);
         if (p && current && op->exposure && !op->error) {
@@ -614,6 +622,11 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
 {
     bool manual = !strcmp(argv[1], "quality") || !strcmp(argv[1], "similarity");
     gboolean loss = !strcmp(argv[1], "exposure");
+    /* A mount notification invalidates the GUI's old binding snapshot.
+     * Only the independent read-only observer can query fresh bindings. */
+    gboolean observer = p && (!strcmp(argv[1], "source-order") ||
+                              !strcmp(argv[1], "job-progress")) &&
+                        g_object_get_data(G_OBJECT(p->box), "order-query") == p;
     gboolean archive_read = !strcmp(argv[1], "archive-file") || !strcmp(argv[1], "archive-names");
     gboolean mutation = done == changed || manual || loss ||
                         !strcmp(argv[1], "archive-index") || !strcmp(argv[1], "archive-import") ||
@@ -710,17 +723,18 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
     op->helper = helper;
     op->inventory = findings;
     op->desk = d;
-    if (!strcmp(argv[1], "preflight")) {
+    if (!strcmp(argv[1], "preflight") || !strcmp(argv[1], "restore-check")) {
         op->target = g_new0(struct cc_review, 1);
         op->target->fd = -1;
         if (p)
             g_object_set_data(G_OBJECT(p->box), "checked-target", NULL);
-    } else if (!strcmp(argv[1], "execute")) {
+    } else if (!strcmp(argv[1], "execute") || !strcmp(argv[1], "restore")) {
         if (p)
             op->target = g_object_steal_data(G_OBJECT(p->box), "checked-target");
         if (!op->target) {
             g_free(op);
-            message(d, "Check this destination before copying");
+            message(d, !strcmp(argv[1], "restore") ? "Check this restore location again"
+                                                  : "Check this destination before copying");
             return;
         }
         p = NULL;
@@ -735,7 +749,7 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         !strcmp(argv[1], "impact") || !strcmp(argv[1], "preflight") ||
         g_str_has_prefix(argv[1], "impact-") || g_str_has_prefix(argv[1], "preview-") ||
         !strcmp(argv[1], "validate") || !strcmp(argv[1], "job-status") ||
-        !strcmp(argv[1], "source-order") || !strcmp(argv[1], "locations") ||
+        (!observer && !strcmp(argv[1], "source-order")) || !strcmp(argv[1], "locations") ||
         !strcmp(argv[1], "live-path") || !strcmp(argv[1], "hex") ||
         !strcmp(argv[1], "compare-archive") || !strcmp(argv[1], "plan-tree") ||
         !strcmp(argv[1], "labels") || !strcmp(argv[1], "decisions") ||
@@ -770,6 +784,10 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         p->directory_request = op;
         op->timer = g_timeout_add(200, progress_tick, op);
     }
+    if (observer) {
+        stop_directory(p);
+        p->directory_request = op;
+    }
     if (p)
         op->serial = ++p->serial;
     if (mutation) {
@@ -783,6 +801,8 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
             show(d, scan, op->tag, main_group);
         }
         sync_jobs(d, TRUE);
+        if (op->args[2])
+            cc_order_event(d, op->args[1], op->args[3], TRUE, 0);
         gtk_spinner_start(GTK_SPINNER(d->activity));
         const char *subject = !strcmp(argv[1], "scan") ? argv[5]
                               : !strcmp(argv[1], "execute") || !strcmp(argv[1], "verify-migration")
