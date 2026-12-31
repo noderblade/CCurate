@@ -1,5 +1,16 @@
 #include "ui.h"
 
+/* A dialog keeps its entry alive, but the form and its signal handlers'
+ * page may have been replaced while the user was choosing a path. */
+static void apply_chosen_path(GtkWidget *entry, GFile *file)
+{
+    if (!file || !gtk_widget_get_root(entry))
+        return;
+    g_autofree char *path = g_file_get_path(file);
+    if (path)
+        gtk_editable_set_text(GTK_EDITABLE(entry), path);
+}
+
 #if GTK_CHECK_VERSION(4, 10, 0)
 static void picked_path(GObject *source, GAsyncResult *result, gpointer data)
 {
@@ -10,9 +21,7 @@ static void picked_path(GObject *source, GAsyncResult *result, gpointer data)
                             : mode == GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER
                                 ? gtk_file_dialog_select_folder_finish(dialog, result, NULL)
                                 : gtk_file_dialog_open_finish(dialog, result, NULL);
-    g_autofree char *path = file ? g_file_get_path(file) : NULL;
-    if (path)
-        gtk_editable_set_text(GTK_EDITABLE(data), path);
+    apply_chosen_path(data, file);
     g_object_unref(data);
 }
 
@@ -34,9 +43,7 @@ static void chosen(GtkNativeDialog *dialog, gint result, gpointer data)
 {
     if (result == GTK_RESPONSE_ACCEPT) {
         g_autoptr(GFile) file = gtk_file_chooser_get_file(GTK_FILE_CHOOSER(dialog));
-        g_autofree char *path = file ? g_file_get_path(file) : NULL;
-        if (path)
-            gtk_editable_set_text(GTK_EDITABLE(data), path);
+        apply_chosen_path(data, file);
     }
     g_object_unref(data);
     g_object_unref(dialog);

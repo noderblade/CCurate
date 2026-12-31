@@ -40,3 +40,16 @@ Explicit moves, drag and drop, **Split active view**, **Output left**, **Output 
 Undo keeps live tabs and their local selections. Tabs opened after the layout change stay available. When reversing a split or a named layout, a newly marked Files tab and a new source form stay open to protect pending work. Undo neither changes the copy plan nor launches a scan. Use the separate **Undo** in Virtual output for plan edits.
 
 The one-step undo is local to this open workspace. A project status reload, switching projects, returning Home or exiting clears it. Named layout saves and deletions, ordinary tab selection, text edits, window resizing and independent appearance settings are outside this command. Window placement remains under the desktop window manager.
+
+## Inspect copies without losing the selection
+
+In **Files** and **Find**, hover over a repeated file name to see a sample of up to six paths across available project catalogs. This lookup runs on demand and reads the catalogs only. It leaves the selection, destination and current tab alone. The total shown in the tooltip is project-wide, even when the row belongs to a comparison of selected sources.
+
+Choose a file for the full, paginated list of known locations. Select a path there to pin its indexed metadata. In a split workspace, pins stay on their selected originals and an unpinned Preview follows the current selection. Press **F3** on a file to explicitly bring up a following view. For an eligible original outside the plan, edit the suggested output name before choosing **Add this original to plan**.
+
+Expand **Indexed metadata** to copy the recorded digest or inspect the original times and ownership. On a connected source, **Show hex** displays up to 256 bytes of the live file. The arrows move by 256 bytes. For a direct jump, type a decimal byte offset or a hexadecimal offset such as `0x1000` and press Enter. **Ctrl+X** switches views outside editable fields. The byte view reports differences in size or timestamps, but reading a range cannot confirm the full digest. A missing source leaves the indexed details available.
+
+```sh
+ccurate locations PROJECT UUID RELATIVE_PATH 0 100 --details
+ccurate hex PROJECT UUID RELATIVE_PATH 4096
+```

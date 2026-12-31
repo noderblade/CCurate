@@ -410,7 +410,7 @@ void preview_selected(struct page *p)
         replace(&d->selected, p->selection);
         replace(&d->selected_id, p->selection_id);
     }
-    struct page *view = show(d, preview, NULL, lower_group);
+    struct page *view = p->type == preview ? p : show_preview(d, TRUE);
     gtk_widget_child_focus(view->header, GTK_DIR_TAB_FORWARD);
 }
 
@@ -844,6 +844,52 @@ static char *date_text(const char *ns, gboolean creation, gboolean detailed)
     return g_strdup_printf("%s    (%s ns)", formatted, ns);
 }
 
+/* Fetch a small sample only when GTK actually asks for a tooltip. The
+ * request is independent of selection, page navigation and live previews. */
+static gboolean request_hint(GtkWidget *button, int x, int y, gboolean keyboard,
+                             GtkTooltip *tooltip, gpointer data)
+{
+    (void)x;
+    (void)y;
+    (void)keyboard;
+    (void)tooltip;
+    struct desk *d = data;
+    if (!g_object_get_data(G_OBJECT(button), "hint-pending") && !d->loading && !d->closing) {
+        g_object_set_data(G_OBJECT(button), "hint-pending", GINT_TO_POINTER(1));
+        request_locations_hint(d, button);
+    }
+    return FALSE;
+}
+
+void show_locations_hint(struct desk *d, GtkWidget *button, char **lines)
+{
+    g_auto(GStrv) info = lines[0] ? fields(lines[0], 15) : NULL;
+    if (!info || strcmp(info[0], "row") || !lines[1])
+        return;
+    g_autoptr(GString) text = g_string_new(gtk_widget_get_tooltip_text(button));
+    gboolean partial = info[15] && !strcmp(info[15], "partial-coverage");
+    g_string_append_printf(text, "\n\n%s    ·    %s paths on %s sources",
+                           partial ? "Available catalogs" : "Entire project", info[5], info[6]);
+    guint shown = 0;
+    for (char **line = lines + 2; *line; ++line) {
+        g_auto(GStrv) entry = fields(*line, 4);
+        if (!entry || strcmp(entry[0], "match"))
+            continue;
+        char **s = lookup(d, entry[1]);
+        if (!s)
+            continue;
+        g_autofree char *path = display_path(entry[2]);
+        g_autofree char *name = display_path(s[label]);
+        g_string_append_printf(text, "\n%s    /    %s", name, path);
+        shown++;
+    }
+    guint64 total = g_ascii_strtoull(info[5], NULL, 10);
+    if (total > shown)
+        g_string_append_printf(text, "\n+ %" G_GUINT64_FORMAT " more in Preview", total - shown);
+    gtk_widget_set_tooltip_text(button, text->str);
+    gtk_widget_trigger_tooltip_query(button);
+}
+
 static void listing(struct desk *d, struct page *p, char **lines, const char *error)
 {
     g_object_set_data(G_OBJECT(p->header), "directory-progress", NULL);
@@ -976,8 +1022,8 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
                                  : empty                        ? "Empty"
                                                                 : "Verified";
             g_autofree char *modified = date_text(entry[9], FALSE, FALSE);
-            item->cells[7] = caption(line_box, "mono", "%s", modified);
             item->cells[6] = caption(line_box, unread ? "gold" : "sub", "%s", status);
+            item->cells[7] = caption(line_box, "mono", "%s", modified);
             g_autofree char *stamp = date_text(entry[9], FALSE, TRUE);
             g_autofree char *tip =
                 g_strdup_printf("%s    /    %s\nModified    %s", s[label], name, stamp);
@@ -1025,6 +1071,8 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
             gtk_widget_set_tooltip_text(item->cells[1], details);
             gtk_widget_set_tooltip_text(item->cells[7], details);
         }
+        if (!folder && !empty && g_ascii_strtoull(entry[is_find ? 4 : 5], NULL, 10) > 1)
+            g_signal_connect(b, "query-tooltip", G_CALLBACK(request_hint), d);
         if (!g_strcmp0(p->selection, path) && (!is_find || !g_strcmp0(id, p->selection_id))) {
             gtk_widget_add_css_class(line_box, "selected");
             g_autofree char *dest = project_path(d->dest, path);
@@ -1244,6 +1292,7 @@ static void catalog_details(struct page *p, GtkWidget *paths, char **file, char 
             file[14], observed[5]);
     caption(fields, "sub", "%s bytes    ·    Extended metadata    %s bytes", file[3], observed[4]);
     if (verified) {
+        caption(fields, "small", "INDEXED SHA-512");
         GtkWidget *digest = caption(fields, "mono", "%s", file[9]);
         gtk_label_set_ellipsize(GTK_LABEL(digest), PANGO_ELLIPSIZE_NONE);
         gtk_label_set_wrap(GTK_LABEL(digest), TRUE);
@@ -1276,8 +1325,12 @@ static void locations(struct desk *d, struct page *p, char **lines, const char *
     if (selected && *selected[root] && !binding_conflict(selected)) {
         if (!strcmp(file[1], "file") && atoi(file[4])) {
             GtkWidget *preview_box = column(line, 4);
-            action(preview_box, p->hex_view ? "Show preview    Ctrl+X" : "Show hex    Ctrl+X",
-                   "border", G_CALLBACK(switch_preview), p);
+            gtk_widget_set_hexpand(preview_box, FALSE);
+            gtk_widget_set_hexpand_set(preview_box, TRUE);
+            GtkWidget *switcher =
+                action(preview_box, p->hex_view ? "Show preview    Ctrl+X" : "Show hex    Ctrl+X",
+                       "border", G_CALLBACK(switch_preview), p);
+            gtk_widget_set_halign(switcher, GTK_ALIGN_START);
             GtkWidget *panel = column(preview_box, 4);
             g_object_set_data(G_OBJECT(p->box), "preview-panel", panel);
             caption(panel, "sub", "Checking the live file…");

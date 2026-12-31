@@ -128,8 +128,11 @@ void stop_directory(struct page *p);
 void toggle_file_date(struct page *p);
 void focus_folder_filter(struct page *p);
 void open_selected(struct page *p);
+struct page *show_preview(struct desk *d, gboolean explicit_focus);
 void preview_selected(struct page *p);
 void toggle_hex_view(struct page *p);
+void request_locations_hint(struct desk *d, GtkWidget *button);
+void show_locations_hint(struct desk *d, GtkWidget *button, char **lines);
 
 typedef void (*response_fn)(struct desk *, struct page *, char **, const char *);
 GtkWidget *row(GtkWidget *parent, int spacing);

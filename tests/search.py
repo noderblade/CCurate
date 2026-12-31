@@ -229,4 +229,35 @@ with tempfile.TemporaryDirectory() as temp:
                                        [one, 'item', '0', '1', '1', '0']]
     assert ordered('search', ('? status:empty plan:out',), 'name', 1) == empty[1:]
     os.chdir('/')
+# Catalog order groups siblings, so e.g. "p!" and "p0" precede "p/a"
+# but compare on opposite sides of it. Equal names from different sources
+# must retain digest order in content views, project order in path views.
+with tempfile.TemporaryDirectory() as temp:
+    os.chdir(temp)
+    run('init', 'p', 'Full paths')
+    for src in ('first', 'second', 'third'):
+        folders = ('p', 'p/a', 'p/a/leaf', 'p!', 'p0', 'z')
+        for folder in folders:
+            Path(src, folder).mkdir(parents=True, exist_ok=True)
+            for name in ('prefix', 'prefix!', 'prefix0', 'prefix\t', 'prefix%', 'prefixé'):
+                Path(src, folder, name).write_bytes((src + folder + name).encode())
+        for name in ('p!!', 'p-', 'p1', 'z!', 'zz'):
+            Path(src, name).write_bytes((src + name).encode())
+        # Exercise run-vector growth, including a non-power-of-two tail.
+        for i in range(139):
+            for suffix in ('', '!'):
+                name = f'branch{i:03}{suffix}'
+                Path(src, name).mkdir()
+                Path(src, name, 'end').write_bytes((src + name).encode())
+        run('scan', 'p', src + '.cci', src, src, '')
+    query = '? kind:file'
+    paths = search(query)
+    content = ordered('content', (), 'natural', len(paths))
+    for op, args, oracle in [('search', (query,), paths), ('content', (), content)]:
+        for reverse in (False, True):
+            order = '-name' if reverse else 'name'
+            expected = sorted(oracle, key=lambda row: unquote_to_bytes(row[2]), reverse=reverse)
+            assert ordered(op, args, order, len(oracle)) == expected
+            assert ordered(op, args, order, len(oracle), 97, 17) == expected[97:114]
+    os.chdir('/')
 print('Stable complete orders, exact pagination, aliases, byte paths and scoped groups passed')

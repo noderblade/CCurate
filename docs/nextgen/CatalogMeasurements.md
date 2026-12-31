@@ -209,3 +209,24 @@ The Linux x86-64 build from `e10c7d8` ran `make bench SCALE=17000000 SOURCES=10`
 | Same aggregate from cache, identical output | 0.268 ms |
 
 Each warm digest run used 100,000 probes. The ten-view merge processed 170,000,000 input groups. The ten views shared storage. See the implementation record for the independent ten-catalog file tests. These measurements do not predict cold drive reads, the size of a catalog with long paths and extensive attributes, or the duration of a physical scan.
+
+## Complete result orders on 17 million entries
+
+The development pass for `54ab7fa` added a second timing for the middle page after a complete sort. This Linux x86-64 run used GCC with `-O2`, a single tmpfs catalog, one flat directory and 17 million generated paths with distinct SHA-512 keys. Compiler and test jobs shared the machine. Each timing materializes 100 entries without drawing a GTK window. Pages in the same row of this table use one in-process cache. Separate CLI invocations do not share that cache.
+
+```sh
+make out/catalog-scale
+CC_BENCH_DIRECTORY=1 CC_BENCH_RESULTS=1 out/catalog-scale 17000000
+```
+
+| Scope and order | First page | Cached middle page |
+| --- | ---: | ---: |
+| Folder, descending size | 11.757 s | 1.266 ms |
+| Folder, newest first | 11.695 s | 1.063 ms |
+| Search, descending size | 15.877 s | 1.008 ms |
+| Search, newest first | 19.103 s | 2.177 ms |
+| Distinct content, digest | 0.075 s | 14.576 ms |
+| Distinct content, newest first | 44.927 s | 1.379 ms |
+| Distinct content, path before the ordered-range optimization | 85.915 s | 7.572 ms |
+
+The file occupied 1,565,618,176 bytes (92.10 per entry). The generator supplies no embedded attributes and leaves format flags at zero. It does not model a mixed media collection. Open took 202.6 ms, integrity verification 78.22 s and construction 233.27 s. Over 100,000 warm hits the digest lookup median was 6.82 µs and p95 was 30.72 µs. Over 100,000 misses differing in the last byte the median was 6.35 µs and p95 was 9.06 µs. These are engineering measurements under variable load, with no pass or fail threshold.

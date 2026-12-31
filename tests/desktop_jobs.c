@@ -345,6 +345,11 @@ static void check_search(struct desk *d)
     g_assert_cmpstr(p->path, ==, "? path:\"private-\" plan:\"in\"");
     await_widget(p, "private-000", TRUE);
     await_widget(p, "Verified", FALSE);
+    GtkWidget *first_row = gtk_widget_get_first_child(p->table);
+    GtkWidget *last = gtk_widget_get_last_child(first_row);
+    GtkWidget *state = gtk_widget_get_prev_sibling(last);
+    g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(state)), ==, "Verified");
+    g_assert_nonnull(strchr(gtk_label_get_text(GTK_LABEL(last)), ':'));
     check_reports(p);
     click(p, "NAME");
     await_widget(p, "private-000", TRUE);
@@ -363,6 +368,16 @@ static void check_search(struct desk *d)
     await_widget(p, "original", TRUE);
     await_widget(p, "alias", TRUE);
     g_assert_null(find_widget(p->content, "private-", TRUE));
+    GtkWidget *hit = await_widget(p, "original", TRUE);
+    guint serial = p->serial;
+    gboolean shown = FALSE;
+    g_autoptr(GObject) tooltip = g_object_new(GTK_TYPE_TOOLTIP, NULL);
+    g_signal_emit_by_name(hit, "query-tooltip", 1, 1, FALSE, tooltip, &shown);
+    while (!strstr(gtk_widget_get_tooltip_text(hit), "Secondary    /    alias"))
+        pump("offline location tooltip");
+    g_assert_cmpuint(p->serial, ==, serial);
+    g_assert_true(!p->selection || !*p->selection);
+    request_locations_hint(d, await_widget(p, "alias", TRUE));
     click(p, "original");
     struct page *inspector = current(d, lower_group);
     g_assert_cmpint(inspector->type, ==, preview);
@@ -428,6 +443,58 @@ static void check_folder_updates(struct desk *d, const char *id)
     source = show(d, files, id, main_group);
     await_widget(source, "arrival", TRUE);
     close_tab(NULL, source);
+}
+
+static void check_pinned_previews(struct desk *d)
+{
+    forget_layout(d);
+    close_views(d);
+    char **first = g_ptr_array_index(d->sources, 0);
+    replace(&d->selected_id, first[uuid]);
+    replace(&d->selected, "original");
+    struct page *left = show(d, preview, NULL, lower_group);
+    click(left, "alias");
+    g_assert_true(left->pinned);
+    place_tab(left, main_group);
+    split_view(d, split_right);
+    struct page *right = current(d, base_groups);
+    g_assert_true(right->pinned);
+    click(right, "original");
+    g_assert_cmpstr(right->path, !=, left->path);
+
+    /* Browsing leaves both pins visible. Explicit F3 opens a follower.
+     * The follower is deliberately between two pins in restore order. */
+    struct page *source = show(d, files, first[uuid], side_group);
+    click(source, "private-000");
+    g_assert_null(current(d, lower_group));
+    preview_selected(source);
+    struct page *follower = current(d, lower_group);
+    g_assert_nonnull(follower);
+    g_assert_false(follower->pinned);
+    g_assert_cmpstr(follower->selection, ==, "private-000");
+    click(source, "private-001");
+    g_assert_cmpstr(follower->selection, ==, "private-001");
+    g_assert_cmpstr(left->selection, ==, "alias");
+    g_assert_cmpstr(right->selection, ==, "original");
+    preview_selected(right);
+    g_assert_cmpint(d->active, ==, base_groups);
+    g_autoptr(GKeyFile) key = capture_layout(d, TRUE);
+    forget_layout(d);
+    close_views(d);
+    replace(&d->selected, "");
+    replace(&d->selected_id, "");
+    apply_snapshot(d, key, FALSE);
+    g_assert_cmpstr(d->selected, ==, "private-001");
+    g_assert_cmpstr(d->selected_id, ==, first[uuid]);
+    g_assert_cmpstr(current(d, main_group)->selection, ==, "alias");
+    g_assert_cmpstr(current(d, base_groups)->selection, ==, "original");
+    follower = current(d, lower_group);
+    render(follower);
+    g_assert_cmpstr(follower->selection, ==, "private-001");
+    await_widget(follower, "KNOWN LOCATIONS", FALSE);
+    close_views(d);
+    restore_tree(d, base_groups, NULL);
+    show(d, overview, NULL, main_group);
 }
 
 static gboolean exercise(gpointer data)
@@ -607,6 +674,7 @@ static gboolean exercise(gpointer data)
                   GTK_ROOT(d->floating[side_group]));
     reattach(d, side_group);
     settle();
+    check_pinned_previews(d);
     check_preferences(d);
     gtk_window_destroy(GTK_WINDOW(d->window));
     return G_SOURCE_REMOVE;

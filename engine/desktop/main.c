@@ -474,21 +474,80 @@ static int automatic_group(struct desk *d, int preferred)
     return d->active;
 }
 
+/* A pinned preview belongs to its own path. It must not swallow a request
+ * to update a follower in another group or change the selection on restore. */
+struct page *show_preview(struct desk *d, gboolean explicit_focus)
+{
+    struct page *held = NULL, *follower = NULL;
+    int group = -1;
+    for (int i = 0; i < d->n_groups; ++i) {
+        struct page *p = current(d, i);
+        if (!p || p->type != preview)
+            continue;
+        if (p->pinned) {
+            held = p;
+            continue;
+        }
+        render(p);
+        if (!follower || i == lower_group || i == d->active) {
+            follower = p;
+            group = i;
+        }
+    }
+    if (follower) {
+        if (explicit_focus) {
+            d->active = group;
+            show_group(d, group);
+        }
+        return follower;
+    }
+    for (int i = 0; i < d->n_groups; ++i) {
+        struct page *visible = current(d, i);
+        if (d->locked[i] || (!explicit_focus && i == d->active) ||
+            (visible && visible->type == preview && visible->pinned))
+            continue;
+        GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
+        for (int j = 0; j < gtk_notebook_get_n_pages(book); ++j) {
+            GtkWidget *w = gtk_notebook_get_nth_page(book, j);
+            struct page *p = g_object_get_data(G_OBJECT(w), "page");
+            if (p->type != preview || p->pinned)
+                continue;
+            gtk_notebook_set_current_page(book, j);
+            d->active = i;
+            show_group(d, i);
+            render(p);
+            return p;
+        }
+    }
+    /* Browsing alone leaves existing pins on screen. F3 explicitly asks for
+     * a following view, preferably without covering the pinned original. */
+    if (held && !explicit_focus)
+        return held;
+    group = automatic_group(d, lower_group);
+    if (held && current(d, group))
+        for (int i = 0; i < base_groups; ++i)
+            if (!d->locked[i] && !current(d, i)) {
+                group = i;
+                break;
+            }
+    follower = new_tab(d, preview, NULL, group);
+    render(follower);
+    return follower;
+}
+
 struct page *show(struct desk *d, enum view type, const char *id, int pane)
 {
+    if (type == preview)
+        return show_preview(d, FALSE);
     for (int i = 0; i < d->n_groups; i++) {
         GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
         for (int j = 0; j < gtk_notebook_get_n_pages(book); j++) {
             GtkWidget *w = gtk_notebook_get_nth_page(book, j);
             struct page *p = g_object_get_data(G_OBJECT(w), "page");
             if (p->type == type && !g_strcmp0(p->id, id ? id : "")) {
-                if (type == preview && d->locked[i] && j != gtk_notebook_get_current_page(book))
-                    continue;
                 gtk_notebook_set_current_page(book, j);
                 d->active = i;
                 show_group(d, i);
-                if (type == preview && !p->pinned)
-                    render(p);
                 return p;
             }
         }
@@ -898,6 +957,12 @@ static GKeyFile *capture_layout(struct desk *d, gboolean session)
         store_searches(d, key);
     g_key_file_set_boolean(key, "ui", "reversed", d->reversed);
     g_key_file_set_string(key, "ui", "dest", d->dest);
+    if (d->selected_id && *d->selected_id && d->selected) {
+        g_autofree char *selected =
+            g_base64_encode((const guchar *)d->selected, strlen(d->selected));
+        g_key_file_set_string(key, "ui", "selected-id", d->selected_id);
+        g_key_file_set_string(key, "ui", "selected", selected);
+    }
     g_key_file_set_integer(key, "ui", "active", d->active);
     g_key_file_set_integer(key, "ui", "groups", d->n_groups);
     g_key_file_set_integer(key, "ui", "maximized", d->maximized + 1);
@@ -1323,6 +1388,12 @@ static void apply_snapshot(struct desk *d, GKeyFile *key, gboolean preset)
     g_autofree char *dest = g_key_file_get_string(key, "ui", "dest", NULL);
     if (!preset)
         replace(&d->dest, dest);
+    if (!preset || !d->selected_id || !*d->selected_id) {
+        g_autofree char *id = g_key_file_get_string(key, "ui", "selected-id", NULL);
+        g_autofree char *selected = layout_string(key, "ui", "selected");
+        replace(&d->selected_id, id);
+        replace(&d->selected, selected);
+    }
     for (guint i = 0; i < d->sources->len; i++) {
         char **s = g_ptr_array_index(d->sources, i);
         if (g_key_file_get_boolean(key, "expanded", s[uuid], NULL))
@@ -1380,8 +1451,10 @@ static void apply_snapshot(struct desk *d, GKeyFile *key, gboolean preset)
             if (type == preview) {
                 p->hex_view = g_key_file_get_boolean(key, section, "hex-view", NULL);
                 p->byte_offset = g_key_file_get_uint64(key, section, "byte-offset", NULL);
-                replace(&d->selected_id, p->path);
-                replace(&d->selected, p->selection);
+                if (!p->pinned && !*d->selected_id) {
+                    replace(&d->selected_id, p->path);
+                    replace(&d->selected, p->selection);
+                }
             }
             render(p);
         }

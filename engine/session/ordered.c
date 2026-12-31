@@ -36,6 +36,7 @@ struct build {
     uint32_t *ranks;
     size_t capacity, used, allocated;
     struct item *items;
+    size_t *names, named;
     char *strings;
 };
 
@@ -227,8 +228,10 @@ static int metadata_key(struct build *b, struct item *item, const struct cc_entr
 {
     if (item->key != e->key.size)
         return cc_fail(err, "Inconsistent representative length");
-    if (b->column == name)
+    if (b->column == name) {
+        b->names[b->named++] = (size_t)(item - b->items);
         return store_name(b, e->path, &item->key, err);
+    }
     item->key = time_key(e->mtime_ns);
     return 0;
 }
@@ -323,40 +326,87 @@ done:
     return rc;
 }
 
-/* Both orders are stable. Descending changes only the requested field.
- * Equal keys keep natural order across page boundaries in either direction. */
-static int sort_names(struct build *b, struct item *work, struct cc_error *err)
+/* A directory's siblings are byte-ordered. A recursive walk across parent
+ * ranges, aliases and catalog boundaries need not be. Check every adjacent
+ * pair of full paths and merge only the runs that really are ordered.
+ * Input numbers are natural ranks (digest order or search encounter order).
+ * Reverse their tie-break before reversing the final output, so descending
+ * also keeps equal names in their original order. */
+static bool before(const struct build *b, size_t i, size_t j)
+{
+    int cmp = strcmp(b->strings + b->items[i].key, b->strings + b->items[j].key);
+    return cmp ? cmp < 0 : b->reverse ? i > j : i < j;
+}
+
+static int sort_names(struct build *b, struct cc_error *err)
 {
     size_t count = b->index->count;
-    struct item *in = b->items, *out = work;
-    unsigned pass = 0, passes = 0;
-    for (size_t span = 1; span < count; span *= 2)
-        ++passes;
-    for (size_t span = 1; span < count; span *= 2) {
+    size_t *in = b->names, *work = NULL, *runs = NULL;
+    size_t n = 0, cap = 0;
+    int rc = -1;
+    if (!b->search && b->named != count)
+        return cc_fail(err, "Incomplete original name order");
+    for (size_t i = 0; i < count; ++i) {
+        if (!(i & 4095) && cc_cancelled)
+            goto stop;
+        if (b->search)
+            in[i] = i;
+        if (i && before(b, in[i - 1], in[i]))
+            continue;
+        if (n == cap) {
+            cap = cap ? cap * 2 : 128;
+            size_t *larger = realloc(runs, sizeof(*runs) * cap);
+            if (!larger)
+                goto oom;
+            runs = larger;
+        }
+        runs[n++] = i;
+    }
+    if (n > 1 && !(work = malloc(count * sizeof(*work))))
+        goto oom;
+    size_t *out = work;
+    while (n > 1) {
         if (count >= 65536 && cc_active_job && cc_active_job->progress)
-            cc_progress("Ordering %zu names    /    pass %u of %u", count, ++pass, passes);
-        for (size_t i = 0; i < count; i += 2 * span) {
-            size_t left = i, right = i + span, last = right + span;
-            if (last > count)
-                last = count;
-            for (size_t j = i; j < last; ++j) {
+            cc_progress("Ordering %zu names    /    merging %zu sorted ranges", count, n);
+        for (size_t i = 0; i < n; i += 2) {
+            size_t left = runs[i], mid = i + 1 < n ? runs[i + 1] : count;
+            size_t right = mid, last = i + 2 < n ? runs[i + 2] : count;
+            runs[i / 2] = left;
+            for (size_t j = left; j < last; ++j) {
                 if (!(j & 4095) && cc_cancelled)
-                    return cancelled(err);
-                bool take_left = right >= last;
-                if (!take_left && left < i + span) {
-                    int cmp = strcmp(b->strings + in[left].key, b->strings + in[right].key);
-                    take_left = b->reverse ? cmp >= 0 : cmp <= 0;
-                }
-                out[j] = take_left ? in[left++] : in[right++];
+                    goto stop;
+                bool first = right == last || (left < mid && before(b, in[left], in[right]));
+                out[j] = first ? in[left++] : in[right++];
             }
         }
-        struct item *tmp = in;
+        n = (n + 1) / 2;
+        size_t *tmp = in;
         in = out;
         out = tmp;
     }
-    if (in != b->items)
-        memcpy(b->items, in, count * sizeof(*in));
-    return 0;
+    free(runs);
+    runs = NULL;
+    free(b->strings);
+    b->strings = NULL;
+    b->index->rows = malloc(count * sizeof(*b->index->rows));
+    if (!b->index->rows)
+        goto oom;
+    for (size_t i = 0; i < count; ++i) {
+        if (!(i & 4095) && cc_cancelled)
+            goto stop;
+        b->index->rows[b->reverse ? count - 1 - i : i] = b->items[in[i]].ref;
+    }
+    rc = 0;
+    goto done;
+stop:
+    cancelled(err);
+    goto done;
+oom:
+    cc_fail(err, "Cannot allocate name order. Narrow the scope or query");
+done:
+    free(runs);
+    free(work);
+    return rc;
 }
 
 static int sort_numbers(struct build *b, struct item *work, struct cc_error *err)
@@ -416,19 +466,30 @@ static int finish(struct build *b, struct cc_error *err)
             index->rows = rows;
         return 0;
     }
+    if (b->column == name) {
+        b->names = malloc(index->count * sizeof(*b->names));
+        if (!b->names)
+            return cc_fail(err, "Cannot allocate name order");
+    }
     if (!b->search && (b->column == name || b->column == mtime) && group_keys(b, err))
         return -1;
     if (cc_active_job && cc_active_job->progress)
         cc_progress("Sorting %zu results", index->count);
+    if (b->column == name) {
+        int rc = sort_names(b, err);
+        free(b->names);
+        b->names = NULL;
+        free(b->items);
+        b->items = NULL;
+        return rc;
+    }
     struct item *work = malloc(index->count * sizeof(*work));
     if (!work)
         return cc_fail(err, "Cannot allocate sort workspace. Narrow the scope or query");
-    int rc = b->column == name ? sort_names(b, work, err) : sort_numbers(b, work, err);
+    int rc = sort_numbers(b, work, err);
     free(work);
     if (rc)
         return -1;
-    free(b->strings);
-    b->strings = NULL;
     index->rows = malloc(index->count * sizeof(*index->rows));
     if (!index->rows)
         return cc_fail(err, "Cannot allocate sorted result");
@@ -632,6 +693,7 @@ done:
         cc_search_index_clear(b.index);
     if (!groups)
         free(b.ids);
+    free(b.names);
     free(b.scope);
     free(b.strings);
     free(b.items);

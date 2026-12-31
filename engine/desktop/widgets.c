@@ -271,6 +271,8 @@ void theme(struct desk *d)
         ".cc * {border-radius:0;box-shadow:none;text-shadow:none;}"
         ".cc button, .cc entry {border:1px solid transparent;padding:6px 10px;"
         "min-height:19px;background:transparent;color:@fg;}"
+        ".cc entry text {color:@fg;caret-color:@fg;}"
+        ".cc entry selection,.cc label selection {background:@blue;color:@tab;}"
         ".cc button:hover, .cc .selected {background:@hover;}"
         ".cc button:focus-visible, .cc entry:focus-within {outline:1px solid @blue;}"
         ".cc .link, .cc button.link {color:@blue;font-weight:bold;}"

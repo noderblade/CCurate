@@ -15,7 +15,7 @@ struct operation {
     enum view origin;
     int result;
     char **args, *text, *error;
-    gboolean mutation;
+    gboolean mutation, hint;
     GSubprocess *helper;
     atomic_int cancelled;
     char *report;
@@ -234,7 +234,13 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
         g_autofree char *status = g_strdup_printf("Completed    /    %s", op->args[1]);
         message(d, status);
     }
-    if (d->generation == op->generation && (current || op->done == changed)) {
+    if (op->hint) {
+        if (d->generation == op->generation && widget && gtk_widget_get_root(GTK_WIDGET(widget)) &&
+            !op->error && op->text && !d->closing && !strcmp(op->snapshot, d->snapshot)) {
+            lines = g_strsplit(op->text, "\n", -1);
+            show_locations_hint(d, GTK_WIDGET(widget), lines);
+        }
+    } else if (d->generation == op->generation && (current || op->done == changed)) {
         if (!op->error && p && p->type == files && !strcmp(op->args[1], "add")) {
             for (guint i = 4; op->args[i] && op->args[i + 1]; i += 2)
                 g_hash_table_remove(p->marks, op->args[i]);
@@ -366,7 +372,7 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
 }
 
 static void launch(struct desk *d, struct page *p, response_fn done, const char **argv,
-                   const char *report)
+                   const char *report, GtkWidget *hint)
 {
     bool manual = !strcmp(argv[1], "quality") || !strcmp(argv[1], "similarity");
     gboolean mutation = done == changed || manual || !strcmp(argv[1], "audit-run") ||
@@ -430,7 +436,8 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
     op->mutation = mutation;
     op->args = g_strdupv((char **)argv);
     op->report = g_strdup(report);
-    g_weak_ref_init(&op->page, p ? p->box : NULL);
+    op->hint = hint != NULL;
+    g_weak_ref_init(&op->page, hint ? hint : p ? p->box : NULL);
     g_mutex_init(&op->mutex);
     atomic_init(&op->cancelled, 0);
     if (p && ordered) {
@@ -470,9 +477,25 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
     g_task_run_in_thread(task, process_job);
 }
 
+void request_locations_hint(struct desk *d, GtkWidget *button)
+{
+    const char *args[] = {d->cli,
+                          "locations",
+                          d->project,
+                          g_object_get_data(G_OBJECT(button), "uuid"),
+                          g_object_get_data(G_OBJECT(button), "path"),
+                          "0",
+                          "6",
+                          "--details",
+                          NULL};
+    /* A tooltip belongs to the row button. Never supersede a tab request,
+     * and let a discarded page take its hint target with it. */
+    launch(d, NULL, NULL, args, NULL, button);
+}
+
 void submit(struct desk *d, struct page *p, response_fn done, const char **argv)
 {
-    launch(d, p, done, argv, NULL);
+    launch(d, p, done, argv, NULL, NULL);
 }
 
 void project_report(struct desk *d, const char *path, const char **argv)
@@ -502,7 +525,7 @@ void project_report(struct desk *d, const char *path, const char **argv)
             return;
         }
     }
-    launch(d, NULL, changed, argv, selected);
+    launch(d, NULL, changed, argv, selected, NULL);
 #else
     (void)path;
     (void)argv;
