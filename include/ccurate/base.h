@@ -53,7 +53,12 @@ extern _Thread_local atomic_int *cc_stop_token;
 typedef void (*cc_progress_fn)(void *context, const char *message);
 void cc_progress(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 FILE *cc_output(void);
+struct cc_review {
+    int fd;
+    char uuid[37];
+};
 struct cc_job {
+    struct cc_review *target;
     FILE *output;
     const char *expected;
     atomic_int *cancel;

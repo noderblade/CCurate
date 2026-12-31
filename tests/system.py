@@ -143,7 +143,9 @@ def workflow():
 
 def exact_names():
     Path('names/dir').mkdir(parents=True)
-    name = b'names/dir/100%\xff\t\n'
+    # Keep the byte-exact check on APFS with an accepted multibyte character.
+    suffix = b'\xf0\x9f\x8c\x8d' if sys.platform == 'darwin' else b'\xff'
+    name = b'names/dir/100%' + suffix + b'\t\n'
     with open(name, 'wb') as f:
         f.write(b'raw')
     Path('names/dir/one').touch()

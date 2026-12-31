@@ -46,16 +46,20 @@ static struct cc_origin origin(char *id, char *root, char *path, unsigned mode, 
     o.entry.kind = directory ? CC_DIR : CC_FILE;
     o.entry.mtime_ns = 1011111111000000000;
     o.entry.atime_ns = 1011111111000000000;
-    o.entry.uid = geteuid();
-    o.entry.gid = getegid();
+    /* Match scanner ownership, including when a new file inherits its
+     * parent directory's group rather than the process's primary group. */
+    char *name = cc_join(root, path);
+    struct stat st;
+    check(name && !stat(name, &st));
+    o.entry.uid = st.st_uid;
+    o.entry.gid = st.st_gid;
     if (!directory) {
-        char *name = cc_join(root, path);
         int fd = open(name, O_RDONLY);
         check(fd >= 0 && !cc_hash_fd(fd, &o.entry.key, &error));
         o.entry.verified = true;
         close(fd);
-        free(name);
     }
+    free(name);
     return o;
 }
 
@@ -144,6 +148,81 @@ static void scoped_operations(char *a, char *b)
     check(cc_restore_scope("scope", a, "day/two", "single", true, &error) < 0);
 }
 
+struct binding_probe {
+    char uuid[37];
+    unsigned calls;
+    bool reject;
+    bool swap;
+};
+
+static int record_binding(const char *uuid, void *ctx, struct cc_error *err)
+{
+    struct binding_probe *probe = ctx;
+    check(strlen(uuid) == 36);
+    probe->calls++;
+    memcpy(probe->uuid, uuid, 37);
+    /* Even a callback that fails to persist the project sees a durable
+     * empty ledger, with no file or directory created by this execution. */
+    check(!access("bound/.ccurate/archive.ccr", F_OK));
+    check(access("bound/zero", F_OK) && errno == ENOENT);
+    int fd = open("bound", O_RDONLY | O_DIRECTORY);
+    check(fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) < 0);
+    close(fd);
+    if (probe->swap) {
+        check(!rename("bound", "prior") && !mkdir("bound", 0700));
+    }
+    return probe->reject ? cc_fail(err, "Cannot store project binding") : 0;
+}
+
+static void bound_execution(struct cc_placement *p)
+{
+    check(!mkdir("bound", 0700) && !mkdir("substitute", 0700));
+    int pin = open("bound", O_RDONLY | O_DIRECTORY);
+    check(pin >= 0);
+    struct binding_probe probe = {.reject = true};
+    check(cc_execute_bound("substitute", p, 1, "", pin, record_binding, &probe, &error) < 0);
+    check(!probe.calls && access("substitute/.ccurate", F_OK));
+    check(cc_execute_bound("bound", p, 1, "wrong", pin, record_binding, &probe, &error) < 0);
+    check(!probe.calls && access("bound/.ccurate", F_OK));
+    check(cc_execute_bound("bound", p, 1, "", pin, record_binding, &probe, &error) < 0);
+    char id[37];
+    check(probe.calls == 1 && !cc_archive_identity("bound", id, &error));
+    check(!strcmp(probe.uuid, id) && access("bound/zero", F_OK));
+    probe.reject = false;
+    check(cc_execute_bound("bound", p, 1, "", pin, record_binding, &probe, &error) < 0);
+    check(cc_execute_bound("bound", p, 1, "wrong", pin, record_binding, &probe, &error) < 0);
+    check(probe.calls == 1 && access("bound/zero", F_OK));
+    probe.swap = true;
+    check(cc_execute_bound("bound", p, 1, id, pin, record_binding, &probe, &error) < 0);
+    check(probe.calls == 2 && access("bound/.ccurate", F_OK) && access("prior/zero", F_OK));
+    check(!rename("bound", "other") && !rename("prior", "bound"));
+    probe.swap = false;
+    check(!cc_execute_bound("bound", p, 1, id, pin, record_binding, &probe, &error));
+    check(probe.calls == 3 && !access("bound/zero", F_OK));
+    close(pin);
+}
+
+static void waiting_donor(struct cc_placement *p)
+{
+    check(!mkdir("wait", 0700));
+    struct cc_key expected = p->origins[0].entry.key;
+    for (size_t i = 0; i < p->count; i++) {
+        p->origins[i].entry.key.sha512[0] ^= 1;
+    }
+    check(cc_execute("wait", p, 1, &error) == 2);
+    struct cc_book book;
+    check(!cc_book_open(&book, "wait", false, &error));
+    check(!book.count && !book.sequence);
+    cc_book_close(&book);
+    for (size_t i = 0; i < p->count; i++) {
+        p->origins[i].entry.key = expected;
+        p->origins[i].observed_change = false;
+    }
+    struct cc_placement replacement = {p->dest, p->origins + 1, 1};
+    check(!cc_execute("wait", &replacement, 1, &error));
+    check(!cc_archive_verify("wait", true, &error));
+}
+
 int main(void)
 {
     char temp[] = "/tmp/ccurate-transfer-XXXXXX";
@@ -167,6 +246,8 @@ int main(void)
     struct cc_origin dir = origin(a, "a", "empty", 0700, true);
     struct cc_placement plan[] = {
         {"photos/selected", candidates, 3}, {"zero", &zero, 1}, {"empty", &dir, 1}};
+    bound_execution(&plan[1]);
+    waiting_donor(plan);
     publication_recovery(&plan[1], false);
     publication_recovery(&plan[1], true);
     char identity[37], previous[37];
@@ -202,7 +283,8 @@ int main(void)
     check(cc_execute("target", plan, 3, &error) < 0);
     check(!unlink("target/.ccurate/unrecognized"));
     check(!cc_archive_verify("target", false, &error));
-    check(cc_archive_verify("target", true, &error) < 0);
+    check(!cc_archive_verify("target", true, &error));
+    check(cc_audit_scope("target", "photos/selected", &error) < 0);
     check(!access("target/zero", F_OK) && !access("target/empty", F_OK));
     file("a/picture", "picture BYTES");
     candidates[0].live = "a";

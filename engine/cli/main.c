@@ -19,6 +19,7 @@ static const char help[] =
     "ccurate layout-save PROJECT STATE\n"
     "ccurate describe PROJECT UUID LABEL NOTE\n"
     "ccurate bind|locate PROJECT UUID ROOT_OR_CATALOG\n"
+    "ccurate refresh-confirmed PROJECT UUID (allow verified mass removal)\n"
     "ccurate unbind|detach|refresh|incremental|exclusions PROJECT UUID\n"
     "ccurate exclude|locations|quality|similarity PROJECT UUID RELATIVE_PATH\n"
     "ccurate list PROJECT UUID DIRECTORY [OFFSET LIMIT]\n"

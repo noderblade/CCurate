@@ -50,7 +50,12 @@ int cc_plan_swap(struct cc_project *p, bool redo, struct cc_error *err);
 int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err);
 int cc_donors(struct cc_project *p, struct cc_error *err);
 int cc_plan_edit(struct cc_project *p, const char *old, const char *new_name, struct cc_error *err);
-int cc_plan_run(struct cc_project *p, const char *target, bool run, struct cc_error *err);
+struct cc_target {
+    const char *root, *file, *expected;
+    int fd;
+    bool execute;
+};
+int cc_plan_run(struct cc_project *p, const struct cc_target *target, struct cc_error *err);
 typedef int (*cc_match_fn)(const char *uuid, struct cc_entry *entry, uint64_t paths, size_t sources,
                            void *context);
 int cc_content(struct cc_project *p, uint64_t offset, uint64_t limit, cc_match_fn visit,

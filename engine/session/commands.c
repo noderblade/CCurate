@@ -1,5 +1,6 @@
 #include "internal.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -169,7 +170,8 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
     if (cc_active_job->expected && *cc_active_job->expected &&
         strcmp(p->snapshot, cc_active_job->expected))
         return cc_fail(err, "Project or catalog changed. Refresh and review the current selection");
-    bool scan = is("scan") || is("refresh") || is("incremental") || is("execute");
+    bool scan = is("scan") || is("refresh") || is("refresh-confirmed") || is("incremental") ||
+                is("execute");
     /* Descriptors intentionally live until the job ends, covering the
      * final atomic publication and all cleanup paths. */
     if (scan) {
@@ -220,7 +222,7 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
     } else if ((is("undo") || is("redo")) && !n) {
         rc = cc_plan_swap(p, is("redo"), err);
     } else if (is("approve") && !n) {
-        rc = cc_plan_run(p, NULL, false, err);
+        rc = cc_plan_run(p, NULL, err);
     } else if ((is("preflight") || is("execute")) && n == 1) {
         if (!p->approved)
             return cc_fail(err, "Review and approve the current plan first");
@@ -245,6 +247,10 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         }
         if (!rc && hold(target, true, err) < 0)
             rc = -1;
+        struct cc_review *review = cc_active_job->target;
+        int target_fd = rc ? -1 : open(target, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (!rc && target_fd < 0)
+            rc = cc_fail(err, "Cannot pin target directory");
         char identity[37] = {0};
         if (!rc) {
             int known = cc_archive_identity(target, identity, err);
@@ -254,18 +260,23 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
                 rc = cc_fail(err,
                              "Unexpected archive. Mount the original destination before resuming");
         }
+        if (!rc && is("execute") && review) {
+            struct stat a, b;
+            if (review->fd < 0 || strcmp(review->uuid, identity) || fstat(review->fd, &a) ||
+                fstat(target_fd, &b) || a.st_dev != b.st_dev || a.st_ino != b.st_ino)
+                rc = cc_fail(err, "The checked destination changed. Review the target again");
+        }
         if (!rc) {
-            rc = cc_plan_run(p, target, is("execute"), err);
-            if (is("execute") && !*p->archive) {
-                struct cc_error check = {0};
-                if (!cc_archive_identity(target, identity, &check)) {
-                    memcpy(p->archive, identity, sizeof(identity));
-                    if (cc_uuid(p->revision, &check) || cc_project_store(file, p, false, &check))
-                        rc = cc_fail(err, "Check destination. Failed to persist binding: %s",
-                                     check.message);
-                }
+            struct cc_target scope = {target, file, identity, target_fd, is("execute")};
+            rc = cc_plan_run(p, &scope, err);
+            if (!rc && review && !scope.execute) {
+                review->fd = target_fd;
+                target_fd = -1;
+                memcpy(review->uuid, identity, 37);
             }
         }
+        if (target_fd >= 0)
+            close(target_fd);
         free(target);
         return rc;
     } else if ((is("move") && n == 2) || (is("remove") && n == 1)) {
@@ -274,7 +285,7 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         /* cc_open_sources verified the replacement's identity. */
     } else if ((is("detach") && n == 1) || (is("unbind") && n == 1) || (is("bind") && n == 2) ||
                (is("describe") && n == 3) || (is("exclude") && n == 2) ||
-               ((is("refresh") || is("incremental")) && n == 1) ||
+               ((is("refresh") || is("refresh-confirmed") || is("incremental")) && n == 1) ||
                ((is("add") || is("impact")) && n >= 3 && (n % 2))) {
         int id = cc_source_id(p, v[0]);
         if (id < 0)
@@ -307,6 +318,8 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
                 rc = cc_exclude(s->file, v[1], err);
             else if (!s->online)
                 return cc_fail(err, "Mount the source and confirm its binding");
+            else if (is("refresh-confirmed"))
+                rc = cc_scan_confirmed(s->file, s->binding, NULL, NULL, NULL, 0, true, err);
             else
                 rc = cc_scan(s->file, s->binding, NULL, NULL, NULL, 0, is("refresh"), err);
             p->approved = false;

@@ -443,7 +443,74 @@ static int resolve(struct cc_project *p, struct cc_selection *a, struct cc_place
     return cc_fail(err, "Review required: chosen origin missing or changed: %s", a->path);
 }
 
-int cc_plan_run(struct cc_project *p, const char *target, bool run, struct cc_error *err)
+struct publication {
+    struct cc_project *project;
+    const char *file;
+};
+
+static int bind_target(const char *uuid, void *context, struct cc_error *err)
+{
+    struct publication *pub = context;
+    struct cc_project *p = pub->project;
+    if (*p->archive)
+        return strcmp(uuid, p->archive) ? cc_fail(err, "Unexpected archive identity") : 0;
+    memcpy(p->archive, uuid, 37);
+    if (cc_uuid(p->revision, err))
+        return -1;
+    return cc_project_store(pub->file, p, false, err);
+}
+
+/* Never reinterpret a missing mount as a complete source inventory. Correct
+ * only the specific donor paths for which the reader observed a discrepancy. */
+static int correct_donors(struct cc_project *p, struct cc_placement *items, struct cc_error *err)
+{
+    struct observed {
+        const char **paths;
+        size_t n, cap;
+    };
+    struct observed *sources = calloc(p->count, sizeof(*sources));
+    if (!sources)
+        return cc_fail(err, "Out of memory while reconciling sources");
+    int rc = 0;
+    for (size_t i = 0; i < p->n; i++) {
+        for (size_t j = 0; j < items[i].count; j++) {
+            struct cc_origin *o = items[i].origins + j;
+            if (!o->observed_change)
+                continue;
+            int id = cc_source_id(p, o->uuid);
+            if (id < 0)
+                continue;
+            struct observed *list = sources + id;
+            if (list->n == list->cap) {
+                size_t cap = list->cap ? 2 * list->cap : 8;
+                const char **next = realloc(list->paths, cap * sizeof(*next));
+                if (!next) {
+                    rc = cc_fail(err, "Cannot collect changed source paths");
+                    goto done;
+                }
+                list->cap = cap;
+                list->paths = next;
+            }
+            list->paths[list->n++] = o->entry.path;
+        }
+    }
+    for (size_t i = 0; i < p->count; i++) {
+        const struct cc_source *s = p->sources + i;
+        struct observed *list = sources + i;
+        if (!list->n || !s->online)
+            continue;
+        struct cc_error problem = {0};
+        if (cc_catalog_correct(s->file, s->binding, list->paths, list->n, &problem))
+            rc = cc_fail(err, "Review source %s before resuming: %s", s->uuid, problem.message);
+    }
+done:
+    for (size_t i = 0; i < p->count; i++)
+        free(sources[i].paths);
+    free(sources);
+    return rc;
+}
+
+int cc_plan_run(struct cc_project *p, const struct cc_target *target, struct cc_error *err)
 {
     if (!p->n || p->missing)
         return cc_fail(err, "No placements or a linked catalog is missing");
@@ -466,26 +533,30 @@ int cc_plan_run(struct cc_project *p, const char *target, bool run, struct cc_er
             memcpy(p->sources[i].token, p->sources[i].info->token, 37);
         p->approved = true;
     }
-    if (!rc && target)
-        rc = run ? cc_execute(target, items, p->n, err) : cc_preflight(target, items, p->n, err);
-    if (target && run) {
-        for (size_t i = 0; i < p->n; i++)
-            for (size_t j = 0; j < items[i].count; j++) {
-                struct cc_origin *o = items[i].origins + j;
-                if (!o->observed_change)
-                    continue;
-                struct cc_source *s = p->sources + cc_source_id(p, o->uuid);
-                if (!s->online)
-                    continue;
-                s->online = false;
-                struct cc_error secondary = {0};
-                if (cc_scan(s->file, s->binding, s->info->label, s->info->note, NULL, 0, true,
-                            &secondary)) {
-                    cc_progress("Source %s requires refresh: %s\n", s->uuid, secondary.message);
-                    rc = cc_fail(err, "Could not refresh a changed source");
-                }
-            }
-    }
+    if (!rc && target && target->execute) {
+        struct publication pub = {p, target->file};
+        rc = cc_execute_bound(target->root, items, p->n, target->expected, target->fd, bind_target,
+                              &pub, err);
+        if (correct_donors(p, items, err)) {
+            /* The new archive binding may already have published a revision.
+             * Reuse its checksum when revoking approval after a failed correction. */
+            struct cc_project stale = {0};
+            struct cc_error problem = {0};
+            rc = -1;
+            int bad = cc_project_read(target->file, &stale, &problem);
+            if (!bad && strcmp(stale.revision, p->revision))
+                bad = cc_fail(&problem, "Project changed");
+            stale.approved = false;
+            if (bad || cc_uuid(stale.revision, &problem) ||
+                cc_project_store(target->file, &stale, false, &problem))
+                cc_fail(
+                    err,
+                    "Review sources and the project before retrying. Failed to revoke approval: %s",
+                    *problem.message ? problem.message : "Project changed");
+            cc_project_close(&stale);
+        }
+    } else if (!rc && target)
+        rc = cc_preflight(target->root, items, p->n, err);
     if (target)
         for (size_t i = 0; i < p->n; i++)
             cc_drop_placement(items + i);

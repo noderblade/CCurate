@@ -91,8 +91,30 @@ bool cc_overlap(const char *a, const char *b)
     return overlap;
 }
 
+/* Restore preview predicts group ownership from the closest existing
+ * parent. Darwin propagates the directory group to newly created children,
+ * including intermediate directories. Actual metadata is still verified. */
+static int creation_group(int fd, gid_t *group)
+{
+    if (!group) {
+        return 0;
+    }
+#ifdef __APPLE__
+    struct stat st;
+    if (fstat(fd, &st)) {
+        return -1;
+    }
+    *group = st.st_gid;
+#else
+    (void)fd;
+    *group = getegid();
+#endif
+    return 0;
+}
+
 /* Return 1 when no parent exists. Never follow a symlink component. */
-int cc_walk_parent(int root, const char *rel, bool create, struct cc_parent *parent)
+static int walk_parent(int root, const char *rel, bool create, struct cc_parent *parent,
+                       gid_t *group)
 {
     parent->fd = -1;
     if (!cc_valid_path(rel)) {
@@ -118,6 +140,10 @@ int cc_walk_parent(int root, const char *rel, bool create, struct cc_parent *par
         }
         int saved = errno;
         free(name);
+        if (next < 0 && !create && saved == ENOENT && creation_group(fd, group)) {
+            close(fd);
+            return -1;
+        }
         close(fd);
         if (next < 0) {
             errno = saved;
@@ -126,9 +152,23 @@ int cc_walk_parent(int root, const char *rel, bool create, struct cc_parent *par
         fd = next;
         cursor = slash + 1;
     }
+    if (creation_group(fd, group)) {
+        close(fd);
+        return -1;
+    }
     parent->fd = fd;
     parent->leaf = cursor;
     return 0;
+}
+
+int cc_walk_parent(int root, const char *rel, bool create, struct cc_parent *parent)
+{
+    return walk_parent(root, rel, create, parent, NULL);
+}
+
+int cc_restore_parent(int root, const char *rel, struct cc_parent *parent, gid_t *group)
+{
+    return walk_parent(root, rel, false, parent, group);
 }
 
 int cc_open_input(int root, const char *rel)

@@ -1,5 +1,12 @@
 #include "internal.h"
 
+struct destination_binding {
+    const char *expected;
+    int target_fd;
+    int (*bind)(const char *uuid, void *ctx, struct cc_error *err);
+    void *ctx;
+};
+
 #ifndef _WIN32
 
 int cc_stage(int dir, char name[37], struct cc_error *err)
@@ -73,7 +80,7 @@ static int read_donor(struct cc_origin *o, int output, struct cc_error *err)
     return rc;
 }
 
-static int stage_file(struct cc_book *book, const struct cc_placement *p, size_t id,
+static int stage_file(struct cc_book *book, const struct cc_placement *p, size_t *id,
                       struct cc_error *err)
 {
     const struct cc_entry *approved = &p->origins->entry;
@@ -127,10 +134,16 @@ static int stage_file(struct cc_book *book, const struct cc_placement *p, size_t
             rc = cc_fail(err, "Cannot synchronize staged metadata");
             break;
         }
+        /* Missing or changed donors are a project-level wait. Only admit
+         * a new intent when a fully verified staging file exists. */
+        if (*id == SIZE_MAX && cc_intent(book, p, id, err)) {
+            rc = -1;
+            break;
+        }
         /* From here on a failed commit may already be visible. Retain the
          * private link for reconciliation, including ambiguous I/O errors. */
         keep = true;
-        rc = cc_ready(book, id, (uint32_t)(i + 1), name, err);
+        rc = cc_ready(book, *id, (uint32_t)(i + 1), name, err);
         break;
     }
     if (named && !keep && cc_discard(book->control, name, stage)) {
@@ -193,8 +206,8 @@ done:
 static int copy_file(struct cc_book *book, size_t id, const struct cc_placement *p,
                      struct cc_error *err)
 {
-    struct cc_operation *op = book->ops + id;
-    if (op->state == CC_COMPLETE) {
+    struct cc_operation *op = id == SIZE_MAX ? NULL : book->ops + id;
+    if (op && op->state == CC_COMPLETE) {
         if (*op->stage) {
             struct stat s;
             if (!fstatat(book->control, op->stage, &s, AT_SYMLINK_NOFOLLOW)) {
@@ -212,20 +225,21 @@ static int copy_file(struct cc_book *book, size_t id, const struct cc_placement 
         }
         return 0;
     }
-    if (op->state == CC_INTENT) {
+    if (!op || op->state == CC_INTENT) {
         int fd = cc_open_input(book->root, p->dest);
         if (fd >= 0) {
             const struct cc_entry *e = &p->origins->entry;
             bool reuse = !cc_verify_fd(fd, e, err) && !cc_metadata(fd, e, false, err);
             close(fd);
-            if (!reuse || cc_ready(book, id, 0, "", err)) {
+            if (!reuse || (id == SIZE_MAX && cc_intent(book, p, &id, err)) ||
+                cc_ready(book, id, 0, "", err)) {
                 return -1;
             }
         } else {
             if (errno != ENOENT) {
                 return cc_fail(err, "Destination inaccessible: %s", p->dest);
             }
-            int rc = stage_file(book, p, id, err);
+            int rc = stage_file(book, p, &id, err);
             if (rc) {
                 return rc;
             }
@@ -308,7 +322,7 @@ static int directory_order(const void *x, const void *y)
 }
 
 static int run(const char *target, const struct cc_placement *items, size_t n, bool execute,
-               struct cc_error *err)
+               const struct destination_binding *binding, struct cc_error *err)
 {
     int rc = -1;
     const struct cc_placement **dirs = NULL;
@@ -319,7 +333,16 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
         return cc_fail(err, "Insufficient memory for transfer plan");
     }
     struct cc_book book;
-    if (cc_book_open(&book, target, execute, err) || cc_inspect(&book, items, n, ids, err)) {
+    if (cc_book_open(&book, target, execute, err)) {
+        goto done;
+    }
+    if (binding && (strcmp(binding->expected, book.uuid) ||
+                    (binding->target_fd >= 0 && !cc_same_object(book.root, binding->target_fd)))) {
+        cc_fail(err,
+                "Destination changed since selection. Reconnect and verify the original target");
+        goto done;
+    }
+    if (cc_inspect(&book, items, n, ids, err)) {
         goto done;
     }
     if (!execute) {
@@ -346,6 +369,12 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
     if (cc_book_create(&book, err)) {
         goto done;
     }
+    /* Keep this descriptor and the directory lock across the durable
+     * project acknowledgement. A failed binding leaves at most a new,
+     * empty archive. Recheck the named root after the callback returns. */
+    if (binding && (binding->bind(book.uuid, binding->ctx, err) || cc_book_check(&book, err))) {
+        goto done;
+    }
     for (size_t j = 0; j < num_dirs; j++) {
         size_t i = (size_t)(dirs[j] - items);
         if (cc_cancelled) {
@@ -367,9 +396,6 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
         const struct cc_placement *p = items + i;
         if (p->origins->entry.kind == CC_DIR) {
             continue;
-        }
-        if (ids[i] == SIZE_MAX && cc_intent(&book, p, &ids[i], err)) {
-            goto done;
         }
         ++processed;
         if (processed == 1 || processed % 100 == 0 || processed == n - num_dirs)
@@ -417,12 +443,13 @@ done:
 }
 #else
 static int run(const char *target, const struct cc_placement *items, size_t n, bool execute,
-               struct cc_error *err)
+               const struct destination_binding *binding, struct cc_error *err)
 {
     (void)target;
     (void)items;
     (void)n;
     (void)execute;
+    (void)binding;
     return cc_fail(err, "Windows publication guarantees have not been verified");
 }
 #endif
@@ -430,10 +457,22 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
 int cc_preflight(const char *target, const struct cc_placement *items, size_t n,
                  struct cc_error *err)
 {
-    return run(target, items, n, false, err);
+    return run(target, items, n, false, NULL, err);
 }
 
 int cc_execute(const char *target, const struct cc_placement *items, size_t n, struct cc_error *err)
 {
-    return run(target, items, n, true, err);
+    return run(target, items, n, true, NULL, err);
+}
+
+int cc_execute_bound(const char *target, const struct cc_placement *items, size_t n,
+                     const char *expected, int target_fd,
+                     int (*bind)(const char *uuid, void *ctx, struct cc_error *err), void *ctx,
+                     struct cc_error *err)
+{
+    if (!expected || !bind || target_fd < -1) {
+        return cc_fail(err, "Missing destination binding");
+    }
+    const struct destination_binding binding = {expected, target_fd, bind, ctx};
+    return run(target, items, n, true, &binding, err);
 }

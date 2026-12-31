@@ -396,12 +396,12 @@ static int plan_restore(struct cc_book *book, const char *uuid, const char *subt
                 return -1;
             }
             verified = true;
-            if (cc_cancelled || !cc_safe_dest(e->path) || !cc_metadata_supported(e) ||
-                e->gid != getegid()) {
+            if (cc_cancelled || !cc_safe_dest(e->path) || !cc_metadata_supported(e)) {
                 return cc_fail(err, "Restore cancelled or metadata needs review: %s", e->path);
             }
             struct cc_parent parent;
-            int rc = cc_walk_parent(dest, e->path, false, &parent);
+            gid_t group;
+            int rc = cc_restore_parent(dest, e->path, &parent, &group);
             if (!rc) {
                 struct stat s;
                 bool missing =
@@ -412,6 +412,9 @@ static int plan_restore(struct cc_book *book, const char *uuid, const char *subt
                 }
             } else if (rc < 0) {
                 return cc_fail(err, "Invalid restore parent: %s", e->path);
+            }
+            if (group != e->gid) {
+                return cc_fail(err, "Restore group ownership needs review: %s", e->path);
             }
             if (e->kind == CC_FILE) {
                 if (need > UINT64_MAX - e->key.size) {

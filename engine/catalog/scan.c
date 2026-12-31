@@ -38,6 +38,7 @@ struct scan {
     struct cc_builder *builder;
     struct cc_catalog *old;
     bool force, same_binding, evidence;
+    uint64_t retained, previous, end;
     int64_t last_progress;
 };
 
@@ -206,54 +207,72 @@ static int enqueue(struct scan *s, const struct stat *st, const char *rel, uint3
     return 0;
 }
 
-/* A mount path can survive disconnection. Never turn its empty fallback
- * directory or an unrelated replacement into a mass deletion. A moved
- * source needs a live matching content key. Within the same binding a
- * retained path also permits refreshing a source whose bytes all changed. */
+/* Count exact surviving names in each sorted directory. A single shared
+ * file is insufficient evidence when most of the old inventory is gone. */
 static int root_evidence(struct scan *s, const struct cc_entry *e, struct cc_error *err)
 {
-    if (!s->old || s->evidence || e->kind != CC_FILE) {
+    if (!s->old || s->builder->confirmed) {
         return 0;
     }
-    if (e->verified && e->key.size) {
+    const char *name = strrchr(e->path, '/');
+    name = name ? name + 1 : e->path;
+    while (s->previous < s->end) {
+        struct cc_entry prior;
+        uint32_t parent;
+        if (cc_read_entry(s->old, (uint32_t)s->previous, &prior, &parent, err)) {
+            return -1;
+        }
+        int cmp = strcmp(prior.path, name);
+        bool match = !cmp && prior.kind == CC_FILE;
+        cc_entry_clear(&prior);
+        if (cmp > 0) {
+            break;
+        }
+        s->previous++;
+        if (match) {
+            s->retained++;
+            if (s->same_binding || !s->old->info.groups) {
+                s->evidence = true;
+            }
+            break;
+        }
+    }
+    if (!s->evidence && e->verified && e->key.size) {
         struct cc_group g;
         int found = cc_find(s->old, &e->key, &g, err);
         if (found < 0) {
             return -1;
         }
-        if (!found) {
-            s->evidence = true;
-            return 0;
-        }
-    }
-    if (s->same_binding || !s->old->info.groups) {
-        struct cc_entry prior;
-        int found = cc_lookup(s->old, e->path, &prior, err);
-        if (found < 0) {
-            return -1;
-        }
-        s->evidence = !found && prior.kind == CC_FILE;
-        cc_entry_clear(&prior);
+        s->evidence = !found;
     }
     return 0;
 }
 
 static int check_coverage(struct scan *s, struct cc_error *err)
 {
-    if (!s->old || s->evidence || !s->old->info.files) {
+    if (!s->old || s->builder->confirmed || !s->old->info.files) {
         return 0;
     }
-    for (uint32_t i = 0; i < s->old->info.rows; ++i) {
-        struct cc_entry e;
-        if (cc_row_meta(s->old, i, &e, err)) {
-            return -1;
+    uint64_t total = s->old->info.files;
+    if (s->builder->info.exclude != s->old->info.exclude && s->builder->info.n_exclude) {
+        for (uint32_t i = 0; i < s->old->info.rows; ++i) {
+            struct cc_entry e;
+            if (cc_row_meta(s->old, i, &e, err)) {
+                return -1;
+            }
+            if (e.kind == CC_FILE && cc_omitted(&s->builder->info, e.path)) {
+                total--;
+            }
+            cc_entry_clear(&e);
         }
-        bool retained = e.kind == CC_FILE && !cc_omitted(&s->builder->info, e.path);
-        cc_entry_clear(&e);
-        if (retained) {
-            return cc_fail(err, "No evidence of the original source at %s. Check mount or binding",
-                           s->builder->info.root);
-        }
+    }
+    if (total && !s->evidence) {
+        return cc_fail(err, "No evidence of the original source at %s. Check mount or binding",
+                       s->builder->info.root);
+    }
+    if (total >= s->retained + 2 && s->retained * 2 <= total) {
+        return cc_fail(err, "%llu of %llu file paths disappeared. Check mount and confirm refresh",
+                       (unsigned long long)(total - s->retained), (unsigned long long)total);
     }
     return 0;
 }
@@ -278,6 +297,27 @@ static void report_scan(struct scan *s, bool final)
                 (unsigned long long)info->logical_bytes, (unsigned long long)info->unverified);
 }
 
+static void record_stat(int fd, const char *name, struct stat st, struct cc_entry *e)
+{
+    (void)fd;
+    (void)name;
+    e->mode = (uint32_t)st.st_mode;
+    e->uid = st.st_uid;
+    e->gid = st.st_gid;
+    e->mtime_ns = ns(CC_MTIME(&st));
+    e->atime_ns = ns(CC_ATIME(&st));
+    e->ctime_ns = ns(CC_CTIME(&st));
+#if defined(__linux__) && defined(STATX_BTIME)
+    struct statx extra;
+    if (!statx(fd, name, AT_SYMLINK_NOFOLLOW, STATX_BTIME, &extra) &&
+        (extra.stx_mask & STATX_BTIME)) {
+        e->btime_ns = ns((struct timespec){extra.stx_btime.tv_sec, extra.stx_btime.tv_nsec});
+    }
+#elif defined(__APPLE__)
+    e->btime_ns = ns(st.st_birthtimespec);
+#endif
+}
+
 static int observe(struct scan *s, int fd, const char *name, struct cc_error *err)
 {
     struct cc_entry e = {0};
@@ -295,21 +335,7 @@ static int observe(struct scan *s, int fd, const char *name, struct cc_error *er
         cc_fail(err, "Cannot observe %s: %s", e.path, strerror(errno));
         goto done;
     }
-    e.mode = (uint32_t)st.st_mode;
-    e.uid = st.st_uid;
-    e.gid = st.st_gid;
-    e.mtime_ns = ns(CC_MTIME(&st));
-    e.atime_ns = ns(CC_ATIME(&st));
-    e.ctime_ns = ns(CC_CTIME(&st));
-#if defined(__linux__) && defined(STATX_BTIME)
-    struct statx extra;
-    if (!statx(fd, name, AT_SYMLINK_NOFOLLOW, STATX_BTIME, &extra) &&
-        (extra.stx_mask & STATX_BTIME)) {
-        e.btime_ns = ns((struct timespec){extra.stx_btime.tv_sec, extra.stx_btime.tv_nsec});
-    }
-#elif defined(__APPLE__)
-    e.btime_ns = ns(st.st_birthtimespec);
-#endif
+    record_stat(fd, name, st, &e);
     if (S_ISDIR(st.st_mode)) {
         e.kind = CC_DIR;
         if (enqueue(s, &st, e.path, (uint32_t)s->builder->info.rows, err)) {
@@ -362,7 +388,7 @@ static int open_directory(int root, const char *rel, const struct stat *expected
     for (char *p = strtok_r(path, "/", &save); p && fd >= 0; p = strtok_r(NULL, "/", &save)) {
         struct stat parent;
         if (fstat(fd, &parent) ||
-            (expected->st_dev == parent.st_dev && expected->st_ino == parent.st_ino)) {
+            (expected && expected->st_dev == parent.st_dev && expected->st_ino == parent.st_ino)) {
             close(fd);
             fd = -1;
             errno = ELOOP;
@@ -422,6 +448,14 @@ static int list_directory(struct scan *s, struct cc_error *err)
     if (n > 1) {
         qsort(names, n, sizeof(*names), compare_names);
     }
+    if (s->old && !s->builder->confirmed) {
+        uint64_t count;
+        int found = cc_children(s->old, s->head->rel, &s->previous, &count, err);
+        if (found < 0) {
+            goto done;
+        }
+        s->end = s->previous + count;
+    }
     for (size_t i = 0; i < n; ++i) {
         if (i && !strcmp(names[i], names[i - 1])) {
             cc_fail(err, "Unstable directory %s", s->head->rel);
@@ -445,7 +479,8 @@ done:
     return rc;
 }
 
-int cc_enumerate(struct cc_builder *b, struct cc_catalog *old, bool force, struct cc_error *err)
+int cc_scan_inventory(struct cc_builder *b, struct cc_catalog *old, bool force,
+                      struct cc_error *err)
 {
     bool same = old && !strcmp(b->info.root, old->info.root);
     struct scan s = {.builder = b, .old = old, .same_binding = same, .force = force || !same};
@@ -457,6 +492,9 @@ int cc_enumerate(struct cc_builder *b, struct cc_catalog *old, bool force, struc
         }
         return cc_fail(err, "Cannot open source directory %s", b->info.root);
     }
+    b->guarded = true;
+    b->source_fd = s.root;
+    b->source_snapshot = st;
     int rc = enqueue(&s, &st, "", CC_NONE, err);
     while (s.head) {
         struct directory *d = s.head;
@@ -471,10 +509,187 @@ int cc_enumerate(struct cc_builder *b, struct cc_catalog *old, bool force, struc
     if (!rc && (lstat(b->info.root, &current) || !unchanged(&st, &current))) {
         rc = cc_fail(err, "Source root changed during scan");
     }
-    close(s.root);
     if (!rc) {
         report_scan(&s, true);
         rc = check_coverage(&s, err);
     }
+    return rc;
+}
+
+static int by_row(const void *a, const void *b)
+{
+    const struct cc_update *x = a, *y = b;
+    return (x->entry.row > y->entry.row) - (x->entry.row < y->entry.row);
+}
+
+/* Open every component beneath the pinned root without following links.
+ * Observe only the explicitly named regular files. */
+static int open_parent(int root, const char *path)
+{
+    char *parent = strdup(path);
+    if (!parent) {
+        return -1;
+    }
+    char *slash = strrchr(parent, '/');
+    if (slash) {
+        *slash = 0;
+    }
+    int fd = open_directory(root, slash ? parent : "", NULL);
+    free(parent);
+    return fd;
+}
+
+/* Index generation and validation may take minutes. Keep the root pinned
+ * and recheck all corrected paths immediately before atomic replacement. */
+int cc_check_source(struct cc_builder *b, struct cc_error *err)
+{
+    struct stat current;
+    if (b->n_updates && cc_active_job && cc_active_job->progress) {
+        cc_progress("Checking %zu corrected donor paths\n", b->n_updates);
+    }
+    for (size_t i = 0; i < b->n_updates; ++i) {
+        struct cc_update *u = &b->updates[i];
+        const char *name = strrchr(u->path, '/');
+        int parent = open_parent(b->source_fd, u->path);
+        int fd = parent < 0 ? -1
+                            : openat(parent, name ? name + 1 : u->path,
+                                     O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+        bool stable = fd >= 0 && !fstat(fd, &current) && unchanged(&u->expected, &current);
+        if (fd >= 0) {
+            close(fd);
+        }
+        if (parent >= 0) {
+            close(parent);
+        }
+        if (!stable || cc_cancelled) {
+            return cc_fail(err, "Correction cancelled or donor changed during publication");
+        }
+    }
+    if (fstat(b->source_fd, &current) || !unchanged(&b->source_snapshot, &current) ||
+        lstat(b->info.root, &current) || !unchanged(&b->source_snapshot, &current)) {
+        return cc_fail(err, "Source disconnected or replaced before publication");
+    }
+    return 0;
+}
+
+static int correction(int root, const char *path, uint64_t row, struct cc_update *update,
+                      struct cc_error *err)
+{
+    struct cc_entry *out = &update->entry;
+    int fd = open_parent(root, path);
+    if (fd < 0) {
+        return 0;
+    }
+    const char *name = strrchr(path, '/');
+    name = name ? name + 1 : path;
+    struct stat st;
+    int rc = 0;
+    if (!fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode) && st.st_size >= 0) {
+        struct scan s = {.force = true};
+        update->path = path;
+        update->expected = st;
+        out->kind = CC_FILE;
+        out->row = row;
+        out->key.size = (uint64_t)st.st_size;
+        record_stat(fd, name, st, out);
+        rc = file_read(&s, fd, name, &st, out, err);
+    }
+    close(fd);
+    return rc;
+}
+
+int cc_catalog_correct(const char *file, const char *binding, const char *const *paths,
+                       size_t count, struct cc_error *err)
+{
+    if (!count) {
+        return 0;
+    }
+    struct cc_catalog *old;
+    if (cc_catalog_open(file, &old, err)) {
+        return -1;
+    }
+    int rc = 0;
+    size_t n = 0;
+    struct cc_update *edits = NULL;
+    int root = open(binding, O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    struct stat original, current;
+    if (root < 0 || fstat(root, &original)) {
+        goto done;
+    }
+    char *canonical = realpath(binding, NULL);
+    bool same = canonical && !strcmp(canonical, old->info.root);
+    free(canonical);
+    if (!same) {
+        rc = cc_fail(err, "Confirm the changed source binding with a full refresh");
+        goto done;
+    }
+    edits = calloc(count, sizeof(*edits));
+    if (!edits) {
+        rc = cc_fail(err, "Cannot allocate correction list");
+        goto done;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        struct cc_entry prior;
+        if (cc_cancelled || !cc_valid_path(paths[i])) {
+            rc = cc_fail(err, "Cancelled or invalid correction path");
+            goto done;
+        }
+        int found = cc_lookup(old, paths[i], &prior, err);
+        if (found < 0) {
+            rc = -1;
+            goto done;
+        }
+        if (found || prior.kind != CC_FILE) {
+            cc_entry_clear(&prior);
+            continue;
+        }
+        struct cc_update fresh = {0};
+        rc = correction(root, paths[i], prior.row, &fresh, err);
+        if (!rc && fresh.entry.verified &&
+            (!prior.verified || cc_key_cmp(&fresh.entry.key, &prior.key))) {
+            edits[n++] = fresh;
+        } else {
+            cc_entry_clear(&fresh.entry);
+        }
+        cc_entry_clear(&prior);
+        if (rc) {
+            goto done;
+        }
+    }
+    if (!n) {
+        goto done;
+    }
+    if (lstat(binding, &current) || !unchanged(&original, &current)) {
+        rc = cc_fail(err, "Source changed during correction");
+        goto done;
+    }
+    qsort(edits, n, sizeof(*edits), by_row);
+    for (size_t i = 1; i < n; ++i) {
+        if (edits[i].entry.row == edits[i - 1].entry.row) {
+            if (cc_key_cmp(&edits[i].entry.key, &edits[i - 1].entry.key)) {
+                rc = cc_fail(err, "Unstable donor during correction");
+                goto done;
+            }
+        }
+    }
+    size_t unique = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (unique && edits[i].entry.row == edits[unique - 1].entry.row) {
+            cc_entry_clear(&edits[i].entry);
+        } else {
+            edits[unique++] = edits[i];
+        }
+    }
+    n = unique;
+    rc = cc_apply_corrections(file, old, edits, n, root, &original, err);
+done:
+    for (size_t i = 0; i < n; ++i) {
+        cc_entry_clear(&edits[i].entry);
+    }
+    free(edits);
+    if (root >= 0) {
+        close(root);
+    }
+    cc_catalog_close(old);
     return rc;
 }

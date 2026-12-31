@@ -10,6 +10,11 @@ struct cc_catalog;
 
 int cc_scan(const char *file, const char *root, const char *label, const char *note,
             const char *const *exclude, size_t n, bool force, struct cc_error *err);
+/* Explicit owner confirmation after reviewing the mounted root and losses. */
+int cc_scan_confirmed(const char *file, const char *root, const char *label, const char *note,
+                      const char *const *exclude, size_t n, bool force, struct cc_error *err);
+int cc_catalog_correct(const char *file, const char *binding, const char *const *paths,
+                       size_t count, struct cc_error *err);
 /* Offline manifest edit. NULL preserves a field, "" clears it. */
 int cc_catalog_describe(const char *file, const char *label, const char *note,
                         struct cc_error *err);

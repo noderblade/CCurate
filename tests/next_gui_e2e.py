@@ -33,6 +33,36 @@ def key(key_name):
     time.sleep(0.3)
 
 
+def workspace(engine, project):
+    state = configparser.ConfigParser(interpolation=None)
+    state.read_string(base64.b64decode(command(engine, "layout-load", project)).decode())
+    return state
+
+
+def exercise_layouts(engine, project):
+    plan = command(engine, "plan", project)
+    for count, name in enumerate(["Files", "Overview"], start=1):
+        if count == 2:
+            key("ctrl+b")
+        click(420, 26)
+        click(327, 184)
+        command("xdotool", "type", name)
+        click(642, 183)
+        wait_for(lambda: workspace(engine, project)["ui"].getint("presets") == count)
+    click(420, 26)
+    click(584, 226)
+    key("ctrl+s")
+    wait_for(lambda: workspace(engine, project)["group0"].getint("active") == 1)
+    assert workspace(engine, project)["ui"].getint("presets") == 2
+    click(420, 26)
+    click(649, 226)
+    assert workspace(engine, project)["ui"].getint("presets") == 2
+    click(649, 226)
+    wait_for(lambda: workspace(engine, project)["ui"].getint("presets") == 1)
+    assert workspace(engine, project)["preset0"]["name"] == "Overview"
+    assert command(engine, "plan", project) == plan
+
+
 def exercise(root, bin_dir):
     engine = bin_dir / "ccurate"
     gui = bin_dir / "ccurate-gui"
@@ -65,6 +95,7 @@ def exercise(root, bin_dir):
         rows = [line.split("\t") for line in command(engine, "plan", project).splitlines()]
         assert sorted(int(row[2]) for row in rows) == [7, 11]
         assert sorted(int(row[5]) for row in rows) == [1, 2]
+
         def workspace_saved():
             if command(engine, "layout-load", project):
                 return True
@@ -72,10 +103,12 @@ def exercise(root, bin_dir):
             return False
 
         wait_for(workspace_saved)
-        state = configparser.ConfigParser()
-        state.read_string(base64.b64decode(command(engine, "layout-load", project)).decode())
+        state = workspace(engine, project)
         assert state["tab0.1"]["id"] == source_id
         assert state["group0"].getint("active") == 1
+        if "--layouts" in sys.argv[2:]:
+            exercise_layouts(engine, project)
+            print("Named layout save, apply and delete passed.")
         assert proc.poll() is None
     finally:
         proc.terminate()

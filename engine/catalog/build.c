@@ -294,8 +294,9 @@ static int finalize(struct cc_builder *b, uint8_t *h, struct cc_catalog *copy, s
 static int filter_rows(struct cc_builder *b, struct cc_catalog *old, const char *rel,
                        struct cc_error *err)
 {
-    struct cc_entry e;
-    int rc = cc_lookup(old, rel, &e, err);
+    struct cc_entry e = {0};
+    size_t next = 0;
+    int rc = rel ? cc_lookup(old, rel, &e, err) : 1;
     if (rc < 0) {
         return -1;
     }
@@ -314,7 +315,10 @@ static int filter_rows(struct cc_builder *b, struct cc_catalog *old, const char 
         map[i] = CC_NONE;
         if (i != omit && (parent == CC_NONE || map[parent] != CC_NONE)) {
             map[i] = (uint32_t)b->info.rows;
-            if (e.verified && e.key.size) {
+            const struct cc_entry *actual = &e;
+            if (next < b->n_updates && i == b->updates[next].entry.row) {
+                actual = &b->updates[next++].entry;
+            } else if (e.verified && e.key.size) {
                 struct cc_group g;
                 const uint8_t *ref = cc_page_read(old, CC_REF, i, err);
                 if (!ref || cc_group(old, cc_get32(ref), &g, err) || e.key.size != g.key.size) {
@@ -324,14 +328,15 @@ static int filter_rows(struct cc_builder *b, struct cc_catalog *old, const char 
                 }
                 e.key = g.key;
             }
-            if (cc_builder_push(b, &e, parent == CC_NONE ? CC_NONE : map[parent], e.path, err)) {
+            if (cc_builder_push(b, actual, parent == CC_NONE ? CC_NONE : map[parent], e.path,
+                                err)) {
                 cc_entry_clear(&e);
                 goto done;
             }
         }
         cc_entry_clear(&e);
     }
-    rc = 0;
+    rc = next == b->n_updates ? 0 : cc_fail(err, "Correction references an unknown row");
 done:
     free(map);
     return rc;
@@ -439,6 +444,9 @@ static int publish(const char *file, struct cc_builder *b, struct cc_catalog *ol
         cc_fail(err, "Catalog replaced during scan. Refusing to publish");
         goto done;
     }
+    if (b->guarded && cc_check_source(b, err)) {
+        goto done;
+    }
     if (cc_cancelled || rename(tmp, file)) {
         cc_fail(err, "Cannot publish catalog: %s", cc_cancelled ? "cancelled" : strerror(errno));
         goto done;
@@ -450,6 +458,9 @@ static int publish(const char *file, struct cc_builder *b, struct cc_catalog *ol
     }
     rc = 0;
 done:
+    if (b->guarded && mode == build_scan) {
+        close(b->source_fd);
+    }
     if (b->dest) {
         fclose(b->dest);
     }
@@ -492,11 +503,12 @@ static bool uuid_filename(const char *file, char id[37])
     return true;
 }
 
-int cc_scan(const char *file, const char *root, const char *label, const char *note,
-            const char *const *exclude, size_t n, bool force, struct cc_error *err)
+static int scan(const char *file, const char *root, const char *label, const char *note,
+                const char *const *exclude, size_t n, bool force, bool confirmed,
+                struct cc_error *err)
 {
     struct cc_catalog *old = NULL;
-    struct cc_builder b = {0};
+    struct cc_builder b = {.confirmed = confirmed};
     struct stat st;
     if (lstat(file, &st) == 0) {
         if (cc_catalog_open(file, &old, err)) {
@@ -574,4 +586,34 @@ int cc_catalog_describe(const char *file, const char *label, const char *note, s
     }
     cc_catalog_close(old);
     return rc;
+}
+
+int cc_scan(const char *file, const char *root, const char *label, const char *note,
+            const char *const *exclude, size_t n, bool force, struct cc_error *err)
+{
+    return scan(file, root, label, note, exclude, n, force, false, err);
+}
+
+int cc_scan_confirmed(const char *file, const char *root, const char *label, const char *note,
+                      const char *const *exclude, size_t n, bool force, struct cc_error *err)
+{
+    return scan(file, root, label, note, exclude, n, force, true, err);
+}
+
+int cc_apply_corrections(const char *file, struct cc_catalog *old, struct cc_update *updates,
+                         size_t count, int root, const struct stat *original, struct cc_error *err)
+{
+    struct cc_builder b = {.updates = updates,
+                           .n_updates = count,
+                           .source_fd = root,
+                           .guarded = true,
+                           .source_snapshot = *original};
+    memcpy(b.info.uuid, old->info.uuid, 37);
+    b.info.root = old->info.root;
+    b.info.label = old->info.label;
+    b.info.note = old->info.note;
+    b.info.scanned = old->info.scanned;
+    b.info.exclude = old->info.exclude;
+    b.info.n_exclude = old->info.n_exclude;
+    return publish(file, &b, old, build_filter, NULL, false, err);
 }

@@ -18,10 +18,23 @@ struct operation {
     atomic_int cancelled;
     FILE *report;
     char snapshot[65];
+    struct cc_review *target;
     GMutex mutex;
     char *progress;
     guint timer;
 };
+
+static void release_review(gpointer data)
+{
+    struct cc_review *review = data;
+    if (!review)
+        return;
+#ifdef G_OS_UNIX
+    if (review->fd >= 0)
+        close(review->fd);
+#endif
+    g_free(review);
+}
 
 void stop_writer(struct desk *d)
 {
@@ -84,8 +97,12 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
             message(d, op->error);
         else if (op->mutation && !op->helper)
             message(d, *text ? text : "Project updated");
+        if (p && !op->error && !strcmp(op->args[1], "preflight"))
+            g_object_set_data_full(widget, "checked-target", g_steal_pointer(&op->target),
+                                   release_review);
         op->done(d, p, lines, op->error);
     }
+    release_review(op->target);
     g_weak_ref_clear(&op->page);
     g_clear_object(&op->helper);
     g_mutex_clear(&op->mutex);
@@ -116,7 +133,8 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
         char *buffer = NULL;
         FILE *out = op->report ? op->report : open_memstream(&buffer, &length);
         if (out) {
-            struct cc_job job = {.output = out,
+            struct cc_job job = {.target = op->target,
+                                 .output = out,
                                  .expected = op->snapshot,
                                  .progress = record_progress,
                                  .context = op,
@@ -168,6 +186,21 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
     struct operation *op = g_new0(struct operation, 1);
     op->helper = helper;
     op->desk = d;
+    if (!strcmp(argv[1], "preflight")) {
+        op->target = g_new0(struct cc_review, 1);
+        op->target->fd = -1;
+        if (p)
+            g_object_set_data(G_OBJECT(p->box), "checked-target", NULL);
+    } else if (!strcmp(argv[1], "execute")) {
+        if (p)
+            op->target = g_object_steal_data(G_OBJECT(p->box), "checked-target");
+        if (!op->target) {
+            g_free(op);
+            message(d, "Check this destination before copying");
+            return;
+        }
+        p = NULL;
+    }
     if ((mutation && strcmp(argv[1], "locate")) || !strcmp(argv[1], "impact") ||
         !strcmp(argv[1], "preflight"))
         g_strlcpy(op->snapshot, d->snapshot, sizeof(op->snapshot));

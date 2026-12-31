@@ -59,6 +59,7 @@ bool cc_unchanged(const struct stat *a, const struct stat *b);
 bool cc_bound(int root, const char *path);
 bool cc_overlap(const char *a, const char *b);
 int cc_walk_parent(int root, const char *rel, bool create, struct cc_parent *parent);
+int cc_restore_parent(int root, const char *rel, struct cc_parent *parent, gid_t *group);
 int cc_open_input(int root, const char *rel);
 int cc_verify_fd(int fd, const struct cc_entry *entry, struct cc_error *err);
 int cc_verify_path(int root, const char *path, const struct cc_entry *entry, struct cc_error *err);

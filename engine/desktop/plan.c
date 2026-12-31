@@ -299,12 +299,25 @@ static void execute(GtkWidget *button, gpointer data)
     struct page *p = data;
     struct desk *d = p->desk;
     const char *path = gtk_editable_get_text(GTK_EDITABLE(p->entry));
+    if (d->busy) {
+        message(d, "Wait for the current job before copying.");
+        return;
+    }
     if (strcmp(path, d->target)) {
         message(d, "Check the selected target again before starting");
         return;
     }
     gtk_widget_set_sensitive(button, FALSE);
-    request(d, NULL, changed, "execute", d->project, path, NULL);
+    request(d, p, changed, "execute", d->project, path, NULL);
+}
+
+static void cancel_review(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    (void)button;
+    g_object_set_data(G_OBJECT(p->box), "checked-target", NULL);
+    clear_box(g_object_get_data(G_OBJECT(p->box), "report"));
+    message(p->desk, "Destination released. Check the target again before copying.");
 }
 
 static void checked(struct desk *d, struct page *p, char **lines, const char *error)
@@ -313,7 +326,10 @@ static void checked(struct desk *d, struct page *p, char **lines, const char *er
     if (!error) {
         GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
         caption(box, "strong", "Write the approved plan to %s?", d->target);
-        action(box, "Start or resume copy", "primary", G_CALLBACK(execute), p);
+        caption(box, "sub", "The checked folder stays open. Release it before unmounting.");
+        GtkWidget *buttons = row(box, 6);
+        action(buttons, "Start or resume copy", "primary", G_CALLBACK(execute), p);
+        action(buttons, "Release target", "border", G_CALLBACK(cancel_review), p);
     }
 }
 
@@ -327,6 +343,11 @@ static void preflight(GtkWidget *button, gpointer data)
         message(d, "Select an absolute path for the target");
         return;
     }
+    if (d->busy) {
+        message(d, "Wait for the current job before checking a destination.");
+        return;
+    }
+    clear_box(g_object_get_data(G_OBJECT(p->box), "report"));
     replace(&d->target, path);
     request(d, p, checked, "preflight", d->project, d->target, NULL);
 }
@@ -437,6 +458,7 @@ void transfer(struct page *p)
         g_object_set_data(G_OBJECT(p->box), "to", to);
         action(line, "Check restore", "border", G_CALLBACK(restore_check), p);
     } else {
+        g_object_set_data(G_OBJECT(p->box), "checked-target", NULL);
         stretch(caption(p->header, "strong", "Copy jobs    /    %s",
                         d->approved ? "Approved" : "Draft"));
         action(p->header, "Refresh sources", "link", G_CALLBACK(refresh), d);

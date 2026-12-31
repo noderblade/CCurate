@@ -12,6 +12,13 @@
 #include <sys/xattr.h>
 #endif
 
+#ifdef __APPLE__
+/* APFS rejects invalid UTF-8. Retain the embedded newline and a multibyte name. */
+static const char unusual_path[] = "disk/album/f\n\xf0\x9f\x8c\x8d";
+#else
+static const char unusual_path[] = "disk/album/f\n\xff";
+#endif
+
 static struct cc_error problem;
 #define check(expr)                                                                                \
     do {                                                                                           \
@@ -74,7 +81,7 @@ static void test_lifecycle(void)
     write_file("disk/z", "b");
     write_file("disk/album/b/c", "a");
     write_file("disk/album/d", "a");
-    write_file("disk/album/f\n\xff", "b");
+    write_file(unusual_path, "b");
     write_file("disk/album/0", "");
     check(!symlink("../../", "disk/album/link"));
     check(!mkfifo("disk/pipe", 0600));
@@ -180,7 +187,7 @@ static void test_lifecycle(void)
     cc_catalog_close(c);
     check(cc_scan("disk/self", "disk", NULL, NULL, NULL, 0, false, &problem) < 0);
     const char *files[] = {"disk/a",       "disk/z",          "disk/ignored", "disk/ignore/n",
-                           "disk/pipe",    "disk/album/link", "disk/album/d", "disk/album/f\n\xff",
+                           "disk/pipe",    "disk/album/link", "disk/album/d", unusual_path,
                            "disk/album/0", "disk/album/b/c",  "source.ccs",   NULL};
     for (unsigned i = 0; files[i]; i++) {
         check(!unlink(files[i]));
@@ -227,6 +234,96 @@ static void test_name_boundaries(void)
     }
     cc_catalog_close(c);
     check(!rmdir("disk") && !unlink("source.ccs"));
+}
+
+/* The progress callback runs on the worker thread, making the race
+ * reproducible without timing sleeps or private fault injection hooks. */
+static void mutate_source(void *context, const char *message)
+{
+    int *counter = context;
+    if (!strncmp(message, "Checking ", 9)) {
+        write_file("disk/n/a", "changed after stable re-read");
+        *counter = 1;
+    } else if (++*counter == 2) {
+        check(!rename("disk", "held") && !mkdir("disk", 0700));
+    }
+}
+
+static void test_publication_guard(void)
+{
+    check(!mkdir("disk", 0700) && !mkdir("disk/n", 0700));
+    write_file("disk/n/a", "old");
+    check(!cc_scan("source.ccs", "disk", NULL, NULL, NULL, 0, true, &problem));
+    struct cc_catalog *c = catalog();
+    struct cc_info first = *cc_catalog_info(c);
+    cc_catalog_close(c);
+    int counter = 0;
+    struct cc_job job = {.progress = mutate_source, .context = &counter};
+    cc_active_job = &job;
+    check(cc_scan("source.ccs", "disk", NULL, NULL, NULL, 0, true, &problem) < 0);
+    cc_active_job = NULL;
+    check(counter == 2 && !rmdir("disk") && !rename("held", "disk"));
+    write_file("disk/n/a", "new");
+    const char *paths[] = {"n/a"};
+    counter = 0;
+    cc_active_job = &job;
+    check(cc_catalog_correct("source.ccs", "disk", paths, 1, &problem) < 0);
+    cc_active_job = NULL;
+    check(counter == 1);
+    check(!rename("disk/n", "disk/other") && !symlink("other", "disk/n"));
+    check(!cc_catalog_correct("source.ccs", "disk", paths, 1, &problem));
+    check(!unlink("disk/n") && !rename("disk/other", "disk/n"));
+    int fd = open("disk/n/a", O_RDONLY);
+    check(fd >= 0 && !flock(fd, LOCK_EX));
+    check(!cc_catalog_correct("source.ccs", "disk", paths, 1, &problem));
+    check(!close(fd));
+    c = catalog();
+    check(!strcmp(first.token, cc_catalog_info(c)->token));
+    cc_catalog_close(c);
+    check(!unlink("disk/n/a") && !rmdir("disk/n") && !rmdir("disk") && !unlink("source.ccs"));
+}
+
+static void test_correction(void)
+{
+    check(!mkdir("disk", 0700) && !mkdir("disk/n", 0700));
+    write_file("disk/n/a", "old");
+    write_file("disk/n/b", "old");
+    write_file("disk/c", "old");
+    const char *rules[] = {"ignore"};
+    check(!cc_scan("source.ccs", "disk", "source", "note", rules, 1, true, &problem));
+    struct cc_catalog *c = catalog();
+    struct cc_info first = *cc_catalog_info(c);
+    cc_catalog_close(c);
+    write_file("disk/n/a", "new");
+    check(!unlink("disk/n/b") && !unlink("disk/c"));
+    check(!symlink("a", "disk/n/b"));
+    const char *skip[] = {"c", "n/b"};
+    check(!cc_catalog_correct("source.ccs", "disk", skip, 2, &problem));
+    c = catalog();
+    check(!strcmp(first.token, cc_catalog_info(c)->token));
+    cc_catalog_close(c);
+    const char *paths[] = {"n/a", "n/a", "n/b", "c"};
+    check(!cc_catalog_correct("source.ccs", "disk", paths, 4, &problem));
+    c = catalog();
+    const struct cc_info *m = cc_catalog_info(c);
+    check(!strcmp(m->uuid, first.uuid) && strcmp(m->token, first.token));
+    check(first.scanned == m->scanned && m->groups == 2 && m->files == 3 && m->n_exclude == 1);
+    struct cc_entry e;
+    check(!cc_lookup(c, "n/a", &e, &problem));
+    struct cc_group g;
+    check(!cc_find(c, &e.key, &g, &problem) && g.count == 1);
+    cc_entry_clear(&e);
+    check(!cc_lookup(c, "n/b", &e, &problem) && e.kind == CC_FILE);
+    check(!cc_find(c, &e.key, &g, &problem) && g.count == 2);
+    cc_entry_clear(&e);
+    cc_catalog_close(c);
+    check(cc_scan("source.ccs", "disk", NULL, NULL, NULL, 0, true, &problem) < 0);
+    check(!cc_scan_confirmed("source.ccs", "disk", NULL, NULL, NULL, 0, true, &problem));
+    c = catalog();
+    check(cc_catalog_info(c)->files == 1);
+    cc_catalog_close(c);
+    check(!unlink("disk/n/b") && !unlink("disk/n/a") && !rmdir("disk/n") && !rmdir("disk") &&
+          !unlink("source.ccs"));
 }
 
 static double now(void)
@@ -287,6 +384,8 @@ int main(int argc, char **argv)
     char *temp = cc_join(root && root[0] == '/' ? root : "/tmp", "cc-catalog-XXXXXX");
     check(temp && mkdtemp(temp) && !chdir(temp));
     test_lifecycle();
+    test_publication_guard();
+    test_correction();
     test_name_boundaries();
     test_large(argc == 2 ? (unsigned)strtoul(argv[1], NULL, 10) : 4096);
     check(!chdir("/") && !rmdir(temp));

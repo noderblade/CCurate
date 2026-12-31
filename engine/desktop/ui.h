@@ -44,7 +44,8 @@ struct desk {
     GtkCssProvider *style;
     char *cli, *project, *name, *dest, *selected, *selected_id, *recent, *target;
     GPtrArray *sources;
-    GHashTable *stats, *expanded;
+    GHashTable *stats, *expanded, *layouts;
+    char *pending_name, *pending_layout;
     struct operation *writer;
     char *new_id;
     char snapshot[65];

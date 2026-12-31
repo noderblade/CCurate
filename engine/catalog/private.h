@@ -4,6 +4,7 @@
 #include "ccurate/catalog.h"
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 /* All persistent integers are little endian. Directory and posting addresses
  * are local to a single immutable publication. UINT32_MAX means no address. */
@@ -65,6 +66,11 @@ struct cc_sort {
     uint32_t n;
     uint64_t total;
 };
+struct cc_update {
+    struct cc_entry entry;
+    struct stat expected;
+    const char *path;
+};
 struct cc_builder {
     struct cc_info info;
     struct cc_disk disk;
@@ -75,6 +81,12 @@ struct cc_builder {
     uint8_t *frame;
     uint32_t length, frame_rows;
     uint8_t first_name[CC_PREFIX];
+    bool confirmed;
+    struct cc_update *updates;
+    bool guarded;
+    int source_fd;
+    struct stat source_snapshot;
+    size_t n_updates;
 };
 static inline void cc_prefix(uint8_t out[CC_PREFIX], const char *name, size_t len)
 {
@@ -128,5 +140,10 @@ int cc_sort_build(struct cc_builder *b, struct cc_error *err);
 int cc_builder_push(struct cc_builder *b, const struct cc_entry *e, uint32_t parent,
                     const char *name, struct cc_error *err);
 bool cc_omitted(const struct cc_info *info, const char *rel);
+int cc_apply_corrections(const char *file, struct cc_catalog *old, struct cc_update *updates,
+                         size_t count, int root, const struct stat *original, struct cc_error *err);
+int cc_check_source(struct cc_builder *b, struct cc_error *err);
+int cc_scan_inventory(struct cc_builder *b, struct cc_catalog *old, bool force,
+                      struct cc_error *err);
 int cc_enumerate(struct cc_builder *b, struct cc_catalog *old, bool force, struct cc_error *err);
 #endif

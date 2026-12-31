@@ -96,3 +96,19 @@ files, and a changed mount binding forces this mode. A missing or unrelated
 source triggers an error when no retained path or matching content can
 be established. Matching evidence cannot establish physical disk identity. The caller must
 confirm the mount binding.
+
+Correction during copying rehashes only requested regular files through
+a pinned root and no-follow component traversal. Missing, unreadable and
+unstable observations cannot replace a row. A correction reuses the full
+index rewrite and verification path but retains unrelated source observations
+and the prior scan time. A different canonical binding requires a refresh.
+Until publication, the scan keeps its source root open. Before replacement
+the writer checks that the current root still matches this open directory,
+and reopens each corrected path to validate its observed object and times.
+These checks cannot establish whether a medium was swapped before the scan
+began or create an atomic snapshot of all files on the source.
+
+A normal refresh compares regular-file names within each directory.
+Disappearance of at least two paths constituting at least half the eligible
+old paths requires owner confirmation, even when total file counts remain
+similar. New explicit exclusions are removed from the denominator.

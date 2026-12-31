@@ -26,6 +26,14 @@ int cc_preflight(const char *target, const struct cc_placement *items, size_t n,
 /* 0 complete, 2 waiting on missing or changed sources, -1 error or uncertainty. */
 int cc_execute(const char *target, const struct cc_placement *items, size_t n,
                struct cc_error *err);
+/* Check the session's archive identity and, when nonnegative, the caller's
+ * pinned destination descriptor under the writer lock. An empty expected
+ * UUID requires an uninitialized target. bind must persist the resulting
+ * identity before any placements are published and return zero on success. */
+int cc_execute_bound(const char *target, const struct cc_placement *items, size_t n,
+                     const char *expected, int target_fd,
+                     int (*bind)(const char *uuid, void *ctx, struct cc_error *err), void *ctx,
+                     struct cc_error *err);
 int cc_archive_verify(const char *target, bool audit, struct cc_error *err);
 /* Scope is a nonempty relative archive destination path. A file selects
  * one placement, a directory also selects descendants at component boundaries. */

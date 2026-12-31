@@ -178,6 +178,8 @@ void theme(struct desk *d)
         ".cc button.primary:hover {background:#c82b52;}"
         ".cc .brandbar {padding:7px 22px;}"
         ".cc .status {background:@surf;}"
+        ".cc popover>contents {background:@surf;color:@fg;border:1px solid @line;}"
+        ".cc popover>arrow {background:@surf;border-color:@line;}"
         ".cc notebook {border:0;} .cc notebook header {background:@tab;border:0;}"
         ".cc notebook tab {margin:0;padding:2px 6px;min-height:35px;color:@sub;"
         "border-right:1px solid @line;border-top:3px solid transparent;}"

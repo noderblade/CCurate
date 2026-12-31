@@ -68,3 +68,59 @@ with tempfile.TemporaryDirectory() as work:
     run('refresh', 'session', b, expected=1)
     assert Path('B.ccs').read_bytes() == original
     print('Writer exclusion, database corruption, name collisions, stale donor and remount tests passed')
+
+with tempfile.TemporaryDirectory() as work:
+    os.chdir(work)
+    for folder in ('D', 'E', 'result', 'other'):
+        Path(folder).mkdir()
+    run('init', 'curation', 'Mounts')
+    for name in ('shared', 'private1', 'private2', 'private3'):
+        Path('D', name).write_bytes(name.encode())
+    Path('E/copy').write_bytes(b'shared')
+    d, e = scan('curation', 'D'), scan('curation', 'E')
+    run('add', 'curation', d, 'shared', 'once')
+    run('approve', 'curation')
+    before = Path('D.ccs').read_bytes()
+    for folder in ('D', 'E'):
+        os.rename(folder, folder + '-offline')
+        Path(folder).mkdir()
+    run('execute', 'curation', 'result', expected=2)
+    assert Path('D.ccs').read_bytes() == before
+    run('execute', 'curation', 'other', expected=1)
+    assert not list(Path('other').iterdir())
+    run('bind', 'curation', e, 'E-offline')
+    run('execute', 'curation', 'result')
+    assert Path('result/once').read_bytes() == b'shared'
+    assert Path('D.ccs').read_bytes() == before
+    Path('D/shared').write_bytes(b'different')
+    run('refresh', 'curation', d, expected=1)
+    assert Path('D.ccs').read_bytes() == before
+    run('refresh-confirmed', 'curation', d)
+    assert len(rows('list', 'curation', d, '')) == 1
+    print('Empty fallback directories, target binding and mass removal guard passed')
+
+with tempfile.TemporaryDirectory() as work:
+    os.chdir(work)
+    Path('D').mkdir()
+    Path('result').mkdir()
+    run('init', 'curation', 'Donor correction')
+    Path('D/a').write_bytes(b'old')
+    Path('D/b').write_bytes(b'keep')
+    d = scan('curation', 'D')
+    run('add', 'curation', d, 'a', 'dest')
+    run('approve', 'curation')
+    Path('D/a').write_bytes(b'new')
+    Path('D/b').unlink()
+    run('execute', 'curation', 'result', expected=2)
+    assert not Path('result/dest').exists()
+    assert rows('status', 'curation')[0][2] == '0'
+    listing = rows('list', 'curation', d, '')
+    assert len(listing) == 2 and listing[0][-1] == hashlib.sha512(b'new').hexdigest()
+    run('execute', 'curation', 'result', expected=1)
+    run('remove', 'curation', 'dest')
+    run('add', 'curation', d, 'a', 'dest')
+    run('approve', 'curation')
+    run('execute', 'curation', 'result')
+    assert Path('result/dest').read_bytes() == b'new'
+    run('audit', 'result')
+    print('Targeted correction, reapproval and retry without an orphaned intent passed')

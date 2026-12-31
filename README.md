@@ -23,8 +23,8 @@ Plain `make`, `make all` and `make -j all` build the same three programs. Keep t
 1. Choose **New project** and save a named project outside the source and destination trees. Use a location with space for independent catalogs and temporary work.
 2. Select **Add source**. Choose a mounted folder, enter a label and comment, select a catalog path and review exclusions before scanning. Repeat for other drives. An existing catalog can be attached without connecting the original drive. Use **Bind root** to confirm where it can be read.
 3. In **Overview**, check distinct bytes, unverified files and the size of each catalog. **Capacity Planner** estimates the space for all distinct content or the current plan. **Compare** supports selected sources, a weighted graph and pair drill-down. **Analysis** includes source-loss and donor reports. Similarity and metadata quality require an explicit manual run.
-4. Open **Files** and **Virtual output** in different groups. Pin an output folder. F5 adds a focused file or reviews a batch of marked entries. A duplicate with another name adds no bytes. The plan records the selected origin. Other known occurrences are resolved from the linked catalog publications. Ctrl+S saves the workspace.
-5. Validate and approve the result. In **Copy jobs**, select an existing dedicated target directory, check it and explicitly start copying. If a source is absent, reconnect it or bind a verified equivalent and resume. Copying never removes source files.
+4. Open **Files** and **Virtual output** in different groups. Pin an output folder. F5 adds a focused file or reviews a batch of marked entries. A duplicate with another name adds no bytes. The plan records the selected origin. Other known occurrences are resolved from the linked catalog publications. Ctrl+S saves the workspace. Use **Layout** to save, apply or delete named arrangements of tabs and panes. Applying one keeps the virtual result and pinned folder intact.
+5. Validate and approve the result. In **Copy jobs**, select an existing dedicated target directory, check it and explicitly start copying. **Release target** closes the checked directory if you decide to unmount it before copying. If a source is absent, reconnect it or bind a verified equivalent and resume. Copying never removes source files.
 6. Use **Archive** to verify the provenance database, audit the copied files, export a report or restore original paths to another location. See [archive operation and recovery](docs/nextgen/Archive.md).
 
 ## CLI example
@@ -61,6 +61,12 @@ After reviewing the destination, run these steps separately.
 Use `ccurate --help` for additional operations. Commands report success with exit code 0, failure with 1 and a waiting transfer with 2. Listing commands use tab-separated fields. Names use percent escapes for control bytes, non-ASCII bytes and the percent sign. Decode once to recover the original bytes. Archive reports have their own documented encodings.
 
 A source UUID belongs to a catalog. Neither its local mount path nor a device number identifies it. Source files are read through ordinary OS calls. A pair of verified nonempty files matches by full SHA-512 and byte count. One approved location receives the content, including when another occurrence supplies the bytes. Zero-length files and empty folders remain separate.
+
+### Source changes
+
+An ordinary refresh stops if there is no evidence for the original source or if at least two previously indexed file paths disappear and they represent at least half the eligible set. Check the physical mount first. Only use `ccurate refresh-confirmed PROJECT SOURCE_UUID` after independently confirming the correct source and the expected removals. This command replaces the current index and bypasses both coverage checks. It does not keep a previous version.
+
+A missing file during transfer does not remove any catalog row. If a donor has changed, CCurate rechecks just the observed paths, retains unrelated entries and publishes a verified replacement. Review the draft against the new catalog before continuing. In the desktop app the checked target is pinned across the two buttons. Separate CLI calls cannot keep a directory handle open across processes. Check the mount again before the first `execute`. Later runs also check the archive UUID.
 
 ## Engineering references
 
