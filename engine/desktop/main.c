@@ -1,5 +1,6 @@
 #include "ui.h"
 #include "attempts.h"
+#include "links.h"
 
 static const char *titles[] = {"Overview",         "Files",
                                "Disk Usage",       "Scan",
@@ -124,6 +125,7 @@ static void free_page(gpointer data)
     struct page *p = data;
     stop_directory(p);
     g_free(p->folder_filter);
+    g_free(p->usage_query);
     g_free(p->publication);
     g_free(p->id);
     g_free(p->path);
@@ -247,7 +249,8 @@ static gboolean workspace_key(GtkEventControllerKey *keys, guint key, guint code
         (key == GDK_KEY_Page_Down || key == GDK_KEY_Page_Up || key == GDK_KEY_F3 ||
          key == GDK_KEY_F6 || key == GDK_KEY_comma || key == GDK_KEY_End ||
          gdk_keyval_to_lower(key) == GDK_KEY_l ||
-         ((state & GDK_SHIFT_MASK) && gdk_keyval_to_lower(key) == GDK_KEY_d));
+         ((state & GDK_SHIFT_MASK) && (gdk_keyval_to_lower(key) == GDK_KEY_d ||
+                                       gdk_keyval_to_lower(key) == GDK_KEY_t)));
     if (!custom && (state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SHIFT_MASK)) !=
             (GDK_CONTROL_MASK | GDK_ALT_MASK) &&
         key != GDK_KEY_F10 && key != GDK_KEY_F1 && key != GDK_KEY_F2 && key != GDK_KEY_F9 &&
@@ -309,6 +312,7 @@ static void detach(struct desk *d, int index)
         message(d, "Move a tab into this group before opening a separate window.");
         return;
     }
+    d->monitor_restore[index] = 0;
     GtkWidget *window = d->floating[index] = gtk_window_new();
     gtk_window_set_transient_for(GTK_WINDOW(window), GTK_WINDOW(d->window));
     gtk_window_set_destroy_with_parent(GTK_WINDOW(window), TRUE);
@@ -331,6 +335,51 @@ static void detach(struct desk *d, int index)
     gtk_window_set_child(GTK_WINDOW(window), book);
     g_object_unref(book);
     gtk_window_present(GTK_WINDOW(window));
+}
+
+static guint monitor_count(struct desk *d)
+{
+    GdkDisplay *display = gtk_widget_get_display(d->window);
+    return g_list_model_get_n_items(gdk_display_get_monitors(display));
+}
+
+/* Do not save an emergency docking as a permanent loss of the floating
+ * layout. Preserve live notebooks and their read jobs during the move. */
+static void monitors_changed(GListModel *model, guint position, guint removed, guint added,
+                             gpointer data)
+{
+    (void)position;
+    struct desk *d = data;
+    if (d->closing || d->restoring || !d->n_groups || removed <= added) {
+        return;
+    }
+    guint before = g_list_model_get_n_items(model) + removed - added;
+    gboolean changed = FALSE;
+    for (int i = 1; i < d->n_groups; ++i) {
+        if (d->floating[i]) {
+            reattach(d, i);
+            d->monitor_restore[i] = before;
+            changed = TRUE;
+        }
+    }
+    if (changed) {
+        d->maximized = -1;
+        refresh_docks(d);
+        message(d, "Display removed. Windows docked. Use Layout to restore floating groups.");
+    }
+}
+
+static void restore_windows(GtkWidget *button, gpointer data)
+{
+    struct desk *d = data;
+    if (button) {
+        gtk_popover_popdown(GTK_POPOVER(gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER)));
+    }
+    for (int i = 1; i < d->n_groups; ++i) {
+        if (d->monitor_restore[i] && !d->floating[i] && current(d, i)) {
+            detach(d, i);
+        }
+    }
 }
 
 static void toggle_group(struct desk *d, int index)
@@ -1228,6 +1277,7 @@ static void status_done(struct desk *d, struct page *p, char **lines, const char
         }
     }
     cc_review_synced(d);
+    cc_remember_catalog_links(d);
     gtk_label_set_text(GTK_LABEL(d->project_title), d->name);
     g_autofree char *location = g_utf8_make_valid(d->project, -1);
     gtk_widget_set_tooltip_text(d->project_title, location);
@@ -1364,6 +1414,7 @@ void reset_tabs(struct desk *d)
     forget_layout(d);
     for (int i = 0; i < d->n_groups; ++i)
         set_group_lock(d, i, FALSE);
+    memset(d->monitor_restore, 0, sizeof(d->monitor_restore));
     release_project_cache();
     d->restoring = TRUE;
     d->loading = 0;
@@ -1605,7 +1656,14 @@ static GKeyFile *capture_layout(struct desk *d, gboolean session)
             g_key_file_set_integer(key, group, "edge", d->branches[i].edge);
         }
         g_key_file_set_boolean(key, group, "locked", d->locked[i]);
+        if (n && d->monitor_restore[i] && !d->floating[i]) {
+            g_key_file_set_boolean(key, group, "floating", TRUE);
+            g_key_file_set_integer(key, group, "displays", d->monitor_restore[i]);
+            g_key_file_set_integer(key, group, "width", d->float_width[i]);
+            g_key_file_set_integer(key, group, "height", d->float_height[i]);
+        }
         if (n && d->floating[i]) {
+            g_key_file_set_integer(key, group, "displays", monitor_count(d));
             g_key_file_set_boolean(key, group, "floating", TRUE);
             int w = gtk_widget_get_width(d->floating[i]);
             int h = gtk_widget_get_height(d->floating[i]);
@@ -1639,6 +1697,9 @@ static GKeyFile *capture_layout(struct desk *d, gboolean session)
                 g_key_file_set_integer(key, section, "usage-depth", p->usage_depth);
                 g_key_file_set_integer(key, section, "usage-scope", p->usage_scope);
                 g_key_file_set_integer(key, section, "measure", p->usage_measure);
+                if (p->usage_query && *p->usage_query) {
+                    g_key_file_set_string(key, section, "usage-query", p->usage_query);
+                }
                 g_key_file_set_integer(key, section, "usage-columns", p->usage_columns);
                 g_key_file_set_integer(key, section, "usage-layout", p->usage_layout);
                 g_key_file_set_boolean(key, section, "treemap", p->usage_treemap);
@@ -2124,6 +2185,7 @@ static void apply_snapshot(struct desk *d, GKeyFile *key, gboolean preset)
                 p->usage_depth = g_key_file_get_integer(key, section, "usage-depth", NULL);
                 p->usage_scope = g_key_file_get_integer(key, section, "usage-scope", NULL);
                 p->usage_measure = g_key_file_get_integer(key, section, "measure", NULL);
+                p->usage_query = g_key_file_get_string(key, section, "usage-query", NULL);
                 p->usage_columns = g_key_file_get_integer(key, section, "usage-columns", NULL) & 127;
                 p->usage_layout = (guint)g_key_file_get_integer(key, section, "usage-layout", NULL) % 4;
                 p->usage_treemap = g_key_file_get_boolean(key, section, "treemap", NULL);
@@ -2182,11 +2244,17 @@ static void apply_snapshot(struct desk *d, GKeyFile *key, gboolean preset)
         if (visible && g_object_get_data(G_OBJECT(visible->box), "deferred-view")) {
             render(visible);
         }
+        d->monitor_restore[i] = 0;
         if (i && gtk_notebook_get_n_pages(GTK_NOTEBOOK(d->books[i])) &&
             g_key_file_get_boolean(key, group, "floating", NULL)) {
             d->float_width[i] = g_key_file_get_integer(key, group, "width", NULL);
             d->float_height[i] = g_key_file_get_integer(key, group, "height", NULL);
-            detach(d, i);
+            int displays = g_key_file_get_integer(key, group, "displays", NULL);
+            if (displays > (int)monitor_count(d)) {
+                d->monitor_restore[i] = displays;
+            } else {
+                detach(d, i);
+            }
         }
     }
     for (int i = 0; i < d->n_groups; ++i) {
@@ -2196,6 +2264,13 @@ static void apply_snapshot(struct desk *d, GKeyFile *key, gboolean preset)
     d->active = CLAMP(g_key_file_get_integer(key, "ui", "active", NULL), 0, d->n_groups - 1);
     int enlarged = g_key_file_get_integer(key, "ui", "maximized", NULL);
     d->maximized = enlarged > 0 && enlarged <= d->n_groups ? enlarged - 1 : -1;
+    for (int i = 1; i < d->n_groups; ++i) {
+        if (d->monitor_restore[i]) {
+            d->maximized = -1;
+            message(d, "Missing display. Floating groups docked. Restore them from Layout.");
+            break;
+        }
+    }
     refresh_docks(d);
 }
 
@@ -2298,6 +2373,7 @@ static struct page *copy_view(struct page *p, int to)
     replace(&copy->selection, p->selection);
     replace(&copy->selection_id, p->selection_id);
     replace(&copy->folder_filter, p->folder_filter);
+    replace(&copy->usage_query, p->usage_query);
     copy->show_created = p->show_created;
     copy->advance = p->advance;
     g_object_set_data(G_OBJECT(copy->box), "pending-only",
@@ -2776,6 +2852,33 @@ static void pane_controls(GtkWidget *box, struct desk *d)
     g_object_set_data(G_OBJECT(box), "sizes", details);
 }
 
+static gboolean has_closed_tab(struct desk *d)
+{
+    if (d->layout_undo) {
+        GArray *slots = d->layout_undo->slots;
+        for (guint i = 0; i < slots->len; i++) {
+            struct layout_slot *slot = &g_array_index(slots, struct layout_slot, i);
+            if (!gtk_widget_get_ancestor(slot->view, GTK_TYPE_NOTEBOOK)) {
+                return TRUE;
+            }
+        }
+    }
+    return FALSE;
+}
+
+static void reopen_tab(GtkWidget *button, gpointer data)
+{
+    struct desk *d = data;
+    if (button) {
+        hide_layout_menu(button);
+    }
+    if (has_closed_tab(d)) {
+        undo_layout(d);
+    } else {
+        message(d, "No closed tab in the last layout change.");
+    }
+}
+
 static void layout_menu(GtkWidget *popover, gpointer data)
 {
     struct desk *d = data;
@@ -2852,6 +2955,15 @@ static void layout_menu(GtkWidget *popover, gpointer data)
         "border", G_CALLBACK(workspace_layout), d);
     g_object_set_data(G_OBJECT(move), "mode", GINT_TO_POINTER(8));
     pane_controls(options, d);
+    if (has_closed_tab(d)) {
+        action(options, "Reopen closed tab    Ctrl+Shift+T", "border", G_CALLBACK(reopen_tab), d);
+    }
+    for (int i = 1; i < d->n_groups; i++) {
+        if (d->monitor_restore[i]) {
+            action(options, "Restore floating groups", "border", G_CALLBACK(restore_windows), d);
+            break;
+        }
+    }
     gtk_widget_set_size_request(options, 510, -1);
     cc_menu_content(popover, options);
 }
@@ -2972,6 +3084,11 @@ static void context_help(GtkWidget *popover, gpointer data)
         caption(box, "sub", "F5    Add to plan   ·   Ctrl+P    Mark reviewed   ·   F8    Reject");
         caption(box, "sub",
                 "Ctrl+S    Sort   ·   Ctrl+Shift+S    Reverse   ·   Ctrl+Alt+X    Reset columns");
+    } else if (p && p->type == usage) {
+        caption(box, "sub", "R / T    Rings or treemap   ·   [ / ]    Depth   ·   Ctrl+F    Eligible");
+        caption(box, "sub", "Backspace    Parent   ·   Ctrl+Home    Root   ·   F3    Reveal");
+        caption(box, "sub", "Ctrl+S    Sort   ·   Ctrl+Shift+S    Reverse   ·   Ctrl+PgUp / PgDn    Page");
+        caption(box, "sub", "Ctrl+Alt+C    Columns   ·   Ctrl+Alt+W    Fit   ·   Ctrl+Alt+L    Layout");
     } else if (p && p->type == output) {
         caption(box, "sub",
                 "Tab    Return to source   ·   F6    Rename or move   ·   F7    New folder");
@@ -2996,6 +3113,7 @@ static void context_help(GtkWidget *popover, gpointer data)
     }
     caption(box, "small", "WORKSPACE    /    Ctrl+Alt+N   Save a named layout");
     caption(box, "sub", "Ctrl+Tab    Recent tab   ·   Ctrl+Alt+P    Pin tab   ·   Ctrl+W    Close");
+    caption(box, "sub", "Ctrl+Shift+T    Reopen a closed tab   ·   F9    Type a command");
     caption(box, "sub", "Ctrl+Alt+Arrow    Split   ·   Ctrl+Alt+Z    Undo layout change");
     caption(box, "sub",
             "Ctrl+Alt+S    Save workspace   ·   F10    Save and exit   ·   F2    Actions");
@@ -3221,6 +3339,10 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
     gboolean editing = GTK_IS_EDITABLE(focus) || GTK_IS_TEXT_VIEW(focus);
     guint lower = gdk_keyval_to_lower(key);
     GdkModifierType modifiers = state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SHIFT_MASK);
+    if (*d->project && modifiers == (GDK_CONTROL_MASK | GDK_SHIFT_MASK) && lower == GDK_KEY_t) {
+        reopen_tab(NULL, d);
+        return TRUE;
+    }
     if (*d->project && modifiers == (GDK_CONTROL_MASK | GDK_SHIFT_MASK) &&
         (lower == GDK_KEY_l || lower == GDK_KEY_d || key == GDK_KEY_End)) {
         struct page *log = show(d, jobs, NULL, lower_group);
@@ -3463,6 +3585,8 @@ static void activate(GtkApplication *app, gpointer data)
 {
     struct desk *d = data;
     GtkWidget *win = d->window = gtk_application_window_new(app);
+    GListModel *monitors = gdk_display_get_monitors(gtk_widget_get_display(win));
+    g_signal_connect(monitors, "items-changed", G_CALLBACK(monitors_changed), d);
     gtk_window_set_title(GTK_WINDOW(win), "CCurate");
     gtk_window_set_default_size(GTK_WINDOW(win), 1520, 900);
     gtk_widget_add_css_class(win, "cc");

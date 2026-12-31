@@ -697,14 +697,25 @@ static void usage_apply(GtkWidget *button, gpointer data)
     struct page *p = data;
     p->usage_mode = gtk_drop_down_get_selected(g_object_get_data(G_OBJECT(button), "mode"));
     p->usage_measure = gtk_drop_down_get_selected(g_object_get_data(G_OBJECT(button), "measure"));
-    if (!p->usage_mode && p->usage_measure == 2) {
+    GtkEditable *query = g_object_get_data(G_OBJECT(button), "usage-query");
+    if (query) {
+        replace(&p->usage_query, gtk_editable_get_text(query));
+    }
+    if (!p->usage_mode && p->usage_measure >= 2) {
+        p->sort_key = (p->sort_key & ELIGIBLE) |
+                      (p->usage_measure == 3 ? 4 : p->usage_measure == 5 ? 5 : 3);
         p->usage_measure = 0;
-        p->sort_key = (p->sort_key & 16) | 3;
         message(p->desk,
-                "Sorted by distinct bytes. Areas use logical bytes because siblings can overlap.");
+                "Tree areas use logical bytes. Use grouping for non-additive measurements.");
     }
     cc_usage_reset(p);
     render(p);
+}
+
+static void filter_usage(GtkEntry *entry, gpointer data)
+{
+    (void)entry;
+    g_signal_emit_by_name(data, "clicked");
 }
 
 static void usage_scope(GtkWidget *button, gpointer data)
@@ -776,7 +787,7 @@ static void usage_rows(struct page *p, char **lines)
     }
     GtkWidget *area = card(p->content, usage_headings[p->usage_mode]);
     if (grouped) {
-        g_auto(GStrv) totals = lines[0] ? fields(lines[0], 6) : NULL;
+        g_auto(GStrv) totals = lines[0] ? fields(lines[0], 9) : NULL;
         if (!totals || strcmp(totals[0], "totals")) {
             caption(area, "gold", "Missing usage totals");
             return;
@@ -794,7 +805,15 @@ static void usage_rows(struct page *p, char **lines)
                     p->offset / 60 + 1, totals[4]);
         if (strcmp(totals[5], "0"))
             caption(area, "gold", "%s unverified files excluded from distinct bytes.", totals[5]);
-        if (p->usage_measure == 2)
+        g_autofree char *repeated = size_text(totals[6]);
+        g_autofree char *growth = size_text(totals[7]);
+        g_autofree char *unverified_size = size_text(totals[8]);
+        caption(area, "mono", "%s repeated    /    %s potential plan growth    /    %s unverified",
+                repeated, growth, unverified_size);
+        if (p->usage_query && *p->usage_query) {
+            caption(area, "sub", "Matching    /    %s", p->usage_query);
+        }
+        if (p->usage_measure >= 2 && p->usage_measure != 5)
             caption(area, "sub",
                     "Groups may overlap. The overall total counts identical bytes once.");
         if (p->usage_mode == 1)
@@ -828,7 +847,7 @@ static void usage_rows(struct page *p, char **lines)
     g_object_set_data(G_OBJECT(toggle), "usage-page", p);
     GtkWidget *rows = stretch(column(line, 8));
     for (char **item = lines; *item; item++) {
-        g_auto(GStrv) entry = fields(*item, grouped ? 5 : 4);
+        g_auto(GStrv) entry = fields(*item, grouped ? 8 : 4);
         if (!entry || strcmp(entry[0], grouped ? "bucket" : "usage"))
             continue;
         guint64 weight = g_ascii_strtoull(entry[2 + p->usage_measure], NULL, 10);
@@ -843,7 +862,7 @@ static void usage_rows(struct page *p, char **lines)
         } else
             stretch(caption(item_row, "sub", "%s", name));
         caption(item_row, "mono", "%s files", entry[3]);
-        g_autofree char *value = size_text(entry[p->usage_measure == 2 ? 4 : 2]);
+        g_autofree char *value = size_text(entry[p->usage_measure == 1 ? 2 : 2 + p->usage_measure]);
         caption(item_row, "link", "%s", value);
     }
     g_free(plot->text);
@@ -1241,9 +1260,10 @@ void dashboard(struct page *p)
         }
         if (p->usage_mode >= G_N_ELEMENTS(usage_modes))
             p->usage_mode = 0;
-        if (p->usage_measure > (p->usage_mode ? 2u : 1u))
+        if (p->usage_measure > (p->usage_mode ? 5u : 1u))
             p->usage_measure = 0;
-        const char *measures[] = {"Logical bytes", "File count", "Distinct bytes", NULL};
+        const char *measures[] = {"Logical bytes", "File count", "Distinct bytes",
+                                  "Repeated bytes", "Potential plan growth", "Unverified bytes", NULL};
         GtkWidget *group = put(p->header, gtk_drop_down_new_from_strings(usage_headings), NULL);
         GtkWidget *metric = put(p->header, gtk_drop_down_new_from_strings(measures), NULL);
         gtk_widget_set_visible(group, local && !filtered && !(p->sort_key & 16));
@@ -1252,6 +1272,14 @@ void dashboard(struct page *p)
         GtkWidget *apply = action(p->header, "Apply", "border", G_CALLBACK(usage_apply), p);
         g_object_set_data(G_OBJECT(apply), "mode", group);
         g_object_set_data(G_OBJECT(apply), "measure", metric);
+        if (local && !filtered && !(p->sort_key & ELIGIBLE)) {
+            GtkWidget *expression = stretch(input(p->actions, "Find expression for grouped charts", p->usage_query));
+            gtk_widget_set_tooltip_text(expression,
+                "Choose a grouping, then enter a Find expression such as "
+                "? ext:raw,cr2 year:2008..2015 sources:1 plan:out");
+            g_object_set_data(G_OBJECT(apply), "usage-query", expression);
+            g_signal_connect_object(expression, "activate", G_CALLBACK(filter_usage), apply, 0);
+        }
         GtkWidget *loading = row(p->content, 8);
         GtkWidget *progress = stretch(caption(loading, "sub", "Measuring catalog…"));
         g_object_set_data(G_OBJECT(p->header), "directory-progress", progress);
@@ -1262,7 +1290,8 @@ void dashboard(struct page *p)
             const char *bucket = p->selection && *p->selection ? p->selection : NULL;
             g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
             request(d, p, overview_rows, "usage-groups", d->project, p->id, p->path,
-                    usage_modes[p->usage_mode], offset, bucket ? "61" : "60", bucket, NULL);
+                    usage_modes[p->usage_mode], offset, bucket ? "61" : "60", "--report",
+                    p->usage_query ? p->usage_query : "", bucket, NULL);
         }
     } else if (p->type == compare) {
         GtkWidget *checks = column(NULL, 3);

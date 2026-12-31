@@ -16,7 +16,8 @@ int cc_plan_tree(const struct cc_project *p, const char *dir, uint64_t offset, u
                  const char *focus, struct cc_error *err);
 int cc_usage_tree(struct cc_project *p, int n, char **args, struct cc_error *err);
 int cc_usage_groups(struct cc_project *p, int id, const char *dir, const char *mode,
-                    uint64_t offset, uint64_t limit, const char *filter, struct cc_error *err);
+                    uint64_t offset, uint64_t limit, const char *filter, const char *expression,
+                    struct cc_error *err);
 int query(struct cc_project *p, const char *op, int n, char **args, struct cc_error *err);
 int cc_locations(struct cc_project *p, int id, struct cc_entry *file, uint64_t offset,
                  uint64_t limit, bool details, struct cc_error *err);

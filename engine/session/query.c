@@ -1,5 +1,6 @@
 #include "directory.h"
 #include "ccurate/manual.h"
+#include "ccurate/embedded.h"
 #include "internal.h"
 #include "search.h"
 #include <errno.h>
@@ -145,9 +146,9 @@ static int row_fields(struct cc_project *p, int id, struct cc_entry *e, bool det
             e->key.size, e->verified, paths, sources, cc_covered(p, e, id), e->mtime_ns, hash);
     if (details)
         fprintf(cc_output(), "\t%s\t%" PRId64 "\t%04o\t%u\t%u",
-                e->meta_flags & CC_META_PARTIAL ? "partial" : "complete", e->btime_ns,
+                e->meta_flags & CC_META_INCOMPLETE ? "partial" : "complete", e->btime_ns,
                 e->mode & 07777, e->uid, e->gid);
-    else if (e->meta_flags & CC_META_PARTIAL)
+    else if (e->meta_flags & CC_META_INCOMPLETE)
         fputs("\tpartial", cc_output());
     if (p->missing)
         fputs("\tpartial-coverage", cc_output());
@@ -336,6 +337,50 @@ static int drill(struct cc_project *p, int id, int other, uint64_t offset, uint6
     return 0;
 }
 
+static void embedded_bytes(const uint8_t *bytes, size_t count)
+{
+    while (count && !bytes[count - 1])
+        --count;
+    for (size_t i = 0; i < count; ++i) {
+        unsigned ch = bytes[i];
+        if (ch < 32 || ch >= 127 || ch == '%')
+            fprintf(cc_output(), "%%%02X", ch);
+        else
+            fputc((int)ch, cc_output());
+    }
+}
+
+static void embedded_details(const struct cc_entry *e)
+{
+    if (e->kind != CC_FILE)
+        return;
+    const char *reason = cc_header_problem(e);
+    const char *scope = *reason ? reason
+                        : !e->verified ? "A stable file read is required."
+                        : !e->key.size ? "Empty file."
+                        : !(e->meta_flags & CC_META_EMBEDDED)
+                            ? "No embedded field reader for this header."
+                            : "Indexed header fields from the first 256 KiB.";
+    fprintf(cc_output(), "embedded\t%s\tCoverage\t%s\t\n", *reason ? "partial" : "scope", scope);
+    size_t at = cc_attribute_size(e);
+    struct cc_field field;
+    while (cc_next_field(e, &at, &field)) {
+        const char *type = field.type == CC_TEXT ? "text" : field.type == CC_NUMBER ? "number"
+                           : field.type == CC_BINARY ? "binary" : "unavailable";
+        fprintf(cc_output(), "embedded\t%s\t", type);
+        embedded_bytes(field.name, field.name_size);
+        fputc('\t', cc_output());
+        if (field.type == CC_BINARY)
+            fprintf(cc_output(), "%zu bytes", field.size);
+        else
+            embedded_bytes(field.data, field.size);
+        fputc('\t', cc_output());
+        for (size_t i = 0; i < field.size; ++i)
+            fprintf(cc_output(), "%02x", (unsigned)field.data[i]);
+        fputc('\n', cc_output());
+    }
+}
+
 /* Skip entire posting lists before the requested page. Even an unbounded
  * CLI export streams one origin at a time instead of retaining all aliases. */
 int cc_locations(struct cc_project *p, int id, struct cc_entry *file, uint64_t offset,
@@ -348,7 +393,7 @@ int cc_locations(struct cc_project *p, int id, struct cc_entry *file, uint64_t o
                            : file->key.size ? cc_format_name(file->format_hint)
                                             : "empty";
         fprintf(cc_output(), "observed\t%s\t%" PRId64 "\t%" PRId64 "\t%zu\t%s\n", hint,
-                file->atime_ns, file->ctime_ns, file->metadata_size,
+                file->atime_ns, file->ctime_ns, cc_attribute_size(file),
                 file->meta_flags & CC_META_LOCAL_OWNER ? "local" : "numeric");
     }
     if (!file->verified || !file->key.size) {
@@ -634,7 +679,8 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
     }
     bool live = !strcmp(op, "live-path");
     bool hex_view = !strcmp(op, "hex");
-    bool details = n == 5 && !strcmp(args[4], "--details");
+    bool embedded = n == 5 && !strcmp(args[4], "--embedded");
+    bool details = embedded || (n == 5 && !strcmp(args[4], "--details"));
     if ((live && n == 2) || (hex_view && n == 3) ||
         (!strcmp(op, "locations") && (n == 2 || n == 4 || details))) {
         limit = UINT64_MAX;
@@ -647,6 +693,8 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
             return cc_fail(err, "No such file");
         int rc = (live || hex_view) ? live_path(p->sources + id, &e, hex_view, offset, err)
                                     : cc_locations(p, id, &e, offset, limit, details, err);
+        if (!rc && embedded)
+            embedded_details(&e);
         cc_entry_clear(&e);
         return rc;
     }
@@ -691,11 +739,14 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
             goto bad;
         return usage(c, first, count, limit, err);
     }
-    if (!strcmp(op, "usage-groups") && (n == 3 || n == 5 || n == 6)) {
+    if (!strcmp(op, "usage-groups") && (n == 3 || (n >= 5 && n <= 8))) {
         if (n >= 5 && (cc_decimal(args[3], &offset) || cc_decimal(args[4], &limit)))
             goto bad;
-        return cc_usage_groups(p, id, args[1], args[2], offset, limit, n == 6 ? args[5] : NULL,
-                               err);
+        if (n >= 7 && strcmp(args[5], "--report"))
+            goto bad;
+        const char *filter = n == 8 ? args[7] : n == 6 ? args[5] : NULL;
+        return cc_usage_groups(p, id, args[1], args[2], offset, limit, filter,
+                               n >= 7 ? args[6] : NULL, err);
     }
     if (!strcmp(op, "list") && (n == 2 || n == 4)) {
         if (n == 4 && (cc_decimal(args[2], &offset) || cc_decimal(args[3], &limit)))

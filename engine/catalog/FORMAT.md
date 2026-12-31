@@ -29,6 +29,9 @@ unique bytes, unverified regular files, verified empty files and scan time
 in signed Unix seconds. Two 32-bit counts at 216 give exclusions and root
 children. Two 64-bit values at 224 give text length and absolute frame end.
 Five 64-bit section counts begin at 248. The text checksum begins at 288.
+The 64-bit counters at 320 and 328 record rows with incomplete metadata
+and the union of those rows and unverified files. A row is counted once
+in the union even when several independent observations failed.
 
 A 64-byte descriptor records absolute frame offset, 32-bit decoded and
 stored lengths, the stored bytes' SHA-256, and the first 16 bytes of the
@@ -48,22 +51,39 @@ marks verified regular files. Bit 9 indicates an incomplete extended attribute
 read. Bit 10 selects local owner mapping on output, while keeping observed
 UID and GID in the row. Root children use parent 0xffffffff.
 Bits 11 through 15 of the existing flags word encode the detected container
-hint. Higher bits remain zero. Zero means no observation and is required for
+hint. Zero means no observation and is required for
 unverified, non-regular and empty entries. One means that no signature matched.
 Codes 2 through 30 are defined in order by the [format table](../base/format.c).
 Code 31 is reserved and rejected. These flags consume no additional decoded
 row bytes. Compressed sizes can change. Older readers can reject populated
 hints. An older CCC2 entry reads as unobserved until a fresh content read.
 
-The scanner retains at most 32 prefix bytes in memory while computing the full
-SHA-512 and discards the prefix after checking signatures. Reused observations
-keep their existing hint. Only the code is stored. Names, file extensions,
-quality assessments and similarity scores do not participate. Format hints
-cannot establish identity, integrity, donor eligibility or approval.
+Bits 16 through 19 encode the last stable file-read issue and bits 20 through 23
+encode the extended-attribute issue. Values follow the portable categories in
+[base.h](../../include/ccurate/base.h). Bit 24 marks a typed embedded field
+trailer. Bit 25 records incomplete optional header coverage. Higher bits are zero.
+
+The first 32 bytes identify candidate signatures. For supported headers the
+scanner observes up to 256 KiB of the same SHA-512 input stream. Reused
+observations retain their existing fields. Retrying incomplete metadata can
+read the prefix again. Names, file extensions, quality assessments and
+similarity scores do not participate. Format hints and embedded values cannot
+establish identity, integrity, donor eligibility or approval.
 
 The remaining bytes contain the basename followed by attributes, each
 with 32-bit key and value lengths and then the raw key and value. Symbolic
 link text uses an empty key. Symbolic links are never traversed.
+
+A flagged regular file can append up to 64 embedded fields in 16 KiB, included
+in the metadata length. Each field starts with a one-byte key length, one-byte
+type and two-byte value length, followed by key and value bytes. The five-byte
+footer stores the coverage code followed by the 32-bit trailer length including
+the footer. [embedded.h](../../include/ccurate/embedded.h) defines the types
+and issue codes. Text and binary fields retain their bytes. Numeric fields use
+decimal integers or exact numerator and denominator strings. Unavailable
+fields contain a reason. The same trailer travels through approved origin and
+archive records. Only the preceding extended attributes can be written to
+filesystem attribute namespaces.
 
 ## Content index
 

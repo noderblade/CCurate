@@ -24,7 +24,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: reader-fixture
-          path: fixture/offline.cci
+          path: |
+            fixture/offline.cci
+            fixture/offline.ccp
           if-no-files-found: error
 
   linux:
@@ -91,7 +93,7 @@ jobs:
           path: dist/*.tar.gz
 
   windows-desktop:
-    name: Windows GTK and native offline catalog reader
+    name: Windows GTK and native offline project and catalog reader
     needs: reader-fixture
     runs-on: windows-latest
     defaults:

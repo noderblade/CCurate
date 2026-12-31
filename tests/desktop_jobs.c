@@ -146,6 +146,14 @@ static void check_usage(struct desk *d)
     close_tab(NULL, inspector);
     click(tab, "Back to groups");
     await_widget(tab, "Rings", TRUE);
+    apply = find_widget(tab->header, "Apply", TRUE);
+    gtk_drop_down_set_selected(g_object_get_data(G_OBJECT(apply), "measure"), 4);
+    GtkEditable *expr = g_object_get_data(G_OBJECT(apply), "usage-query");
+    gtk_editable_set_text(expr, "? sources:2 plan:out");
+    g_signal_emit_by_name(expr, "activate");
+    await_widget(tab, "1 files", FALSE);
+    click(tab, "2 sources");
+    await_widget(tab, "original", TRUE);
     close_tab(NULL, tab);
 }
 
@@ -1229,6 +1237,7 @@ static void large_workspace(struct desk *d)
 
 #include "scan_attempts.h"
 #include "statistics_ui.h"
+#include "manual_resume.h"
 #include "archive_checks.h"
 
 static gboolean exercise(gpointer data)
@@ -1290,6 +1299,7 @@ static gboolean exercise(gpointer data)
     check_usage(d);
     check_nested_usage(d);
     check_statistics(d);
+    check_manual_resume(d);
     check_decisions(d);
 
     struct page *plan = show(d, output, NULL, side_group);
@@ -1503,6 +1513,18 @@ static gboolean exercise(gpointer data)
     g_assert_nonnull(d->floating[side_group]);
     g_assert_true(gtk_widget_get_root(current(d, side_group)->box) ==
                   GTK_ROOT(d->floating[side_group]));
+    GListModel *screens = gdk_display_get_monitors(gtk_widget_get_display(d->window));
+    monitors_changed(screens, 1, 1, 0, d);
+    g_assert_null(d->floating[side_group]);
+    g_autoptr(GKeyFile) recovered = capture_layout(d, TRUE);
+    g_assert_cmpuint(g_key_file_get_integer(recovered, "group1", "displays", NULL),
+                     ==, monitor_count(d) + 1);
+    close_views(d);
+    apply_snapshot(d, recovered, FALSE);
+    g_assert_null(d->floating[side_group]);
+    g_assert_nonnull(current(d, side_group));
+    restore_windows(NULL, d);
+    g_assert_nonnull(d->floating[side_group]);
     reattach(d, side_group);
     settle();
     check_pinned_previews(d);

@@ -45,13 +45,84 @@ def create(cli, directory):
             stream.write(b"POSIX only")
         run(cli, "init", project, "Read-only fixture")
         catalog = Path(work) / "offline.cci"
-        run(cli, "scan", project, catalog, root, "Łąka", "100%\tchecked", "skip")
+        source = run(cli, "scan", project, catalog, root, "Łąka", "100%\tchecked", "skip")[0][0]
         run(cli, "verify", catalog)
         shutil.copyfile(catalog, directory / "offline.cci")
+        second = Path(work) / "second"
+        second.mkdir()
+        (second / "other").write_bytes(payload)
+        run(cli, "scan", project, Path(work) / "other.cci", second, "Shared", "Backup")
+        run(cli, "set-notes", project, "No drives\nneeded.")
+        run(cli, "review", project, source, original, "on")
+        run(cli, "tag", project, source, original, "content", "Summer", "on")
+        run(cli, "add", project, source, original, "Pictures/100%.jpg", "dir", "Pictures/Chosen",
+            "empty", "marker", raw_path, raw_path)
+        run(cli, "mkdir", project, "Blank")
+        run(cli, "approve", project)
+        shutil.copyfile(project, directory / "offline.ccp")
     print("Created the offline fixture with real byte hashes, exclusions and POSIX names.")
 
 
+def check_project(reader, directory):
+    with tempfile.TemporaryDirectory() as work:
+        project = Path(work) / "Plan 🌷.ccp"
+        shutil.copyfile(directory / "offline.ccp", project)
+        pristine = project.read_bytes()
+        info = dict(run(reader, "project-info", project))
+        assert info["label"] == "Read-only fixture" and info["state"] == "approved", info
+        assert info["sources"] == "2" and info["placements"] == "305", info
+        assert info["additional_originals"] == "2" and info["decisions"] == "2"
+        assert unquote_to_bytes(info["notes"]) == b"No drives\nneeded."
+        bound = ("--publication", info["publication"])
+        assert run(reader, *bound, "project-verify", project) == [["Project verified"]]
+        run(reader, "--publication", "wrong", "project-info", project, fail=True)
+        roots = run(reader, *bound, "project-plan", project)
+        assert roots[0] == ["page", "4", "0"], roots
+        assert roots[1] == ["dir", "Blank", "0", "1", "planned"]
+        raw = next(r[1] for r in roots[1:] if unquote_to_bytes(r[1]) == raw_path)
+        assert dict(run(reader, "project-show", project, raw))["original"] == raw
+        assert run(reader, "project-plan", project, "Blank") == [["page", "0", "0"]]
+        assert [r[1] for r in run(reader, "project-plan", project, "Pictures")[1:]] == [
+            "Pictures/100%25.jpg", "Pictures/Chosen"]
+        rows = run(reader, "project-plan", project, "Pictures/Chosen", "124", "2")
+        assert rows[0] == ["page", "300", "124"] and rows[2][1] == "Pictures/Chosen/photo-125"
+        item = "Pictures/100%25.jpg"
+        copies = run(reader, "project-repeats", project)
+        assert copies[0][1] == "1" and copies[1][1:4] == [item, str(len(payload)), "3"]
+        hits = run(reader, "project-find", project, "other")
+        assert hits[0][1] == "1" and hits[1][1] == item and hits[1][-1] == "other"
+        detail = dict(run(reader, "project-show", project, item))
+        assert detail["SHA-512"] == digest and detail["recorded_origins"] == "3", detail
+        aliases = run(reader, "project-origins", project, item)
+        assert aliases[0] == ["page", "3", "0"] and aliases[1][0] == "preferred"
+        assert {unquote_to_bytes(r[3]).decode() for r in aliases[1:]} == {original, alternate, "other"}
+        assert run(reader, "project-origins", project, item, "1", "1")[1:] == aliases[2:3]
+        src = run(reader, "project-sources", project)
+        assert src[0] == ["page", "2", "0"] and src[1][5] == "304", src
+        assert int(src[1][8]) - int(src[1][9]) == len(payload)
+        assert src[2][5:] == ["0", "0", "1", str(len(payload)), "0"]
+        choices = run(reader, "project-decisions", project)
+        assert choices[1][0] == "review"
+        assert choices[2] == ["tag", "content", digest, "Summer", str(len(payload))]
+        run(reader, "project-show", project, "Pictures", fail=True)
+        run(reader, "project-plan", project, "%2E%2E", fail=True)
+        run(reader, "project-sources", project, "-1", "1", fail=True)
+        run(reader, "project-origins", project, raw, "0", "0", fail=True)
+        assert project.read_bytes() == pristine and len(list(Path(work).iterdir())) == 1
+        if os.name == "nt":
+            run(reader, "project-info", f"{project}::$DATA", fail=True)
+        else:
+            link = project.with_suffix(".link")
+            link.symlink_to(project)
+            run(reader, "project-info", link, fail=True)
+        for data in (pristine[:-1], b"bad", pristine[:-32] + bytes(32)):
+            project.write_bytes(data)
+            run(reader, "project-plan", project, fail=True)
+    print("Detached project, virtual folders, origins, source totals and decisions passed.")
+
+
 def check(reader, directory):
+    check_project(reader, directory)
     with tempfile.TemporaryDirectory() as work:
         catalog = Path(work) / "Źródło Świnoujście 🗂.cci"
         local = Path(work) / "Kopia 🐸.dat"
@@ -73,6 +144,12 @@ def check(reader, directory):
         assert dict(run(reader, "show", catalog, original)[1:])["format_hint"] == "unknown"
         assert run(reader, "show", catalog, alternate)[0][4] == digest
         assert run(reader, "show", catalog, "alias.bin")[0][4] != digest
+        copies = run(reader, "repeats", catalog)
+        assert copies[0][1] == "1" and copies[1][4] == digest and copies[1][-1] == "2"
+        hits = run(reader, "find", catalog, "photo-", "125", "2")
+        assert hits[0][1] == "300" and hits[1][1] == "dir/photo-125" and len(hits) == 3
+        run(reader, "find", catalog, "", fail=True)
+        run(reader, "repeats", catalog, "0", "10001", fail=True)
         rows = run(reader, "list", catalog, "dir", "125", "150")
         assert rows[0] == ["page", "300", "125"] and len(rows) == 151
         for i, row in enumerate(rows[1:], 125):

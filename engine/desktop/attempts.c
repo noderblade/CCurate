@@ -23,7 +23,7 @@ static enum view route(const char *verb)
 {
     if (!g_strcmp0(verb, "scan"))
         return add_source;
-    if (!g_strcmp0(verb, "refresh") || !g_strcmp0(verb, "incremental") ||
+    if (!g_strcmp0(verb, "move-catalog") || !g_strcmp0(verb, "refresh") || !g_strcmp0(verb, "incremental") ||
         !g_strcmp0(verb, "refresh-confirmed") || !g_strcmp0(verb, "retry"))
         return scan;
     if (!g_strcmp0(verb, "execute") || !g_strcmp0(verb, "verify-migration"))

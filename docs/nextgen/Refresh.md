@@ -12,6 +12,35 @@ The **Scan** tab also accepts a relative path for either recursive operation. Us
 
 Turn on **Check every 30 seconds while visible** to repeat the read-only check in the background. The control highlights differences, unresolved items and uncertain source identity. Hover over **Refresh folder** for counts and the last check time. Checks pause while the view is hidden or the project is busy. Navigating away, rebuilding the view or a failed check ends the watch. Each check lists the immediate children and reads their attributes without changing the catalog.
 
+## Adding several sources
+
+Use **Add another source** while a new catalog is being built. Each Scan tab owns its progress and stop button. **Copy jobs** can reopen the running tabs. Closing a tab leaves its scan running. Successful scans register their catalog in the same project one at a time, in completion order. Private inventories can overlap, while one writer lock protects the project. Refreshes, retries, moves and other project changes still require exclusive access. An external writer cannot join a desktop scan batch. A running manual analysis yields through the existing scan priority check.
+
+A failed desktop request can leave a local notice under the project's activity log directory. The private file records the requested operation, subject, start time, any sampled progress and the terminal error when available. It cannot certify completion or identify why an unobserved interruption occurred. Review **Past attempts** in Activity before retrying. An interrupted initial scan can reopen its original settings as a separate draft. Check the exclusions again. If a checked catalog already exists, use **Open catalog without scanning**. Dismissing a notice removes only that local notice.
+
+## Catalog links and relocation
+
+Use **Review other linked projects** for the last known local project paths sharing the exact UUID and catalog file. The desktop stores path hints in its private state directory. A worker reopens each project file to count dependent placements, including recorded aliases. Detached links and independent copies of the same UUID are skipped. Unavailable projects show unknown impact. There may be other projects on another computer or outside the local history.
+
+**Locate catalog** follows an existing file after checking the UUID. **Move or rename catalog** requires an unused destination outside source roots. The original remains in place until the new name and the updated project are durable. The command can stage a copy across filesystems and requires room for one complete catalog there. A failed operation may leave two complete names. Check both locations and reopen the project before removing an extra copy. Other projects keep their old link and can use Locate. **Unlink source** changes only the open project and refuses to discard dependent placements.
+
+```sh
+ccurate move-catalog PROJECT SOURCE_UUID /storage/catalogs/photos.cci
+ccurate locate OTHER_PROJECT SOURCE_UUID /storage/catalogs/photos.cci
+ccurate exclusion-impact PROJECT SOURCE_UUID 'Photos/private' --projects OTHER_PROJECT
+```
+
+## Embedded fields and retry
+
+File Details and Preview display bounded header observations offline. During hashing the scanner samples up to 256 KiB for JPEG, TIFF, CR2, PNG, WebP, WAV and FLAC signatures. It reads supported EXIF fields, JPEG APP13 payloads, XMP packets, PNG text, RIFF information and FLAC comments when present. Header inspection does not run either manual analysis. The indexed fields are a subset of the original file. Unsupported containers, larger headers, compressed fields and malformed metadata may require separate inspection.
+
+```sh
+ccurate locations PROJECT SOURCE_UUID photos/one.jpg 0 100 --embedded
+ccurate unverified PROJECT SOURCE_UUID 0 --details
+```
+
+The enhanced locations response appends coverage and typed fields after the location rows. It includes readable values and the stored field bytes as hex. The detailed pending response separates file-read and metadata reasons. Retry individual pending files or refresh the affected parent to recheck optional observations, including failed embedded fields. A stable unchanged file can retain its SHA-512. Optional header failures leave content identity usable. The approval and archive records preserve the indexed observations separately from physical extended attributes. JSONL archive exports put the embedded bytes and issue in `embedded_hex` and `embedded_issue`.
+
 ## Command line
 
 ```sh
@@ -61,7 +90,7 @@ ccurate exclude PROJECT SOURCE_UUID 'Photos/private'
 ccurate include PROJECT SOURCE_UUID 'Photos/private'
 ```
 
-Review counts of affected paths, regular files, logical bytes, distinct content groups and placements in the current project. Other projects may share this catalog and are affected on reopening. An exclusion leaves the physical originals and completed archive copies intact.
+Review counts of affected paths, regular files, logical bytes, distinct content groups and placements in the current project. The desktop also checks known project links. The command accepts extra project files after `--projects` for an explicit review. Other projects can share this catalog and check dependencies again on reopening. An exclusion leaves the physical originals and completed archive copies intact.
 
 Removing a rule keeps the existing inventory and marks the expanded scope **Scan required**. The last full scan time is cleared because the old scan covered a smaller scope. A successful whole-source incremental scan or rehash restores it. A folder update leaves the warning in place. Other rules still apply, including parent folders.
 

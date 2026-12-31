@@ -43,6 +43,14 @@ with tempfile.TemporaryDirectory() as temp:
     Path('b').rename('offline-b')
     report = rows()
     assert report[0]['filter'] == 'project' and report[0]['utc'].endswith('Z')
+    assert report[0]['units'] == 'bytes'
+    assert report[0]['verification'] == 'indexed facts only, live bytes and copies unchecked'
+    for row in (r for r in report if r['type'] == 'source'):
+        assert row['scanned_utc'].endswith('Z')
+        assert row['verification'] == 'indexed SHA-512'
+        assert row['availability'] == 'offline'
+        assert row['metadata_partial'] == 0
+    assert next(r for r in report if r['type'] == 'plan')['verification'] == 'plan only, copy unknown'
     total = report[-1]
     assert (total['groups'], total['bytes'], total['files']) == (522, 1045, 525)
     assert (total['covered_groups'], total['covered_bytes'], total['empty']) == (1, 4, 1)
@@ -55,6 +63,8 @@ with tempfile.TemporaryDirectory() as temp:
     selected = rows('--paths', a, 'alias', name, 'empty')
     assert selected[-1]['groups'] == 1 and selected[-1]['logical_bytes'] == 8
     assert 'file0' not in str(selected)
+    assert all(r['verification'] == 'indexed SHA-512' for r in selected if r['type'] == 'selection')
+    assert all('metadata_partial' not in r for r in selected)
     filtered = rows('--groups', 'sources', '1', a, b)
     matches = [r for r in filtered if r['type'] == 'group']
     assert len(matches) == filtered[-1]['groups'] == 521

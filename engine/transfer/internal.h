@@ -99,7 +99,6 @@ int cc_book_open(struct cc_book *book, const char *target, bool exclusive, struc
 int cc_book_snapshot(struct cc_book *book, const char *target, struct cc_error *err);
 int cc_snapshot_check(const struct cc_book *book, struct cc_error *err);
 int cc_book_create(struct cc_book *book, struct cc_error *err);
-int cc_move_new(int src, const char *from, int dst, const char *to);
 int cc_map_event(struct cc_book *book, const char *from, const char *to, uint64_t when,
                  struct cc_error *err);
 int cc_publish_event(struct cc_book *book, struct cc_error *err);

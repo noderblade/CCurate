@@ -1,5 +1,8 @@
 """Catalog signatures, full-digest identity and offline location details."""
 import hashlib
+import json
+import struct
+import zlib
 import os
 from pathlib import Path
 import subprocess
@@ -94,3 +97,91 @@ with tempfile.TemporaryDirectory() as temp:
     assert detail('png')[0][5:7] == ['2', '1']
     run('verify', 'a.cci')
     print('Offline format groups, queries, details, missing sources and rehash passed.')
+
+
+def tagged_png(key, value):
+    def chunk(name, data):
+        return struct.pack('>I', len(data)) + name + data + struct.pack('>I', zlib.crc32(name + data))
+
+    return (samples['png'] + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0))
+            + chunk(b'tEXt', key + b'\0' + value) + chunk(b'IDAT', zlib.compress(bytes(4)))
+            + chunk(b'IEND', b''))
+
+
+def jpeg_segment(marker, data):
+    return b'\xff' + bytes([marker]) + struct.pack('>H', len(data) + 2) + data
+
+
+with tempfile.TemporaryDirectory() as temp:
+    os.chdir(temp)
+    source = Path('photos')
+    source.mkdir()
+    Path('archive').mkdir()
+    captured = b'2013:11:12 15:10:04\0'
+    exif = (b'II*\0' + struct.pack('<IH', 8, 2) + struct.pack('<HHII', 0x10f, 2, 4, 0x434241)
+            + struct.pack('<HHII', 0x8769, 4, 1, 38) + bytes(4)
+            + struct.pack('<HHHIII', 1, 0x9003, 2, len(captured), 56, 0) + captured)
+    jpeg = (b'\xff\xd8' + jpeg_segment(225, b'Exif\0\0' + exif)
+            + jpeg_segment(225, b'http://ns.adobe.com/xap/1.0/\0<private/>')
+            + jpeg_segment(237, b'Photoshop 3.0\0\x01\x02') + b'\xff\xd9')
+    encoded = tagged_png(b'Author', b'Jane\t%07\nSmith')
+    (source / 'img').write_bytes(jpeg)
+    (source / 'tiff').write_bytes(exif)
+    (source / 'note').write_bytes(encoded)
+    (source / 'bad').write_bytes(jpeg[:-9])
+    (source / 'oversize').write_bytes(tagged_png(b'Description', b'x' * 17000))
+    tags = struct.pack('<I', 4) + b'Test' + struct.pack('<II', 1, 12) + b'ARTIST=Alice'
+    (source / 'sound').write_bytes(b'fLaC\x84' + len(tags).to_bytes(3, 'big') + tags)
+    have_xattr = False
+    if hasattr(os, 'setxattr') and sys.platform == 'linux':
+        try:
+            os.setxattr(source / 'img', 'user.note', b'kept independently')
+            have_xattr = True
+        except OSError:
+            pass
+    run('init', 'p', 'Fields')
+    uid = run('scan', 'p', 'a.cci', 'photos', 'Camera', '')[0][0]
+    run('incremental', 'p', uid)
+    run('verify', 'a.cci')
+    source.rename('offline')
+
+    def metadata(name):
+        lines = run('locations', 'p', uid, name, '0', '1', '--embedded')
+        return {key: (kind, value, raw) for row, kind, key, value, raw in
+                (r for r in lines if r[0] == 'embedded')}
+
+    details = metadata('img')
+    assert details['Make'] == ('text', 'ABC', '41424300')
+    assert details['DateTimeOriginal'][2] == captured.hex()
+    assert details['XMP'][1] == '<private/>'
+    assert details['APP13 (Photoshop / IPTC)'][0] == 'binary'
+    assert metadata('tiff')['DateTimeOriginal'] == details['DateTimeOriginal']
+    assert metadata('note')['Author'][1] == 'Jane%09%2507%0ASmith'
+    assert metadata('sound')['ARTIST'][1] == 'Alice'
+    assert metadata('bad')['Coverage'][0] == 'partial'
+    assert 'limit' in metadata('oversize')['Coverage'][1]
+    pending = run('unverified', 'p', uid, '0', '--details')
+    assert {row[2] for row in pending} == {'bad', 'oversize'}, pending
+    assert all(row[0] == 'metadata' for row in pending)
+    assert not run('unverified', 'p', uid, '0')
+    run('add', 'p', uid, 'img', 'preserved')
+    run('add', 'p', uid, 'bad', 'partial')
+    run('approve', 'p')
+    Path('offline').rename(source)
+    subprocess.run([exe, 'execute', 'p', 'archive', '--interactive'], input=b'COPY\n',
+                   capture_output=True, check=True, timeout=30)
+    run('archive-verify', 'archive')
+    assert Path('archive/preserved').read_bytes() == jpeg
+    if have_xattr:
+        assert os.getxattr('archive/preserved', 'user.note') == b'kept independently'
+    report = [json.loads('\t'.join(row)) for row in run('export', 'archive')]
+    approved = next(row for row in report if row['path'] == 'img')
+    assert captured.hex() in approved['embedded_hex'] and not approved['embedded_issue']
+    assert captured.hex() not in approved['metadata_hex']
+    failed = next(row for row in report if row['path'] == 'bad')
+    assert failed['embedded_issue'] and failed['metadata_partial']
+    (source / 'bad').write_bytes(tagged_png(b'Author', b'Replacement'))
+    run('incremental', 'p', uid)
+    assert metadata('bad')['Author'][1] == 'Replacement'
+    assert 'Make' not in metadata('bad')
+    print('Independent offline header fields, optional failures, retry and archive facts passed.')

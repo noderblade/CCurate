@@ -12,6 +12,7 @@ struct subject {
 
 struct scope {
     uint64_t files, bytes, incomplete, offline, readable;
+    const char *kind;
     cc_manual_fn visit;
     void *context;
 };
@@ -35,10 +36,33 @@ int cc_manual_priority(struct cc_error *err)
     return 0;
 }
 
+/* Filter recorded container hints only. Scope review must never open,
+ * decode or classify a file on a mounted source. */
+static bool accept_kind(const char *kind, uint8_t hint)
+{
+    if (!kind)
+        return true;
+    const char *name = cc_format_name(hint);
+    if (!name)
+        return false;
+    if (!strcmp(kind, "pdf"))
+        return !strcmp(name, "pdf");
+    if (!strcmp(kind, "video"))
+        return !strcmp(name, "mp4") || !strcmp(name, "mov") || !strcmp(name, "avi") ||
+               !strcmp(name, "ebml");
+    static const char *const images[] = {"jpeg", "png",  "gif", "webp", "tiff", "cr2",
+                                         "avif", "heif", "bmp", "psd",  "jxl",  "cr3"};
+    for (size_t i = 0; i < sizeof(images) / sizeof(*images); ++i) {
+        if (!strcmp(name, images[i]))
+            return true;
+    }
+    return false;
+}
+
 static int account(struct scope *scope, struct cc_source *s, struct cc_entry *e,
                    struct cc_error *err)
 {
-    if (e->kind != CC_FILE) {
+    if (e->kind != CC_FILE || !accept_kind(scope->kind, e->format_hint)) {
         return 0;
     }
     if (e->key.size > UINT64_MAX - scope->bytes) {
@@ -153,6 +177,15 @@ int cc_manual_walk(struct cc_project *p, const char *tool, int n, char **args, c
     if (review && strcmp(review, token)) {
         return cc_fail(err, "Scope or project changed. Review it before starting");
     }
+    const char *kind = NULL;
+    if (!strcmp(args[0], "--kind")) {
+        kind = args[1];
+        if (n < 4 || (strcmp(kind, "image") && strcmp(kind, "video") && strcmp(kind, "pdf"))) {
+            return cc_fail(err, "Choose an indexed image, video or PDF hint and a scope");
+        }
+        args += 2;
+        n -= 2;
+    }
     struct subject *items = calloc(n / 2, sizeof(*items));
     if (!items) {
         return cc_fail(err, "Cannot allocate reviewed scope");
@@ -167,7 +200,7 @@ int cc_manual_walk(struct cc_project *p, const char *tool, int n, char **args, c
         items[i / 2] = (struct subject){id, args[i + 1]};
     }
     qsort(items, n / 2, sizeof(*items), compare_subject);
-    struct scope scope = {.visit = visit, .context = ctx};
+    struct scope scope = {.visit = visit, .context = ctx, .kind = kind};
     const struct subject *last = NULL;
     int lock = -1;
     for (int i = 0; i < n / 2; ++i) {

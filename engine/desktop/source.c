@@ -1,5 +1,6 @@
 #include "ui.h"
 #include "attempts.h"
+#include "links.h"
 
 /* A dialog keeps its entry alive, but the form and its signal handlers'
  * page may have been replaced while the user was choosing a path. */
@@ -602,8 +603,7 @@ static void exclusion_reviewed(struct desk *d, struct page *p, char **lines, con
     scan_warning(p->summary, "sub",
                  "All projects sharing this catalog lose matching entries. Other projects are "
                  "checked when reopened. Originals and completed copies stay intact.");
-    g_object_set_data_full(G_OBJECT(p->apply), "confirm", g_strdup(entry[6]), g_free);
-    gtk_button_set_label(GTK_BUTTON(p->apply), "Confirm exclusion");
+    cc_link_review(p, p->summary, entry[6], p->apply);
 }
 
 static void include_again(GtkWidget *button, gpointer data)
@@ -833,6 +833,73 @@ static GtkWidget *command(GtkWidget *parent, struct page *p, const char *title, 
     g_object_set_data(G_OBJECT(b), "cmd", (gpointer)verb);
     g_object_set_data(G_OBJECT(b), "entry", entry);
     return b;
+}
+
+static void move_edited(GtkEditable *entry, gpointer data)
+{
+    (void)entry;
+    GtkWidget *button = data;
+    gtk_button_set_label(GTK_BUTTON(button), "Review catalog move");
+    g_object_set_data(G_OBJECT(button), "confirm", NULL);
+    clear_box(g_object_get_data(G_OBJECT(button), "review"));
+    gtk_widget_set_sensitive(button, TRUE);
+}
+
+static void move_catalog(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    struct desk *d = p->desk;
+    const char *path = value(button, "destination");
+    char **s = lookup(d, p->id);
+    if (!s || d->busy || d->loading || !*d->snapshot || !gtk_widget_is_sensitive(button)) {
+        message(d, "Wait for the project to finish loading.");
+        return;
+    }
+    if (!g_path_is_absolute(path) || !cc_separate_destination(d, path, FALSE) ||
+        g_file_test(path, G_FILE_TEST_EXISTS | G_FILE_TEST_IS_SYMLINK)) {
+        message(d, "Choose an unused absolute filename outside source folders.");
+        return;
+    }
+    if (g_strcmp0(g_object_get_data(G_OBJECT(button), "confirm"), path)) {
+        GtkWidget *box = g_object_get_data(G_OBJECT(button), "review");
+        clear_box(box);
+        caption(box, "mono", "From    %s", s[catalog]);
+        caption(box, "mono", "To    %s", path);
+        scan_warning(box, "gold", "Only this project will follow the move. Other linked projects "
+                                   "will need Locate catalog. Source files stay untouched.");
+        g_object_set_data_full(G_OBJECT(button), "confirm", g_strdup(path), g_free);
+        gtk_button_set_label(GTK_BUTTON(button), "Confirm catalog move");
+        gtk_widget_set_sensitive(button, FALSE);
+        cc_link_review(p, box, NULL, button);
+        return;
+    }
+    request(d, NULL, changed, "move-catalog", d->project, p->id, path, NULL);
+}
+
+static void show_known_projects(GtkExpander *panel, GParamSpec *property, gpointer data)
+{
+    (void)property;
+    if (gtk_expander_get_expanded(panel)) {
+        GtkWidget *list = gtk_expander_get_child(panel);
+        clear_box(list);
+        cc_link_review(data, list, NULL, NULL);
+    }
+}
+
+static void catalog_move_form(struct page *p, GtkWidget *box)
+{
+    GtkWidget *links = put(box, gtk_expander_new("Review other linked projects"), NULL);
+    gtk_expander_set_child(GTK_EXPANDER(links), column(NULL, 4));
+    g_signal_connect(links, "notify::expanded", G_CALLBACK(show_known_projects), p);
+    GtkWidget *toggle = put(box, gtk_expander_new("Move or rename catalog"), NULL);
+    g_object_set_data(G_OBJECT(p->box), "catalog-move", toggle);
+    GtkWidget *form = column(NULL, 4);
+    gtk_expander_set_child(GTK_EXPANDER(toggle), form);
+    GtkWidget *file = location(form, "NEW CATALOG FILE", "", GTK_FILE_CHOOSER_ACTION_SAVE);
+    GtkWidget *button = action(form, "Review catalog move", "border", G_CALLBACK(move_catalog), p);
+    g_object_set_data(G_OBJECT(button), "destination", file);
+    g_object_set_data(G_OBJECT(button), "review", column(form, 4));
+    g_signal_connect_object(file, "changed", G_CALLBACK(move_edited), button, 0);
 }
 
 static void mount_edited(GtkEditable *entry, gpointer data)
@@ -1271,6 +1338,9 @@ void edit_source(struct page *p)
             return;
         }
         command(options, p, "Verify database", "verify", NULL);
+        scan_warning(box, "sub", "Refreshing, editing details and changing exclusions update "
+                                 "the shared catalog in every linked project.");
+        catalog_move_form(p, box);
         GtkWidget *metadata = row(box, 20);
         caption(metadata, "mono", "Catalog    %s", db);
         if (s[field_count] && s[field_count + 1]) {
@@ -1297,7 +1367,7 @@ void edit_source(struct page *p)
                 regular - MIN(regular, unverified), s[pending]);
         if (g_strv_length(s) > partial_metadata) {
             caption(box, atoi(s[partial_metadata]) ? "gold" : "sub",
-                    "Extended metadata    /    %s incomplete records", s[partial_metadata]);
+                    "Metadata coverage    /    %s incomplete records", s[partial_metadata]);
         }
         p->table = column(box, 4);
         gboolean conflict = binding_conflict(s);

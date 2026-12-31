@@ -77,6 +77,7 @@ struct desk {
     struct split_step branches[max_groups];
     GtkWidget *books[max_groups], *panes[max_groups], *workspace, *home;
     GtkWidget *docks[max_groups], *floating[max_groups];
+    guint monitor_restore[max_groups];
     gboolean locked[max_groups];
     struct layout_change *layout_undo, *layout_probe;
     guint64 layout_serial;
@@ -152,6 +153,7 @@ struct page {
     guint usage_depth, usage_scope;
     gboolean usage_treemap;
     guint usage_columns, usage_layout;
+    char *usage_query;
 };
 
 void cc_job_attention(struct page *p);

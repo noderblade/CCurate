@@ -2,20 +2,28 @@
 
 Open **Analysis** and select sources, folders or individual files. **Add path** includes another item from the same source. **Use marks from all open Files and Search tabs** includes marked items on other pages. Overlapping selections count each source path once.
 
+**Recorded type** can limit the selection to image, video container or PDF hints already present in the catalogs. Unknown and unobserved hints are omitted from filtered scopes. **All selected files** includes them. A type hint does not guarantee that the helper will be able to decode the input.
+
 Choose **Review similarity scope** or **Review metadata scope**. This step reads catalog information and reports file counts, logical bytes, unverified items and offline inputs. It does not start either analysis. Inspect those totals before choosing the corresponding **Run** action.
 
 - **Run similarity** compares image gradients and color. The helper samples up to three video frames or PDF pages. It reports skipped inputs and omits exact digest matches from candidate pairs. A visual candidate cannot replace a verified source.
 - **Run metadata quality** checks observed dates, file names and signatures. Embedded date checks cover JPEG, TIFF and PNG headers within the first 256 KiB. A malformed or incomplete date field is reported as unavailable. A missing capture date requires a readable header where that field is expected.
 
-Open either path to inspect the evidence. **Dismiss** dims that finding. **Restore** reverses the dismissal, including when you reopen the tab and explicitly repeat the same review. The desktop saves only a fingerprint in the project’s local review preferences under the user state directory. The fingerprint includes the tool, reviewed scope, current project and catalog evidence, and exact finding. A changed review can show a finding again. No dismissal edits a file, inventory, placement or approval.
+During an active run, the current item, finding count and skipped count are sampled without blocking the helper. **Inspect current input** opens the reported path in File details. A path too long for a progress sample has no inspection shortcut. Inspect it in the final results instead. Inspection never authorizes or restarts analysis.
+
+Open either path to inspect the evidence. **Dismiss** dims that finding. **Restore** reverses the dismissal, including when you reopen the tab and explicitly repeat the same review. The dismissal preference stores only a fingerprint in the project’s local review preferences under the user state directory. The fingerprint includes the tool, reviewed scope, current project and catalog evidence, and exact finding. A changed review can show a finding again. No dismissal edits a file, inventory, placement or approval.
 
 ## Interruptions
 
 **Stop analysis** cancels the run. Partial results are marked incomplete. A cancelled run has no continuation. Start a new review to run again.
 
-A competing scan takes priority. If the helper completed any items, keep the current tab open and review the same scope again. When a checkpoint still matches, the desktop offers **Run similarity / Resume** or **Run metadata quality / Resume** beside the fresh-run action. Resume keeps completed findings and discards an unfinished item. It checks earlier input availability and, for similarity, rebuilds previous samples so remaining items can be compared with them. A changed publication, binding, selection or incompatible checkpoint requires a fresh run.
+A competing scan takes priority. The POSIX desktop can retain one paused review per project and tool when the helper completes at least one item before yielding. The private pause file under `$XDG_STATE_HOME/ccurate/paused` contains the exact scope, a review token, completed findings and an integrity checksum. It excludes any unfinished item. Closing a tab or restarting the application does not authorize either tool to run.
 
-Closing the tab discards its temporary findings and checkpoint. Reopening the project, connecting a drive or finishing a scan never starts or resumes either check.
+1. Choose **Review paused similarity scope** or **Review paused metadata scope**. The desktop checks the saved file, shows the paths and recounts the current scope using catalog data.
+2. Check the selection and totals. Use **Return to selection** to edit the scope or **Discard checkpoint** to remove a saved continuation.
+3. Choose **Run similarity / Resume** or **Run metadata quality / Resume**. A separate fresh-run action remains available. Resume rechecks earlier input availability and, for similarity, rebuilds previous samples so remaining items can be compared with them.
+
+A changed publication, binding, selection or incompatible checkpoint requires a fresh review. On observing a new project snapshot the desktop expires older pending work. A damaged checkpoint cannot supply results or authorize a run. Cancelling or completing the same review clears its checkpoint. The helper emits a checkpoint on a cooperative interruption for a scan. A crash or forced process termination can lose unfinished work.
 
 ## Command line
 
@@ -24,9 +32,13 @@ The last field of the scope response is the review token. Use the same tool and 
 ```sh
 ccurate scope project.ccp --analysis similarity "$A" Photos "$B" Pictures
 ccurate similarity project.ccp --review "$TOKEN" "$A" Photos "$B" Pictures
+ccurate scope project.ccp --analysis similarity --kind image "$A" Photos
+ccurate similarity project.ccp --review "$IMAGE_TOKEN" --kind image "$A" Photos
 ccurate scope project.ccp --analysis quality "$A" Photos
 ccurate quality project.ccp --review "$QUALITY_TOKEN" "$A" Photos
 ```
+
+An optional `--kind image|video|pdf` belongs before the first source pair. Use the same filter during review and execution.
 
 A reviewed run interrupted by a scan can emit a `checkpoint` row. Its second field is the checkpoint value. Its third field gives the output byte boundary for completed items on a seekable stream. A pipe reports -1. After reviewing the scope again, pass that value explicitly.
 

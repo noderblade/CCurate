@@ -1,4 +1,5 @@
 #include "ccurate/embedded.h"
+#include "ccurate/links.h"
 #include "ccurate/binding.h"
 #include "internal.h"
 #include <inttypes.h>
@@ -113,20 +114,40 @@ int cc_retry_pending(const struct cc_source *s, const char *const *paths, size_t
 static bool affected(const struct cc_project *p, const struct cc_selection *item, size_t id,
                      const char *path)
 {
-    if (item->source == id && cc_under(path, item->path)) {
+    if (item->source == id && (!path || cc_under(path, item->path))) {
         return true;
     }
     for (uint32_t i = 0; i < item->n_facts; ++i) {
         const struct cc_fact *fact = item->facts + i;
-        if (p->stamps[fact->stamp].source == id && cc_under(path, i ? fact->alias : item->path)) {
+        if (p->stamps[fact->stamp].source == id &&
+            (!path || cc_under(path, i ? fact->alias : item->path))) {
             return true;
         }
     }
     return false;
 }
 
-/* Count affected groups once per local content key. Only the current
- * project's plan is available. Other projects may share this catalog. */
+int cc_link_effect(const char *project, const char *uuid, const char *catalog, const char *scope,
+                   struct cc_link_effect *effect, struct cc_error *err)
+{
+    struct cc_project p = {0};
+    *effect = (struct cc_link_effect){0};
+    int rc = cc_project_read(project, &p, err);
+    if (!rc) {
+        int id = cc_source_id(&p, uuid);
+        if (id < 0 || strcmp(p.sources[id].file, catalog))
+            rc = 1;
+        else if (!(effect->project = strdup(p.name)))
+            rc = cc_fail(err, "Cannot load linked project name");
+        else
+            for (size_t i = 0; i < p.n; ++i)
+                effect->placements += affected(&p, p.items + i, (size_t)id, scope);
+    }
+    cc_project_close(&p);
+    return rc;
+}
+
+/* Count affected groups once per local content key. */
 int cc_exclusion_impact(const struct cc_project *p, size_t id, const char *path,
                         struct cc_error *err)
 {

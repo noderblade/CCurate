@@ -2,6 +2,8 @@
 #include "internal.h"
 #include "search.h"
 #include "scan_batch.h"
+#include "catalog_move.h"
+#include "ccurate/links.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -486,6 +488,29 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
     }
     if (is("goal") || is("coverage") || is("decisions") || is("members") || is("labels"))
         return cc_decide(p, op, n, v, err);
+    if (is("exclusion-impact") && n >= 4 && !strcmp(v[2], "--projects")) {
+        int id = cc_source_id(p, v[0]);
+        if (id < 0 || !p->sources[id].catalog)
+            return cc_fail(err, "Locate the source catalog before reviewing exclusions");
+        if (cc_exclusion_impact(p, (size_t)id, v[1], err))
+            return -1;
+        for (int i = 3; i < n; ++i) {
+            struct cc_link_effect effect;
+            struct cc_error problem = {0};
+            int linked = cc_link_effect(v[i], v[0], p->sources[id].file, v[1], &effect, &problem);
+            fprintf(cc_output(), "project\t");
+            escaped(v[i]);
+            if (linked)
+                fprintf(cc_output(), "\t%s\n", linked < 0 ? "unknown" : "unlinked");
+            else {
+                fprintf(cc_output(), "\tlinked\t%" PRIu64 "\t", effect.placements);
+                escaped(effect.project);
+                fputc('\n', cc_output());
+                free(effect.project);
+            }
+        }
+        return 0;
+    }
     if (is("check-folder")) {
         int id = n == 1 || n == 2 ? cc_source_id(p, v[0]) : -1;
         if (id < 0)
@@ -501,6 +526,15 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
     }
     if (!view && p->stale && cc_decision_prune(p, err))
         return -1;
+    if (is("move-catalog") && n == 2) {
+        int id = cc_source_id(p, v[0]);
+        if (id < 0 || !p->sources[id].catalog)
+            return cc_fail(err, "Locate the catalog before moving it");
+        struct cc_source *s = p->sources + id;
+        if (hold(s->file, true, err) < 0 || publication(s, before_edit, err))
+            return -1;
+        return cc_move_catalog(p, file, s, v[1], err);
+    }
     bool scan = is("scan") || is("refresh") || is("refresh-confirmed") || is("incremental") ||
                 is("execute") || is("retry");
     /* Descriptors intentionally live until the job ends, covering the

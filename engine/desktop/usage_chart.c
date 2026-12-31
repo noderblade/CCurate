@@ -548,11 +548,31 @@ static void columns(struct chart *view, GtkWidget *box)
 
 static void populate(struct branch *parent, GtkWidget *box);
 
+static GHashTable *expanded_branches(struct page *p)
+{
+    GHashTable *set = g_object_get_data(G_OBJECT(p->box), "expanded");
+    if (!set) {
+        set = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+        g_object_set_data_full(G_OBJECT(p->box), "expanded", set,
+                               (GDestroyNotify)g_hash_table_unref);
+    }
+    return set;
+}
+
 static void expand(GtkToggleButton *button, gpointer data)
 {
     struct branch *v = data;
     GtkWidget *detail = g_object_get_data(G_OBJECT(button), "children");
     gboolean active = gtk_toggle_button_get_active(button);
+    GHashTable *set = expanded_branches(v->chart->tab);
+    const char *path = g_object_get_data(G_OBJECT(button), "branch-path");
+    if (active) {
+        if (g_hash_table_size(set) < 4096) {
+            g_hash_table_add(set, g_strdup(path));
+        }
+    } else {
+        g_hash_table_remove(set, path);
+    }
     if (active && !gtk_widget_get_first_child(detail)) {
         populate(v, detail);
     }
@@ -573,7 +593,12 @@ static void populate(struct branch *parent, GtkWidget *box)
             gtk_widget_set_margin_start(detail, 14);
             gtk_widget_set_visible(detail, FALSE);
             g_object_set_data(G_OBJECT(expander), "children", detail);
+            char *path = g_strconcat(v->fields[3], ":", v->fields[4], NULL);
+            g_object_set_data_full(G_OBJECT(expander), "branch-path", path, g_free);
             g_signal_connect(expander, "toggled", G_CALLBACK(expand), v);
+            if (g_hash_table_contains(expanded_branches(v->chart->tab), path)) {
+                gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(expander), TRUE);
+            }
         }
         GtkWidget *swatch = put(line, gtk_drawing_area_new(), NULL);
         gtk_widget_set_size_request(swatch, 10, 12);

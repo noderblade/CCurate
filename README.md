@@ -30,7 +30,7 @@ export LDFLAGS="-L$(brew --prefix openssl@3)/lib -L$(brew --prefix zstd)/lib"
 gmake all
 ~~~
 
-On Windows, the [UCRT64 catalog reader](engine/windows/README.md) can inspect and verify Linux source catalogs and compare an explicit local file with a catalog entry. Keep the GUI and reader executables together. The Windows GTK build opens an offline catalog, browses folders, shows checksums and locations, and verifies the catalog. Source scans, project editing and transfer remain unavailable on Windows.
+On Windows, the [UCRT64 offline reader](engine/windows/README.md) inspects and verifies Linux projects and source catalogs. The GTK browser shows the virtual output, recorded originals, source contributions and decisions even without the catalogs. It also browses individual offline catalogs. The reader CLI can compare an explicit local file with a catalog entry. Keep the GUI and reader executables together. Source scans, project editing and transfer remain unavailable on Windows.
 
 ## First project
 

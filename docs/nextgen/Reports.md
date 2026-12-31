@@ -10,6 +10,7 @@ ccurate report PROJECT csv UUID_A UUID_B
 ccurate report PROJECT html --groups min-sources 2 UUID_A UUID_B
 ccurate report PROJECT jsonl --groups only UUID_A,UUID_B
 ccurate report PROJECT csv --paths UUID_A photos/one.jpg photos/two.jpg
+ccurate report PROJECT jsonl --mixed UUID_A photos/one.jpg UUID_B work/two.jpg
 ```
 
 All commands stream to standard output. Discard partial output on a nonzero exit. Each format accepts the same scope.
@@ -17,11 +18,13 @@ All commands stream to standard output. Discard partial output on a nonzero exit
 - With no UUIDs, include the project. Supplying UUIDs restricts the source inventory and planned locations to the specified sources. A plan row appears when its chosen source is in scope. Recorded aliases from the same scope may follow it.
 - `--search` takes one [literal or combined query](Search.md) and exports every matching path. Source and path filters count verified locations in the project. Distinct content in the total counts only matching results.
 - `--groups` accepts the same dimensions and values as `groups`, including `sources`, `paths`, `min-sources`, `min-paths` and `only`. It walks the entire filtered result, independent of page size. Each group shows one representative location, a full SHA-512, file and source multiplicities, distinct bytes and logical bytes. Inventory rows provide context on the selected catalogs, including unresolved files that cannot be assigned to groups.
-- `--paths` includes only exact, distinct path names from one source. A marked directory represents its own entry. Selecting it does not implicitly include descendants. Duplicate content at several selected paths counts once in the distinct totals.
+- `--paths` includes only exact, distinct path names from one source. Use `--mixed` for exact UUID and path pairs from different sources. The marked-results menu in Find uses this form. A marked directory represents its own entry. Selecting it does not implicitly include descendants. Duplicate content at several selected paths counts once in the distinct totals.
 
 ## Reading the result
 
 The scope row records the project, UTC report time, filters and units. Source rows identify the selected catalogs. The final total describes the requested result. `files` and `logical_bytes` count every regular file occurrence. `groups` and `bytes` count distinct verified nonempty content by full SHA-512 and length. `unverified` counts unresolved regular files. Verified empty files have their own count. Directories and special entries contribute no file bytes.
+
+The `units` field records bytes. `verification` distinguishes indexed SHA-512 evidence, unresolved reads, approval records and plan decisions. A project report makes no statement that a copy has been checked at its destination. Source rows include the observed binding state and last full scan time in UTC, or an explicit indication that a full scan is needed. The `metadata_partial` count on source inventory rows includes optional embedded header gaps. Exact selections and search results report the individual path's metadata state and suppress unrelated source totals. A group has one representative path and cannot establish the metadata coverage of its other occurrences.
 
 Coverage measures how much verified content in scope matches a plan decision anywhere in the project. The chosen origin can be outside the report. Coverage does not establish that a transfer ran. Draft and approved rows describe intentions. Recorded aliases describe earlier approval evidence. Use `ccurate export TARGET` for the destination ledger and `verify-migration` to check the output against the approved plan. Project reports perform no source scans or optional media analyses.
 

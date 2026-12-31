@@ -24,7 +24,7 @@
 #include <time.h>
 #include <unistd.h>
 
-static unsigned rows;
+static unsigned rows, volume;
 static bool force_ties;
 
 static double now(void)
@@ -59,7 +59,9 @@ int cc_enumerate(struct cc_builder *b, struct cc_catalog *old, bool force, struc
     for (unsigned i = 0; i < rows; ++i) {
         char name[64];
         struct cc_entry e = {0};
-        if (fill(i, &e, name) || cc_builder_push(b, &e, CC_NONE, name, err)) {
+        /* Volumes share the first half, then contribute disjoint content. */
+        unsigned serial = i < rows / 2 ? i : i + volume * rows;
+        if (fill(serial, &e, name) || cc_builder_push(b, &e, CC_NONE, name, err)) {
             return -1;
         }
     }
@@ -440,6 +442,23 @@ done:
 
 int main(int argc, char **argv)
 {
+    if (argc == 4 && !strcmp(argv[1], "--volume")) {
+        uint64_t count, number;
+        if (cc_decimal(argv[2], &count) || count < 2 || count > 99999999 ||
+            cc_decimal(argv[3], &number) || number >= 10) {
+            return EXIT_FAILURE;
+        }
+        rows = (unsigned)count;
+        volume = (unsigned)number;
+        char path[32], title[32];
+        snprintf(path, sizeof(path), "%u.cci", volume);
+        snprintf(title, sizeof(title), "Volume %u", volume);
+        struct cc_error problem = {0};
+        if (!access(path, F_OK) || cc_scan(path, "input", title, NULL, NULL, 0, true, &problem)) {
+            return EXIT_FAILURE;
+        }
+        return EXIT_SUCCESS;
+    }
     rows = argc >= 2 ? (unsigned)strtoul(argv[1], NULL, 10) : 17000000;
     unsigned count = argc == 3 ? (unsigned)strtoul(argv[2], NULL, 10) : 0;
     if (!rows || rows > 999999999 || count > 10 || argc > 3) {

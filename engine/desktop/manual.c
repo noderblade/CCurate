@@ -1,3 +1,4 @@
+#include "manual_pause.h"
 #include "ui.h"
 #include <glib/gstdio.h>
 #ifdef G_OS_UNIX
@@ -9,6 +10,9 @@
 struct manual {
     struct page *p;
     GtkWidget *checks, *summary, *results, *controls, *pending, *marked;
+    GtkWidget *filter, *paused, *back, *live, *input, *inspect;
+    gboolean restored;
+    GCancellable *reading;
     GPtrArray *pairs;
     GArray *pages;
     char *tool, *token, *snapshot;
@@ -22,6 +26,10 @@ static void release(gpointer data)
 {
     struct manual *m = data;
     g_clear_pointer(&m->pairs, g_ptr_array_unref);
+    if (m->reading) {
+        g_cancellable_cancel(m->reading);
+        g_clear_object(&m->reading);
+    }
     g_array_unref(m->pages);
     g_free(m->tool);
     g_free(m->token);
@@ -189,6 +197,191 @@ static void render_page(struct manual *m)
     }
 }
 
+static void review_scope(struct manual *m);
+
+#ifdef G_OS_UNIX
+struct paused_request {
+    GWeakRef page;
+    guint serial;
+    char *tool, *snapshot, *path;
+};
+
+static void free_request(gpointer data)
+{
+    struct paused_request *req = data;
+    g_weak_ref_clear(&req->page);
+    g_free(req->tool);
+    g_free(req->snapshot);
+    g_free(req->path);
+    g_free(req);
+}
+
+static void load_prefix(GTask *task, gpointer object, gpointer data, GCancellable *cancel)
+{
+    (void)object;
+    struct paused_request *req = data;
+    struct cc_paused_review *saved = cc_pause_open(req->path, req->snapshot, cancel);
+    g_task_return_pointer(task, saved, cc_pause_free);
+}
+
+static void show_saved_scope(GtkWidget *button, gpointer data)
+{
+    struct manual *m = data;
+    guint first = button ? GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "offset")) : 0;
+    clear_box(m->results);
+    guint start = !strcmp(g_ptr_array_index(m->pairs, 0), "--kind") ? 2 : 0;
+    guint total = (m->pairs->len - start) / 2;
+    const char *filter = start ? g_ptr_array_index(m->pairs, 1) : "all";
+    caption(m->results, "strong", "Paused scope    %u paths    /    type filter    %s", total,
+            filter);
+    GtkWidget *nav = row(m->results, 6);
+    if (first) {
+        GtkWidget *back = action(nav, "Previous paths", "border", G_CALLBACK(show_saved_scope), m);
+        g_object_set_data(G_OBJECT(back), "offset", GUINT_TO_POINTER(first - 24));
+    }
+    if (first + 24 < total) {
+        GtkWidget *next = action(nav, "Next paths", "border", G_CALLBACK(show_saved_scope), m);
+        g_object_set_data(G_OBJECT(next), "offset", GUINT_TO_POINTER(first + 24));
+    }
+    for (guint i = first; i < MIN(first + 24, total); ++i) {
+        char **s = lookup(m->p->desk, g_ptr_array_index(m->pairs, start + i * 2));
+        g_autofree char *path = cc_display_path(g_ptr_array_index(m->pairs, start + i * 2 + 1));
+        caption(m->results, "sub", "%s    /    %s", s ? s[label] : "Unavailable",
+                *path ? path : "Entire source");
+    }
+}
+
+static void close_prefix(gpointer data)
+{
+    fclose(data);
+}
+
+static void prefix_loaded(GObject *object, GAsyncResult *result, gpointer data)
+{
+    (void)object;
+    (void)data;
+    GTask *task = G_TASK(result);
+    struct paused_request *req = g_task_get_task_data(task);
+    g_autoptr(GObject) widget = g_weak_ref_get(&req->page);
+    struct page *p = widget ? g_object_get_data(widget, "page") : NULL;
+    struct manual *m = panel(p);
+    if (!m || p->serial != req->serial || m->reading != g_task_get_cancellable(task)) {
+        return;
+    }
+    g_clear_object(&m->reading);
+    cc_manual_busy(p, p->desk->busy != 0);
+    clear_box(m->summary);
+    if (p->desk->busy || p->desk->loading || g_strcmp0(p->desk->snapshot, req->snapshot)) {
+        caption(m->summary, "gold", "Project is busy or changed. Review the current scope again.");
+        return;
+    }
+    struct cc_paused_review *saved = g_task_propagate_pointer(task, NULL);
+    if (!saved) {
+        caption(m->summary, "gold",
+                "Paused review changed or is incomplete. Start a fresh review.");
+        return;
+    }
+    g_clear_pointer(&m->pairs, g_ptr_array_unref);
+    m->pairs = g_ptr_array_ref(saved->pairs);
+    replace(&m->tool, req->tool);
+    replace(&m->checkpoint, saved->checkpoint);
+    m->committed = saved->committed;
+    g_object_set_data_full(widget, "inventory", g_steal_pointer(&saved->prefix), close_prefix);
+    cc_pause_free(saved);
+    m->restored = TRUE;
+    cc_manual_busy(p, FALSE);
+    show_saved_scope(NULL, m);
+    review_scope(m);
+}
+
+static void unfreeze(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct manual *m = data;
+    stop_directory(m->p);
+    ++m->p->serial;
+    if (m->reading) {
+        g_cancellable_cancel(m->reading);
+        g_clear_object(&m->reading);
+    }
+    m->restored = FALSE;
+    g_clear_pointer(&m->checkpoint, g_free);
+    g_clear_pointer(&m->token, g_free);
+    g_object_set_data(G_OBJECT(m->p->box), "inventory", NULL);
+    clear_box(m->summary);
+    clear_box(m->results);
+    cc_manual_busy(m->p, m->p->desk->busy != 0);
+}
+
+static void pause_controls(struct manual *m);
+
+static void read_paused(GtkWidget *button, gpointer data)
+{
+    struct manual *m = data;
+    struct page *p = m->p;
+    struct desk *d = p->desk;
+    if (d->busy || d->loading || m->reading) {
+        message(d, "Wait for the current operation. No analysis was queued.");
+        return;
+    }
+    const char *tool = g_object_get_data(G_OBJECT(button), "tool");
+    struct paused_request *req = g_new0(struct paused_request, 1);
+    req->tool = g_strdup(tool);
+    req->path = cc_pause_path(d->project, tool);
+    req->snapshot = g_strdup(d->snapshot);
+    g_weak_ref_init(&req->page, p->box);
+    stop_directory(p);
+    req->serial = ++p->serial;
+    clear_box(m->summary);
+    clear_box(m->results);
+    caption(m->summary, "sub", "Checking the saved review. No analysis has started.");
+    m->reading = g_cancellable_new();
+    cc_manual_busy(p, FALSE);
+    g_autoptr(GTask) task = g_task_new(NULL, m->reading, prefix_loaded, NULL);
+    g_task_set_task_data(task, req, free_request);
+    g_task_run_in_thread(task, load_prefix);
+}
+
+static void discard(GtkWidget *button, gpointer data)
+{
+    struct manual *m = data;
+    const char *tool = g_object_get_data(G_OBJECT(button), "tool");
+    g_autofree char *path = cc_pause_path(m->p->desk->project, tool);
+    if (g_unlink(path) && errno != ENOENT) {
+        message(m->p->desk, "Could not discard the paused review.");
+        return;
+    }
+    if (!g_strcmp0(m->tool, tool)) {
+        unfreeze(NULL, m);
+    }
+    pause_controls(m);
+}
+
+static void pause_controls(struct manual *m)
+{
+    struct desk *d = m->p->desk;
+    clear_box(m->paused);
+    const char *tools[] = {"similarity", "quality"};
+    for (guint i = 0; i < G_N_ELEMENTS(tools); ++i) {
+        g_autofree char *file = cc_pause_path(d->project, tools[i]);
+        if (!g_file_test(file, G_FILE_TEST_IS_REGULAR)) {
+            continue;
+        }
+        GtkWidget *line = row(m->paused, 6);
+        if (cc_pause_current(file, d->snapshot)) {
+            GtkWidget *load =
+                action(line, i ? "Review paused metadata scope" : "Review paused similarity scope",
+                       "border", G_CALLBACK(read_paused), m);
+            g_object_set_data(G_OBJECT(load), "tool", (gpointer)tools[i]);
+        } else {
+            caption(line, "gold", "Outdated or damaged %s pause file", tools[i]);
+        }
+        GtkWidget *remove = action(line, "Discard checkpoint", "link", G_CALLBACK(discard), m);
+        g_object_set_data(G_OBJECT(remove), "tool", (gpointer)tools[i]);
+    }
+}
+#endif
+
 static void finished(struct desk *d, struct page *p, char **lines, const char *error)
 {
     (void)lines;
@@ -196,6 +389,11 @@ static void finished(struct desk *d, struct page *p, char **lines, const char *e
     if (!m) {
         return;
     }
+    m->restored = FALSE;
+#ifdef G_OS_UNIX
+    pause_controls(m);
+#endif
+    cc_manual_busy(p, d->busy != 0);
     clear_box(m->summary);
     FILE *file = g_object_get_data(G_OBJECT(p->box), "inventory");
     if (error || g_strcmp0(m->snapshot, d->snapshot)) {
@@ -288,6 +486,12 @@ static gboolean open_marks(struct desk *d, GPtrArray *pairs)
 static GPtrArray *selection(struct manual *m)
 {
     GPtrArray *pairs = g_ptr_array_new_with_free_func(g_free);
+    static const char *const kinds[] = {NULL, "image", "video", "pdf"};
+    guint index = gtk_drop_down_get_selected(GTK_DROP_DOWN(m->filter));
+    if (index && index < G_N_ELEMENTS(kinds)) {
+        g_ptr_array_add(pairs, g_strdup("--kind"));
+        g_ptr_array_add(pairs, g_strdup(kinds[index]));
+    }
     if (gtk_check_button_get_active(GTK_CHECK_BUTTON(m->marked))) {
         if (!open_marks(m->p->desk, pairs)) {
             g_ptr_array_set_size(pairs, 0);
@@ -318,7 +522,7 @@ static void launch(GtkWidget *button, gpointer data)
         message(d, "A scan or project operation is running. Nothing was queued.");
         return;
     }
-    g_autoptr(GPtrArray) current_scope = selection(m);
+    g_autoptr(GPtrArray) current_scope = m->restored ? g_ptr_array_ref(m->pairs) : selection(m);
     gboolean same = current_scope->len == m->pairs->len && !g_strcmp0(m->snapshot, d->snapshot);
     for (guint i = 0; same && i < current_scope->len; ++i) {
         same = !g_strcmp0(g_ptr_array_index(m->pairs, i), g_ptr_array_index(current_scope, i));
@@ -352,6 +556,7 @@ static void launch(GtkWidget *button, gpointer data)
     }
     g_ptr_array_add(args, NULL);
     clear_box(m->summary);
+    clear_box(m->results);
     caption(m->summary, "sub", "Running the reviewed scope. Stop analysis cancels this run.");
     g_object_set_data(G_OBJECT(m->p->box), "inventory", NULL);
     submit(d, m->p, finished, (const char **)args->pdata);
@@ -371,6 +576,10 @@ static void reviewed(struct desk *d, struct page *p, char **lines, const char *e
         return;
     }
     replace(&m->token, result[6]);
+    if (m->restored && (!m->checkpoint || !g_str_has_prefix(m->checkpoint, m->token))) {
+        caption(m->summary, "gold", "Saved scope no longer matches. Start a fresh review.");
+        return;
+    }
     gboolean quality = !strcmp(m->tool, "quality");
     g_autofree char *amount = size_text(result[2]);
     caption(m->summary, "strong", "%s files   ·   %s   ·   %s unverified   ·   %s offline",
@@ -415,11 +624,18 @@ static void review(GtkWidget *button, gpointer data)
     m->pairs = selection(m);
     clear_box(m->summary);
     clear_box(m->results);
-    if (!m->pairs->len) {
+    if (!m->pairs->len ||
+        (m->pairs->len == 2 && !strcmp(g_ptr_array_index(m->pairs, 0), "--kind"))) {
         caption(m->summary, "gold", "Select one or more sources, files or folders.");
         return;
     }
     replace(&m->tool, g_object_get_data(G_OBJECT(button), "tool"));
+    review_scope(m);
+}
+
+static void review_scope(struct manual *m)
+{
+    struct desk *d = m->p->desk;
     replace(&m->snapshot, d->snapshot);
     g_clear_pointer(&m->token, g_free);
     g_autoptr(GPtrArray) args = g_ptr_array_new();
@@ -460,14 +676,65 @@ static void scope_row(struct manual *m, char **s, gboolean active)
     g_object_set_data_full(G_OBJECT(add), "source", g_strdup(s[uuid]), g_free);
 }
 
+#ifdef G_OS_UNIX
+static void inspect_current(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    if (GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "job")) != p->stop_token ||
+        !p->stop_token ||
+        g_strcmp0(g_object_get_data(G_OBJECT(button), "snapshot"), p->desk->snapshot)) {
+        return;
+    }
+    replace(&p->desk->selected_id, g_object_get_data(G_OBJECT(button), "source"));
+    replace(&p->desk->selected, g_object_get_data(G_OBJECT(button), "path"));
+    show_details(p->desk, TRUE);
+}
+
+void cc_manual_inspect(struct page *p, const struct cc_manual_progress *item)
+{
+    struct manual *m = panel(p);
+    if (!m)
+        return;
+    char **s = item ? lookup(p->desk, item->uuid) : NULL;
+    gtk_widget_set_visible(m->live, s != NULL);
+    if (!s)
+        return;
+
+    GtkWidget *button = m->inspect;
+    /* Freeze the displayed path during a pointer click or keyboard
+     * inspection. The next progress tick may identify a different file. */
+    if (GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "job")) == p->stop_token &&
+        (gtk_widget_has_focus(button) || (gtk_widget_get_state_flags(button) &
+                                          (GTK_STATE_FLAG_PRELIGHT | GTK_STATE_FLAG_ACTIVE)))) {
+        return;
+    }
+    g_autofree char *path = cc_display_path(item->path);
+    g_autofree char *raw = g_strdup_printf("Current input    %s    /    %s", s[label],
+                                           *path ? path : "Long path omitted");
+    g_autofree char *text = g_utf8_make_valid(raw, -1);
+    gtk_label_set_text(GTK_LABEL(m->input), text);
+    gtk_widget_set_tooltip_text(m->input, text);
+    gtk_widget_set_sensitive(button, *item->path != 0);
+    g_object_set_data(G_OBJECT(button), "job", GUINT_TO_POINTER(p->stop_token));
+    g_object_set_data_full(G_OBJECT(button), "snapshot", g_strdup(p->desk->snapshot), g_free);
+    g_object_set_data_full(G_OBJECT(button), "source", g_strdup(item->uuid), g_free);
+    g_object_set_data_full(G_OBJECT(button), "path", g_strdup(item->path), g_free);
+}
+#endif
+
 void cc_manual_busy(struct page *p, gboolean busy)
 {
     struct manual *m = panel(p);
     if (m) {
-        gtk_widget_set_sensitive(m->controls, !busy);
-        gtk_widget_set_sensitive(m->marked, !busy);
+        gboolean editable = !busy && !m->reading && !m->restored;
+        gtk_widget_set_sensitive(m->controls, editable);
+        gtk_widget_set_sensitive(m->paused, editable);
+        gtk_widget_set_sensitive(m->filter, editable);
+        gtk_widget_set_sensitive(m->marked, editable);
+        gtk_widget_set_visible(m->back, m->reading || m->restored);
+        gtk_widget_set_sensitive(m->back, !busy);
         gtk_widget_set_sensitive(
-            m->checks, !busy && !gtk_check_button_get_active(GTK_CHECK_BUTTON(m->marked)));
+            m->checks, editable && !gtk_check_button_get_active(GTK_CHECK_BUTTON(m->marked)));
         gtk_widget_set_sensitive(m->summary, !busy);
         gtk_widget_set_visible(m->pending, busy);
     }
@@ -496,6 +763,23 @@ void cc_manual_review(struct page *p, GtkWidget *box)
     caption(
         box, "sub",
         "Advisory only. Review a scope, then start one check. No placements or data are changed.");
+    m->live = row(box, 6);
+    gtk_widget_set_visible(m->live, FALSE);
+#ifdef G_OS_UNIX
+    m->input = stretch(caption(m->live, "sub", "%s", ""));
+    m->inspect = action(m->live, "Inspect current input", "link", G_CALLBACK(inspect_current), p);
+#endif
+    m->paused = column(box, 4);
+    m->back = row(box, 5);
+#ifdef G_OS_UNIX
+    pause_controls(m);
+    action(m->back, "Return to selection", "link", G_CALLBACK(unfreeze), m);
+#endif
+    GtkWidget *filter = row(box, 8);
+    caption(filter, "sub", "Recorded type");
+    const char *kinds[] = {"All selected files", "Images", "Video containers", "PDF", NULL};
+    m->filter = put(filter, gtk_drop_down_new_from_strings(kinds), NULL);
+    caption(filter, "sub", "Filtered scopes omit unknown formats.");
     m->marked =
         put(box, gtk_check_button_new_with_label("Use marks from all open Files and Search tabs"),
             NULL);

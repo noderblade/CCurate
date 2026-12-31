@@ -246,6 +246,52 @@ def scan_recovery():
     print('Persistent unverified paths, scoped retry and offline exclusion changes passed')
 
 
+def portable_catalog_links():
+    Path('drive/work').mkdir(parents=True)
+    Path('drive/work/file').write_text('portable bytes')
+    Path('shelf').mkdir()
+    run('init', 'primary', 'First')
+    uid = scan('primary', 'drive')
+    run('init', 'colleague', 'Second', '--catalog', 'drive.ccs')
+    run('init', 'unrelated', 'Another project')
+    run('add', 'colleague', uid, 'work/file', 'output')
+    run('approve', 'colleague')
+    run('add', 'primary', uid, 'work/file', 'preserve')
+    run('approve', 'primary')
+    Path('drive').rename('disconnected')
+    before = Path('drive.ccs').read_bytes()
+    secondary = Path('colleague').read_bytes()
+    review = rows('exclusion-impact', 'primary', uid, 'work', '--projects',
+                  'colleague', 'unrelated', 'unavailable')
+    assert review[0][5] == '1'
+    assert review[1:] == [['project', 'colleague', 'linked', '1', 'Second'],
+                          ['project', 'unrelated', 'unlinked'],
+                          ['project', 'unavailable', 'unknown']], review
+    assert Path('colleague').read_bytes() == secondary
+    Path('occupied').write_bytes(b'leave intact')
+    Path('link').symlink_to('unused')
+    Path('physical/.ccurate').mkdir(parents=True)
+    for bad in ('occupied', 'link', 'missing/subpath', 'physical/unsafe.cci'):
+        run('move-catalog', 'primary', uid, bad, expected=1)
+    assert Path('occupied').read_bytes() == b'leave intact' and not Path('unused').exists()
+    assert Path('drive.ccs').read_bytes() == before
+    Path('disconnected').rename('drive')
+    run('move-catalog', 'primary', uid, 'drive/work/rejected.cci', expected=1)
+    assert not Path('drive/work/rejected.cci').exists()
+    Path('drive').rename('disconnected')
+    run('move-catalog', 'primary', uid, 'shelf/renamed.cci')
+    assert not Path('drive.ccs').exists()
+    assert Path('shelf/renamed.cci').read_bytes() == before
+    assert Path('colleague').read_bytes() == secondary
+    assert 'missing' in run('status', 'colleague')
+    assert rows('status', 'primary')[0][2] == '1'
+    run('locate', 'colleague', uid, 'shelf/renamed.cci')
+    assert rows('status', 'colleague')[0][2] == '1'
+    assert 'work/file' in run('locations', 'colleague', uid, 'work/file')
+    run('attach', 'primary', 'shelf/renamed.cci', expected=1)
+    print('Shared exclusions review and verified offline catalog relocation passed')
+
+
 def path_coverage():
     for source in ('L', 'R'):
         (Path(source) / 'dir').mkdir(parents=True)
@@ -290,3 +336,7 @@ if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as work:
         os.chdir(work)
         path_coverage()
+
+    with tempfile.TemporaryDirectory() as work:
+        os.chdir(work)
+        portable_catalog_links()

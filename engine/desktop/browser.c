@@ -1549,7 +1549,7 @@ static void selection_menu(struct page *p)
     g_object_set_data(G_OBJECT(off), "off", GINT_TO_POINTER(1));
     GtkWidget *form = column(items, 5);
     g_object_set_data(G_OBJECT(items), "confirmation", form);
-    g_signal_connect_swapped(popover, "closed", G_CALLBACK(clear_box), form);
+    g_signal_connect_object(popover, "closed", G_CALLBACK(clear_box), form, G_CONNECT_SWAPPED);
     action(items, "Review eligible tree    Ctrl+F5", "link", G_CALLBACK(review_tree), p);
     if (p->type == files) {
         gboolean enabled = g_object_get_data(G_OBJECT(p->box), "pending-only") != NULL;
@@ -2317,8 +2317,46 @@ static void catalog_details(struct page *p, GtkWidget *paths, char **file, char 
     }
 }
 
+static void embedded_details(GtkWidget *paths, char **lines, gboolean expanded)
+{
+    GtkWidget *list = NULL;
+    for (char **item = lines; *item; ++item) {
+        if (!g_str_has_prefix(*item, "embedded\t"))
+            continue;
+        g_auto(GStrv) field = fields(*item, 5);
+        if (!field)
+            continue;
+        gboolean warning = !strcmp(field[1], "partial") || !strcmp(field[1], "unavailable");
+        if (!list) {
+            GtkWidget *details = put(paths, gtk_expander_new("Embedded metadata"), NULL);
+            list = column(NULL, 4);
+            gtk_expander_set_child(GTK_EXPANDER(details), list);
+            gtk_expander_set_expanded(GTK_EXPANDER(details), expanded || warning);
+        }
+        g_autofree char *name = cc_display_path(field[2]);
+        g_autofree char *value = cc_display_path(field[3]);
+        GtkWidget *text = caption(list, warning ? "gold" : "mono", "%s    %s", name, value);
+        gtk_label_set_selectable(GTK_LABEL(text), TRUE);
+        gtk_label_set_ellipsize(GTK_LABEL(text), PANGO_ELLIPSIZE_NONE);
+        gtk_label_set_max_width_chars(GTK_LABEL(text), 76);
+        gtk_label_set_wrap_mode(GTK_LABEL(text), PANGO_WRAP_WORD_CHAR);
+        gtk_label_set_wrap(GTK_LABEL(text), TRUE);
+        if (!strcmp(field[1], "binary") && *field[4]) {
+            GtkWidget *toggle = put(list, gtk_expander_new("Show original bytes"), NULL);
+            GtkWidget *hex = caption(NULL, "mono", "%s", field[4]);
+            gtk_label_set_selectable(GTK_LABEL(hex), TRUE);
+            gtk_label_set_ellipsize(GTK_LABEL(hex), PANGO_ELLIPSIZE_NONE);
+            gtk_label_set_wrap_mode(GTK_LABEL(hex), PANGO_WRAP_CHAR);
+            gtk_label_set_max_width_chars(GTK_LABEL(hex), 64);
+            gtk_label_set_wrap(GTK_LABEL(hex), TRUE);
+            gtk_expander_set_child(GTK_EXPANDER(toggle), hex);
+        }
+    }
+}
+
 static void locations(struct desk *d, struct page *p, char **lines, const char *error)
 {
+    g_autofree char *requested = g_object_steal_data(G_OBJECT(p->box), "location-request");
     g_auto(GStrv) file = !error && lines[0] ? fields(lines[0], 15) : NULL;
     g_auto(GStrv) observed = file && lines[1] ? fields(lines[1], 6) : NULL;
     if (!file || strcmp(file[0], "row") || !observed || strcmp(observed[0], "observed")) {
@@ -2352,6 +2390,7 @@ static void locations(struct desk *d, struct page *p, char **lines, const char *
     GtkWidget *paths = stretch(column(line, 6));
     catalog_details(p, paths, file, observed);
     lines += 2;
+    embedded_details(paths, lines, p->type == file_details);
     GtkWidget *bar = row(paths, 8);
     stretch(caption(bar, "small", "KNOWN LOCATIONS    /    PAGE %" G_GUINT64_FORMAT,
                     1 + p->offset / visible_count));
@@ -2390,6 +2429,13 @@ static void locations(struct desk *d, struct page *p, char **lines, const char *
         caption(r, "sub", "%s", bytes);
         gboolean online = *s[root] && !binding_conflict(s);
         caption(r, online ? "mint" : "sub", online ? "Online" : "Offline");
+    }
+    if (requested) {
+        g_autofree char *identity = g_strconcat(p->path, ":", p->selection, NULL);
+        if (!strcmp(identity, requested)) {
+            guint key = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(p->box), "location-key"));
+            browser_key(p, key, GDK_CONTROL_MASK | GDK_ALT_MASK);
+        }
     }
 }
 
@@ -2467,7 +2513,7 @@ void browse(struct page *p)
                G_CALLBACK(toggle_pin), p);
         g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
         request(d, p, locations, "locations", d->project, p->path, p->selection, start, "101",
-                "--details", NULL);
+                "--embedded", NULL);
         return;
     }
     g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);

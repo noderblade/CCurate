@@ -1,6 +1,6 @@
 /* Offline queries shared by the Windows reader and the POSIX test harness.
  * Never open a root, relative path or symbolic link stored in a catalog. */
-#include "ccurate/catalog.h"
+#include "reader.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -16,19 +16,28 @@
 #endif
 
 static const char help[] =
-    "CCurate offline catalog reader\n"
+    "CCurate offline project and catalog reader\n"
     "ccurate-reader info|verify CATALOG\n"
+    "ccurate-reader find CATALOG TEXT [OFFSET LIMIT]\n"
+    "ccurate-reader repeats CATALOG [OFFSET LIMIT]\n"
     "ccurate-reader list CATALOG [DIRECTORY [OFFSET LIMIT]]\n"
     "ccurate-reader show CATALOG PATH\n"
     "ccurate-reader locations CATALOG PATH [OFFSET LIMIT]\n"
     "ccurate-reader check-file CATALOG PATH LOCAL_FILE\n"
+    "ccurate-reader project-info|project-verify PROJECT\n"
+    "ccurate-reader project-plan PROJECT [DIRECTORY [OFFSET LIMIT]]\n"
+    "ccurate-reader project-find PROJECT TEXT [OFFSET LIMIT]\n"
+    "ccurate-reader project-repeats PROJECT [OFFSET LIMIT]\n"
+    "ccurate-reader project-show PROJECT DESTINATION\n"
+    "ccurate-reader project-origins PROJECT DESTINATION [OFFSET LIMIT]\n"
+    "ccurate-reader project-sources|project-decisions PROJECT [OFFSET LIMIT]\n"
     "Prefix any command with --publication TOKEN to require the same publication as info.\n"
     "Use . for the catalog root. Paths inside the catalog use / and %HH byte escapes.\n"
     "Use %25 for a percent sign. Pages default to 100 entries with zero-based offsets.\n"
     "Rows show type, path, length, verification flag, SHA-512, mode, UID, GID and mtime (ns).\n"
     "verify checks the index. Only check-file reads a separately supplied file.\n";
 
-static void escaped(const char *text)
+void cc_reader_escape(const char *text)
 {
     while (*text) {
         unsigned char ch = *text++;
@@ -50,7 +59,7 @@ static int hex_digit(char c)
     return -1;
 }
 
-static int decode(char *path, struct cc_error *err)
+int cc_reader_path(char *path, struct cc_error *err)
 {
     char *to = path;
     for (char *p = path; *p; ++p) {
@@ -66,46 +75,49 @@ static int decode(char *path, struct cc_error *err)
         p += 2;
     }
     *to = 0;
-    return cc_valid_path(path) ? 0 : cc_fail(err, "Expected a catalog-relative path");
+    return cc_valid_path(path) ? 0 : cc_fail(err, "Expected a relative path");
 }
 
-static void field(const char *name, const char *value)
+void cc_reader_field(const char *name, const char *value)
 {
     printf("%s\t", name);
-    escaped(value);
+    cc_reader_escape(value);
     putchar('\n');
 }
 
 static void info(const struct cc_info *m)
 {
-    field("source", m->uuid);
-    field("publication", m->token);
-    field("label", m->label);
-    field("comment", m->note);
-    field("root", m->root);
+    cc_reader_field("source", m->uuid);
+    cc_reader_field("publication", m->token);
+    cc_reader_field("label", m->label);
+    cc_reader_field("comment", m->note);
+    cc_reader_field("root", m->root);
     printf("scanned_unix\t%" PRId64 "\nfiles\t%" PRIu64 "\ndirectories\t%" PRIu64
            "\nlogical_bytes\t%" PRIu64 "\ndistinct_bytes\t%" PRIu64 "\ndistinct_nonempty\t%" PRIu64
            "\nempty\t%" PRIu64 "\nunverified\t%" PRIu64 "\n",
            m->scanned, m->files, m->dirs, m->logical_bytes, m->unique_bytes, m->groups, m->empty,
            m->unverified);
     for (size_t i = 0; i < m->n_exclude; ++i)
-        field("excluded", m->exclude[i]);
+        cc_reader_field("excluded", m->exclude[i]);
 }
 
-static void row(const struct cc_entry *entry, bool detail)
+static void row(const struct cc_entry *entry, bool detail, uint64_t occurrences)
 {
     static const char *const kinds[] = {"unknown", "file", "dir", "link", "special"};
     char sha[129] = "";
     if (entry->verified)
         cc_hex(entry->key.sha512, 64, sha);
     printf("%s\t", kinds[entry->kind]);
-    escaped(entry->path);
-    printf("\t%" PRIu64 "\t%d\t%s\t%04o\t%u\t%u\t%" PRId64 "\n", entry->key.size, entry->verified,
+    cc_reader_escape(entry->path);
+    printf("\t%" PRIu64 "\t%d\t%s\t%04o\t%u\t%u\t%" PRId64, entry->key.size, entry->verified,
            sha, entry->mode & 07777, entry->uid, entry->gid, entry->mtime_ns);
+    if (occurrences)
+        printf("\t%" PRIu64, occurrences);
+    putchar('\n');
     if (!detail)
         return;
     if (entry->verified && entry->key.size)
-        field("format_hint", cc_format_name(entry->format_hint));
+        cc_reader_field("format_hint", cc_format_name(entry->format_hint));
     printf("atime_ns\t%" PRId64 "\nctime_ns\t%" PRId64 "\nbtime_ns\t%" PRId64
            "\nmetadata_partial\t%d\nowner_policy\t%s\nmetadata_hex\t",
            entry->atime_ns, entry->ctime_ns, entry->btime_ns,
@@ -116,7 +128,7 @@ static void row(const struct cc_entry *entry, bool detail)
     putchar('\n');
 }
 
-static int decimal(const char *s, uint64_t *value)
+int cc_reader_decimal(const char *s, uint64_t *value)
 {
     if (!*s || s[strspn(s, "0123456789")])
         return -1;
@@ -129,7 +141,8 @@ static int page(struct cc_catalog *catalog, const char *directory, const struct 
                 int n, char **args, struct cc_error *err)
 {
     uint64_t offset = 0, limit = 100, first = 0, count = 0;
-    if (n && (n != 2 || decimal(args[0], &offset) || decimal(args[1], &limit) || !limit))
+    if (n && (n != 2 || cc_reader_decimal(args[0], &offset) ||
+              cc_reader_decimal(args[1], &limit) || !limit))
         return cc_fail(err, "Supply a nonnegative offset and a positive page size");
     struct cc_group group;
     if (!target) {
@@ -158,12 +171,68 @@ static int page(struct cc_catalog *catalog, const char *directory, const struct 
             cc_entry_clear(&e);
             return cc_fail(err, "Invalid occurrence in the selected content group");
         }
-        row(&e, false);
+        row(&e, false, 0);
         cc_entry_clear(&e);
         if (ferror(stdout))
             return cc_fail(err, "Unable to write the result page");
     }
     return 0;
+}
+
+/* Count all matches but retain only the result page. Group browsing reads
+ * one representative per repeated hash, without reopening any source. */
+static int filtered(struct cc_catalog *catalog, const char *text, int n, char **args,
+                    struct cc_error *err)
+{
+    uint64_t offset = 0, limit = 100;
+    if (n && (n != 2 || cc_reader_decimal(args[0], &offset) ||
+              cc_reader_decimal(args[1], &limit) || !limit || limit > 10000))
+        return cc_fail(err, "Use a nonnegative offset and a page size from 1 through 10000");
+    uint64_t *ids = calloc((size_t)limit, sizeof(*ids));
+    if (!ids)
+        return cc_fail(err, "Cannot allocate reader result page");
+    const struct cc_info *info = cc_catalog_info(catalog);
+    uint64_t total = text ? info->rows : info->groups, count = 0, shown = 0;
+    int rc = -1;
+    for (uint64_t i = 0; i < total; ++i) {
+        bool match;
+        if (text) {
+            struct cc_entry e;
+            if (cc_row_meta(catalog, i, &e, err))
+                goto done;
+            match = strstr(e.path, text) != NULL;
+            cc_entry_clear(&e);
+        } else {
+            struct cc_group g;
+            if (cc_group(catalog, i, &g, err))
+                goto done;
+            match = g.count > 1;
+        }
+        if (match && count++ >= offset && shown < limit)
+            ids[shown++] = i;
+    }
+    printf("page\t%" PRIu64 "\t%" PRIu64 "\n", count, offset);
+    for (uint64_t i = 0; i < shown; ++i) {
+        struct cc_entry e;
+        struct cc_group g = {0};
+        uint64_t index = ids[i];
+        if (!text && (cc_group(catalog, index, &g, err) ||
+                      cc_occurrence(catalog, &g, 0, &index, err)))
+            goto done;
+        if (cc_row(catalog, index, &e, err))
+            goto done;
+        if (!text && (!e.verified || cc_key_cmp(&e.key, &g.key))) {
+            cc_entry_clear(&e);
+            cc_fail(err, "Invalid occurrence in repeated content group");
+            goto done;
+        }
+        row(&e, false, g.count);
+        cc_entry_clear(&e);
+    }
+    rc = 0;
+done:
+    free(ids);
+    return rc;
 }
 
 static int check_file(const struct cc_entry *entry, const char *local, struct cc_error *err)
@@ -224,9 +293,13 @@ static int query(struct cc_catalog *catalog, const char *op, int n, char **args,
         info(cc_catalog_info(catalog));
         return 0;
     }
+    if (!strcmp(op, "find") && n && *args[0])
+        return filtered(catalog, args[0], n - 1, args + 1, err);
+    if (!strcmp(op, "repeats"))
+        return filtered(catalog, NULL, n, args, err);
     if (!strcmp(op, "list")) {
         bool root = !n || !*args[0] || !strcmp(args[0], ".");
-        if (!root && decode(args[0], err))
+        if (!root && cc_reader_path(args[0], err))
             return -1;
         return page(catalog, root ? "" : args[0], NULL, n ? n - 1 : 0, n ? args + 1 : args, err);
     }
@@ -235,14 +308,14 @@ static int query(struct cc_catalog *catalog, const char *op, int n, char **args,
     bool check = !strcmp(op, "check-file") && n == 2;
     if (!show && !locations && !check)
         return cc_fail(err, "Unknown reader command or arguments. See --help");
-    if (decode(args[0], err))
+    if (cc_reader_path(args[0], err))
         return -1;
     struct cc_entry entry;
     int rc = cc_lookup(catalog, args[0], &entry, err);
     if (rc)
         return rc < 0 ? -1 : cc_fail(err, "Path is absent from this catalog");
     if (show)
-        row(&entry, true);
+        row(&entry, true, 0);
     else if (locations)
         rc = page(catalog, NULL, &entry, n - 1, args + 1, err);
     else
@@ -272,13 +345,18 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
     struct cc_error err = {0};
-    struct cc_catalog *catalog = NULL;
-    int rc = cc_catalog_open(argv[2], &catalog, &err);
-    if (!rc && publication && strcmp(publication, cc_catalog_info(catalog)->token))
-        rc = cc_fail(&err, "The catalog publication changed. Open the catalog again.");
-    if (!rc)
-        rc = query(catalog, argv[1], argc - 3, argv + 3, &err);
-    cc_catalog_close(catalog);
+    int rc;
+    if (!strncmp(argv[1], "project-", 8)) {
+        rc = cc_read_project(argv[2], publication, argv[1] + 8, argc - 3, argv + 3, &err);
+    } else {
+        struct cc_catalog *catalog = NULL;
+        rc = cc_catalog_open(argv[2], &catalog, &err);
+        if (!rc && publication && strcmp(publication, cc_catalog_info(catalog)->token))
+            rc = cc_fail(&err, "The catalog publication changed. Open the catalog again.");
+        if (!rc)
+            rc = query(catalog, argv[1], argc - 3, argv + 3, &err);
+        cc_catalog_close(catalog);
+    }
     if (rc)
         fprintf(stderr, "%s\n", *err.message ? err.message : "Catalog read failed");
     return rc || fflush(stdout) || ferror(stdout) ? EXIT_FAILURE : EXIT_SUCCESS;

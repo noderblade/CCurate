@@ -53,6 +53,17 @@ with tempfile.TemporaryDirectory() as temp:
         'bucket\tEmpty files\t0\t1\t0']
     assert usage('status')[1:] == [
         'bucket\tVerified and planned\t16\t4\t4', 'bucket\tVerified outside plan\t5\t2\t5']
+    report = usage('extension', '0', '10', '--report', '')
+    assert report[0] == totals + '\t12\t5\t0'
+    assert report[1:] == ['bucket\t.jpg\t8\t2\t4\t4\t0\t0', 'bucket\t.txt\t8\t2\t4\t4\t0\t0',
+                          'bucket\tNo extension\t5\t2\t5\t0\t5\t0']
+    query = '? year:2000..2001 ext:jpg,txt sources:2 plan:in'
+    assert usage('year', '0', '10', '--report', query) == [
+        'totals\t16\t4\t4\t1\t0\t12\t0\t0', 'bucket\t2000\t16\t4\t4\t12\t0\t0']
+    assert usage('extension', '0', '10', '--report', query, '.jpg') == photos
+    assert usage('year', '0', '10', '--report', query.replace('in', 'out')) == [
+        'totals\t0\t0\t0\t0\t0\t0\t0\t0']
+    usage('year', '0', '10', '--report', '? year:invalid', expected=1)
     usage('bogus', expected=1)
     Path('b.cci').rename('tucked-away')
     usage('copies', expected=1)

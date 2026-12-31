@@ -1,6 +1,7 @@
 /* Offline project reports describe decisions and catalog evidence. Execution
  * outcomes belong to the separate, destination-backed archive export. */
 #include "ccurate/report_text.h"
+#include "ccurate/embedded.h"
 #include "internal.h"
 #include "search.h"
 #include <inttypes.h>
@@ -19,23 +20,27 @@ struct report {
 
 struct row {
     const char *type, *name, *uuid, *path, *dest, *state, *filter, *value, *time, *digest;
+    const char *verification, *metadata, *availability, *scanned, *units;
     const struct cc_totals *total;
-    uint64_t files, logical, unknown, empty, sources;
+    uint64_t files, logical, unknown, empty, sources, partial;
     bool inventory;
 };
 
 static const char *const fields[] = {
     "type",   "name",           "uuid",          "path",   "destination",   "status",
-    "filter", "value",          "utc",           "sha512", "encoding",      "groups",
+    "filter", "value",          "utc",           "sha512", "verification",  "metadata",
+    "availability", "scanned_utc", "units",      "encoding", "groups",
     "bytes",  "covered_groups", "covered_bytes", "files",  "logical_bytes", "unverified",
-    "empty",  "sources",
+    "empty",  "sources", "metadata_partial",
 };
 
 static int emit(struct report *r, const struct row *row)
 {
     FILE *out = r->out;
     const char *text[] = {row->type,  row->name,   row->uuid,  row->path, row->dest,
-                          row->state, row->filter, row->value, row->time, row->digest};
+                          row->state, row->filter, row->value, row->time, row->digest,
+                          row->verification, row->metadata, row->availability, row->scanned,
+                          row->units};
     size_t strings = sizeof(text) / sizeof(*text);
     bool raw = true, header = !row->type;
     if (r->json)
@@ -44,7 +49,7 @@ static int emit(struct report *r, const struct row *row)
                 raw = false;
     struct cc_totals t = row->total ? *row->total : (struct cc_totals){0};
     uint64_t numbers[] = {t.groups,     t.bytes,      t.covered_groups, t.covered_bytes, row->files,
-                          row->logical, row->unknown, row->empty,       row->sources};
+                          row->logical, row->unknown, row->empty,       row->sources, row->partial};
     _Static_assert(sizeof(fields) / sizeof(*fields) ==
                        sizeof(text) / sizeof(*text) + 1 + sizeof(numbers) / sizeof(*numbers),
                    "Mismatched report schema");
@@ -66,7 +71,8 @@ static int emit(struct report *r, const struct row *row)
             size_t k = i - strings - 1;
             if (k < 2    ? row->total != NULL
                 : k < 4  ? row->total && strcmp(row->type, "source")
-                : k == 8 ? row->sources > 0
+                : k == 8 ? row->sources > 0 || !strcmp(row->type, "scope") || !strcmp(row->type, "total")
+                : k == 9 ? !strcmp(row->type, "source") && row->inventory
                          : row->inventory) {
                 snprintf(value, sizeof(value), "%" PRIu64, numbers[k]);
                 numeric = true;
@@ -129,6 +135,11 @@ static int file_row(struct report *r, const char *uuid, struct cc_entry *e, uint
                                : !verified          ? "unverified"
                                : covered            ? "planned"
                                                     : "outside",
+                      .verification = e->kind != CC_FILE ? "not applicable"
+                                      : verified ? "indexed SHA-512" : "unverified",
+                      .metadata = group ? "representative path only"
+                                  : e->meta_flags & CC_META_INCOMPLETE ? "partial"
+                                                                        : "indexed",
                       .digest = verified ? digest : NULL,
                       .sources = sources,
                       .inventory = e->kind == CC_FILE,
@@ -245,6 +256,7 @@ static int plan(struct report *r, const bool *selected, bool whole)
                           .path = a->path,
                           .dest = a->dest,
                           .state = p->approved ? "approved decision" : "draft decision",
+                          .verification = "plan only, copy unknown",
                           .digest = a->kind == CC_FILE ? digest : NULL,
                           .inventory = true,
                           .files = a->kind == CC_FILE,
@@ -262,6 +274,7 @@ static int plan(struct report *r, const bool *selected, bool whole)
                                 .path = f->alias,
                                 .dest = a->dest,
                                 .state = "recorded origin",
+                                .verification = "approval evidence, copy unknown",
                                 .digest = digest};
             if (emit(r, &other))
                 return -1;
@@ -344,6 +357,8 @@ int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
         .name = p->name,
         .time = date,
         .sources = included,
+        .units = "bytes",
+        .verification = "indexed facts only, live bytes and copies unchecked",
         .filter = groups   ? args[2]
                   : search ? "search"
                   : paths  ? "exact paths"
@@ -361,7 +376,19 @@ int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
             continue;
         const struct cc_info *m = p->sources[id].info;
         struct cc_totals t = {.groups = m->groups, .bytes = m->unique_bytes};
+        time_t scan_time = (time_t)m->scanned;
+        struct tm scan_utc;
+        char full_scan[32];
+        bool dated = scan_time > 0 && gmtime_r(&scan_time, &scan_utc) &&
+                     strftime(full_scan, sizeof(full_scan), "%Y-%m-%dT%H:%M:%SZ", &scan_utc);
+        const struct cc_source *s = p->sources + id;
         struct row source = {.type = "source",
+                             .scanned = dated ? full_scan : "full scan required",
+                             .availability = s->volume_conflict ? "binding conflict"
+                                             : s->online ? "connected" : "offline",
+                             .verification = paths || search ? "see selected paths"
+                                             : m->unverified ? "partial" : "indexed SHA-512",
+                             .partial = m->metadata_partial,
                              .uuid = m->uuid,
                              .name = m->label,
                              .state = strcmp(m->token, p->sources[id].token) ? "catalog changed"

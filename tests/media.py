@@ -140,6 +140,15 @@ with tempfile.TemporaryDirectory() as work:
     pair = [a, 'gallery/00.png', b, 'resized.png', a, 'gallery/00.png']
     scope = run('scope', 'session', '--analysis', 'similarity', *pair).split('\t')
     assert scope[:2] == ['manual', '2'] and scope[3:6] == ['0', '0', '2'], scope
+    filtered = ['--kind', 'image', *pair]
+    hint = run('scope', 'session', '--analysis', 'similarity', *filtered).split('\t')
+    assert hint[1] == '2' and hint[-1] != scope[-1]
+    assert 'candidate' in run('similarity', 'session', '--review', hint[-1], *filtered)
+    run('similarity', 'session', '--review', hint[-1], *pair, expected=1)
+    for kind in ('video', 'pdf'):
+        empty = run('scope', 'session', '--analysis', 'quality', '--kind', kind, *pair)
+        assert empty.startswith('manual\t0\t0\t'), empty
+    run('scope', 'session', '--analysis', 'quality', '--kind', 'unknown', *pair, expected=1)
     result = run('similarity', 'session', '--review', scope[-1], *pair)
     assert 'candidate\tgallery/00.png\tresized.png\t' in result and f'\t{a}\t{b}' in result
     assert 'candidate' not in run('similarity', 'session', a, 'gallery/00.png', b, 'exact.png')

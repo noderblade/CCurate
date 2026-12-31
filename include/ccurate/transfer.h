@@ -28,6 +28,8 @@ struct cc_placement {
  * never enters a source registry, a restore map or a supplier list. */
 #define CC_META_NEW_FOLDER 4u
 void cc_new_folder_policy(struct cc_placement *item);
+/* Atomic publication to a new name. Never replaces an existing path. */
+int cc_move_new(int src, const char *from, int dst, const char *to);
 bool cc_metadata_valid(const struct cc_entry *entry);
 /* Opens every component relative to the supplied descriptor, no symlinks. */
 int cc_open_input(int root, const char *rel);

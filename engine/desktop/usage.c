@@ -29,6 +29,8 @@ const char *cc_usage_source(struct page *p)
 void cc_usage_reset(struct page *p)
 {
     g_object_set_data(G_OBJECT(p->box), "ancestors", NULL);
+    g_object_set_data(G_OBJECT(p->box), "location-id", NULL);
+    g_object_set_data(G_OBJECT(p->box), "location-path", NULL);
     g_object_set_data(G_OBJECT(p->box), "expanded", NULL);
     p->offset = 0;
     g_ptr_array_set_size(p->back, 0);
@@ -280,6 +282,8 @@ void cc_usage_open(struct page *p, const char *id, const char *path)
         message(p->desk, "Original source unavailable.");
         return;
     }
+    g_object_set_data_full(G_OBJECT(p->box), "location-id", g_strdup(id), g_free);
+    g_object_set_data_full(G_OBJECT(p->box), "location-path", g_strdup(path), g_free);
     replace(&p->desk->selected_id, id);
     replace(&p->desk->selected, path);
     show_preview(p->desk, TRUE);
@@ -334,6 +338,8 @@ void cc_usage_navigate(struct page *p, const char *id, const char *path)
     if (subject(p) == LOCAL && strcmp(child, path)) {
         replace(&p->folder_filter, "");
     }
+    g_object_set_data(G_OBJECT(p->box), "location-id", NULL);
+    g_object_set_data(G_OBJECT(p->box), "location-path", NULL);
     replace(&p->selection_id, to_id);
     replace(&p->path, to_path);
     p->offset = 0;
@@ -569,10 +575,16 @@ gboolean cc_usage_key(struct page *p, guint key, GdkModifierType state)
     } else if (ctrl && alt && (lower == GDK_KEY_l || lower == GDK_KEY_c || lower == GDK_KEY_w)) {
         cc_usage_chart_action(p, lower);
     } else if (ctrl && alt && (key == GDK_KEY_Page_Down || key == GDK_KEY_Page_Up)) {
-        if (p->selection && *p->selection && p->desk->selected && *p->desk->selected) {
+        const char *id = g_object_get_data(G_OBJECT(p->box), "location-id");
+        const char *path = g_object_get_data(G_OBJECT(p->box), "location-path");
+        if (id && path && lookup(p->desk, id)) {
+            replace(&p->desk->selected_id, id);
+            replace(&p->desk->selected, path);
             struct page *detail = show_preview(p->desk, TRUE);
-            if (detail) {
-                browser_key(detail, key, state);
+            if (detail && !detail->pinned) {
+                g_object_set_data_full(G_OBJECT(detail->box), "location-request",
+                                       g_strconcat(id, ":", path, NULL), g_free);
+                g_object_set_data(G_OBJECT(detail->box), "location-key", GUINT_TO_POINTER(key));
             }
         } else {
             message(p->desk, "Select a file for its current locations.");

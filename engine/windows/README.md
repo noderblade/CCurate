@@ -1,6 +1,6 @@
-# Offline source catalogs on Windows
+# Offline projects and source catalogs on Windows
 
-`ccurate-reader.exe` opens an existing CCurate source catalog. Use it without a project, a mounted source or an attached destination. It shares the production decoder, integrity checks, Zstandard decompression and OpenSSL digest routines with the Linux engine.
+`ccurate-reader.exe` opens an existing CCurate project or source catalog without mounted sources or an attached destination. It shares the project wire format, plan validation, catalog decoder, integrity checks, Zstandard decompression and OpenSSL digest routines with the Linux engine.
 
 ## Run the prebuilt reader
 
@@ -18,7 +18,11 @@ The commands below assume a source build. When using the prebuilt archive, omit 
 
 Select **Browse** and choose a source catalog, then **Open catalog**. The first column shows source details, content totals and exclusions. Select **Open folder** to descend into a folder, **Up** to return or **Root** to start over. Pages contain up to 100 entries. Select a name to inspect metadata, permissions and a recorded SHA-512. **Known locations** lists occurrences within this catalog. **Verify catalog** checks the database offline. It cannot verify the current contents of a disconnected source.
 
-The interface calls the adjacent reader executable asynchronously. Each operation requires the publication opened initially. Reopen the catalog if it was replaced while browsing. File names that GTK cannot display safely appear in the reader's escaped form.
+Choose a saved project and select **Open project**. The first column shows the approval state saved in that file, notes, totals and recorded aliases. **Virtual output** opens the plan tree, including implicit parent directories. Select a planned file for its original, destination, hash and saved metadata. **Recorded originals** shows the preferred source name and alternate paths retained at approval. **Source contributions** compares the planned bytes, recorded origin counts, represented bytes and sole-source bytes. **Decisions** lists reviews, rejections, tags and collections. **Verify project** runs structural, checksum and plan validation entirely offline.
+
+**Find paths** searches the complete catalog or virtual output for literal, case-sensitive text. A project search includes recorded alternate names and gives one result per matching placement. **Repeated files** returns one representative per repeated nonempty content group in a catalog, or placements with several recorded origins in a project. Empty markers stay separate. CLI equivalents are `find CATALOG TEXT`, `repeats CATALOG`, `project-find PROJECT TEXT` and `project-repeats PROJECT`. Append `OFFSET LIMIT` to page results. Catalog searches accept up to 10,000 rows per request.
+
+The interface calls the adjacent reader executable asynchronously. Each operation requires the publication opened initially. Reopen the file if it was replaced while browsing. File names that GTK cannot display safely appear in the reader's escaped form.
 
 ## Build
 
@@ -34,6 +38,26 @@ out/ccurate-gui.exe
 ```
 
 The executables use the UCRT64 runtime and shared libraries. Run them in that environment or put the runtime dependencies on the process search path. The CLI alone requires neither GTK nor the media helper.
+
+## Inspect a project
+
+~~~powershell
+.\out\ccurate-reader.exe project-info plan.ccp
+.\out\ccurate-reader.exe project-verify plan.ccp
+.\out\ccurate-reader.exe project-plan plan.ccp . 0 100
+.\out\ccurate-reader.exe project-plan plan.ccp Photos
+.\out\ccurate-reader.exe project-show plan.ccp 'Photos/beach.jpg'
+.\out\ccurate-reader.exe project-origins plan.ccp 'Photos/beach.jpg' 0 100
+.\out\ccurate-reader.exe project-sources plan.ccp 0 100
+.\out\ccurate-reader.exe project-decisions plan.ccp 0 100
+~~~
+
+A project can be moved without its source catalogs. The reader opens only the selected project. Recorded catalog paths, mount bindings and placement names never trigger disk access. Pass `--publication TOKEN` before the verb using the digest from `project-info` to require the exact same saved image on every request.
+
+- **project-plan** lists immediate children. Each row gives the type, escaped path, total bytes, placement count in that subtree and whether the name is an explicit placement. Implicit folders support browsing only.
+- **project-show** describes a planned placement. **project-origins** lists the approved names, publication identifiers and selected metadata. A draft can have placements without recorded origins.
+- **project-sources** reports source UUID, label, publication, catalog path, preferred placements, planned bytes, recorded names, represented bytes and sole-source bytes. Each payload counts once per source with a recorded origin, even if several paths on that source refer to it. Sole-source bytes count outputs with recorded names on only that source. This describes saved evidence, without asserting eligibility, availability or physical archive contents.
+- **project-decisions** lists path-specific decisions by source UUID and path. Content labels carry SHA-512 and byte count. The same pagination and percent escaping as catalog commands apply.
 
 ## Inspect a catalog
 
@@ -76,4 +100,4 @@ python tests/windows_reader.py check out/ccurate-reader.exe fixture
 make check-reader-gui
 ```
 
-The GTK test opens the same Linux fixture, checks metadata and locations, visits multiple pages and rejects an unexpected publication. Native scanning, project operations and destination writes remain unavailable on Windows.
+The GTK test opens the same Linux fixture, checks metadata and locations, visits multiple pages and rejects an unexpected publication. A second fixture checks offline projects, placement details, source totals and decisions. Native scanning, project edits and destination writes remain unavailable on Windows.

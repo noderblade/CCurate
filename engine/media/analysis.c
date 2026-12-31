@@ -24,7 +24,8 @@ struct run {
     uint64_t findings, examined, skipped, comparisons;
     struct cc_source *source;
     const char *path;
-    bool details, checking, rebuilding;
+    bool details, checking, rebuilding, progress;
+    gint64 last_report;
     uint64_t resume, complete, saved_findings, saved_skipped;
     off_t committed;
     GChecksum *evidence;
@@ -308,6 +309,28 @@ static char *checkpoint_hash(GChecksum *evidence, uint64_t complete, uint64_t fi
     return g_strdup(g_checksum_get_string(prefix));
 }
 
+static void report_item(struct run *r)
+{
+    if (!r->progress)
+        return;
+    gint64 now = g_get_monotonic_time();
+    if (r->last_report && now - r->last_report < 150000)
+        return;
+    r->last_report = now;
+    struct cc_manual_progress item = {.examined = r->examined,
+                                      .findings = r->findings,
+                                      .skipped = r->skipped,
+                                      .rebuilding = r->rebuilding};
+    _Static_assert(sizeof(item) <= 512, "Atomic manual progress record");
+    g_strlcpy(item.uuid, r->source->uuid, sizeof(item.uuid));
+    /* Never turn a truncated path into an inspection target. */
+    if (strlen(r->path) < sizeof(item.path))
+        g_strlcpy(item.path, r->path, sizeof(item.path));
+    ssize_t sent = write(3, &item, sizeof(item));
+    if (sent < 0 && errno != EAGAIN && errno != EINTR)
+        r->progress = false;
+}
+
 static int examine(void *context, struct cc_source *s, struct cc_entry *e, struct cc_error *err)
 {
     struct run *r = context;
@@ -318,6 +341,7 @@ static int examine(void *context, struct cc_source *s, struct cc_entry *e, struc
     if (cc_manual_priority(err)) {
         return -1;
     }
+    report_item(r);
     g_autofree char *path = s->online ? cc_join(s->binding, e->path) : NULL;
     g_autofree char *resolved = path ? realpath(path, NULL) : NULL;
     struct stat st;
@@ -368,6 +392,13 @@ int analysis(const char *op, const char *project, int n, char **args, struct cc_
     const char *review = NULL;
     g_auto(GStrv) checkpoint = NULL;
     g_autoptr(GChecksum) evidence = NULL;
+    if (n >= 2 && !strcmp(args[0], "--progress-pipe")) {
+        struct stat st;
+        int flags = fcntl(3, F_GETFL);
+        r.progress = flags >= 0 && (flags & O_NONBLOCK) && !fstat(3, &st) && S_ISFIFO(st.st_mode);
+        --n;
+        ++args;
+    }
     if (n >= 2 && !strcmp(args[0], "--review")) {
         review = args[1];
         n -= 2;

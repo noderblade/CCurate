@@ -1,11 +1,13 @@
 #include "ccurate/project.h"
 #include "ui.h"
 #include "attempts.h"
+#include "manual_pause.h"
 #include <fcntl.h>
 #include <glib/gstdio.h>
 #include <string.h>
 #ifdef G_OS_UNIX
 #include <unistd.h>
+#include <glib-unix.h>
 #endif
 
 struct operation {
@@ -22,6 +24,10 @@ struct operation {
     char **args, *text, *error;
     gboolean mutation, hint, advance;
     GSubprocess *helper;
+#ifdef G_OS_UNIX
+    int manual_fd;
+    struct cc_manual_progress item;
+#endif
     atomic_int cancelled;
     char *report;
     FILE *inventory, *exposure;
@@ -89,7 +95,7 @@ static gboolean owns_job(const struct page *p, const struct operation *op)
         return FALSE;
     if (op->tag)
         return !strcmp(op->tag, p->id);
-    return (!strcmp(verb, "refresh") || !strcmp(verb, "incremental") ||
+    return (!strcmp(verb, "refresh") || !strcmp(verb, "incremental") || !strcmp(verb, "move-catalog") ||
             !strcmp(verb, "refresh-confirmed") || !strcmp(verb, "retry")) &&
            !strcmp(op->args[3], p->id);
 }
@@ -138,15 +144,19 @@ void sync_job(struct page *p)
 {
     struct desk *d = p->desk;
     struct operation *op = page_job(p);
+    p->stop_token = op ? op->token : 0;
     if (p->type == analysis) {
         cc_manual_busy(p, d->busy != 0);
+#ifdef G_OS_UNIX
+        cc_manual_inspect(p, op && op->helper && op->item.examined &&
+                                 !g_strcmp0(op->snapshot, d->snapshot) ? &op->item : NULL);
+#endif
     }
     if (!p->stop || !p->job_label)
         return;
     gboolean own = op != NULL;
     if (!op && p->type == jobs && d->writer && !d->writer->tag)
         op = d->writer;
-    p->stop_token = own ? op->token : 0;
     gtk_widget_set_sensitive(p->stop, own && !atomic_load(&op->cancelled));
     gtk_widget_set_tooltip_text(p->stop, own ? "Request a safe stop for this job"
                                              : "No running job for this view");
@@ -272,6 +282,23 @@ static gboolean progress_tick(gpointer data)
     g_mutex_lock(&op->mutex);
     g_autofree char *line = g_steal_pointer(&op->progress);
     g_mutex_unlock(&op->mutex);
+#ifdef G_OS_UNIX
+    if (op->manual_fd >= 0) {
+        struct cc_manual_progress item;
+        while (read(op->manual_fd, &item, sizeof(item)) == (ssize_t)sizeof(item)) {
+            item.uuid[sizeof(item.uuid) - 1] = '\0';
+            item.path[sizeof(item.path) - 1] = '\0';
+            op->item = item;
+            g_free(line);
+            line = g_strdup_printf("%s    /    %s %" G_GUINT64_FORMAT
+                                   "    /    %" G_GUINT64_FORMAT " findings"
+                                   "    /    %" G_GUINT64_FORMAT " skipped",
+                                   op->args[1], item.rebuilding ? "Rechecking" : "Inspecting",
+                                   (guint64)item.examined, (guint64)item.findings,
+                                   (guint64)item.skipped);
+        }
+    }
+#endif
     if (!line || op->generation != op->desk->generation)
         return G_SOURCE_CONTINUE;
     if (op->mutation) {
@@ -438,6 +465,10 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
     g_clear_pointer(&op->source_rows, g_array_unref);
     release_review(op->target);
     g_weak_ref_clear(&op->page);
+#ifdef G_OS_UNIX
+    if (op->manual_fd >= 0)
+        close(op->manual_fd);
+#endif
     g_clear_object(&op->helper);
     g_mutex_clear(&op->mutex);
     g_free(op->progress);
@@ -469,6 +500,17 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
         else if (!g_subprocess_get_successful(op->helper))
             op->error =
                 g_strdup(diagnostic && *diagnostic ? diagnostic : "Analysis could not finish");
+#ifdef G_OS_UNIX
+        /* The GTK tab can have gone away during the helper run. Commit
+         * completed work before relying on any view or GTK callback. */
+        if (!cc_pause_record(op->args, op->snapshot, op->inventory,
+                             atomic_load(&op->cancelled), !op->error)) {
+            char *first = op->error;
+            op->error = g_strdup_printf("%s%sCould not update the local pause file",
+                                        first ? first : "", first ? "    /    " : "");
+            g_free(first);
+        }
+#endif
         if (op->inventory && fseek(op->inventory, 0, SEEK_SET)) {
             g_clear_pointer(&op->inventory, release_inventory);
             if (!op->error) {
@@ -552,6 +594,8 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
             if (buffer) {
                 op->text = g_strndup(buffer, length);
                 free(buffer);
+                if (!rc && !strcmp(op->args[1], "status"))
+                    cc_pause_expire(op->args[2], op->text);
             }
         } else
             op->error = g_strdup(op->report ? "Cannot stage the report in this folder"
@@ -587,6 +631,9 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         return;
     }
     GSubprocess *helper = NULL;
+#ifdef G_OS_UNIX
+    int pipe_ends[2] = {-1, -1};
+#endif
     FILE *findings = NULL;
     if (manual) {
         g_autofree char *dir = g_path_get_dirname(d->cli);
@@ -620,10 +667,25 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(flags);
 #ifdef G_OS_UNIX
         g_subprocess_launcher_take_stdout_fd(launcher, stream_fd);
+        if (g_unix_open_pipe(pipe_ends, FD_CLOEXEC, NULL)) {
+            if (g_unix_set_fd_nonblocking(pipe_ends[0], TRUE, NULL) &&
+                g_unix_set_fd_nonblocking(pipe_ends[1], TRUE, NULL)) {
+                g_subprocess_launcher_take_fd(launcher, pipe_ends[1], 3);
+                g_ptr_array_insert(command, 3, "--progress-pipe");
+            } else {
+                close(pipe_ends[0]);
+                close(pipe_ends[1]);
+                pipe_ends[0] = -1;
+            }
+        }
 #endif
         helper = g_subprocess_launcher_spawnv(launcher, (const gchar *const *)command->pdata,
                                               &failure);
         if (!helper) {
+#ifdef G_OS_UNIX
+            if (pipe_ends[0] >= 0)
+                close(pipe_ends[0]);
+#endif
             if (findings) {
                 fclose(findings);
             }
@@ -634,6 +696,7 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
     }
     struct operation *op = g_new0(struct operation, 1);
 #ifdef G_OS_UNIX
+    op->manual_fd = pipe_ends[0];
     if (initial) {
         op->batch = d->writer && d->writer->batch ? d->writer->batch : cc_scan_batch_new();
         if (!op->batch) {
