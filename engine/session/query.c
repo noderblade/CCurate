@@ -67,7 +67,7 @@ static int status(struct cc_project *p, struct cc_error *err)
         escaped(s->binding);
         fprintf(cc_output(), "\t%s\t", info->token);
         escaped(info->root);
-        fputc('\n', cc_output());
+        fprintf(cc_output(), "\t%" PRIu64 "\n", info->metadata_partial);
     }
     return 0;
 }
@@ -338,8 +338,8 @@ static int drill(struct cc_project *p, int id, int other, uint64_t offset, uint6
 
 /* Skip entire posting lists before the requested page. Even an unbounded
  * CLI export streams one origin at a time instead of retaining all aliases. */
-static int locations(struct cc_project *p, int id, struct cc_entry *file, uint64_t offset,
-                     uint64_t limit, bool details, struct cc_error *err)
+int cc_locations(struct cc_project *p, int id, struct cc_entry *file, uint64_t offset,
+                 uint64_t limit, bool details, struct cc_error *err)
 {
     if (details) {
         if (print_row(p, id, file, err))
@@ -460,6 +460,9 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
     if (!strcmp(op, "usage") && n && !strcmp(args[0], "--tree")) {
         return cc_usage_tree(p, n - 1, args + 1, err);
     }
+    if (!strcmp(op, "scope") && n >= 2 && !strcmp(args[0], "--statistics")) {
+        return cc_statistics(p, n - 1, args + 1, err);
+    }
     if (!strcmp(op, "scope") && n >= 2 && !strcmp(args[0], "--analysis")) {
         return cc_manual_walk(p, args[1], n - 2, args + 2, NULL, NULL, NULL, err);
     }
@@ -574,11 +577,12 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
             goto bad;
         return cc_directory_scope(p, id, eligible, args[1], args[2], args[3], offset, limit, err);
     }
-    if (!strcmp(op, "unverified") && n == 2) {
+    if (!strcmp(op, "unverified") &&
+        (n == 2 || (n == 3 && !strcmp(args[2], "--details")))) {
         if (cc_decimal(args[1], &offset)) {
             goto bad;
         }
-        return cc_pending_rows(p->sources + id, offset, err);
+        return cc_pending_rows(p->sources + id, offset, n == 3, err);
     }
     if (!strcmp(op, "exclusion-impact") && n == 2) {
         return cc_exclusion_impact(p, id, args[1], err);
@@ -642,7 +646,7 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
         if (cc_lookup(c, args[1], &e, err))
             return cc_fail(err, "No such file");
         int rc = (live || hex_view) ? live_path(p->sources + id, &e, hex_view, offset, err)
-                                    : locations(p, id, &e, offset, limit, details, err);
+                                    : cc_locations(p, id, &e, offset, limit, details, err);
         cc_entry_clear(&e);
         return rc;
     }

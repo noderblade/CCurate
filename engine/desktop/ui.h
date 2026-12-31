@@ -31,6 +31,7 @@ enum view {
     originals,
     file_details,
     source_details,
+    statistics,
     view_count
 };
 enum field {
@@ -55,7 +56,8 @@ enum field {
     observed_volume,
     bound_path,
     publication_token,
-    original_root
+    original_root,
+    partial_metadata
 };
 
 static inline gboolean binding_conflict(char **source)
@@ -85,9 +87,7 @@ struct desk {
     GHashTable *stats, *expanded, *layouts, *searches;
     char *pending_name, *pending_layout;
     struct operation *writer;
-    char *new_id, *progress, *log_path;
-    char *scan_name, *scan_path, *scan_file, *scan_error;
-    guint scan_omissions;
+    char *new_id, *log_path;
     guint job_token;
     gboolean log_failed;
     char snapshot[65];
@@ -95,7 +95,8 @@ struct desk {
     guint64 planned, placements;
     unsigned generation, revision, busy, loading;
     int active;
-    guint palette, family, scale;
+    guint palette, family;
+    double scale;
     void (*rescale)(struct desk *d);
     char *custom_font;
     GtkWidget *project_menu;
@@ -125,7 +126,7 @@ struct page {
     GtkWidget *box, *content, *header, *entry, *actions;
     char *id, *path, *selection, *selection_id;
     guint64 offset;
-    guint64 layout_serial;
+    guint64 layout_serial, action_owner;
     unsigned serial;
     gboolean pinned, hex_view;
     guint64 byte_offset;
@@ -144,13 +145,21 @@ struct page {
     char *batch_dest, *folder_filter, *publication;
     struct operation *directory_request;
     GtkWidget *stop, *job_label, *activity_text, *log_filter;
-    guint stop_token;
+    guint stop_token, activity_level;
+    gboolean activity_paused;
     gboolean show_created, output_details, advance;
     guint usage_mode, usage_measure;
     guint usage_depth, usage_scope;
     gboolean usage_treemap;
+    guint usage_columns, usage_layout;
 };
 
+void cc_job_attention(struct page *p);
+void cc_statistics_page(struct page *p);
+void cc_statistics_follow(struct page *p);
+void cc_statistics_open(struct page *p);
+void cc_statistics_source(GtkWidget *parent, struct desk *d, char **source);
+struct page *cc_new_tab(struct desk *d, enum view type, const char *id, int pane);
 void cc_review_edit(struct desk *d, struct page *p, char **args);
 void cc_review_synced(struct desk *d);
 gboolean browser_key(struct page *p, guint key, GdkModifierType state);
@@ -194,6 +203,11 @@ void message(struct desk *desk, const char *text);
 void diagnostic(struct desk *desk, const char *level, const char *text);
 void load_diagnostics(struct desk *desk);
 void display_log(struct page *p);
+void cc_activity_controls(struct page *p, GtkWidget *box);
+void cc_activity_focus(struct page *p, guint key);
+void cc_review_selection(struct page *p, gboolean on);
+void cc_columns(struct page *p, gboolean fit);
+void cc_open_appearance(struct desk *d, const char *control);
 void theme(struct desk *desk);
 void saved_searches(struct page *p, GtkWidget *parent, GtkWidget *entry);
 GString *search_expression(const char *query);
@@ -210,14 +224,13 @@ void appearance_button(GtkWidget *parent, struct desk *d);
 char *appearance_css(struct desk *d);
 void restore_appearance(struct desk *d, GKeyFile *key);
 void save_appearance(const struct desk *d, GKeyFile *key);
-void zoom(struct desk *d, int amount);
+void zoom(struct desk *d, double amount);
 void cc_scale_columns(struct desk *d);
 void request(struct desk *desk, struct page *page, response_fn done, const char *verb,
              const char *file, ...) G_GNUC_NULL_TERMINATED;
 void submit(struct desk *desk, struct page *page, response_fn done, const char **argv);
 void job_controls(struct page *p);
 void sync_job(struct page *p);
-void scan_job(struct desk *d, const char **args, const char *error);
 void release_project_cache(void);
 void export_report(struct desk *desk, const char *path, const char *archive_root,
                    const char *format);
@@ -271,6 +284,9 @@ void output_tree(struct page *p);
 void output_actions(GtkWidget *parent, struct page *p, const char *path, const char *count);
 void choose(GtkWidget *parent, GtkWidget *entry, GtkFileChooserAction mode);
 void hotkeys(struct page *page);
+void cc_palette(struct desk *d, gboolean typed);
+struct page *cc_subject(struct page *owner, gboolean focus);
+const char *cc_view_name(enum view type);
 void home_screen(struct desk *desk);
 void save_layout(struct desk *desk);
 void reload_layout(struct desk *desk);

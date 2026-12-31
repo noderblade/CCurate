@@ -1,4 +1,5 @@
 #include "ccurate/base.h"
+#include "ccurate/embedded.h"
 
 #include <errno.h>
 #include <openssl/evp.h>
@@ -96,6 +97,13 @@ int cc_hash_stream(int fd, struct cc_key *out, uint8_t *hint,
                    void (*progress)(void *context, uint64_t bytes), void *context,
                    struct cc_error *err)
 {
+    return cc_hash_capture(fd, out, hint, progress, context, NULL, err);
+}
+
+int cc_hash_capture(int fd, struct cc_key *out, uint8_t *hint,
+                    void (*progress)(void *, uint64_t), void *context,
+                    void (*observe)(void *, const uint8_t *, size_t), struct cc_error *err)
+{
     EVP_MD_CTX *ctx = EVP_MD_CTX_new();
     struct cc_key key = {0};
     unsigned char buf[65536];
@@ -128,6 +136,8 @@ int cc_hash_stream(int fd, struct cc_key *out, uint8_t *hint,
         if (key.size > UINT64_MAX - (uint64_t)got || EVP_DigestUpdate(ctx, buf, (size_t)got) != 1) {
             goto crypto_error;
         }
+        if (observe)
+            observe(context, buf, (size_t)got);
         if (hint && kept < sizeof(prefix)) {
             size_t take = sizeof(prefix) - kept;
             if (take > (size_t)got)

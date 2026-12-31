@@ -330,6 +330,72 @@ def exercise_scale(root, bin_dir):
                 proc.wait(timeout=5)
 
 
+def exercise_commands(root, bin_dir):
+    engine = bin_dir / "ccurate"
+    project = root / "commands.ccp"
+    source = root / "drive"
+    source.mkdir()
+    for name in ("alpha", "beta", "gamma"):
+        (source / name).write_text("different" if name == "gamma" else "repeat", encoding="utf-8")
+    command(engine, "init", project, "Commands")
+    uid = command(engine, "scan", project, root / "first.cci", source, "Field drive", "")
+    command(engine, "unbind", project, uid)
+    layout = (f"[ui]\ngroups=3\nactive=0\nscale=100\n"
+              f"[group0]\ntabs=1\nactive=0\npos=270\n[tab0.0]\nview=1\nid={uid}\npath=\n")
+    command(engine, "layout-save", project, base64.b64encode(layout.encode()).decode())
+    env = dict(os.environ, XDG_CONFIG_HOME=str(root / "config"),
+               XDG_STATE_HOME=str(root / "state"), GTK_A11Y="none",
+               GDK_BACKEND="x11", GSK_RENDERER="cairo", G_DEBUG="fatal-criticals")
+    proc = subprocess.Popen([bin_dir / "ccurate-gui", project], env=env)
+
+    def save():
+        key("ctrl+alt+s")
+        time.sleep(0.35)
+        return workspace(engine, project)
+
+    def execute(text):
+        key("F9")
+        command("xdotool", "type", "--delay", "45", text)
+        key("Return")
+
+    try:
+        focus_app(proc)
+        execute("scale 112.5")
+        assert save()["ui"].getfloat("scale") == 112.5
+        execute("scale 405")
+        key("Escape")
+        assert save()["ui"].getfloat("scale") == 112.5
+        key("ctrl+0")
+        for shortcut, expected in (("ctrl+F6", -3), ("ctrl+F3", 1)):
+            key(shortcut)
+            assert save()["tab0.0"].getint("sort") == expected
+        key("ctrl+alt+w")
+        assert any(int(x) > 0 for x in save()["tab0.0"]["widths"].split(";") if x)
+        key("F2")
+        command("xdotool", "type", "--delay", "40", "Field drive")
+        key("Return")
+        execute("scale 400")
+        assert save()["ui"].getfloat("scale") == 400
+        key("Home")
+        for _ in range(3):
+            key("Insert")
+        assert set(base64.b64decode(save()["tab0.0"]["marks"]).split(b"\0")) == {
+            b"alpha", b"beta", b"gamma", b""}
+        key("F5")
+        time.sleep(1)
+        assert not command(engine, "plan", project)
+        key("F5")
+        wait_for(lambda: len(command(engine, "plan", project).splitlines()) == 2)
+        key("ctrl+0")
+        key("F10")
+        assert proc.wait(timeout=10) == 0
+        print("Action search, command validation, sorting, fit and 400% keyboard review passed.")
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+
 def exercise(root, bin_dir):
     engine = bin_dir / "ccurate"
     gui = bin_dir / "ccurate-gui"
@@ -350,8 +416,16 @@ def exercise(root, bin_dir):
         focus_app(proc)
         click(400, 676)
         click(400, 676)
+        key("ctrl+alt+s")
+        wait_for(lambda: workspace(engine, project).get("tab0.1", "id", fallback="") == source_id)
         for y in [237, 270, 304]:
             click(360, y)
+        key("ctrl+alt+s")
+        def all_marked():
+            paths = base64.b64decode(workspace(engine, project)["tab0.1"].get("marks", ""))
+            return set(paths.split(b"\0")) == {b"duplicate.jpg", b"original.jpg", b"story.txt", b""}
+
+        wait_for(all_marked)
         key("F5")
         time.sleep(0.5)
         assert not command(engine, "plan", project), "Preview changed the plan"
@@ -372,6 +446,7 @@ def exercise(root, bin_dir):
         assert state["tab0.1"]["id"] == source_id
         assert state["group0"].getint("active") == 1
         if "--layouts" in sys.argv[2:]:
+            time.sleep(0.6)
             exercise_folder(engine, project)
             proc.terminate()
             proc.wait(timeout=5)
@@ -415,7 +490,9 @@ def exercise(root, bin_dir):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="ccurate-desktop-") as directory:
         binaries = Path(sys.argv[1] if len(sys.argv) > 1 else "out").resolve()
-        if "--scale" in sys.argv[2:]:
+        if "--commands" in sys.argv[2:]:
+            exercise_commands(Path(directory), binaries)
+        elif "--scale" in sys.argv[2:]:
             exercise_scale(Path(directory), binaries)
         elif "--home" in sys.argv[2:]:
             exercise_home(Path(directory), binaries)

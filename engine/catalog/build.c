@@ -3,6 +3,7 @@
 #endif
 #include "ccurate/root.h"
 #include "private.h"
+#include "ccurate/embedded.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -107,14 +108,23 @@ static int push_row(struct cc_builder *b, const struct cc_entry *e, uint32_t par
             return -1;
         }
     }
+    if (e->meta_flags & CC_META_INCOMPLETE) {
+        ++m->metadata_partial;
+    }
+    if ((e->meta_flags & CC_META_INCOMPLETE) || (e->kind == CC_FILE && !e->verified)) {
+        ++m->issues;
+    }
     if (!b->frame_rows) {
         cc_prefix(b->first_name, name, len);
     }
     cc_put32(b->frame + 4 * b->frame_rows, b->length);
     uint8_t *p = b->frame + b->length;
     cc_put32(p, parent);
-    cc_put32(p + 4, (uint32_t)e->kind | ((uint32_t)e->verified << 8) | (e->meta_flags << 9) |
-                        ((uint32_t)e->format_hint << 11));
+    cc_put32(p + 4, (uint32_t)e->kind | ((uint32_t)e->verified << 8) |
+                        ((e->meta_flags & (CC_META_PARTIAL | CC_META_LOCAL_OWNER)) << 9) |
+                        ((e->meta_flags & (CC_META_EMBEDDED | CC_META_HEADER_PARTIAL)) << 21) |
+                        ((uint32_t)e->format_hint << 11) | ((uint32_t)e->read_issue << 16) |
+                        ((uint32_t)e->attribute_issue << 20));
     cc_put32(p + 8, e->mode);
     cc_put32(p + 12, e->uid);
     cc_put32(p + 16, e->gid);
@@ -309,6 +319,8 @@ static int finalize(struct cc_builder *b, uint8_t *h, struct cc_catalog *copy, s
     cc_put64(h + 184, m->unique_bytes);
     cc_put64(h + 192, m->unverified);
     cc_put64(h + 200, m->empty);
+    cc_put64(h + 320, m->metadata_partial);
+    cc_put64(h + 328, m->issues);
     cc_put64(h + 208, (uint64_t)m->scanned);
     cc_put32(h + 216, (uint32_t)m->n_exclude);
     cc_put32(h + 220, b->disk.root_count);

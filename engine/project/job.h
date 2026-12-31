@@ -8,6 +8,7 @@ struct cc_local_job {
     int directory;
     char name[65];
     bool disabled;
+    int64_t last_flush;
 };
 
 void cc_save_checkpoint(struct cc_local_job *cache, const struct cc_checkpoint *counts);

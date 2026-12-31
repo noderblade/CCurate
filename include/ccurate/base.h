@@ -17,6 +17,29 @@ struct cc_key {
 enum cc_kind { CC_FILE = 1, CC_DIR, CC_LINK, CC_SPECIAL };
 #define CC_META_PARTIAL 1u
 #define CC_META_LOCAL_OWNER 2u
+/* Portable observation categories, independent of host errno numbers. */
+enum cc_read_issue {
+    CC_READ_OK,
+    CC_READ_DENIED,
+    CC_READ_MISSING,
+    CC_READ_OPEN,
+    CC_READ_BUSY,
+    CC_READ_LOCK,
+    CC_READ_CHANGED,
+    CC_READ_DATA,
+    CC_READ_LENGTH,
+    CC_READ_STAT
+};
+enum cc_attribute_issue {
+    CC_ATTR_OK,
+    CC_ATTR_UNOBSERVED,
+    CC_ATTR_DENIED,
+    CC_ATTR_LIST,
+    CC_ATTR_VALUE,
+    CC_ATTR_LIMIT,
+    CC_ATTR_MEMORY,
+    CC_ATTR_CHANGED
+};
 struct cc_entry {
     uint64_t row;
     char *path; /* caller frees using cc_entry_clear */
@@ -27,6 +50,7 @@ struct cc_entry {
     uint32_t mode, uid, gid, meta_flags;
     enum cc_kind kind;
     bool verified;
+    uint8_t read_issue, attribute_issue;
     uint8_t format_hint; /* header observation only, never part of identity */
 };
 struct cc_group {
@@ -39,6 +63,7 @@ struct cc_info {
     const char *const *exclude;
     size_t n_exclude;
     uint64_t rows, files, groups, logical_bytes, unique_bytes, unverified, empty, dirs;
+    uint64_t metadata_partial, issues;
     int64_t scanned;
 };
 void cc_entry_clear(struct cc_entry *entry);
@@ -97,7 +122,14 @@ struct cc_row_sources {
     uint32_t index[CC_ROW_SOURCES];
     size_t count;
 };
+/* Shared only by overlapping new-source scans in a single workspace.
+ * Release after every cc_run using this batch has returned. */
+struct cc_scan_batch;
+struct cc_scan_batch *cc_scan_batch_new(void);
+void cc_scan_batch_free(struct cc_scan_batch *batch);
+
 struct cc_job {
+    struct cc_scan_batch *scan_batch;
     struct cc_project_cache *project_cache;
     struct cc_directory_cache *directory;
     struct cc_compare_cache *comparisons;

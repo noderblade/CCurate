@@ -1,18 +1,53 @@
+#include "ccurate/embedded.h"
 #include "ccurate/binding.h"
 #include "internal.h"
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
 
+/* Stable categories can be opened on an OS whose errno values differ.
+ * The observation describes the last publication, not a live check. */
+static const char *read_issue(const struct cc_entry *e)
+{
+    switch (e->read_issue) {
+    case CC_READ_DENIED: return "Access denied. Check read permission.";
+    case CC_READ_MISSING: return "Missing at open. Refresh the containing folder.";
+    case CC_READ_OPEN: return "Open failed. Check the source and retry.";
+    case CC_READ_BUSY: return "Locked by another process. Close the writer and retry.";
+    case CC_READ_LOCK: return "Shared lock failed. Check file system locking.";
+    case CC_READ_CHANGED: return "Changed during reading. Wait for writes to finish.";
+    case CC_READ_DATA: return "Read or hashing failed. Check the source and retry.";
+    case CC_READ_LENGTH: return "Read length differs from the observed size.";
+    case CC_READ_STAT: return "Could not recheck file attributes. Check the mount.";
+    default: return e->kind == CC_DIR ? "Folder" : e->verified ? "Verified" : "Unverified";
+    }
+}
+
+static const char *attribute_issue(const struct cc_entry *e)
+{
+    switch (e->attribute_issue) {
+    case CC_ATTR_UNOBSERVED: return "Extended attributes could not be inspected.";
+    case CC_ATTR_DENIED: return "Permission denied reading extended attributes.";
+    case CC_ATTR_LIST: return "Could not list extended attributes.";
+    case CC_ATTR_VALUE: return "Could not read an extended attribute.";
+    case CC_ATTR_LIMIT: return "An extended attribute exceeds the catalog frame limit.";
+    case CC_ATTR_MEMORY: return "Insufficient memory while reading extended attributes.";
+    case CC_ATTR_CHANGED: return "Stable extended attributes could not be confirmed.";
+    default: return e->meta_flags & CC_META_PARTIAL ? "Incomplete extended attributes." : "";
+    }
+}
+
 /* The catalog itself is the durable retry list. A scan, correction or
  * exclusion replaces that list and its evidence in the same publication.
  * Row offsets bound work for sparse pending items on large disks. */
-int cc_pending_rows(const struct cc_source *s, uint64_t start, struct cc_error *err)
+int cc_pending_rows(const struct cc_source *s, uint64_t start, bool details,
+                    struct cc_error *err)
 {
     if (start > s->info->rows) {
         return cc_fail(err, "The inventory changed. Reopen Scan");
     }
-    if (!s->info->unverified) {
+    uint64_t total = details ? s->info->issues : s->info->unverified;
+    if (!total) {
         return 0;
     }
     uint64_t i = start;
@@ -25,15 +60,21 @@ int cc_pending_rows(const struct cc_source *s, uint64_t start, struct cc_error *
         if (cc_row_meta(s->catalog, i++, &e, err)) {
             return -1;
         }
-        if (e.kind == CC_FILE && !e.verified) {
-            fprintf(cc_output(), "pending\t%" PRIu64 "\t", e.key.size);
+        bool pending = e.kind == CC_FILE && !e.verified;
+        if (pending || (details && (e.meta_flags & CC_META_INCOMPLETE))) {
+            fprintf(cc_output(), "%s\t%" PRIu64 "\t", pending ? "pending" : "metadata", e.key.size);
             escaped(e.path);
+            if (details) {
+                const char *attrs = attribute_issue(&e), *tags = cc_header_problem(&e);
+                fprintf(cc_output(), "\t%s\t%s%s%s", read_issue(&e), attrs,
+                        *attrs && *tags ? " " : "", tags);
+            }
             fputc('\n', cc_output());
             ++count;
         }
         cc_entry_clear(&e);
     }
-    if (i < s->info->rows && count < s->info->unverified) {
+    if (i < s->info->rows && count < total) {
         fprintf(cc_output(), "next\t%" PRIu64 "\n", i);
     }
     return 0;

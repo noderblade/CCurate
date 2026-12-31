@@ -1,0 +1,19 @@
+#ifndef CC_PORTABLE_PROJECT_H
+#define CC_PORTABLE_PROJECT_H
+
+#include "ccurate/project.h"
+
+/* Detached images own their complete decoded state. These routines never
+ * resolve or access catalog paths, source roots or destination names. */
+int cc_project_decode(FILE *file, uint64_t length, struct cc_project *p, struct cc_error *err);
+int cc_project_encode(FILE *file, struct cc_project *p, uint8_t digest[32]);
+void cc_project_release(struct cc_project *p);
+
+size_t cc_slot_for(struct cc_project *p, const struct cc_key *key);
+int cc_index_item(struct cc_project *p, size_t i, struct cc_error *err);
+int cc_reindex(struct cc_project *p, struct cc_error *err);
+int cc_check_plan(struct cc_project *p, struct cc_batch *batch, struct cc_error *err);
+void cc_release_delta(struct cc_delta *d);
+int cc_subject_order(const struct cc_decision *a, const struct cc_decision *b);
+
+#endif

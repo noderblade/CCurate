@@ -222,25 +222,122 @@ void load_diagnostics(struct desk *d)
 #endif
 }
 
-void display_log(struct page *p)
+static const char *const levels[] = {"All activity", "Warnings and errors", "Errors",
+                                     "Information", "Warnings", "Debug", NULL};
+
+static void display_records(struct page *p)
 {
-    if (!p->activity_text || !p->log_filter)
+    if (!p->activity_text || !p->log_filter) {
         return;
+    }
+    const char *records = g_object_get_data(G_OBJECT(p->activity_text), "snapshot");
+    if (!records) {
+        records = p->desk->log->str;
+    }
+    const char *tags[] = {NULL, NULL, "\tERROR\t", "\tINFO\t", "\tWARN\t", "\tDEBUG\t"};
     guint level = gtk_drop_down_get_selected(GTK_DROP_DOWN(p->log_filter));
-    if (!level) {
-        gtk_label_set_text(GTK_LABEL(p->activity_text), p->desk->log->str);
+    p->activity_level = level < G_N_ELEMENTS(tags) ? level : 0;
+    if (!p->activity_level) {
+        gtk_label_set_text(GTK_LABEL(p->activity_text), records);
         return;
     }
     g_autoptr(GString) filtered = g_string_new("");
-    g_auto(GStrv) lines = g_strsplit(p->desk->log->str, "\n", -1);
+    g_auto(GStrv) lines = g_strsplit(records, "\n", -1);
     for (char **s = lines; *s; s++) {
         const char *field = strchr(*s, '\t');
-        if (field && (g_str_has_prefix(field, "\tERROR\t") ||
-                      (level == 1 && g_str_has_prefix(field, "\tWARN\t"))))
+        if (field && (level == 1 ? g_str_has_prefix(field, tags[2]) ||
+                                     g_str_has_prefix(field, tags[4])
+                                 : g_str_has_prefix(field, tags[level]))) {
             g_string_append_printf(filtered, "%s\n", *s);
+        }
     }
     gtk_label_set_text(GTK_LABEL(p->activity_text),
                        filtered->len ? filtered->str : "No matching recent entries");
+}
+
+void display_log(struct page *p)
+{
+    if (!p->activity_paused) {
+        display_records(p);
+    }
+}
+
+static void filter_log(GtkDropDown *control, GParamSpec *property, gpointer data)
+{
+    (void)control;
+    (void)property;
+    display_records(data);
+}
+
+static void follow_log(GtkCheckButton *toggle, gpointer data)
+{
+    struct page *p = data;
+    p->activity_paused = !gtk_check_button_get_active(toggle);
+    g_object_set_data_full(G_OBJECT(p->activity_text), "snapshot",
+                           p->activity_paused ? g_strdup(p->desk->log->str) : NULL, g_free);
+    if (!p->activity_paused) {
+        GtkAdjustment *vertical = g_object_get_data(G_OBJECT(toggle), "vertical");
+        gtk_adjustment_set_value(vertical, 0);
+        display_records(p);
+    }
+}
+
+static void pause_log(GtkAdjustment *vertical, gpointer data)
+{
+    if (gtk_adjustment_get_value(vertical) > 1.) {
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(data), FALSE);
+    }
+}
+
+void cc_activity_focus(struct page *p, guint key)
+{
+    if (!p->activity_text || !p->log_filter) {
+        return;
+    }
+    if (key == GDK_KEY_l) {
+        gtk_widget_grab_focus(p->log_filter);
+        gtk_widget_activate(p->log_filter);
+        return;
+    }
+    GtkCheckButton *toggle = g_object_get_data(G_OBJECT(p->activity_text), "follow");
+    if (key == GDK_KEY_End) {
+        gtk_check_button_set_active(toggle, TRUE);
+    }
+    gtk_widget_grab_focus(p->activity_text);
+}
+
+void cc_activity_controls(struct page *p, GtkWidget *box)
+{
+    GtkWidget *filters = row(box, 6);
+    stretch(caption(filters, "small", "ACTIVITY    /    NEWEST FIRST"));
+    p->log_filter = put(filters, gtk_drop_down_new_from_strings(levels), NULL);
+    if (p->activity_level < G_N_ELEMENTS(levels) - 1) {
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(p->log_filter), p->activity_level);
+    }
+    GtkWidget *toggle = put(filters, gtk_check_button_new_with_label("Follow latest"), NULL);
+    gtk_widget_set_tooltip_text(toggle, "Scroll down to pause. Ctrl+Shift+End resumes updates.");
+    GtkWidget *file = caption(box, "sub", "%s", p->desk->log_failed || !p->desk->log_path
+        ? "Persistent activity unavailable. Showing session messages." : p->desk->log_path);
+    gtk_label_set_selectable(GTK_LABEL(file), TRUE);
+    GtkWidget *log = p->activity_text = caption(NULL, "mono", "%s", "");
+    gtk_label_set_selectable(GTK_LABEL(log), TRUE);
+    gtk_label_set_ellipsize(GTK_LABEL(log), PANGO_ELLIPSIZE_NONE);
+    gtk_label_set_wrap(GTK_LABEL(log), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(log), PANGO_WRAP_WORD_CHAR);
+    gtk_label_set_max_width_chars(GTK_LABEL(log), 85);
+    gtk_label_set_yalign(GTK_LABEL(log), 0);
+    gtk_widget_set_focusable(log, TRUE);
+    GtkWidget *window = scroll(box, log);
+    gtk_widget_set_size_request(window, 280, 190);
+    GtkAdjustment *vertical = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(window));
+    g_object_set_data(G_OBJECT(log), "follow", toggle);
+    g_object_set_data(G_OBJECT(toggle), "vertical", vertical);
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(toggle), !p->activity_paused);
+    g_signal_connect(p->log_filter, "notify::selected", G_CALLBACK(filter_log), p);
+    g_signal_connect(toggle, "toggled", G_CALLBACK(follow_log), p);
+    g_signal_connect_object(vertical, "value-changed", G_CALLBACK(pause_log), toggle, 0);
+    follow_log(GTK_CHECK_BUTTON(toggle), p);
+    display_records(p);
 }
 
 void diagnostic(struct desk *d, const char *level, const char *text)
@@ -326,6 +423,9 @@ void theme(struct desk *d)
         ".cc .sub {color:@sub;} .cc .small {color:@sub;font: bold 12px monospace;}"
         ".cc .mono {font:13px monospace;}"
         ".cc .mint {color:@mint;} .cc .gold, .cc button.gold {color:@gold;}"
+        ".cc .command-list {background:@bg;color:@fg;}"
+        ".cc .command-list row:selected,.cc .command-list row:selected .band "
+        "{background:@hover;box-shadow:inset 4px 0 @rose;}"
         ".cc .accent {color:@rose;} .cc .pad {padding:18px;}"
         ".cc .card {background:@surf;border:1px solid @line;padding:16px;}"
         ".cc .top, .cc .side {background:@panel;padding:8px;border-bottom:1px solid @line;}"

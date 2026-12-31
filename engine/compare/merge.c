@@ -69,6 +69,7 @@ static int record(struct frequency **array, size_t *n, size_t *cap, uint64_t val
  * the complete publication identity of every catalog must still match. */
 struct identity {
     char uuid[37], token[37];
+    uint64_t unresolved;
 };
 /* A dense membership histogram costs at most 1 MiB and makes pagination
  * independent of the number of files. Wider scopes retain normal comparisons. */
@@ -155,7 +156,7 @@ static int coverage(struct cc_project *p, struct cc_summary *s, struct cursor *c
  * membership using only current, full-length keys from the merge. */
 struct group_filter {
     cc_group_fn visit;
-    bool pair, single;
+    bool pair, single, explorer;
     uint64_t value;
     bool paths, minimum, contains, extra, except, unplanned;
     size_t first;
@@ -284,6 +285,8 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
             sets = prior->sets;
             paths = prior->paths;
             length = prior->length;
+            for (size_t i = 0; i < count; ++i)
+                c[i].remaining = prior->sources[i].unresolved;
             goto emit;
         }
     }
@@ -448,6 +451,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
                 next->count = count;
                 memcpy(next->snapshot, p->snapshot, sizeof(next->snapshot));
                 for (size_t i = 0; i < count; i++) {
+                    next->sources[i].unresolved = c[i].remaining;
                     snprintf(next->sources[i].uuid, 37, "%s", c[i].s->uuid);
                     memcpy(next->sources[i].token, c[i].s->info->token, 37);
                 }
@@ -481,7 +485,13 @@ emit:
     }
     for (size_t i = 0; i < count; i++) {
         fprintf(cc_output(), "shared\t%s", c[i].s->uuid);
-        print_total(pairs[i * (count + 1)]);
+        if (filter && filter->explorer) {
+            struct total shared = pairs[i * (count + 1)];
+            fprintf(cc_output(), "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\n", shared.groups,
+                    shared.bytes, c[i].s->info->unverified ? c[i].remaining : 0);
+        } else {
+            print_total(pairs[i * (count + 1)]);
+        }
     }
     fprintf(cc_output(), "outside");
     print_total(outside);
@@ -524,6 +534,10 @@ done:
 
 int cc_compare(struct cc_project *p, int n, char **ids, struct cc_error *err)
 {
+    if (n == 1 && !strcmp(ids[0], "--explorer")) {
+        struct group_filter filter = {.explorer = true};
+        return merge(p, 0, NULL, 0, 0, NULL, NULL, false, &filter, NULL, err);
+    }
     return merge(p, n, ids, 0, 0, NULL, NULL, false, NULL, NULL, err);
 }
 int cc_combinations(struct cc_project *p, int n, char **ids, uint64_t offset, uint64_t limit,

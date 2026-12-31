@@ -194,6 +194,7 @@ if __name__ == '__main__':
 
 
 def preflight():
+    from shutil import copy2
     from system import first_copy
 
     Path('A').mkdir()
@@ -218,9 +219,32 @@ def preflight():
     review = run('preflight', 'p', 'out')
     assert 'Payload bytes to write    11' in review and 'Rounded payload' in review, review
     assert not list(target.iterdir()) and Path('p').read_bytes() == before
-    growth = int(next(line.split()[-2] for line in review.splitlines()
+    assert 'Estimated ledger growth' in review
+    alternate = target / 'existing%file'
+    copy2('A/first', alternate)
+    inode = alternate.stat().st_ino
+    proposal = run('preflight', 'p', 'out', expected=1)
+    assert 'propose-location\tfirst%25\texisting%25file' in proposal, proposal
+    assert Path('p').read_bytes() == before and not (target / '.ccurate').exists()
+    assert alternate.stat().st_ino == inode and not (target / 'first%').exists()
+    copy2('A/first', target / 'duplicate')
+    assert 'propose-location' not in run('preflight', 'p', 'out', expected=1)
+    (target / 'duplicate').unlink()
+    alternate.chmod(alternate.stat().st_mode ^ 0o100)
+    assert 'propose-location' not in run('preflight', 'p', 'out', expected=1)
+    alternate.chmod(alternate.stat().st_mode ^ 0o100)
+    run('impact-move', 'p', 'first%', alternate.name)
+    assert Path('p').read_bytes() == before
+    run('move', 'p', 'first%', alternate.name)
+    run('preflight', 'p', 'out', expected=1)
+    run('approve', 'p')
+    preview = run('preflight', 'p', 'out')
+    assert 'reuse\texisting%25file' in preview and 'Payload bytes to write    6' in preview
+    assert not (target / '.ccurate').exists()
+    growth = int(next(line.split()[-2] for line in preview.splitlines()
                       if line.startswith('Estimated ledger growth')))
     first_copy('p', 'out')
+    assert alternate.stat().st_ino == inode and not (target / 'first%').exists()
     assert growth == (target / '.ccurate/archive.ccr').stat().st_size
     review = run('preflight', 'p', 'out')
     assert 'Estimated ledger growth    0 bytes' in review, review
@@ -264,6 +288,17 @@ def checkpoints():
     Path('A.ccs').rename('offline')
     history, = rows('job-progress', 'p')
     assert history[3:] == ['same-revision', 'waiting', '4', '12', '1', '3', '1', '4', '1'], history
+    # Neither the target nor all source catalogs are needed to identify the remaining file.
+    state_header, remaining = rows('job-progress', 'p', '0', '100')
+    assert state_header == history
+    assert remaining == ['unfinished', 'later', '5', 'Waiting for a verified source', b]
+    assert rows('job-progress', 'p', '1', '100') == [history]
+    assert rows('job-progress', 'p', '0', '0') == [history]
+    run('job-progress', 'p', '-1', '3', expected=1)
+    intact = item.read_bytes()
+    item.write_bytes(intact[:-1] + bytes((intact[-1] ^ 16,)))
+    run('job-progress', 'p', '0', '3', expected=1)
+    item.write_bytes(intact)
     Path('out').mkdir()
     run('execute', 'p', 'out', expected=1)
     assert not list(Path('out').iterdir())
@@ -271,10 +306,12 @@ def checkpoints():
     Path('offline').rename('A.ccs')
     Path('unplugged').rename('out')
     run('bind', 'p', b, 'B')
-    assert rows('job-progress', 'p')[0][3] == 'older-revision'
+    previous, = rows('job-progress', 'p', '0', '100')
+    assert previous[3] == 'older-revision'
     run('execute', 'p', 'out')
     history, = rows('job-progress', 'p')
     assert history[3:] == ['same-revision', 'recorded', '4', '12', '2', '8', '1', '4', '1'], history
+    assert rows("job-progress", "p", "0", "100") == [history]
     original = item.read_bytes()
     item.write_bytes(original[:10])
     run('job-progress', 'p', expected=1)

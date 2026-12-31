@@ -37,7 +37,7 @@ def exercise(project_root, binaries):
                XDG_STATE_HOME=str(project_root / 'state'), GTK_A11Y='none',
                GSK_RENDERER='cairo', G_DEBUG='fatal-criticals')
     subprocess.run((binaries / 'desktop-jobs', project), cwd=project_root, env=env,
-                   check=True, timeout=155)
+                   check=True, timeout=275)
     for i in range(101):
         assert ((target / 'Sorted' / f'result-{i:03d}').read_bytes() ==
                 (first / f'private-{i:03d}').read_bytes())

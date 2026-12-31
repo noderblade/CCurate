@@ -249,8 +249,10 @@ static void edit_actions(GtkWidget *menu, gpointer data)
     caption(box, "sub", "Originals and physical copies stay unchanged.");
     if (p->desk->approved)
         caption(box, "gold", "This edit requires a new approval.");
+    const char *proposed = g_object_get_data(G_OBJECT(menu), "proposed-path");
+    const char *initial = proposed ? proposed : path;
     GtkWidget *entry =
-        input(box, "Full relative output path", g_utf8_validate(path, -1, NULL) ? path : "");
+        input(box, "Full relative output path", g_utf8_validate(initial, -1, NULL) ? initial : "");
     GtkWidget *line = row(box, 6);
     GtkWidget *move = action(line, "Move or rename", "border", G_CALLBACK(change_output), p);
     g_object_set_data(G_OBJECT(move), "entry", entry);

@@ -1,5 +1,6 @@
 #include "ui.h"
 #include "usage.h"
+#include "statistics.h"
 #include <math.h>
 
 struct point {
@@ -1092,13 +1093,8 @@ static void inventory(struct desk *d, GtkWidget *parent, char **lines)
                 common = g_strdup(e[2]);
                 local = g_format_size_full(total - part, G_FORMAT_SIZE_IEC_UNITS);
                 exclusive = g_strdup_printf("%" G_GUINT64_FORMAT, n - overlap);
-                GtkWidget *stats = g_hash_table_lookup(d->stats, s[uuid]);
-                g_autofree char *description = g_strdup_printf(
-                    "Shared    %s    /    %s groups\nOnly here    %s    /    %s groups", shared,
-                    common, local, exclusive);
-                if (stats) {
-                    gtk_label_set_text(GTK_LABEL(stats), description);
-                    gtk_widget_set_tooltip_text(stats, description);
+                if (e[4]) {
+                    cc_statistics_overlap(d, s, e);
                 }
                 break;
             }
@@ -1317,7 +1313,7 @@ void dashboard(struct page *p)
             return;
         }
         request(d, p, overview_rows, p->type == capacity ? "capacity" : "compare", d->project,
-                NULL);
+                p->type == overview ? "--explorer" : NULL, NULL);
     }
     caption(p->content, "sub", "Reading indexed content…");
 }

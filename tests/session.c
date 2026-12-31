@@ -654,10 +654,100 @@ static void benchmark_plan(const char *files)
     check(!chdir(".."));
 }
 
+struct scan_sync {
+    pthread_mutex_t gate;
+    pthread_cond_t ready;
+    unsigned arrived;
+    bool release;
+    struct cc_scan_batch *batch;
+};
+
+struct simultaneous {
+    struct scan_sync *sync;
+    char *file, *root;
+    bool reached;
+};
+
+static void pause_inventory(void *context, const char *line)
+{
+    (void)line;
+    struct simultaneous *task = context;
+    if (task->reached)
+        return;
+    task->reached = true;
+    struct scan_sync *sync = task->sync;
+    pthread_mutex_lock(&sync->gate);
+    ++sync->arrived;
+    pthread_cond_broadcast(&sync->ready);
+    while (!sync->release)
+        pthread_cond_wait(&sync->ready, &sync->gate);
+    pthread_mutex_unlock(&sync->gate);
+}
+
+static void *parallel_scan(void *data)
+{
+    struct simultaneous *task = data;
+    struct cc_error problem = {0};
+    struct cc_job worker = {.scan_batch = task->sync->batch, .progress = pause_inventory,
+                            .context = task, .output = tmpfile()};
+    char *args[] = {"ccurate", "scan", "project", task->file, task->root, task->root, "", NULL};
+    check(worker.output && !cc_run(&worker, 7, args, &problem));
+    check(!fclose(worker.output));
+    return NULL;
+}
+
+static void test_simultaneous_scans(void)
+{
+    check(!mkdir("simultaneous", 0700) && !chdir("simultaneous"));
+    check(!mkdir("left", 0700) && !mkdir("right", 0700) && !mkdir("other", 0700));
+    check(!run("init", "project", "Simultaneous scans"));
+    char initial[65];
+    get_snapshot(initial);
+    struct scan_sync sync = {.gate = PTHREAD_MUTEX_INITIALIZER, .ready = PTHREAD_COND_INITIALIZER,
+                             .batch = cc_scan_batch_new()};
+    check(sync.batch);
+    struct simultaneous a = {.sync = &sync, .file = "left.cci", .root = "left"};
+    struct simultaneous b = {.sync = &sync, .file = "right.cci", .root = "right"};
+    pthread_t left, right;
+    check(!pthread_create(&left, NULL, parallel_scan, &a));
+    check(!pthread_create(&right, NULL, parallel_scan, &b));
+    struct timespec until;
+    check(!clock_gettime(CLOCK_REALTIME, &until));
+    until.tv_sec += 10;
+    pthread_mutex_lock(&sync.gate);
+    while (sync.arrived < 2)
+        check(!pthread_cond_timedwait(&sync.ready, &sync.gate, &until));
+    check(run("scan", "project", "third.cci", "other", "Third", "") < 0);
+    check(strstr(error.message, "busy"));
+    check(cc_guard("scan/manual admission", true, &error) < 0);
+    check(!run("status", "project"));
+    job.scan_batch = sync.batch;
+    check(run("scan", "project", "left/unsafe.cci", "other", "Third", "") < 0);
+    check(strstr(error.message, "outside") && access("left/unsafe.cci", F_OK));
+    sync.release = true;
+    pthread_cond_broadcast(&sync.ready);
+    pthread_mutex_unlock(&sync.gate);
+    check(!pthread_join(left, NULL) && !pthread_join(right, NULL));
+    /* A third Add may have been submitted from the pre-publication view. */
+    job.expected = "unknown";
+    check(run("scan", "project", "third.cci", "other", "Third", "") < 0);
+    job.expected = initial;
+    check(!run("scan", "project", "third.cci", "other", "Third", ""));
+    job.expected = NULL;
+    job.scan_batch = NULL;
+    cc_scan_batch_free(sync.batch);
+    check(!pthread_cond_destroy(&sync.ready));
+    check(!pthread_mutex_destroy(&sync.gate));
+    check(!run("status", "project"));
+    check(strstr(output, "left.cci") && strstr(output, "right.cci") && strstr(output, "third.cci"));
+    check(!chdir(".."));
+}
+
 int main(void)
 {
     char temp[] = "/tmp/ccurate-session-XXXXXX";
     check(mkdtemp(temp) && !chdir(temp));
+    test_simultaneous_scans();
     check(!mkdir("source", 0700) && !mkdir("target", 0700));
     FILE *source = fopen("source/input", "wb");
     check(source && fputs("verified bytes", source) >= 0 && !fclose(source));

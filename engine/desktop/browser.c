@@ -178,6 +178,7 @@ static void mark_toggled(GtkCheckButton *button, gpointer data)
     mark_state(p);
     if (!g_object_get_data(G_OBJECT(p->box), "marking-page")) {
         cc_usage_follow(p);
+        cc_statistics_follow(p);
     }
 }
 
@@ -334,6 +335,7 @@ static void picked(GtkWidget *button, gpointer data)
     show(d, preview, NULL, lower_group);
     show_details(d, FALSE);
     d->active = active;
+    cc_statistics_follow(p);
 }
 
 /* Use one allocation so the navigation stacks retain their g_free contract. */
@@ -782,7 +784,7 @@ static void paginate(GtkWidget *button, gpointer data)
         p->offset -= MIN(p->offset, visible_count);
     else
         p->offset += visible_count;
-    if (p->type != preview)
+    if (p->type != preview && p->type != file_details)
         replace(&p->selection, NULL);
     render(p);
 }
@@ -834,11 +836,13 @@ static void folder_pager(struct page *p, guint64 matches, guint64 total)
     if (!multiple)
         return;
     GtkWidget *next = action(pager, "›", "border", G_CALLBACK(paginate), p);
-    gtk_widget_set_tooltip_text(next, "Next page");
+    gtk_widget_set_tooltip_text(next, "Next page    Ctrl+PgDn");
+    g_object_set_data(G_OBJECT(next), "page-next", GINT_TO_POINTER(1));
     gtk_widget_set_sensitive(next, end < matches);
     GtkWidget *footer = row(p->content, 8);
     GtkWidget *back = action(footer, "Previous", "border", G_CALLBACK(paginate), p);
     gtk_widget_set_sensitive(back, p->offset != 0);
+    g_object_set_data(G_OBJECT(back), "page-back", GINT_TO_POINTER(1));
     g_object_set_data(G_OBJECT(back), "back", GINT_TO_POINTER(1));
     caption(footer, "sub", "Page");
     guint64 *last = g_new(guint64, 1);
@@ -932,9 +936,9 @@ static void resize_begin(GtkGestureDrag *drag, double x, double y, gpointer data
 
 /* Keep saved widths in pixels at 100%. Scaling is a presentation change,
  * including for inactive tabs and for windows on a different monitor. */
-static int column_scale(const struct page *p)
+static double column_scale(const struct page *p)
 {
-    return p->desk->scale ? (int)p->desk->scale : 100;
+    return p->desk->scale ? p->desk->scale : 100;
 }
 
 static int column_pixels(const struct page *p, int i)
@@ -981,9 +985,9 @@ void cc_scale_columns(struct desk *d)
 
 static void set_width(struct page *p, GtkWidget *header, int i, int pixels, gboolean fit)
 {
-    int scale = column_scale(p);
+    int scale = (int)(column_scale(p) * 2);
     /* Round a drag to the nearest logical pixel. Fit must always round up. */
-    int width = (CLAMP(pixels, 0, 3200) * 100 + (fit ? scale - 1 : scale / 2)) / scale;
+    int width = (CLAMP(pixels, 0, 3200) * 200 + (fit ? scale - 1 : scale / 2)) / scale;
     p->widths[i] = CLAMP(width, 52, 800);
     apply_width(p, header, i);
 }
@@ -1018,6 +1022,18 @@ static int measured_width(GtkWidget *widget)
     return total;
 }
 
+static void fit_header(struct page *p, GtkWidget *header, int i)
+{
+    int width = measured_width(header);
+    for (GtkWidget *w = gtk_widget_get_first_child(p->table); w;
+         w = gtk_widget_get_next_sibling(w)) {
+        struct list_row *item = g_object_get_data(G_OBJECT(w), "row");
+        if (item && item->cells[i])
+            width = MAX(width, measured_width(item->cells[i]));
+    }
+    set_width(p, header, i, width, TRUE);
+}
+
 static void fit_column(GtkGestureClick *click, int count, double x, double y, gpointer data)
 {
     (void)x;
@@ -1028,14 +1044,7 @@ static void fit_column(GtkGestureClick *click, int count, double x, double y, gp
     GtkWidget *handle = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(click));
     GtkWidget *header = gtk_widget_get_parent(handle);
     int i = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(click), "key"));
-    int width = measured_width(header);
-    for (GtkWidget *w = gtk_widget_get_first_child(p->table); w;
-         w = gtk_widget_get_next_sibling(w)) {
-        struct list_row *item = g_object_get_data(G_OBJECT(w), "row");
-        if (item && item->cells[i])
-            width = MAX(width, measured_width(item->cells[i]));
-    }
-    set_width(p, header, i, width, TRUE);
+    fit_header(p, header, i);
 }
 
 static void heading(struct page *p, int i, const char *title, int width)
@@ -1058,6 +1067,7 @@ static void heading(struct page *p, int i, const char *title, int width)
         GtkWidget *switcher = action(cell, "⇄", "link", G_CALLBACK(swap_date), p);
         gtk_widget_set_tooltip_text(switcher, "Switch between modified and created time · Ctrl+T");
     }
+    g_object_set_data(G_OBJECT(cell), "default", GINT_TO_POINTER(width));
     g_object_set_data(G_OBJECT(cell), "header", btn);
     g_object_set_data(G_OBJECT(btn), "column", GINT_TO_POINTER(i + 1));
     gtk_widget_set_size_request(cell, column_pixels(p, i), -1);
@@ -1176,7 +1186,7 @@ static void details_clicked(GtkWidget *button, gpointer data)
 static void mark_page(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
-    gboolean invert = g_object_get_data(G_OBJECT(button), "invert") != NULL;
+    gboolean invert = !button || g_object_get_data(G_OBJECT(button), "invert") != NULL;
     if (!p->table || !query_ready(p)) {
         return;
     }
@@ -1190,6 +1200,7 @@ static void mark_page(GtkWidget *button, gpointer data)
     }
     g_object_set_data(G_OBJECT(p->box), "marking-page", NULL);
     cc_usage_follow(p);
+    cc_statistics_follow(p);
 }
 
 static void review_tree(GtkWidget *button, gpointer data)
@@ -1331,14 +1342,200 @@ static void toggle_advance(GtkCheckButton *button, gpointer data)
     p->advance = gtk_check_button_get_active(button);
 }
 
+static void change_width(GtkSpinButton *spin, gpointer data)
+{
+    struct page *p = data;
+    int i = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(spin), "col"));
+    GtkWidget *cell = g_object_get_data(G_OBJECT(spin), "heading");
+    if (p->headings && cell && gtk_widget_get_parent(cell) == p->headings) {
+        p->widths[i] = gtk_spin_button_get_value_as_int(spin);
+        apply_width(p, cell, i);
+    }
+}
+
+static void set_columns(struct page *p, int mode, int only)
+{
+    if (!p->table || !p->headings) {
+        return;
+    }
+    for (GtkWidget *w = gtk_widget_get_first_child(p->headings); w;
+         w = gtk_widget_get_next_sibling(w)) {
+        GObject *btn = g_object_get_data(G_OBJECT(w), "header");
+        int i = GPOINTER_TO_INT(g_object_get_data(btn, "column")) - 1;
+        if (only >= 0 && i != only) {
+            continue;
+        }
+        if (mode) {
+            fit_header(p, w, i);
+        } else {
+            p->widths[i] = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "default"));
+            apply_width(p, w, i);
+        }
+    }
+}
+
+static void columns_clicked(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    int n = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "which")) - 1;
+    set_columns(p, !g_object_get_data(G_OBJECT(button), "reset"), n);
+    GtkWidget *pop = gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER);
+    if (pop) {
+        gtk_popover_popdown(GTK_POPOVER(pop));
+    }
+}
+
+static void widths_menu(GtkWidget *menu, gpointer data)
+{
+    struct page *p = data;
+    GtkWidget *box = column(NULL, 5);
+    cc_menu_content(menu, box);
+    caption(box, "strong", "Column widths    /    pixels at 100%%");
+    if (!p->headings || !p->table || p->directory_request) {
+        caption(box, "gold", "Wait for a complete page of files.");
+        return;
+    }
+    for (GtkWidget *w = gtk_widget_get_first_child(p->headings); w;
+         w = gtk_widget_get_next_sibling(w)) {
+        GObject *btn = g_object_get_data(G_OBJECT(w), "header");
+        int i = GPOINTER_TO_INT(g_object_get_data(btn, "column")) - 1;
+        GtkWidget *line = row(box, 6);
+        stretch(caption(line, "mono", "%s", gtk_button_get_label(GTK_BUTTON(btn))));
+        GtkWidget *spin = put(line, gtk_spin_button_new_with_range(52, 800, 1), NULL);
+        gtk_spin_button_set_value(GTK_SPIN_BUTTON(spin), p->widths[i]);
+        g_object_set_data_full(G_OBJECT(spin), "heading", g_object_ref(w), g_object_unref);
+        g_object_set_data(G_OBJECT(spin), "col", GINT_TO_POINTER(i));
+        g_signal_connect(spin, "value-changed", G_CALLBACK(change_width), p);
+        GtkWidget *fit = action(line, "Auto", "border", G_CALLBACK(columns_clicked), p);
+        g_object_set_data(G_OBJECT(fit), "which", GINT_TO_POINTER(i + 1));
+    }
+    action(box, "Fit visible rows    Ctrl+Alt+W", "link", G_CALLBACK(columns_clicked), p);
+    GtkWidget *reset = action(box, "Reset widths    Ctrl+Alt+X", "link",
+                              G_CALLBACK(columns_clicked), p);
+    g_object_set_data(G_OBJECT(reset), "reset", GINT_TO_POINTER(1));
+}
+
+void cc_columns(struct page *p, gboolean fit)
+{
+    if (fit) {
+        set_columns(p, TRUE, -1);
+        return;
+    }
+    GtkMenuButton *button = g_object_get_data(G_OBJECT(p->actions), "columns");
+    if (button) {
+        gtk_menu_button_popup(button);
+    }
+}
+
+static void confirm_review(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    GObject *obj = G_OBJECT(button);
+    char **args = g_object_get_data(obj, "arguments");
+    if (p->desk->busy || p->desk->loading || !p->table || !query_ready(p) ||
+        g_strcmp0(p->desk->snapshot, g_object_get_data(obj, "snapshot")) ||
+        g_hash_table_size(p->marks) != (g_strv_length(args) - 5) / 2) {
+        message(p->desk, "Selection or project changed. Review the current marks again.");
+        return;
+    }
+    for (guint i = 5; args[i]; i += 2) {
+        g_autofree char *key = mark_key(p, args[i], args[i + 1]);
+        if (!g_hash_table_contains(p->marks, key)) {
+            message(p->desk, "Marked paths changed. Review them again.");
+            return;
+        }
+    }
+    submit(p->desk, p, changed, (const char **)args);
+    gtk_popover_popdown(GTK_POPOVER(gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER)));
+}
+
+static void cancel_review(GtkWidget *button, gpointer data)
+{
+    (void)data;
+    gtk_popover_popdown(GTK_POPOVER(gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER)));
+}
+
+void cc_review_selection(struct page *p, gboolean on)
+{
+    if (!p->table || !query_ready(p) || !g_hash_table_size(p->marks)) {
+        message(p->desk, "Mark the paths in this tab first. Ctrl+P toggles only the focused item.");
+        return;
+    }
+    GtkMenuButton *menu = g_object_get_data(G_OBJECT(p->actions), "selection");
+    if (!menu) {
+        return;
+    }
+    GtkWidget *box = cc_menu_get_content(GTK_WIDGET(gtk_menu_button_get_popover(menu)));
+    GtkWidget *form = g_object_get_data(G_OBJECT(box), "confirmation");
+    clear_box(form);
+    g_autoptr(GList) paths = ordered_paths(p);
+    g_autoptr(GPtrArray) args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup(p->desk->cli));
+    g_ptr_array_add(args, g_strdup("review"));
+    g_ptr_array_add(args, g_strdup(p->desk->project));
+    g_ptr_array_add(args, g_strdup("--batch"));
+    g_ptr_array_add(args, g_strdup(on ? "on" : "off"));
+    g_autofree char *count = mark_count(p);
+    caption(form, "strong", "%s    /    %s", on ? "Mark reviewed" : "Clear review", count);
+    caption(form, "sub", "Only these project decisions change. Files and placements stay intact.");
+    guint display = 0;
+    for (GList *node = paths; node; node = node->next) {
+        g_autofree char *id = NULL;
+        const char *path = mark_parts(p, node->data, &id);
+        char **src = path ? lookup(p->desk, id) : NULL;
+        if (!src) {
+            message(p->desk, "Locate the missing catalog before changing review flags.");
+            return;
+        }
+        if (++display <= 6) {
+            g_autofree char *name = display_path(path);
+            caption(form, "mono", "%s    /    %s", src[label], name);
+        }
+        g_ptr_array_add(args, g_steal_pointer(&id));
+        g_ptr_array_add(args, g_strdup(path));
+    }
+    if (display > 6) {
+        caption(form, "sub", "%u more. Inspect the complete list in Marked paths.", display - 6);
+    }
+    g_ptr_array_add(args, NULL);
+    GtkWidget *controls = row(form, 6);
+    GtkWidget *cancel = action(controls, "Cancel", "border", G_CALLBACK(cancel_review), p);
+    GtkWidget *apply = action(controls, on ? "Confirm reviewed" : "Confirm unreviewed", "primary",
+                              G_CALLBACK(confirm_review), p);
+    g_object_set_data_full(G_OBJECT(apply), "arguments", g_ptr_array_free(g_steal_pointer(&args),
+                           FALSE), (GDestroyNotify)g_strfreev);
+    g_object_set_data_full(G_OBJECT(apply), "snapshot", g_strdup(p->desk->snapshot), g_free);
+    gtk_menu_button_popup(menu);
+    gtk_widget_grab_focus(cancel);
+}
+
+static void request_review(GtkWidget *button, gpointer data)
+{
+    cc_review_selection(data, !g_object_get_data(G_OBJECT(button), "off"));
+}
+
+static void open_statistics(GtkWidget *button, gpointer data)
+{
+    gtk_popover_popdown(GTK_POPOVER(gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER)));
+    cc_statistics_open(data);
+}
+
 static void selection_menu(struct page *p)
 {
+    GtkWidget *widths = put(p->actions, gtk_menu_button_new(), NULL);
+    gtk_menu_button_set_label(GTK_MENU_BUTTON(widths), "Columns");
+    GtkWidget *popup = gtk_popover_new();
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(widths), popup);
+    g_signal_connect(popup, "show", G_CALLBACK(widths_menu), p);
+    g_object_set_data(G_OBJECT(p->actions), "columns", widths);
     GtkWidget *menu = put(p->actions, gtk_menu_button_new(), NULL);
+    g_object_set_data(G_OBJECT(p->actions), "selection", menu);
     gtk_menu_button_set_label(GTK_MENU_BUTTON(menu), "Selection");
     GtkWidget *popover = gtk_popover_new();
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);
     GtkWidget *items = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
     cc_menu_content(popover, items);
+    action(items, "Statistics    Ctrl+Alt+B", "link", G_CALLBACK(open_statistics), p);
     action(items, "Details    Ctrl+D", "link", G_CALLBACK(details_clicked), p);
     action(items, "Mark page", "link", G_CALLBACK(mark_page), p);
     GtkWidget *invert = action(items, "Invert page", "link", G_CALLBACK(mark_page), p);
@@ -1347,6 +1544,12 @@ static void selection_menu(struct page *p)
         action(items, "Review files on all pages", "link", G_CALLBACK(review_results), p);
     }
     action(items, "Clear marks", "link", G_CALLBACK(clear_marks), p);
+    action(items, "Mark reviewed…", "link", G_CALLBACK(request_review), p);
+    GtkWidget *off = action(items, "Mark unreviewed…", "link", G_CALLBACK(request_review), p);
+    g_object_set_data(G_OBJECT(off), "off", GINT_TO_POINTER(1));
+    GtkWidget *form = column(items, 5);
+    g_object_set_data(G_OBJECT(items), "confirmation", form);
+    g_signal_connect_swapped(popover, "closed", G_CALLBACK(clear_box), form);
     action(items, "Review eligible tree    Ctrl+F5", "link", G_CALLBACK(review_tree), p);
     if (p->type == files) {
         gboolean enabled = g_object_get_data(G_OBJECT(p->box), "pending-only") != NULL;
@@ -1363,10 +1566,54 @@ static void selection_menu(struct page *p)
     }
 }
 
+/* Resolve a live control on demand. A worker can replace a result panel
+ * between key events, so the page does not retain child pointers here. */
+static gboolean trigger_control(GtkWidget *widget, const char *role)
+{
+    if (g_object_get_data(G_OBJECT(widget), role) && gtk_widget_is_sensitive(widget)) {
+        g_signal_emit_by_name(widget, "clicked");
+        return TRUE;
+    }
+    for (GtkWidget *child = gtk_widget_get_first_child(widget); child;
+         child = gtk_widget_get_next_sibling(child)) {
+        if (trigger_control(child, role)) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
 gboolean browser_key(struct page *p, guint key, GdkModifierType state)
 {
     GtkWidget *focus = gtk_root_get_focus(gtk_widget_get_root(p->box));
     gboolean inspector = p->type == preview || p->type == file_details;
+    GdkModifierType mods = state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SHIFT_MASK);
+    if (!GTK_IS_EDITABLE(focus) && !GTK_IS_TEXT_VIEW(focus)) {
+        if (!inspector && !(mods & (GDK_CONTROL_MASK | GDK_ALT_MASK)) &&
+            (key == GDK_KEY_asterisk || key == GDK_KEY_KP_Multiply)) {
+            mark_page(NULL, p);
+            return TRUE;
+        }
+        if (inspector && !mods && (key == GDK_KEY_bracketleft || key == GDK_KEY_bracketright)) {
+            trigger_control(p->content, key == GDK_KEY_bracketleft ? "media-back" : "media-next");
+            return TRUE;
+        }
+        if ((key == GDK_KEY_Page_Down || key == GDK_KEY_Page_Up) &&
+            mods == (inspector ? (GDK_CONTROL_MASK | GDK_ALT_MASK) : GDK_CONTROL_MASK)) {
+            if (!trigger_control(p->content, key == GDK_KEY_Page_Down ? "page-next" : "page-back")) {
+                message(p->desk, "No further page in this direction.");
+            }
+            return TRUE;
+        }
+    }
+    if (!inspector && mods == GDK_CONTROL_MASK && (key == GDK_KEY_F3 || key == GDK_KEY_F6)) {
+        if (query_ready(p)) {
+            p->sort_key = key == GDK_KEY_F3 ? 1 : -3;
+            p->offset = 0;
+            render(p);
+        }
+        return TRUE;
+    }
     if (state & (GDK_ALT_MASK | GDK_SHIFT_MASK)) {
         return FALSE;
     }
@@ -1782,6 +2029,7 @@ static void media_controls(GtkWidget *panel, struct page *p, const char *format,
     GtkWidget *prev = action(nav, pdf ? "‹ Page" : "−10 s", "border", G_CALLBACK(media_step), p);
     g_object_set_data(G_OBJECT(prev), "target", GUINT_TO_POINTER(at ? at - 1 : 0));
     gtk_widget_set_sensitive(prev, at > 0);
+    g_object_set_data(G_OBJECT(prev), "media-back", GINT_TO_POINTER(1));
     if (pdf) {
         caption(nav, "mono", "%u / %u", at + 1, count);
     } else {
@@ -1790,6 +2038,7 @@ static void media_controls(GtkWidget *panel, struct page *p, const char *format,
     GtkWidget *next = action(nav, pdf ? "Page ›" : "+10 s", "border", G_CALLBACK(media_step), p);
     g_object_set_data(G_OBJECT(next), "target", GUINT_TO_POINTER(at + 1));
     gtk_widget_set_sensitive(next, at + 1 < count);
+    g_object_set_data(G_OBJECT(next), "media-next", GINT_TO_POINTER(1));
 }
 
 /* Only the current panel can accept a decoder reply. The binary tail stays out of
@@ -2108,6 +2357,7 @@ static void locations(struct desk *d, struct page *p, char **lines, const char *
                     1 + p->offset / visible_count));
     if (p->offset) {
         GtkWidget *back = action(bar, "Previous", "border", G_CALLBACK(paginate), p);
+        g_object_set_data(G_OBJECT(back), "page-back", GINT_TO_POINTER(1));
         g_object_set_data(G_OBJECT(back), "back", GINT_TO_POINTER(1));
     }
     guint count = 0;
@@ -2119,7 +2369,8 @@ static void locations(struct desk *d, struct page *p, char **lines, const char *
         if (!s)
             continue;
         if (++count > visible_count) {
-            action(bar, "Next", "border", G_CALLBACK(paginate), p);
+            GtkWidget *next = action(bar, "Next", "border", G_CALLBACK(paginate), p);
+            g_object_set_data(G_OBJECT(next), "page-next", GINT_TO_POINTER(1));
             break;
         }
         GtkWidget *r = row(paths, 10);

@@ -54,9 +54,23 @@ int cc_archive_evidence(const char *target, const char *expected, struct cc_key 
                         size_t *count, size_t *pending, struct cc_error *err);
 /* Historical counts only. No observation authorizes publication or reuse. */
 enum cc_job_phase { CC_COPYING, CC_WAITING, CC_PAUSED, CC_ATTENTION, CC_RECORDED };
+/* Two bits per placement, indexed only within this exact approved revision. */
+enum cc_record_state { CC_OUTSTANDING, CC_FINISHED, CC_NEED_SOURCE, CC_UNSETTLED };
+/* Copy stops at the first blocking output. Only its unsettled row can
+ * carry this diagnostic. Previous completions remain ledger observations. */
+enum cc_copy_issue {
+    CC_COPY_UNCERTAIN,
+    CC_COPY_STAGE,
+    CC_COPY_BYTES,
+    CC_COPY_METADATA,
+    CC_COPY_PUBLISH,
+    CC_COPY_ISSUES
+};
 struct cc_checkpoint {
     uint64_t copied, copied_bytes, reused, reused_bytes, folders;
     enum cc_job_phase phase;
+    enum cc_copy_issue issue;
+    uint8_t *map; /* borrowed during callback, size ceil(placement count / 4) */
 };
 
 typedef void (*cc_checkpoint_fn)(const struct cc_checkpoint *, void *ctx);
@@ -98,8 +112,12 @@ int cc_migration_status(const char *target, const struct cc_placement *items, si
 int cc_audit_scope(const char *target, const char *subtree, struct cc_error *err);
 /* Hold the local state lock exclusively for configuration or an explicit run.
  * A NULL target reads local status. Positive days configures the schedule. */
-int cc_schedule(const char *file, const char *target, uint64_t days, const char *scope, bool all,
-                uint64_t offset, uint64_t limit, struct cc_error *err);
+struct cc_check_request {
+    const char *file, *target, *scope, *path, *filter;
+    uint64_t days, offset, limit;
+    bool all;
+};
+int cc_schedule(const struct cc_check_request *query, struct cc_error *err);
 int cc_archive_export(const char *target, FILE *out, struct cc_error *err);
 /* One row per known occurrence. Accepted formats are jsonl, csv and html. */
 int cc_archive_report(const char *target, FILE *out, const char *format, struct cc_error *err);

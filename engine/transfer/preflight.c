@@ -330,7 +330,7 @@ static void blocker(size_t *count, const char *path, const struct cc_error *prob
 
 static int check_path(struct cc_book *book, const struct cc_placement *p,
                       const struct cc_operation *op, const struct inventory *inv, struct budget *budget,
-                      struct cc_error *err)
+                      const char **proposal, struct cc_error *err)
 {
     const struct cc_entry *e = &p->origins->entry;
     if (e->kind == CC_FILE && e->key.size && inv->count) {
@@ -338,6 +338,17 @@ static int check_path(struct cc_book *book, const struct cc_placement *p,
         struct existing *match =
             bsearch(&search, inv->files, inv->count, sizeof(*match), compare_file);
         if (match && strcmp(match->path, p->dest)) {
+            /* Only one unambiguous live match can be offered for a plan edit.
+             * A ledger operation is immutable. A suggestion must never turn
+             * into a successful preflight or authorize a different output. */
+            if (proposal && cc_safe_dest(match->path) &&
+                (match == inv->files || compare_file(match - 1, match)) &&
+                (match + 1 == inv->files + inv->count || compare_file(match, match + 1))) {
+                struct cc_error evidence = {0};
+                if (!cc_verify_path(book->root, match->path, e, true, &evidence)) {
+                    *proposal = match->path;
+                }
+            }
             return cc_fail(err, "Target already contains these bytes at %s", match->path);
         }
     }
@@ -398,6 +409,11 @@ static int check_path(struct cc_book *book, const struct cc_placement *p,
                 return cc_fail(err, "Target content or metadata conflict: %s", p->dest);
             }
             budget->reuse += !op;
+            if (cc_active_job && !op && budget->reuse <= 100) {
+                fputs("reuse\t", cc_output());
+                field(p->dest);
+                fputc('\n', cc_output());
+            }
         }
     }
     if (e->kind == CC_FILE && op && op->state == CC_READY && *op->stage) {
@@ -606,14 +622,24 @@ static int inspect(struct cc_book *book, const struct cc_placement *items, size_
     for (size_t i = 0; i < book->count && !cc_cancelled; i++) {
         struct cc_operation *op = &book->ops[i];
         struct cc_error problem = {0};
-        if (check_path(book, &op->item, op, inv, &budget, &problem)) {
+        if (check_path(book, &op->item, op, inv, &budget, NULL, &problem)) {
             blocker(&problems, op->item.dest, &problem, err);
         }
     }
     for (size_t i = 0; i < n && !cc_cancelled; i++) {
         struct cc_error problem = {0};
-        if (ids[i] == SIZE_MAX && check_path(book, items + i, NULL, inv, &budget, &problem)) {
+        const char *proposal = NULL;
+        const char **offer = cc_active_job && problems < 100 ? &proposal : NULL;
+        if (ids[i] == SIZE_MAX &&
+            check_path(book, items + i, NULL, inv, &budget, offer, &problem)) {
             blocker(&problems, items[i].dest, &problem, err);
+            if (proposal) {
+                fputs("propose-location\t", cc_output());
+                field(items[i].dest);
+                fputc('\t', cc_output());
+                field(proposal);
+                fputc('\n', cc_output());
+            }
         }
     }
     if (cc_cancelled) {

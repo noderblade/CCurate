@@ -93,6 +93,8 @@ bool cc_reviewed(const struct cc_project *p, size_t source, const char *path);
 int cc_decide(struct cc_project *p, const char *op, int n, char **args, struct cc_error *err);
 void cc_decision_detach(struct cc_project *p, size_t source);
 int cc_decision_prune(struct cc_project *p, struct cc_error *err);
+int cc_project_snapshot(const struct cc_project *p, const char revision[37], size_t count,
+                        char snapshot[65], struct cc_error *err);
 int cc_open_sources(struct cc_project *p, struct cc_error *err);
 int cc_path_order(const char *left, const char *right);
 int cc_plan_check(struct cc_project *p, struct cc_error *err);
@@ -162,7 +164,8 @@ struct cc_target {
 };
 int cc_prepare_selection(struct cc_project *p, struct cc_selection *a, struct cc_error *err);
 int cc_plan_run(struct cc_project *p, const struct cc_target *target, struct cc_error *err);
-int cc_job_history(const char *file, const struct cc_project *p, struct cc_error *err);
+int cc_job_history(const char *file, const struct cc_project *p, uint64_t offset, uint64_t limit,
+                   struct cc_error *err);
 int cc_plan_status(struct cc_project *p, const char *target, int fd, uint64_t offset,
                    uint64_t limit, struct cc_error *err);
 int cc_plan_verify(struct cc_project *p, const char *target, int fd, struct cc_migration *report,

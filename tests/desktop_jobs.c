@@ -162,11 +162,31 @@ static void check_nested_usage(struct desk *d)
     g_assert_true(tab->usage_treemap);
     click(tab, "Secondary/");
     click(tab, "refresh-test/");
+    await_widget(tab, "arrival", TRUE);
+    g_assert_true(cc_usage_key(tab, GDK_KEY_BackSpace, 0));
+    await_widget(tab, "refresh-test/", TRUE);
+    g_assert_cmpstr(tab->selection, ==, "refresh-test");
+    g_assert_true(cc_usage_key(tab, GDK_KEY_S, GDK_CONTROL_MASK | GDK_SHIFT_MASK));
+    /* The selected folder sorts off page one when the whole directory is reversed. */
+    await_widget(tab, "alias", TRUE);
+    g_assert_cmpstr(tab->selection, ==, "refresh-test");
+    g_assert_cmpint(tab->sort_key, ==, 8);
+    g_assert_true(cc_usage_key(tab, GDK_KEY_w, GDK_CONTROL_MASK | GDK_ALT_MASK));
+    g_assert_true(cc_usage_key(tab, GDK_KEY_l, GDK_CONTROL_MASK | GDK_ALT_MASK));
+    g_assert_cmpuint(tab->usage_layout, ==, 1);
+    g_assert_true(cc_usage_key(tab, GDK_KEY_S, GDK_CONTROL_MASK | GDK_SHIFT_MASK));
+    click(tab, "refresh-test/");
     click(tab, "arrival");
     struct page *preview_tab = current(d, lower_group);
     g_assert_cmpint(preview_tab->type, ==, preview);
     g_assert_cmpstr(preview_tab->selection, ==, "refresh-test/arrival");
     close_tab(NULL, preview_tab);
+    g_assert_true(cc_usage_key(tab, GDK_KEY_F3, 0));
+    struct page *revealed = current(d, main_group);
+    g_assert_cmpint(revealed->type, ==, files);
+    g_assert_cmpstr(revealed->path, ==, "refresh-test");
+    g_assert_cmpstr(revealed->selection, ==, "refresh-test/arrival");
+    close_tab(NULL, revealed);
     g_assert_true(cc_usage_key(tab, GDK_KEY_Home, GDK_CONTROL_MASK));
     click(tab, "Primary/");
     click(tab, "Next");
@@ -725,6 +745,19 @@ static void check_preferences(struct desk *d)
         restore_appearance(d, state);
         g_assert_cmpuint(d->palette, ==, palette);
     }
+    cc_open_appearance(d, "scale");
+    GtkMenuButton *styles = g_object_get_data(G_OBJECT(d->window), "appearance");
+    GtkPopover *popup = gtk_menu_button_get_popover(styles);
+    GtkSpinButton *scale = g_object_get_data(G_OBJECT(popup), "scale");
+    while (!gtk_widget_get_mapped(GTK_WIDGET(scale))) {
+        pump("appearance preview");
+    }
+    gtk_spin_button_set_value(scale, 137.5);
+    g_assert_cmpfloat(d->scale, ==, 137.5);
+    gtk_menu_button_popdown(styles);
+    while (d->scale != 100) {
+        pump("discard preview");
+    }
     d->palette = 3;
     d->family = 1;
     d->compact = TRUE;
@@ -1194,6 +1227,10 @@ static void large_workspace(struct desk *d)
             (active - started) / 1000., (visible - started) / 1000.);
 }
 
+#include "scan_attempts.h"
+#include "statistics_ui.h"
+#include "archive_checks.h"
+
 static gboolean exercise(gpointer data)
 {
     (void)data;
@@ -1213,6 +1250,7 @@ static gboolean exercise(gpointer data)
         return G_SOURCE_REMOVE;
     }
     g_assert_cmpuint(d->sources->len, ==, 1);
+    check_scan_attempts(d);
     check_project_notes(d);
     g_assert_false(d->approved);
     g_assert_cmpuint(d->placements, ==, 101);
@@ -1251,6 +1289,7 @@ static gboolean exercise(gpointer data)
     close_tab(NULL, graph);
     check_usage(d);
     check_nested_usage(d);
+    check_statistics(d);
     check_decisions(d);
 
     struct page *plan = show(d, output, NULL, side_group);
@@ -1280,6 +1319,7 @@ static gboolean exercise(gpointer data)
     gtk_editable_set_text(GTK_EDITABLE(queue->entry), target);
     click(queue, "Verify project database");
     await_widget(queue, "Project database verified", FALSE);
+    check_location_proposal(queue, a, target);
     click(queue, "Check target");
     replace(&d->target, "/another-tab");
     g_autofree char *question = g_strdup_printf("Write the approved plan to %s?", target);
@@ -1299,6 +1339,10 @@ static gboolean exercise(gpointer data)
     await_widget(queue, "101 OUTPUTS", FALSE);
     click(queue, "Primary");
     await_widget(queue, "101 OUTPUTS    /    Primary", FALSE);
+    click(queue, "Next");
+    await_widget(queue, "Sorted/result-100", FALSE);
+    click(queue, "Offline progress");
+    await_widget(queue, "Sorted/result-000", FALSE);
     click(queue, "Next");
     await_widget(queue, "Sorted/result-100", FALSE);
     click(queue, "Inspect queue");
@@ -1321,6 +1365,14 @@ static gboolean exercise(gpointer data)
     await_widget(queue, "101 copied    /    0 reused", FALSE);
     click(queue, "Order remaining reads");
     await_widget(queue, "0 OUTPUTS", FALSE);
+    GtkCheckButton *follow = g_object_get_data(G_OBJECT(queue->activity_text), "follow");
+    gtk_check_button_set_active(follow, FALSE);
+    message(d, "New event while reading older entries");
+    g_assert_true(queue->activity_paused);
+    g_assert_null(strstr(gtk_label_get_text(GTK_LABEL(queue->activity_text)), "New event while"));
+    cc_activity_focus(queue, GDK_KEY_End);
+    g_assert_false(queue->activity_paused);
+    g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(queue->activity_text)), "New event while"));
     gtk_drop_down_set_selected(GTK_DROP_DOWN(queue->log_filter), 1);
     g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(queue->activity_text)),
                             "Migration incomplete or unconfirmed"));
@@ -1421,6 +1473,7 @@ static gboolean exercise(gpointer data)
     click(schedule, "Offline status");
     summary = await_widget(schedule, "101 items", FALSE);
     g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(summary)), "101 verified"));
+    check_integrity(schedule, target);
     close_tab(NULL, schedule);
     physical = show(d, archive, NULL, main_group);
     click(physical, "Compare archive");
@@ -1468,7 +1521,7 @@ int main(int argc, char **argv)
 {
     g_assert_cmpint(argc, ==, 2);
     started = g_get_monotonic_time();
-    deadline = started + 135 * G_TIME_SPAN_SECOND;
+    deadline = started + 255 * G_TIME_SPAN_SECOND;
     g_timeout_add(20, exercise, NULL);
     return desktop_entry(argc, argv);
 }

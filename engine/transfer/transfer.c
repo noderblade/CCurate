@@ -94,8 +94,24 @@ static int read_donor(struct cc_origin *o, int output, struct cc_error *err)
     return rc;
 }
 
+static int check_file(int fd, const struct cc_entry *approved, const char *path, bool apply,
+                      enum cc_copy_issue *issue, struct cc_error *err)
+{
+    struct cc_error detail = {0};
+    if (cc_verify_fd(fd, approved, &detail)) {
+        *issue = CC_COPY_BYTES;
+        return cc_fail(err, "Payload verification failed for %s. %s", path, detail.message);
+    }
+    if (cc_metadata(fd, approved, apply, &detail)) {
+        *issue = CC_COPY_METADATA;
+        return cc_fail(err, "Payload checked for %s. Metadata incomplete. %s", path,
+                       detail.message);
+    }
+    return 0;
+}
+
 static int stage_file(struct cc_book *book, const struct cc_placement *p, size_t *id,
-                      struct cc_error *err)
+                      enum cc_copy_issue *issue, struct cc_error *err)
 {
     const struct cc_entry *approved = &p->origins->entry;
     char name[37];
@@ -127,11 +143,11 @@ static int stage_file(struct cc_book *book, const struct cc_placement *p, size_t
         if (rc < 0) {
             break;
         }
-        if (cc_sync(stage) || cc_verify_fd(stage, approved, err)) {
-            rc = cc_fail(err, "Staged bytes failed independent verification: %s", p->dest);
+        if (cc_sync(stage)) {
+            rc = cc_fail(err, "Cannot synchronize staged payload: %s", p->dest);
             break;
         }
-        if (cc_metadata(stage, approved, true, err)) {
+        if (check_file(stage, approved, p->dest, true, issue, err)) {
             rc = -1;
             break;
         }
@@ -168,7 +184,7 @@ static int stage_file(struct cc_book *book, const struct cc_placement *p, size_t
 }
 
 static int publish(struct cc_book *book, size_t id, const struct cc_parent *parent,
-                   struct cc_error *err)
+                   enum cc_copy_issue *issue, struct cc_error *err)
 {
     struct cc_operation *op = book->ops + id;
     const struct cc_entry *approved = &op->item.origins->entry;
@@ -180,9 +196,11 @@ static int publish(struct cc_book *book, size_t id, const struct cc_parent *pare
     }
     if (*op->stage) {
         stage = cc_open_read(book->control, op->stage);
-        if (stage < 0 || cc_verify_fd(stage, approved, err) ||
-            cc_metadata(stage, approved, false, err)) {
-            cc_fail(err, "Staging verification failed: %s", path);
+        if (stage < 0) {
+            cc_fail(err, "Staging file unavailable: %s", path);
+            goto done;
+        }
+        if (check_file(stage, approved, path, false, issue, err)) {
             goto done;
         }
         /* Keep the private link until the durable completion record. A
@@ -193,10 +211,15 @@ static int publish(struct cc_book *book, size_t id, const struct cc_parent *pare
         }
     }
     final = cc_open_input(book->root, path);
-    if (final < 0 || (stage >= 0 && !cc_same_object(stage, final)) ||
-        cc_verify_fd(final, approved, err) || cc_metadata(final, approved, false, err) ||
-        cc_sync(parent->fd) || !cc_under_parent(book->root, path, parent->fd)) {
+    if (final < 0 || (stage >= 0 && !cc_same_object(stage, final))) {
         cc_fail(err, "Uncertain publication or conflicting name: %s", path);
+        goto done;
+    }
+    if (check_file(final, approved, path, false, issue, err)) {
+        goto done;
+    }
+    if (cc_sync(parent->fd) || !cc_under_parent(book->root, path, parent->fd)) {
+        cc_fail(err, "Cannot confirm publication under the approved parent: %s", path);
         goto done;
     }
     if (cc_complete(book, id, err)) {
@@ -218,7 +241,7 @@ done:
 }
 
 static int copy_file(struct cc_book *book, size_t id, const struct cc_placement *p,
-                     struct cc_error *err)
+                     enum cc_copy_issue *issue, struct cc_error *err)
 {
     struct cc_operation *op = id == SIZE_MAX ? NULL : book->ops + id;
     if (op && op->state == CC_COMPLETE) {
@@ -243,7 +266,7 @@ static int copy_file(struct cc_book *book, size_t id, const struct cc_placement 
         int fd = cc_open_input(book->root, p->dest);
         if (fd >= 0) {
             const struct cc_entry *e = &p->origins->entry;
-            bool reuse = !cc_verify_fd(fd, e, err) && !cc_metadata(fd, e, false, err);
+            bool reuse = !check_file(fd, e, p->dest, false, issue, err);
             close(fd);
             if (!reuse || (id == SIZE_MAX && cc_intent(book, p, &id, err)) ||
                 cc_ready(book, id, 0, "", err)) {
@@ -253,7 +276,10 @@ static int copy_file(struct cc_book *book, size_t id, const struct cc_placement 
             if (errno != ENOENT) {
                 return cc_fail(err, "Destination inaccessible: %s", p->dest);
             }
-            int rc = stage_file(book, p, &id, err);
+            int rc = stage_file(book, p, &id, issue, err);
+            if (rc < 0 && *issue == CC_COPY_UNCERTAIN) {
+                *issue = CC_COPY_STAGE;
+            }
             if (rc) {
                 return rc;
             }
@@ -263,7 +289,10 @@ static int copy_file(struct cc_book *book, size_t id, const struct cc_placement 
     if (cc_book_check(book, err) || cc_walk_parent(book->root, p->dest, true, &parent)) {
         return cc_fail(err, "Cannot create or confirm destination parent: %s", p->dest);
     }
-    int rc = publish(book, id, &parent, err);
+    int rc = publish(book, id, &parent, issue, err);
+    if (rc && *issue == CC_COPY_UNCERTAIN) {
+        *issue = CC_COPY_PUBLISH;
+    }
     for (const struct cc_event *event = book->events; !rc && event; event = event->next) {
         if (!*event->to && !strcmp(event->from, p->dest)) {
             rc = cc_parent_time(book, parent.fd, p->dest, err);
@@ -281,6 +310,7 @@ struct new_directory {
     const char *path;
     bool waiting;
     bool marked;
+    size_t plan_index;
 };
 
 /* A process-local inode check alone cannot prove ownership after a restart.
@@ -371,7 +401,7 @@ static int directory(struct cc_book *book, size_t id, struct new_directory *crea
             cc_fail(err, "Cannot record pending directory ownership: %s", path);
         } else {
             created[(*count)++] =
-                (struct new_directory){s.st_dev, s.st_ino, id, path, false, marked == 0};
+                (struct new_directory){s.st_dev, s.st_ino, id, path, false, marked == 0, 0};
             rc = 0;
         }
     } else if (checked_parent >= 0) {
@@ -387,7 +417,7 @@ static int directory(struct cc_book *book, size_t id, struct new_directory *crea
 }
 
 static int finish_directory(struct cc_book *book, const struct new_directory *d,
-                            struct cc_error *err)
+                            enum cc_copy_issue *issue, struct cc_error *err)
 {
     const struct cc_operation *op = book->ops + d->id;
     const struct cc_placement *p = &op->item;
@@ -402,6 +432,9 @@ static int finish_directory(struct cc_book *book, const struct new_directory *d,
         return cc_fail(err, "Cannot confirm directory or selected metadata: %s", p->dest);
     }
     if (cc_metadata(fd, &p->origins->entry, true, err) || cc_sync(fd)) {
+        if (issue) {
+            *issue = CC_COPY_METADATA;
+        }
         /* For example, ENOSPC can interrupt final attributes after removal
          * of the private marker. Only reclaim the exact directory we pinned
          * above. If the marker cannot be made durable, fail closed. */
@@ -435,7 +468,7 @@ int cc_write_folder(struct cc_book *book, size_t id, int parent, struct cc_error
         return cc_fail(err, "Invalid physical folder request");
     }
     if (directory(book, id, &created, &count, parent, err) || !count ||
-        cc_parent_time(book, parent, created.path, err) || finish_directory(book, &created, err)) {
+        cc_parent_time(book, parent, created.path, err) || finish_directory(book, &created, NULL, err)) {
         return -1;
     }
     return cc_book_check(book, err);
@@ -488,10 +521,20 @@ static bool complete(const struct cc_book *book, size_t id)
     return id < book->count && book->ops[id].state == CC_COMPLETE;
 }
 
+static void record_state(struct cc_checkpoint *t, size_t index, enum cc_record_state state)
+{
+    if (t->map) {
+        size_t shift = 2 * (index % 4);
+        uint8_t *byte = &t->map[index / 4];
+        *byte = (uint8_t)((*byte & ~(3u << shift)) | ((unsigned)state << shift));
+    }
+}
+
 static void record_new(const struct destination_binding *binding, struct cc_checkpoint *t,
-                       const struct cc_book *book, size_t id, bool prior)
+                       const struct cc_book *book, size_t id, size_t index, bool prior)
 {
     if (binding && binding->record && !prior && complete(book, id)) {
+        record_state(t, index, CC_FINISHED);
         count_record(t, book->ops + id);
         binding->record(t, binding->ctx);
     }
@@ -555,8 +598,10 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
     }
     if (binding && binding->record) {
         tracking = true;
+        tally.map = calloc(n / 4 + !!(n % 4), 1);
         for (size_t i = 0; i < n; ++i) {
             if (complete(&book, ids[i])) {
+                record_state(&tally, i, CC_FINISHED);
                 count_record(&tally, book.ops + ids[i]);
             }
         }
@@ -569,11 +614,18 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
             goto done;
         }
         bool prior = complete(&book, ids[i]);
+        size_t before = made;
         if ((ids[i] == SIZE_MAX && cc_intent(&book, dirs[j], &ids[i], err)) ||
             directory(&book, ids[i], created, &made, -1, err)) {
+            if (!prior) {
+                record_state(&tally, i, CC_UNSETTLED);
+            }
             goto done;
         }
-        record_new(binding, &tally, &book, ids[i], prior);
+        if (made > before) {
+            created[before].plan_index = i;
+        }
+        record_new(binding, &tally, &book, ids[i], i, prior);
     }
     size_t waiting = 0, processed = 0;
     const char *first = NULL;
@@ -592,8 +644,11 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
                         waiting);
         size_t id = ids[i] == SIZE_MAX ? book.count : ids[i];
         bool prior = complete(&book, id);
-        int result = copy_file(&book, ids[i], p, err);
-        record_new(binding, &tally, &book, id, prior);
+        int result = copy_file(&book, ids[i], p, &tally.issue, err);
+        if (result && !prior) {
+            record_state(&tally, i, result == 2 ? CC_NEED_SOURCE : CC_UNSETTLED);
+        }
+        record_new(binding, &tally, &book, id, i, prior);
         p->origins->waiting = result == 2;
         if (result < 0) {
             goto done;
@@ -614,10 +669,13 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
         }
         if (!d->waiting) {
             bool prior = complete(&book, d->id);
-            if (finish_directory(&book, d, err)) {
+            if (finish_directory(&book, d, &tally.issue, err)) {
+                record_state(&tally, d->plan_index, CC_UNSETTLED);
                 goto done;
             }
-            record_new(binding, &tally, &book, d->id, prior);
+            record_new(binding, &tally, &book, d->id, d->plan_index, prior);
+        } else {
+            record_state(&tally, d->plan_index, CC_NEED_SOURCE);
         }
     }
     if (cc_book_check(&book, err)) {
@@ -632,6 +690,9 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
     }
 done:
     if (tracking) {
+        if (cc_cancelled) {
+            tally.issue = CC_COPY_UNCERTAIN;
+        }
         tally.phase = !rc ? CC_RECORDED : rc == 2 ? CC_WAITING :
                       cc_cancelled ? CC_PAUSED : CC_ATTENTION;
         binding->record(&tally, binding->ctx);
@@ -639,6 +700,7 @@ done:
     /* A cancelled run keeps its private directories pending for the next
      * invocation, even when some children have already been published. */
     cc_book_close(&book);
+    free(tally.map);
     free(created);
     free(dirs);
     free(ids);

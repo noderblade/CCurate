@@ -205,6 +205,11 @@ def scan_recovery():
         f.flush()
         run('refresh', 'pending', source)
         pending = [['pending', '3', 'dir/twin']]
+        details = [pending[0] + ['Locked by another process. Close the writer and retry.',
+                                'Extended attributes could not be inspected.']]
+        assert rows('unverified', 'pending', source, '0', '--details') == details
+        assert rows('status', 'pending')[1][22] == '1'
+        run('verify', 'locked.ccs')
         assert rows('unverified', 'pending', source, '0') == pending
         run('retry', 'pending', source, 'dir/twin', expected=1)
         assert rows('unverified', 'pending', source, '0') == pending
@@ -213,9 +218,12 @@ def scan_recovery():
     os.rename('locked', 'away')
     run('retry', 'pending', source, 'dir/twin', expected=1)
     assert rows('unverified', 'pending', source, '0') == pending
+    assert rows('unverified', 'pending', source, '0', '--details') == details
     os.rename('away', 'locked')
     assert run('retry', 'pending', source, 'dir/twin') == 'verified\t1\t0'
     assert not rows('unverified', 'pending', source, '0')
+    assert not rows('unverified', 'pending', source, '0', '--details')
+    assert rows('status', 'pending')[1][22] == '0'
     listing = rows('list', 'pending', source, 'dir')
     assert listing[0][-1] == hashlib.sha512(b'new').hexdigest()
     assert listing[1][-1] == hashlib.sha512(b'old').hexdigest()

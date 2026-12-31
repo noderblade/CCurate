@@ -21,7 +21,8 @@ struct branch {
 struct chart {
     struct page *tab;
     struct branch *root, *hover;
-    GtkWidget *canvas, *info;
+    GtkWidget *canvas, *info, *split, *list, *picker, *sort;
+    GtkSizeGroup *columns[6];
     double x, y, radius, step;
     guint depth;
 };
@@ -44,6 +45,9 @@ static void free_branch(gpointer data)
 static void free_chart(gpointer data)
 {
     struct chart *view = data;
+    for (guint i = 0; i < G_N_ELEMENTS(view->columns); ++i) {
+        g_clear_object(&view->columns[i]);
+    }
     free_branch(view->root);
     g_free(view);
 }
@@ -355,8 +359,10 @@ static void open_branch(GtkWidget *button, gpointer data)
     if (!strcmp(r[2], "dir")) {
         cc_usage_navigate(p, r[3], r[4]);
     } else if (*r[10]) {
+        replace(&p->selection, r[4]);
         cc_usage_open(p, r[10], r[11]);
     } else {
+        replace(&p->selection, r[4]);
         cc_usage_open(p, r[3], r[4]);
     }
 }
@@ -377,6 +383,167 @@ static void toggle(GtkWidget *button, gpointer data)
     gtk_button_set_label(GTK_BUTTON(button), view->tab->usage_treemap ? "Rings" : "Treemap");
     clear_geometry(view->root);
     gtk_widget_queue_draw(view->canvas);
+}
+
+enum metric { FILES, LOGICAL, SHARE, DISTINCT, REPEATED, UNVERIFIED, METRICS };
+static const char *const titles[] = {"Files",    "Logical",  "Share",
+                                     "Distinct", "Repeated", "Unverified"};
+
+static void metrics(struct chart *view, GtkWidget *line, struct branch *v, struct branch *parent)
+{
+    char *text[METRICS] = {0};
+    if (v) {
+        text[FILES] = g_strdup_printf("%" G_GUINT64_FORMAT, v->count);
+        text[LOGICAL] = g_format_size_full(v->size, G_FORMAT_SIZE_IEC_UNITS);
+        text[SHARE] =
+            g_strdup_printf("%.1f%%", parent->value ? 100. * v->value / parent->value : 0);
+        text[DISTINCT] = g_format_size_full(v->distinct, G_FORMAT_SIZE_IEC_UNITS);
+        text[REPEATED] =
+            g_format_size_full(v->size - v->distinct - v->pending, G_FORMAT_SIZE_IEC_UNITS);
+        text[UNVERIFIED] = g_format_size_full(v->pending, G_FORMAT_SIZE_IEC_UNITS);
+    }
+    for (guint i = 0; i < METRICS; ++i) {
+        GtkWidget *cell = caption(line, v ? "mono" : "small", "%s", v ? text[i] : titles[i]);
+        g_free(text[i]);
+        gtk_label_set_xalign(GTK_LABEL(cell), 1);
+        gtk_label_set_ellipsize(GTK_LABEL(cell), PANGO_ELLIPSIZE_NONE);
+        gtk_size_group_add_widget(view->columns[i], cell);
+        gtk_widget_set_visible(cell, (view->tab->usage_columns & (1u << i)) != 0);
+    }
+}
+
+static void visible_changed(GtkCheckButton *item, gpointer data)
+{
+    struct chart *view = data;
+    guint index = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item), "index"));
+    gboolean visible = gtk_check_button_get_active(item);
+    if (visible) {
+        view->tab->usage_columns |= 1u << index;
+    } else {
+        view->tab->usage_columns &= ~(1u << index);
+    }
+    for (GSList *l = gtk_size_group_get_widgets(view->columns[index]); l; l = l->next) {
+        gtk_widget_set_visible(l->data, visible);
+    }
+}
+
+static void fit_names(GtkWidget *widget)
+{
+    if (g_object_get_data(G_OBJECT(widget), "branch-name")) {
+        GtkWidget *name = gtk_button_get_child(GTK_BUTTON(widget));
+        if (GTK_IS_LABEL(name)) {
+            gtk_label_set_ellipsize(GTK_LABEL(name), PANGO_ELLIPSIZE_NONE);
+        }
+    }
+    for (GtkWidget *w = gtk_widget_get_first_child(widget); w; w = gtk_widget_get_next_sibling(w)) {
+        if (gtk_widget_get_visible(w)) {
+            fit_names(w);
+        }
+    }
+}
+
+static void position_split(struct chart *view, gboolean cycle)
+{
+    struct page *p = view->tab;
+    if (cycle) {
+        p->usage_layout = (p->usage_layout + 1) % 4;
+    }
+    int w = gtk_widget_get_width(view->split);
+    int h = gtk_widget_get_height(view->split);
+    gboolean stack =
+        p->usage_layout == 3 || (!p->usage_layout && (w < 700 || p->desk->scale >= 200));
+    gtk_orientable_set_orientation(GTK_ORIENTABLE(view->split),
+                                   stack ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL);
+    double ratio = p->usage_layout == 1 ? .33 : p->usage_layout == 2 ? .66 : .45;
+    gtk_paned_set_position(GTK_PANED(view->split), (int)((stack ? h : w) * ratio));
+}
+
+static gboolean mapped(GtkWidget *widget, GdkFrameClock *clock, gpointer data)
+{
+    (void)widget;
+    struct chart *view = data;
+    (void)clock;
+    if (gtk_widget_get_width(view->split) <= 0) {
+        return G_SOURCE_CONTINUE;
+    }
+    position_split(view, FALSE);
+    GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(view->list));
+    gtk_adjustment_set_value(adj, view->tab->offset);
+    return G_SOURCE_REMOVE;
+}
+
+static struct chart *active_chart(struct page *p)
+{
+    for (GtkWidget *w = gtk_widget_get_first_child(p->content); w;
+         w = gtk_widget_get_next_sibling(w)) {
+        struct chart *view = g_object_get_data(G_OBJECT(w), "chart");
+        if (view) {
+            return view;
+        }
+    }
+    return NULL;
+}
+
+double cc_usage_scroll(struct page *p)
+{
+    struct chart *view = active_chart(p);
+    if (!view) {
+        return 0;
+    }
+    return gtk_adjustment_get_value(
+        gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(view->list)));
+}
+
+void cc_usage_chart_action(struct page *p, guint key)
+{
+    struct chart *view = active_chart(p);
+    if (!view) {
+        message(p->desk, "Wait for the chart to finish.");
+    } else if (key == GDK_KEY_s || key == GDK_KEY_c) {
+        gtk_menu_button_popup(GTK_MENU_BUTTON(key == GDK_KEY_s ? view->sort : view->picker));
+    } else if (key == GDK_KEY_l) {
+        position_split(view, TRUE);
+    } else if (key == GDK_KEY_w) {
+        fit_names(view->list);
+        message(p->desk, "Fitted the visible names and metrics.");
+    }
+}
+
+static void menu_action(GtkWidget *button, gpointer data)
+{
+    guint key = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "key"));
+    gtk_popover_popdown(GTK_POPOVER(gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER)));
+    cc_usage_key(data, key, key == GDK_KEY_F3 ? 0 : GDK_CONTROL_MASK | GDK_ALT_MASK);
+}
+
+static void menu_item(GtkWidget *box, const char *title, struct page *p, guint key)
+{
+    GtkWidget *item = action(box, title, "link", G_CALLBACK(menu_action), p);
+    g_object_set_data(G_OBJECT(item), "key", GUINT_TO_POINTER(key));
+}
+
+static void columns(struct chart *view, GtkWidget *box)
+{
+    struct page *p = view->tab;
+    view->picker = put(box, gtk_menu_button_new(), NULL);
+    gtk_menu_button_set_label(GTK_MENU_BUTTON(view->picker), "Columns");
+    GtkWidget *menu = gtk_popover_new();
+    GtkWidget *body = column(NULL, 4);
+    cc_menu_content(menu, body);
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(view->picker), menu);
+    if (!p->usage_columns) {
+        p->usage_columns = 64 | 7;
+    }
+    for (guint i = 0; i < METRICS; ++i) {
+        view->columns[i] = gtk_size_group_new(GTK_SIZE_GROUP_HORIZONTAL);
+        GtkWidget *toggle = put(body, gtk_check_button_new_with_label(titles[i]), NULL);
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(toggle), (p->usage_columns & (1u << i)) != 0);
+        g_object_set_data(G_OBJECT(toggle), "index", GUINT_TO_POINTER(i));
+        g_signal_connect(toggle, "toggled", G_CALLBACK(visible_changed), view);
+    }
+    menu_item(body, "Fit visible rows    Ctrl+Alt+W", p, GDK_KEY_w);
+    menu_item(body, "Cycle split    Ctrl+Alt+L", p, GDK_KEY_l);
+    menu_item(body, "Reveal in Files or output    F3", p, GDK_KEY_F3);
 }
 
 static void populate(struct branch *parent, GtkWidget *box);
@@ -415,10 +582,11 @@ static void populate(struct branch *parent, GtkWidget *box)
             !strcmp(v->fields[2], "dir") ? g_strconcat(v->name, "/", NULL) : g_strdup(v->name);
         GtkWidget *button = stretch(action(line, name, "link", G_CALLBACK(open_branch), v));
         gtk_widget_set_tooltip_text(button, v->description);
-        caption(line, "mono", "%" G_GUINT64_FORMAT, v->count);
-        g_autofree char *amount = g_format_size_full(v->size, G_FORMAT_SIZE_IEC_UNITS);
-        caption(line, "mono", "%s", amount);
-        caption(line, "sub", "%.1f%%", parent->value ? 100. * v->value / parent->value : 0);
+        g_object_set_data(G_OBJECT(button), "branch-name", v);
+        if (!g_strcmp0(v->fields[4], v->chart->tab->selection) && *v->fields[4]) {
+            gtk_widget_add_css_class(line, "selected");
+        }
+        metrics(v->chart, line, v, parent);
     }
     if (parent->branches > parent->children->len) {
         caption(box, "sub", "%" G_GUINT64_FORMAT " more entries    /    %s",
@@ -453,15 +621,23 @@ static void controls(struct chart *view, GtkWidget *nav)
         g_object_set_data_full(G_OBJECT(advance), "cursor", g_strdup(next), g_free);
     }
     GtkWidget *picker = put(nav, gtk_menu_button_new(), NULL);
-    static const char *const labels[] = {"Logical bytes", "File count", "Name", "Distinct bytes",
-                                         "Repeated bytes"};
-    guint order = p->sort_key & 7;
-    g_autofree char *title = g_strdup_printf("Sort    /    %s", labels[order]);
+    view->sort = picker;
+    static const char *const labels[] = {"Logical bytes",  "File count",     "Name",
+                                         "Distinct bytes", "Repeated bytes", "Unverified bytes"};
+    guint order = p->sort_key & ORDER_MASK;
+    g_autofree char *title =
+        g_strdup_printf("Sort    /    %s %s", labels[order],
+                        ((order == 2) != ((p->sort_key & REVERSE_ORDER) != 0)) ? "↑" : "↓");
     gtk_menu_button_set_label(GTK_MENU_BUTTON(picker), title);
     GtkWidget *choices = column(NULL, 4);
     GtkWidget *menu = gtk_popover_new();
     cc_menu_content(menu, choices);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(picker), menu);
+    GtkWidget *reverse =
+        action(choices, "Reverse    Ctrl+Shift+S", "border", G_CALLBACK(order_click), p);
+    g_object_set_data(G_OBJECT(reverse), "order",
+                      GUINT_TO_POINTER(order | ((p->sort_key ^ REVERSE_ORDER) & REVERSE_ORDER)));
+    columns(view, nav);
     for (guint i = 0; i < G_N_ELEMENTS(labels); i++) {
         GtkWidget *item = action(choices, labels[i], "link", G_CALLBACK(order_click), p);
         g_object_set_data(G_OBJECT(item), "order", GUINT_TO_POINTER(i));
@@ -514,6 +690,7 @@ void cc_usage_render_tree(struct page *p, char **lines)
     GtkWidget *container = column(p->content, 10);
     g_object_set_data_full(G_OBJECT(container), "chart", view, free_chart);
     GtkWidget *split = put(container, gtk_paned_new(GTK_ORIENTATION_HORIZONTAL), NULL);
+    view->split = split;
     gtk_paned_set_wide_handle(GTK_PANED(split), TRUE);
     gtk_widget_set_size_request(split, 370, 340);
     gtk_widget_set_vexpand(split, TRUE);
@@ -530,7 +707,11 @@ void cc_usage_render_tree(struct page *p, char **lines)
     GtkWidget *list = scroll(NULL, table);
     gtk_widget_set_size_request(list, 180, 280);
     gtk_paned_set_end_child(GTK_PANED(split), list);
-    caption(table, "small", "NAME    /    FILES    /    LOGICAL SIZE    /    SHARE OF PARENT");
+    view->list = list;
+    GtkWidget *head = row(table, 6);
+    stretch(caption(head, "small", "Name"));
+    metrics(view, head, NULL, NULL);
+    gtk_widget_add_tick_callback(split, mapped, view, NULL);
     view->info = caption(container, "mono", "%s", view->root->description);
     populate(view->root, table);
     caption(container, "sub",

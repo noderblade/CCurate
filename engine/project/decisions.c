@@ -1,4 +1,5 @@
 #include "decisions.h"
+#include "portable.h"
 #include "approval.h"
 #include "../session/internal.h"
 #include <inttypes.h>
@@ -9,33 +10,6 @@
  * and full path. Content labels use verified SHA-512 and byte count. */
 static const char *const goals[] = {"all", "subset", "decide"};
 static const char *const kinds[] = {"review", "reject", "tag", "collection"};
-
-static int subject_order(const struct cc_decision *a, const struct cc_decision *b)
-{
-    if (a->kind != b->kind)
-        return a->kind < b->kind ? -1 : 1;
-    if (!!a->key != !!b->key)
-        return a->key ? 1 : -1;
-    if (a->key)
-        return cc_key_cmp(a->key, b->key);
-    if (a->source != b->source)
-        return a->source < b->source ? -1 : 1;
-    return cc_path_order(a->path, b->path);
-}
-
-int cc_decision_order(const struct cc_decision *a, const struct cc_decision *b)
-{
-    int cmp = subject_order(a, b);
-    return cmp ? cmp : strcmp(a->name ? a->name : "", b->name ? b->name : "");
-}
-
-void cc_decision_clear(struct cc_decision *d)
-{
-    free(d->key);
-    free(d->path);
-    free(d->name);
-    *d = (struct cc_decision){0};
-}
 
 static size_t position(const struct cc_project *p, const struct cc_decision *key)
 {
@@ -68,7 +42,7 @@ static const char *rejection(const struct cc_project *p, size_t source, const ch
 {
     struct cc_decision key = {.source = source, .path = (char *)path, .kind = CC_REJECTED};
     size_t i = position(p, &key);
-    if (i < p->n_decisions && !subject_order(&key, p->decisions + i))
+    if (i < p->n_decisions && !cc_subject_order(&key, p->decisions + i))
         return p->decisions[i].path;
     if (!i)
         return NULL;
@@ -205,7 +179,7 @@ static void show_labels(const struct cc_project *p, struct cc_decision key)
 {
     for (size_t i = position(p, &key); i < p->n_decisions; i++) {
         const struct cc_decision *d = p->decisions + i;
-        if (subject_order(d, &key))
+        if (cc_subject_order(d, &key))
             break;
         fprintf(cc_output(), "%s\t%s\t", kinds[d->kind], d->key ? "content" : "path");
         escaped(d->name);
@@ -447,6 +421,26 @@ static int decide_entry(struct cc_project *p, const char *op, size_t source, str
 
 int cc_decide(struct cc_project *p, const char *op, int n, char **args, struct cc_error *err)
 {
+    /* The dispatcher publishes the project exactly once after success. A bad
+     * path or cancellation leaves the on-disk decisions unchanged. */
+    if (!strcmp(op, "review") && n >= 1 && !strcmp(args[0], "--batch")) {
+        if (p->image || n < 4 || n % 2 || (strcmp(args[1], "on") && strcmp(args[1], "off"))) {
+            return cc_fail(err, "Choose on or off followed by source and path pairs");
+        }
+        for (int i = 2; i < n; i += 2) {
+            if (cc_cancelled) {
+                return cc_fail(err, "Batch review cancelled");
+            }
+            if (!strcmp(args[i], "--batch")) {
+                return cc_fail(err, "Invalid source in batch review");
+            }
+            char *entry[] = {args[i], args[i + 1], args[1]};
+            if (cc_decide(p, "review", 3, entry, err)) {
+                return -1;
+            }
+        }
+        return 0;
+    }
     if (!n && (!strcmp(op, "goal") || !strcmp(op, "labels"))) {
         fprintf(cc_output(), "goal\t%s\n", goals[p->goal]);
         return !strcmp(op, "labels") ? labels(p, err) : 0;

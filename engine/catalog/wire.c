@@ -115,6 +115,8 @@ static int read_manifest(struct cc_catalog *c, struct cc_error *err)
     m->unique_bytes = cc_get64(h + 184);
     m->unverified = cc_get64(h + 192);
     m->empty = cc_get64(h + 200);
+    m->metadata_partial = cc_get64(h + 320);
+    m->issues = cc_get64(h + 328);
     m->scanned = (int64_t)cc_get64(h + 208);
     m->n_exclude = cc_get32(h + 216);
     d->root_count = cc_get32(h + 220);
@@ -122,7 +124,9 @@ static int read_manifest(struct cc_catalog *c, struct cc_error *err)
     d->end_frames = cc_get64(h + 232);
     if (strnlen(m->uuid, 37) != 36 || strnlen(m->token, 37) != 36 || m->rows >= CC_LIMIT ||
         m->files > m->rows || m->dirs > m->rows - m->files || m->groups > m->files ||
-        m->empty > m->files || m->unverified > m->rows || m->unique_bytes > m->logical_bytes ||
+        m->empty > m->files || m->unverified > m->files || m->unique_bytes > m->logical_bytes ||
+        m->issues > m->rows || m->issues < m->unverified || m->issues < m->metadata_partial ||
+        m->issues > m->unverified + m->metadata_partial ||
         d->root_count > m->rows || d->strings > CC_STRING_MAX || m->n_exclude > d->strings / 2 ||
         d->end_frames < CC_PAGE + d->strings || d->end_frames > length) {
         return cc_fail(err, "Invalid catalog manifest");

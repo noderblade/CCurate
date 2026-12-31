@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "private.h"
+#include "ccurate/embedded.h"
 
 #include <stdlib.h>
 
@@ -61,6 +62,7 @@ static int verify_rows(struct cc_catalog *c, const uint32_t *seen, const uint64_
                        struct cc_error *err)
 {
     uint64_t files = 0, dirs = 0, empty = 0, unverified = 0, bytes = 0;
+    uint64_t partial = 0, issues = 0;
     uint64_t cursor = c->disk.root_count;
     uint32_t last = CC_NONE, parent_end = c->disk.root_count;
     char *name = NULL;
@@ -75,6 +77,8 @@ static int verify_rows(struct cc_catalog *c, const uint32_t *seen, const uint64_
         if (cc_read_entry(c, i, &e, &parent, err)) {
             goto done;
         }
+        partial += !!(e.meta_flags & CC_META_INCOMPLETE);
+        issues += (e.meta_flags & CC_META_INCOMPLETE) || (e.kind == CC_FILE && !e.verified);
         bool valid = (i < c->disk.root_count) == (parent == CC_NONE) &&
                      (last == CC_NONE || parent >= last) &&
                      (last != parent || !name || strcmp(name, e.path) < 0);
@@ -129,6 +133,7 @@ static int verify_rows(struct cc_catalog *c, const uint32_t *seen, const uint64_
         }
     }
     if (files != c->info.files || dirs != c->info.dirs || bytes != c->info.logical_bytes ||
+        partial != c->info.metadata_partial || issues != c->info.issues ||
         empty != c->info.empty || unverified != c->info.unverified || cursor != c->info.rows) {
         cc_fail(err, "Catalog aggregate mismatch");
         goto done;

@@ -1,33 +1,10 @@
+#include "ccurate/embedded.h"
 #include "internal.h"
 #include <string.h>
 
 static uint32_t le32(const uint8_t *p)
 {
     return p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
-
-bool cc_metadata_valid(const struct cc_entry *e)
-{
-    if (!e) {
-        return false;
-    }
-    size_t n = e->metadata_size;
-    const uint8_t *p = e->metadata;
-    if (n && !p) {
-        return false;
-    }
-    while (n) {
-        if (n < 8) {
-            return false;
-        }
-        size_t name = le32(p), size = le32(p + 4);
-        if (!name || name > n - 8 || size > n - 8 - name || memchr(p + 8, 0, name)) {
-            return false;
-        }
-        n -= 8 + name + size;
-        p += 8 + name + size;
-    }
-    return true;
 }
 
 #ifndef _WIN32
@@ -244,6 +221,14 @@ int cc_verify_fd(int fd, const struct cc_entry *e, struct cc_error *err)
 int cc_verify_path(int root, const char *path, const struct cc_entry *e, bool metadata,
                    struct cc_error *err)
 {
+    enum cc_check_reason reason;
+    return cc_verify_observation(root, path, e, metadata, &reason, err);
+}
+
+int cc_verify_observation(int root, const char *path, const struct cc_entry *e, bool metadata,
+                          enum cc_check_reason *reason, struct cc_error *err)
+{
+    *reason = CC_CHECK_ACCESS;
     int fd = cc_open_input(root, path);
     if (fd < 0) {
         return cc_fail(err, "Output missing or inaccessible: %s", path);
@@ -251,14 +236,25 @@ int cc_verify_path(int root, const char *path, const struct cc_entry *e, bool me
     /* A restore may select an alternate origin whose metadata differs from
      * the output. An audit checks bytes and metadata on one stable handle. */
     struct stat before, after;
-    int rc =
-        fstat(fd, &before) ? cc_fail(err, "Cannot inspect %s", path) : cc_verify_fd(fd, e, err);
-    if (!rc && metadata)
-        rc = cc_metadata(fd, e, false, err);
+    if (fstat(fd, &before)) {
+        close(fd);
+        return cc_fail(err, "Cannot inspect %s", path);
+    }
+    *reason = CC_CHECK_BYTES;
+    int rc = cc_verify_fd(fd, e, err);
     if (!rc) {
+        *reason = CC_CHECK_METADATA;
+        if (metadata) {
+            rc = cc_metadata(fd, e, false, err);
+        }
+        /* Even a metadata discrepancy can establish a stable payload read.
+         * Losing this identity check must invalidate both observations. */
         int now = cc_open_input(root, path);
         if (now < 0 || fstat(now, &after) || !cc_unchanged(&before, &after)) {
+            *reason = CC_CHECK_UNSTABLE;
             rc = cc_fail(err, "Output replaced during verification: %s", path);
+        } else if (!rc) {
+            *reason = CC_CHECK_OK;
         }
         if (now >= 0) {
             close(now);
@@ -285,7 +281,7 @@ static bool recorded_only(const uint8_t *name, size_t n)
 /* Call after validating the attribute list. */
 bool cc_log_only(const struct cc_entry *e)
 {
-    size_t n = e->metadata_size;
+    size_t n = cc_attribute_size(e);
     const uint8_t *p = e->metadata;
     while (n) {
         size_t name = le32(p), size = le32(p + 4);
@@ -329,7 +325,7 @@ bool cc_metadata_supported(const struct cc_entry *e)
         return false;
     }
     const uint8_t *p = e->metadata;
-    size_t n = e->metadata_size;
+    size_t n = cc_attribute_size(e);
     while (n) {
         size_t name = le32(p), size = le32(p + 4);
         if (!recorded_only(p + 8, name) && !supported(p + 8, name)) {
@@ -379,7 +375,7 @@ static bool portable_names_match(int fd, const struct cc_entry *e)
         if (len < 6 || memcmp(key, "user.", 5) || recorded_only((const uint8_t *)key, len))
             continue;
         ok = false;
-        for (size_t j = 0; j < e->metadata_size;) {
+        for (size_t j = 0; j < cc_attribute_size(e);) {
             const uint8_t *p = e->metadata + j;
             size_t name = le32(p);
             if (name == len && !memcmp(key, p + 8, len)) {
@@ -450,7 +446,7 @@ int cc_metadata(int fd, const struct cc_entry *e, bool apply, struct cc_error *e
         return cc_fail(err, "Invalid extended metadata for %s", e->path);
     }
     const uint8_t *p = e->metadata;
-    size_t n = e->metadata_size;
+    size_t n = cc_attribute_size(e);
     while (n) {
         size_t name = le32(p), size = le32(p + 4);
         bool match = recorded_only(p + 8, name);

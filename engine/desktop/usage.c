@@ -3,11 +3,11 @@
 /* A chart owns a copy of the input scope. Navigating inside it cannot broaden
  * a filtered result, reassign a mark or change the current output folder. */
 enum display_scope { LOCAL, WHOLE, VIRTUAL, CHECKED, MARKED, RESULTS, SCOPE_COUNT };
-enum { FOLLOW = 16, ELIGIBLE = 16, ORDER_MASK = 7 };
+enum { FOLLOW = 16 };
 static const char *const modes[] = {"source", "project", "plan", "sources", "selection", "search"};
 static const char *const names[] = {"Source",           "Project",   "Virtual output",
                                     "Selected sources", "Selection", "Search results"};
-static const char *const orders[] = {"bytes", "files", "name", "distinct", "repeats"};
+static const char *const orders[] = {"bytes", "files", "name", "distinct", "repeats", "unverified"};
 
 static guint subject(const struct page *p)
 {
@@ -28,6 +28,8 @@ const char *cc_usage_source(struct page *p)
 
 void cc_usage_reset(struct page *p)
 {
+    g_object_set_data(G_OBJECT(p->box), "ancestors", NULL);
+    g_object_set_data(G_OBJECT(p->box), "expanded", NULL);
     p->offset = 0;
     g_ptr_array_set_size(p->back, 0);
     g_ptr_array_set_size(p->forward, 0);
@@ -45,7 +47,7 @@ static void reset_scope(struct page *p, guint scope)
     replace(&p->path, "");
     p->usage_scope = scope;
     p->usage_mode = 0;
-    p->sort_key &= ORDER_MASK;
+    p->sort_key &= ORDER_MASK | REVERSE_ORDER;
     if (p->usage_measure > 1) {
         p->usage_measure = 0;
     }
@@ -200,7 +202,8 @@ static void candidates(GtkWidget *button, gpointer data)
 void cc_usage_order(struct page *p, guint order)
 {
     p->sort_key = (p->sort_key & ELIGIBLE) | order;
-    cc_usage_reset(p);
+    g_ptr_array_set_size(p->back, 0);
+    g_object_set_data(G_OBJECT(p->box), "ancestors", NULL);
     render(p);
 }
 
@@ -282,19 +285,115 @@ void cc_usage_open(struct page *p, const char *id, const char *path)
     show_preview(p->desk, TRUE);
 }
 
+/* Save the page boundary as well as the scroll position. A parent can have
+ * millions of children. Loading the first page cannot restore a deep visit. */
+struct visit {
+    char *source, *path, *filter;
+    GPtrArray *cursors;
+    double y;
+};
+
+static void free_visit(gpointer data)
+{
+    struct visit *v = data;
+    g_free(v->source);
+    g_free(v->path);
+    g_free(v->filter);
+    g_ptr_array_unref(v->cursors);
+    g_free(v);
+}
+
 void cc_usage_navigate(struct page *p, const char *id, const char *path)
 {
-    if (subject(p) == LOCAL && strcmp(p->path, path)) {
+    GPtrArray *history = g_object_get_data(G_OBJECT(p->box), "ancestors");
+    if (!history) {
+        history = g_ptr_array_new_with_free_func(free_visit);
+        g_object_set_data_full(G_OBJECT(p->box), "ancestors", history,
+                               (GDestroyNotify)g_ptr_array_unref);
+    }
+    const char *current_id = cc_usage_source(p);
+    g_autofree char *to_id = g_strdup(id);
+    g_autofree char *to_path = g_strdup(path);
+    g_autofree char *child = g_strdup(p->path);
+    gboolean descending =
+        (*id && !*current_id) ||
+        (*path && (!*child || (g_str_has_prefix(path, child) && path[strlen(child)] == '/')));
+    if (descending) {
+        struct visit *v = g_new0(struct visit, 1);
+        v->source = g_strdup(current_id);
+        v->path = g_strdup(child);
+        v->filter = g_strdup(p->folder_filter);
+        v->cursors = p->back;
+        v->y = cc_usage_scroll(p);
+        p->back = g_ptr_array_new_with_free_func(g_free);
+        if (history->len == 128) {
+            g_ptr_array_remove_index(history, 0);
+        }
+        g_ptr_array_add(history, v);
+    }
+    if (subject(p) == LOCAL && strcmp(child, path)) {
         replace(&p->folder_filter, "");
     }
-    replace(&p->selection_id, id);
-    replace(&p->path, path);
-    cc_usage_reset(p);
+    replace(&p->selection_id, to_id);
+    replace(&p->path, to_path);
+    p->offset = 0;
+    g_ptr_array_set_size(p->back, 0);
+    replace(&p->selection, "");
+    if (!descending) {
+        while (history->len) {
+            struct visit *v = g_ptr_array_index(history, history->len - 1);
+            gboolean found = !strcmp(v->source, to_id) && !strcmp(v->path, to_path);
+            if (found) {
+                g_ptr_array_unref(p->back);
+                p->back = g_ptr_array_ref(v->cursors);
+                replace(&p->folder_filter, v->filter);
+                replace(&p->selection, child);
+                p->offset = (guint64)MAX(v->y, 0);
+            }
+            g_ptr_array_remove_index(history, history->len - 1);
+            if (found) {
+                break;
+            }
+        }
+    }
     render(p);
+}
+
+void cc_usage_reveal(struct page *p)
+{
+    gboolean virtual_tree = subject(p) == VIRTUAL;
+    const char *id = cc_usage_source(p);
+    if (!virtual_tree && (!*id || !lookup(p->desk, id))) {
+        message(p->desk, "Open a contributing source first.");
+        return;
+    }
+    g_autofree char *folder = g_strdup(p->path);
+    g_autofree char *selected = g_strdup(p->selection);
+    g_autofree char *source = g_strdup(id);
+    gboolean pinned = p->pinned;
+    p->pinned = TRUE;
+    struct page *tab = cc_new_tab(p->desk, virtual_tree ? output : files,
+                                  virtual_tree ? NULL : source, main_group);
+    if (tab) {
+        replace(&tab->path, folder);
+        if (selected && *selected) {
+            g_autofree char *dir = g_path_get_dirname(selected);
+            replace(&tab->path, strcmp(dir, ".") ? dir : "");
+            replace(&tab->selection, selected);
+            replace(&tab->selection_id, source);
+            if (!virtual_tree) {
+                g_autofree char *name = g_path_get_basename(selected);
+                replace(&tab->folder_filter, name);
+            }
+        }
+        render(tab);
+    }
+    p->pinned = pinned;
 }
 
 void cc_usage_page(struct page *p, const char *cursor)
 {
+    p->offset = 0;
     if (cursor && *cursor) {
         g_ptr_array_add(p->back, g_strdup(cursor));
     } else if (p->back->len) {
@@ -429,12 +528,14 @@ void cc_usage_start(struct page *p)
     const char *cursor = p->back->len ? g_ptr_array_index(p->back, p->back->len - 1) : "-";
     g_autoptr(GPtrArray) args = g_ptr_array_new_with_free_func(g_free);
     g_autofree char *depth = g_strdup_printf("%u", p->usage_depth);
+    g_autofree char *order = g_strconcat(p->sort_key & REVERSE_ORDER ? "reverse-" : "",
+                                         orders[p->sort_key & ORDER_MASK], NULL);
     const char *values[] = {d->cli,
                             "usage",
                             d->project,
                             "--tree",
                             depth,
-                            orders[p->sort_key & ORDER_MASK],
+                            order,
                             p->sort_key & ELIGIBLE ? "eligible" : "all",
                             cursor,
                             modes[subject(p)],
@@ -458,11 +559,34 @@ gboolean cc_usage_key(struct page *p, guint key, GdkModifierType state)
         return FALSE;
     }
     gboolean ctrl = state & GDK_CONTROL_MASK;
+    gboolean alt = state & GDK_ALT_MASK;
+    guint lower = gdk_keyval_to_lower(key);
     if (key == GDK_KEY_Escape && p->directory_request) {
         stop_directory(p);
         message(p->desk, "Stopping Disk Usage…");
     } else if (p->usage_mode) {
         return FALSE;
+    } else if (ctrl && alt && (lower == GDK_KEY_l || lower == GDK_KEY_c || lower == GDK_KEY_w)) {
+        cc_usage_chart_action(p, lower);
+    } else if (ctrl && alt && (key == GDK_KEY_Page_Down || key == GDK_KEY_Page_Up)) {
+        if (p->selection && *p->selection && p->desk->selected && *p->desk->selected) {
+            struct page *detail = show_preview(p->desk, TRUE);
+            if (detail) {
+                browser_key(detail, key, state);
+            }
+        } else {
+            message(p->desk, "Select a file for its current locations.");
+        }
+    } else if (alt) {
+        return FALSE;
+    } else if (ctrl && lower == GDK_KEY_s) {
+        if (state & GDK_SHIFT_MASK) {
+            cc_usage_order(p, (p->sort_key ^ REVERSE_ORDER) & (REVERSE_ORDER | ORDER_MASK));
+        } else {
+            cc_usage_chart_action(p, lower);
+        }
+    } else if (!ctrl && key == GDK_KEY_F3) {
+        cc_usage_reveal(p);
     } else if (ctrl && key == GDK_KEY_f && subject(p) != VIRTUAL) {
         candidates(NULL, p);
     } else if (ctrl && key == GDK_KEY_Home) {

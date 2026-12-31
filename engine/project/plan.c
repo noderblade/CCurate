@@ -1,4 +1,5 @@
 #include "approval.h"
+#include "portable.h"
 #include "job.h"
 #include "ccurate/binding.h"
 #include <stdlib.h>
@@ -41,17 +42,23 @@ int cc_open_sources(struct cc_project *p, struct cc_error *err)
         p->approved = false;
     if (cc_reconcile_approval(p, err))
         return -1;
+    return cc_project_snapshot(p, p->revision, p->count, p->snapshot, err);
+}
+
+int cc_project_snapshot(const struct cc_project *p, const char revision[37], size_t count,
+                        char snapshot[65], struct cc_error *err)
+{
     /* Bind review to this revision, publication set and observed mounts.
      * Layout edits alone keep the revision. Hints stay local to this job. */
     const size_t stride = 37 + sizeof(struct cc_root_hint);
-    if (p->count > (SIZE_MAX - 37) / stride)
+    if (count > p->count || count > (SIZE_MAX - 37) / stride)
         return cc_fail(err, "Too many sources");
-    size_t length = 37 + p->count * stride;
+    size_t length = 37 + count * stride;
     char *tokens = calloc(1, length);
     if (!tokens)
         return cc_fail(err, "Cannot verify project snapshot");
-    memcpy(tokens, p->revision, 37);
-    for (size_t i = 0; i < p->count; i++) {
+    memcpy(tokens, revision, 37);
+    for (size_t i = 0; i < count; i++) {
         const struct cc_source *s = &p->sources[i];
         if (!s->info)
             continue;
@@ -64,189 +71,8 @@ int cc_open_sources(struct cc_project *p, struct cc_error *err)
     free(tokens);
     if (rc)
         return cc_fail(err, "Cannot verify project snapshot");
-    cc_hex(digest, 32, p->snapshot);
+    cc_hex(digest, 32, snapshot);
     return 0;
-}
-
-/* Index values are one-based offsets valid only during this load. Probe by the
- * digest prefix, verify every candidate against the entire approved key. */
-static size_t slot_for(struct cc_project *p, const struct cc_key *key)
-{
-    size_t i;
-    memcpy(&i, key->sha512, sizeof(i));
-    i &= p->slots - 1;
-    while (p->index[i]) {
-        const struct cc_selection *a = &p->items[p->index[i] - 1];
-        if (a->kind == CC_FILE && a->key.size && !cc_key_cmp(key, &a->key))
-            break;
-        i = (i + 1) & (p->slots - 1);
-    }
-    return i;
-}
-
-/* Directories and empty files have path coverage only. FNV routing is local
- * to this table. Always compare the full source, type, path and length. */
-static size_t path_slot(struct cc_project *p, size_t source, uint32_t kind, const char *path,
-                        uint64_t size)
-{
-    size_t i = 14695981039346656037ull ^ source;
-    for (const unsigned char *s = (const unsigned char *)path; *s; ++s)
-        i = (i ^ *s) * 1099511628211ull;
-    i &= p->slots - 1;
-    while (p->index[i]) {
-        const struct cc_selection *a = &p->items[p->index[i] - 1];
-        if (a->source == source && a->kind == kind && a->key.size == size && !strcmp(a->path, path))
-            break;
-        i = (i + 1) & (p->slots - 1);
-    }
-    return i;
-}
-
-static int index_item(struct cc_project *p, size_t i, struct cc_error *err)
-{
-    const struct cc_selection *a = &p->items[i];
-    if (a->source == CC_NO_SOURCE) {
-        return 0;
-    }
-    size_t pos;
-    if (a->kind == CC_FILE && a->key.size) {
-        pos = slot_for(p, &a->key);
-        if (p->index[pos])
-            return cc_fail(err, "Duplicate content in plan");
-    } else {
-        /* Multiple placements of an empty file may share one coverage entry. */
-        pos = path_slot(p, a->source, a->kind, a->path, a->key.size);
-    }
-    p->index[pos] = i + 1;
-    return 0;
-}
-
-static int reindex(struct cc_project *p, struct cc_error *err)
-{
-    size_t slots = 16;
-    while (slots / 2 <= p->n)
-        slots *= 2;
-    if (slots == p->slots && p->index) {
-        memset(p->index, 0, slots * sizeof(*p->index));
-    } else {
-        size_t *table = calloc(slots, sizeof(*table));
-        if (!table)
-            return cc_fail(err, "Cannot allocate plan index");
-        free(p->index);
-        p->index = table;
-        p->slots = slots;
-    }
-    for (size_t i = 0; i < p->n; i++) {
-        if (!(i % 4096) && cc_cancelled)
-            return cc_fail(err, "Plan indexing cancelled");
-        if (index_item(p, i, err))
-            return -1;
-    }
-    return 0;
-}
-
-bool cc_covered(struct cc_project *p, const struct cc_entry *e, size_t source)
-{
-    if (!p->n)
-        return false;
-    if (e->kind == CC_FILE && e->verified && e->key.size)
-        return p->index[slot_for(p, &e->key)] != 0;
-    if (e->kind != CC_DIR && !(e->kind == CC_FILE && e->verified))
-        return false;
-    return p->index[path_slot(p, source, e->kind, e->path, e->key.size)] != 0;
-}
-
-/* Ensure that an ancestor sorts before all its descendants and immediately
- * before the first of them, including when names contain arbitrary bytes. */
-int cc_path_order(const char *left, const char *right)
-{
-    const unsigned char *l = (const unsigned char *)left;
-    const unsigned char *r = (const unsigned char *)right;
-    while (*l && *l == *r) {
-        ++l;
-        ++r;
-    }
-    int u = *l == '/' ? 1 : *l ? *l + 1 : 0, v = *r == '/' ? 1 : *r ? *r + 1 : 0;
-    return u - v;
-}
-
-static int destination_order(const void *x, const void *y)
-{
-    const struct cc_selection *a = *(struct cc_selection *const *)x;
-    const struct cc_selection *b = *(struct cc_selection *const *)y;
-    return cc_path_order(a->dest, b->dest);
-}
-
-static int check_plan(struct cc_project *p, struct cc_batch *batch, struct cc_error *err)
-{
-    p->planned_bytes = 0;
-    if (p->image)
-        return cc_fail(err, "Cannot rebuild a shared query view");
-    free(p->by_destination);
-    p->by_destination = NULL;
-    if (reindex(p, err))
-        return -1;
-    if (!p->n)
-        return 0;
-    struct cc_selection **order = calloc(p->n, sizeof(*order));
-    if (!order)
-        return cc_fail(err, "Cannot allocate plan validation");
-    bool sorted = true;
-    for (size_t i = 0; i < p->n; i++) {
-        order[i] = p->items + i;
-        if (order[i]->kind == CC_FILE) {
-            if (order[i]->key.size > UINT64_MAX - p->planned_bytes) {
-                free(order);
-                return cc_fail(err, "Plan size overflow");
-            }
-            p->planned_bytes += order[i]->key.size;
-        }
-        if (sorted && i && cc_path_order(order[i - 1]->dest, order[i]->dest) > 0)
-            sorted = false;
-    }
-    if (!sorted)
-        qsort(order, p->n, sizeof(*order), destination_order);
-    int rc = 0;
-    for (size_t i = 0; i < p->n; i++) {
-        struct cc_selection *a = order[i];
-        if (!(i % 4096) && cc_cancelled) {
-            rc = cc_fail(err, "Plan validation cancelled");
-            break;
-        }
-        if (!cc_valid_path(a->dest) || cc_under(".ccurate", a->dest)) {
-            rc = cc_fail(err, "Invalid destination: %s", a->dest);
-            break;
-        }
-        if (i + 1 == p->n || (strcmp(a->dest, order[i + 1]->dest) &&
-                              (a->kind == CC_DIR || !cc_under(a->dest, order[i + 1]->dest)))) {
-            continue;
-        }
-        rc = cc_fail(err, "Conflicting destination: %s", a->dest);
-        if (!batch || !batch->limit) {
-            break;
-        }
-        if (!batch->conflicts) {
-            batch->conflicts = calloc(batch->limit, sizeof(*batch->conflicts));
-            if (!batch->conflicts) {
-                rc = cc_fail(err, "Cannot allocate destination conflicts");
-                break;
-            }
-        }
-        batch->conflicts[batch->collisions++] = (struct cc_conflict){a, order[i + 1]};
-        if (batch->collisions == batch->limit) {
-            break;
-        }
-    }
-    if (rc)
-        free(order);
-    else
-        p->by_destination = order;
-    return rc;
-}
-
-int cc_plan_check(struct cc_project *p, struct cc_error *err)
-{
-    return check_plan(p, NULL, err);
 }
 
 void cc_batch_clear(struct cc_batch *batch)
@@ -316,7 +142,7 @@ static int append_item(struct cc_project *p, struct cc_batch *batch, size_t sour
         }
         batch->logical += e->key.size;
         if (cc_covered(p, e, source)) {
-            size_t index = p->index[slot_for(p, &e->key)] - 1;
+            size_t index = p->index[cc_slot_for(p, &e->key)] - 1;
             if (index < batch->before && batch->seen) {
                 uint8_t mask = (uint8_t)(1u << (index % 8));
                 if (!(batch->seen[index / 8] & mask)) {
@@ -346,8 +172,8 @@ static int append_item(struct cc_project *p, struct cc_batch *batch, size_t sour
     if (!a->path || !a->dest)
         return cc_fail(err, "Out of memory");
     if (p->n >= p->slots / 2)
-        return reindex(p, err);
-    return index_item(p, p->n - 1, err);
+        return cc_reindex(p, err);
+    return cc_index_item(p, p->n - 1, err);
 }
 
 static int add_path(struct cc_project *p, struct cc_batch *batch, size_t source,
@@ -388,29 +214,6 @@ static int add_path(struct cc_project *p, struct cc_batch *batch, size_t source,
     return 0;
 }
 
-static void release_delta(struct cc_delta *d)
-{
-    if (d->saved)
-        for (size_t i = 0; i < d->n; i++) {
-            cc_drop_facts(&d->saved[i]);
-            free(d->saved[i].path);
-            free(d->saved[i].dest);
-        }
-    free(d->from);
-    free(d->to);
-    free(d->spans);
-    free(d->saved);
-    *d = (struct cc_delta){0};
-}
-
-void cc_forget(struct cc_project *p)
-{
-    struct cc_history *history = &p->history;
-    while (history->count)
-        release_delta(&history->edits[--history->count]);
-    history->cursor = 0;
-}
-
 /* The caller discards the private working copy on failure. A new edit
  * truncates only the redo branch. The retained tail is valid on its own. */
 static struct cc_delta *remember(struct cc_project *p, enum cc_edit op, size_t n,
@@ -418,9 +221,9 @@ static struct cc_delta *remember(struct cc_project *p, enum cc_edit op, size_t n
 {
     struct cc_history *history = &p->history;
     while (history->count > history->cursor)
-        release_delta(&history->edits[--history->count]);
+        cc_release_delta(&history->edits[--history->count]);
     if (history->count == CC_MAX_EDITS) {
-        release_delta(history->edits);
+        cc_release_delta(history->edits);
         history->count--;
         memmove(history->edits, history->edits + 1, history->count * sizeof(*history->edits));
     }
@@ -516,7 +319,7 @@ static int batch_edit(struct cc_project *p, struct cc_batch *batch, size_t sourc
             return -1;
         }
     }
-    if (check_plan(p, mixed && batch->preview ? batch : NULL, err)) {
+    if (cc_check_plan(p, mixed && batch->preview ? batch : NULL, err)) {
         return -1;
     }
     size_t added = p->n - batch->before;
@@ -825,7 +628,7 @@ static int current_file(struct cc_project *p, const struct cc_selection *a, stru
     review->mtime = e->mtime_ns;
     review->attrs = e->metadata_size;
     if (e->key.size && cc_covered(p, e, a->source)) {
-        review->duplicate = p->items[p->index[slot_for(p, &e->key)] - 1].dest;
+        review->duplicate = p->items[p->index[cc_slot_for(p, &e->key)] - 1].dest;
     }
     uint64_t base = p->planned_bytes - a->key.size;
     if (UINT64_MAX - base < (review->duplicate ? 0 : e->key.size)) {

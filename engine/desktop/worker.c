@@ -1,5 +1,6 @@
 #include "ccurate/project.h"
 #include "ui.h"
+#include "attempts.h"
 #include <fcntl.h>
 #include <glib/gstdio.h>
 #include <string.h>
@@ -9,6 +10,10 @@
 
 struct operation {
     struct desk *desk;
+    struct cc_attempt *attempt;
+    struct operation *next;
+    struct cc_scan_batch *batch;
+    char *tag, *visible;
     response_fn done;
     GWeakRef page;
     guint serial, generation, token;
@@ -82,19 +87,43 @@ static gboolean owns_job(const struct page *p, const struct operation *op)
                !strcmp(verb, "archive-inspect") || !strcmp(verb, "compare-archive");
     if (p->type != scan)
         return FALSE;
-    if (!*p->id)
-        return !strcmp(verb, "scan");
+    if (op->tag)
+        return !strcmp(op->tag, p->id);
     return (!strcmp(verb, "refresh") || !strcmp(verb, "incremental") ||
             !strcmp(verb, "refresh-confirmed") || !strcmp(verb, "retry")) &&
            !strcmp(op->args[3], p->id);
+}
+
+static struct operation *page_job(const struct page *p)
+{
+    for (struct operation *op = p->desk->writer; op; op = op->next)
+        if (owns_job(p, op))
+            return op;
+    return NULL;
+}
+
+char **cc_running_scan(const struct page *p)
+{
+    if (p->type != scan || *p->id != '~')
+        return NULL;
+    struct operation *op = page_job(p);
+    return op ? op->args : NULL;
+}
+
+gboolean cc_attempt_running(struct desk *d, const char *file)
+{
+    for (struct operation *op = d->writer; op; op = op->next)
+        if (!g_strcmp0(file, cc_attempt_file(op->attempt)))
+            return TRUE;
+    return FALSE;
 }
 
 static void stop_clicked(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
     struct desk *d = p->desk;
-    struct operation *op = d->writer;
-    if (button != p->stop || !owns_job(p, op) || op->token != p->stop_token)
+    struct operation *op = page_job(p);
+    if (button != p->stop || !op || op->token != p->stop_token)
         return;
     atomic_store(&op->cancelled, 1);
 #ifdef G_OS_UNIX
@@ -108,13 +137,15 @@ static void stop_clicked(GtkWidget *button, gpointer data)
 void sync_job(struct page *p)
 {
     struct desk *d = p->desk;
-    struct operation *op = d->writer;
+    struct operation *op = page_job(p);
     if (p->type == analysis) {
         cc_manual_busy(p, d->busy != 0);
     }
     if (!p->stop || !p->job_label)
         return;
-    gboolean own = owns_job(p, op);
+    gboolean own = op != NULL;
+    if (!op && p->type == jobs && d->writer && !d->writer->tag)
+        op = d->writer;
     p->stop_token = own ? op->token : 0;
     gtk_widget_set_sensitive(p->stop, own && !atomic_load(&op->cancelled));
     gtk_widget_set_tooltip_text(p->stop, own ? "Request a safe stop for this job"
@@ -123,13 +154,28 @@ void sync_job(struct page *p)
     gtk_widget_set_visible(p->job_label, visible);
     if (visible) {
         g_autofree char *state =
-            g_strdup_printf("%s    /    %s", op->args[1], d->progress ? d->progress : "Starting…");
+            g_strdup_printf("%s    /    %s", op->args[1], op->visible ? op->visible : "Starting…");
         gtk_label_set_text(GTK_LABEL(p->job_label), state);
         gtk_widget_set_tooltip_text(p->job_label, state);
     }
 }
 
-static void sync_jobs(struct desk *d)
+static void live_scans(struct page *p, GtkWidget *box)
+{
+    struct desk *d = p->desk;
+    clear_box(box);
+    for (struct operation *op = d->writer; op; op = op->next) {
+        if (!op->tag)
+            continue;
+        GtkWidget *line = row(box, 6);
+        caption(line, "mint", "Scanning");
+        link_view(line, d, scan, op->tag, op->args[5], "link");
+        stretch(caption(line, "mono", "%s", op->args[4]));
+        link_view(line, d, scan, op->tag, "Open Scan", "border");
+    }
+}
+
+static void sync_jobs(struct desk *d, gboolean changed_jobs)
 {
     for (int i = 0; i < d->n_groups; ++i) {
         GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
@@ -138,7 +184,43 @@ static void sync_jobs(struct desk *d)
             struct page *p = g_object_get_data(G_OBJECT(w), "page");
             if (p)
                 sync_job(p);
+            if (p && p->type == jobs && changed_jobs) {
+                GtkWidget *box = g_object_get_data(G_OBJECT(w), "live-scans");
+                if (box)
+                    live_scans(p, box);
+            }
         }
+    }
+}
+
+void cc_job_attention(struct page *p)
+{
+    struct desk *d = p->desk;
+    GtkWidget *box = column(p->content, 4);
+    GtkWidget *list = column(box, 4);
+    g_object_set_data(G_OBJECT(p->box), "live-scans", list);
+    live_scans(p, list);
+    cc_attempt_list(p, column(box, 4));
+    for (guint i = 0; d->sources && i < d->sources->len; ++i) {
+        char **s = g_ptr_array_index(d->sources, i);
+        const char *partial = g_strv_length(s) > partial_metadata ? s[partial_metadata] : "0";
+        gboolean missing = !g_strcmp0(s[field_count], "missing");
+        gboolean stale = !g_strcmp0(s[field_count], "changed");
+        if (!missing && !stale && !binding_conflict(s) &&
+            !strcmp(s[pending], "0") && !strcmp(partial, "0")) {
+            continue;
+        }
+        GtkWidget *line = row(box, 6);
+        link_view(line, d, scan, s[uuid], s[label], "link");
+        if (missing || stale || binding_conflict(s)) {
+            caption(line, "gold", "%s", missing ? "Locate the missing catalog"
+                                       : stale ? "Review the changed catalog"
+                                                 : "Reconnect the expected source");
+        } else {
+            caption(line, "gold", "%s unverified files    /    %s incomplete metadata records",
+                    s[pending], partial);
+        }
+        link_view(line, d, scan, s[uuid], "Open Scan", "border");
     }
 }
 
@@ -176,6 +258,7 @@ static void record_sources(void *data, const struct cc_row_sources *row)
 static void record_progress(void *data, const char *line)
 {
     struct operation *op = data;
+    cc_attempt_progress(op->attempt, line);
     g_mutex_lock(&op->mutex);
     g_free(op->progress);
     op->progress = g_strdup(line);
@@ -193,10 +276,12 @@ static gboolean progress_tick(gpointer data)
         return G_SOURCE_CONTINUE;
     if (op->mutation) {
         g_autofree char *safe = g_utf8_make_valid(g_strchomp(line), -1);
-        replace(&op->desk->progress, safe);
-        gtk_label_set_text(GTK_LABEL(op->desk->status), safe);
-        gtk_widget_set_tooltip_text(op->desk->status, safe);
-        sync_jobs(op->desk);
+        replace(&op->visible, safe);
+        g_autofree char *status = op->tag ? g_strdup_printf("%s    /    %s", op->args[5], safe)
+                                          : g_strdup(safe);
+        gtk_label_set_text(GTK_LABEL(op->desk->status), status);
+        gtk_widget_set_tooltip_text(op->desk->status, status);
+        sync_jobs(op->desk, FALSE);
     } else {
         g_autoptr(GObject) widget = g_weak_ref_get(&op->page);
         struct page *p = widget ? g_object_get_data(widget, "page") : NULL;
@@ -212,6 +297,31 @@ static gboolean progress_tick(gpointer data)
 static void release_inventory(gpointer data)
 {
     fclose(data);
+}
+
+/* Only rebind the temporary tabs for this scan. Source registration must
+ * never reopen a closed tab, steal focus or reset another draft. */
+static void scan_finished(struct operation *op, char **lines)
+{
+    struct desk *d = op->desk;
+    const char *id = !op->error && lines && lines[0] && g_uuid_string_is_valid(lines[0])
+                         ? lines[0] : NULL;
+    if (id)
+        g_hash_table_add(d->expanded, g_strdup(id));
+    for (int i = 0; i < d->n_groups; ++i) {
+        GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
+        for (int j = 0; j < gtk_notebook_get_n_pages(book); ++j) {
+            GtkWidget *w = gtk_notebook_get_nth_page(book, j);
+            struct page *p = g_object_get_data(G_OBJECT(w), "page");
+            if (!p || p->type != scan || strcmp(p->id, op->tag))
+                continue;
+            if (id)
+                replace(&p->id, id);
+            else
+                g_object_set_data_full(G_OBJECT(w), "scan-failure", g_strdup(op->error), g_free);
+        }
+    }
+    update_project(d);
 }
 
 static void completed(GObject *source, GAsyncResult *result, gpointer data)
@@ -239,21 +349,31 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
         g_source_remove(op->timer);
     if (op->mutation) {
         d->busy--;
-        d->writer = NULL;
-        g_clear_pointer(&d->progress, g_free);
-        sync_jobs(d);
-        gtk_spinner_stop(GTK_SPINNER(d->activity));
+        struct operation **link = &d->writer;
+        while (*link != op)
+            link = &(*link)->next;
+        *link = op->next;
+#ifdef G_OS_UNIX
+        if (op->batch && (!d->writer || d->writer->batch != op->batch))
+            cc_scan_batch_free(op->batch);
+#endif
+        sync_jobs(d, TRUE);
+        if (!d->busy)
+            gtk_spinner_stop(GTK_SPINNER(d->activity));
     }
     gboolean current = !op->serial || (p && p->serial == op->serial);
     if (d->generation == op->generation && op->mutation && op->error) {
-        if (!strcmp(op->args[1], "scan"))
-            scan_job(d, NULL, op->error);
-        g_autofree char *status = g_strdup_printf("%s    /    %s", op->args[1], op->error);
+        const char *subject = op->tag ? op->args[5] : op->args[1];
+        g_autofree char *status = g_strdup_printf("%s    /    %s", subject, op->error);
         diagnostic(d, op->result == 2 || atomic_load(&op->cancelled) ? "WARN" : "ERROR", status);
     } else if (d->generation == op->generation && op->mutation) {
-        g_autofree char *status = g_strdup_printf("Completed    /    %s", op->args[1]);
+        g_autofree char *status = g_strdup_printf("Completed    /    %s", op->tag ? op->args[5] : op->args[1]);
         message(d, status);
     }
+    if (d->generation == op->generation && !cc_attempt_saved(op->attempt)) {
+        diagnostic(d, "WARN", "Could not save this job's local recovery notice.");
+    }
+    cc_attempt_release(op->attempt);
     if (op->hint) {
         if (d->generation == op->generation && widget && gtk_widget_get_root(GTK_WIDGET(widget)) &&
             !op->error && op->text && !d->closing && !strcmp(op->snapshot, d->snapshot)) {
@@ -310,7 +430,10 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
             g_object_set_data_full(widget, "source-rows", g_steal_pointer(&op->source_rows),
                                    (GDestroyNotify)g_array_unref);
         }
-        op->done(d, current ? p : NULL, lines, op->error);
+        if (op->tag)
+            scan_finished(op, lines);
+        else
+            op->done(d, current ? p : NULL, lines, op->error);
     }
     g_clear_pointer(&op->source_rows, g_array_unref);
     release_review(op->target);
@@ -318,6 +441,8 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
     g_clear_object(&op->helper);
     g_mutex_clear(&op->mutex);
     g_free(op->progress);
+    g_free(op->visible);
+    g_free(op->tag);
     if (op->inventory)
         fclose(op->inventory);
     if (op->exposure)
@@ -334,6 +459,7 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
     (void)object;
     (void)cancel;
     struct operation *op = data;
+    cc_attempt_start(op->attempt);
     if (op->helper) {
         g_autoptr(GError) error = NULL;
         g_autofree char *diagnostic = NULL;
@@ -381,6 +507,7 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
         if (out) {
             struct cc_job job = {.exposure = op->exposure,
                                  .target = op->target,
+                                 .scan_batch = op->batch,
                                  .project_cache = &project_cache,
                                  .directory = op->directory,
                                  .output = out,
@@ -434,6 +561,7 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
             g_strdup("Native file operations are not available in this desktop test build.");
 #endif
     }
+    cc_attempt_finish(op->attempt, op->error, atomic_load(&op->cancelled));
     g_task_return_boolean(task, TRUE);
 }
 
@@ -452,7 +580,9 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
                         !strcmp(argv[1], "layout-save") || !strcmp(argv[1], "verify-migration") ||
                         !strcmp(argv[1], "audit") || !strcmp(argv[1], "archive-inspect") ||
                         !strcmp(argv[1], "compare-archive");
-    if (mutation && d->busy) {
+    gboolean initial = !strcmp(argv[1], "scan");
+    gboolean overlap = initial && d->writer && (d->writer->tag || d->writer->helper);
+    if (mutation && d->busy && !overlap) {
         message(d, "A project change is in progress. Try again when it finishes.");
         return;
     }
@@ -503,6 +633,16 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         }
     }
     struct operation *op = g_new0(struct operation, 1);
+#ifdef G_OS_UNIX
+    if (initial) {
+        op->batch = d->writer && d->writer->batch ? d->writer->batch : cc_scan_batch_new();
+        if (!op->batch) {
+            g_free(op);
+            message(d, "Cannot reserve another source scan");
+            return;
+        }
+    }
+#endif
     op->origin = p ? p->type : view_count;
     op->helper = helper;
     op->inventory = findings;
@@ -522,6 +662,7 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         }
         p = NULL;
     }
+    gboolean stats = !strcmp(argv[1], "scope");
     gboolean ordered = !strcmp(argv[1], "directory") || !strcmp(argv[1], "search") ||
                        !strcmp(argv[1], "content") || !strcmp(argv[1], "groups") ||
                        !strcmp(argv[1], "pair") || !strcmp(argv[1], "single");
@@ -559,9 +700,9 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         op->directory = g_object_steal_data(G_OBJECT(p->box), "directory-cache");
         if (!op->directory)
             op->directory = g_new0(struct cc_directory_cache, 1);
-    } else if (p && (archive_read || !strcmp(argv[1], "usage-groups") || !strcmp(argv[1], "usage")))
+    } else if (p && (stats || archive_read || !strcmp(argv[1], "usage-groups") || !strcmp(argv[1], "usage")))
         stop_directory(p);
-    if (p && (op->directory || archive_read || !strcmp(argv[1], "impact-results") ||
+    if (p && (op->directory || stats || archive_read || !strcmp(argv[1], "impact-results") ||
               !strcmp(argv[1], "usage-groups") || !strcmp(argv[1], "usage"))) {
         p->directory_request = op;
         op->timer = g_timeout_add(200, progress_tick, op);
@@ -569,12 +710,16 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
     if (p)
         op->serial = ++p->serial;
     if (mutation) {
+        op->attempt = cc_attempt_new(d, op->args);
         d->busy++;
+        op->next = d->writer;
         d->writer = op;
         op->token = ++d->job_token;
-        if (!strcmp(argv[1], "scan"))
-            scan_job(d, argv, NULL);
-        sync_jobs(d);
+        if (initial) {
+            op->tag = g_strdup_printf("~%u", op->token);
+            show(d, scan, op->tag, main_group);
+        }
+        sync_jobs(d, TRUE);
         gtk_spinner_start(GTK_SPINNER(d->activity));
         const char *subject = !strcmp(argv[1], "scan") ? argv[5]
                               : !strcmp(argv[1], "execute") || !strcmp(argv[1], "verify-migration")

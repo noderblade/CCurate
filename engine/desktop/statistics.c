@@ -1,0 +1,512 @@
+/* Statistics tabs own the complete query they display. A pin freezes that
+ * query, never its answer or permission to read a live source. */
+#include "statistics.h"
+
+static const char *const names[] = {
+    "Project",      "Source",           "Folder",         "Entry",         "Marked paths",
+    "Find results", "Selected sources", "Virtual output", "Archive index", "Comparison results"};
+
+static const char *const subjects[] = {"project",   "source", "folder",  "entry",
+                                       "selection", "search", "sources", "plan"};
+
+static void reset(struct page *p, guint scope, const char *id, const char *path)
+{
+    p->usage_scope = scope;
+    p->usage_mode = 0;
+    p->usage_treemap = FALSE;
+    p->offset = 0;
+    replace(&p->selection_id, id);
+    replace(&p->path, path);
+    replace(&p->folder_filter, "");
+    g_clear_pointer(&p->publication, g_free);
+    g_hash_table_remove_all(p->marks);
+    g_hash_table_remove_all(p->omit);
+}
+
+static void copy_set(GHashTable *dst, GHashTable *src, const char *prefix)
+{
+    GHashTableIter iter;
+    gpointer value;
+    g_hash_table_iter_init(&iter, src);
+    while (g_hash_table_iter_next(&iter, &value, NULL)) {
+        char *key = prefix ? g_strdup_printf("%s:%s", prefix, (char *)value) : g_strdup(value);
+        g_hash_table_add(dst, key);
+    }
+}
+
+static struct page *new_panel(struct desk *d)
+{
+    return cc_new_tab(d, statistics, NULL, d->active == side_group ? main_group : side_group);
+}
+
+static void copy_scope(struct page *p, struct page *src)
+{
+    reset(p, src->usage_scope, src->selection_id, src->path);
+    p->usage_treemap = src->usage_treemap;
+    replace(&p->folder_filter, src->folder_filter);
+    replace(&p->publication, src->publication);
+    copy_set(p->marks, src->marks, NULL);
+    copy_set(p->omit, src->omit, NULL);
+}
+
+void cc_statistics_drill(GtkWidget *button, gpointer data)
+{
+    struct page *src = data;
+    struct page *p = new_panel(src->desk);
+    copy_scope(p, src);
+    p->pinned = TRUE;
+    p->usage_mode = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "metric"));
+    render(p);
+}
+
+void cc_statistics_entry(GtkWidget *button, gpointer data)
+{
+    struct desk *d = data;
+    const char *id = g_object_get_data(G_OBJECT(button), "uuid");
+    const char *path = g_object_get_data(G_OBJECT(button), "path");
+    struct page *p = new_panel(d);
+    p->pinned = TRUE;
+    reset(p, ENTRY, id, path);
+    render(p);
+}
+
+static gboolean transferable(const struct page *p)
+{
+    return p && (p->type == files || p->type == search || p->type == compare || p->type == output ||
+                 p->type == archive || p->type == overview || p->type == source_details ||
+                 p->type == scan || p->type == file_details || p->type == preview);
+}
+
+static void capture(struct page *p, struct page *src)
+{
+    struct desk *d = p->desk;
+    if (src->type == statistics) {
+        copy_scope(p, src);
+        p->pinned = TRUE;
+    } else if (src->type == files || src->type == search) {
+        if (g_hash_table_size(src->marks)) {
+            reset(p, MARKS, NULL, NULL);
+            char **s = lookup(d, src->id);
+            p->publication = search_publication(d);
+            const char *token = src->type == search                         ? p->publication
+                                : s && g_strv_length(s) > publication_token ? s[publication_token]
+                                                                            : NULL;
+            if (token && *token && !g_strcmp0(src->publication, token)) {
+                copy_set(p->marks, src->marks, src->type == files ? src->id : NULL);
+            }
+        } else if (src->selection && *src->selection && src->selection_id && *src->selection_id) {
+            reset(p, ENTRY, src->selection_id, src->selection);
+        } else if (src->type == files) {
+            reset(p, FOLDER, src->id, src->path);
+            replace(&p->folder_filter, src->folder_filter);
+            p->usage_treemap = g_object_get_data(G_OBJECT(src->box), "pending-only") != NULL;
+        } else if (*src->id) {
+            reset(p, COMPARED, src->id, src->path);
+        } else {
+            g_autoptr(GString) query = search_expression(*src->path ? src->path : "? distinct:yes");
+            reset(p, RESULTS, NULL, query->str);
+        }
+    } else if (src->type == preview || src->type == file_details) {
+        reset(p, ENTRY, src->path, src->selection);
+    } else if (src->type == scan || src->type == source_details) {
+        reset(p, SOURCE, src->id, "");
+    } else if (src->type == compare) {
+        reset(p, SOURCES, NULL, NULL);
+        /* Save inclusions, so adding a new source cannot broaden a pinned comparison. */
+        for (guint i = 0; i < d->sources->len; ++i) {
+            char **s = g_ptr_array_index(d->sources, i);
+            if (!g_hash_table_contains(src->omit, s[uuid])) {
+                g_hash_table_add(p->omit, g_strdup(s[uuid]));
+            }
+        }
+    } else if (src->type == output) {
+        reset(p, PLAN, NULL, src->path);
+    } else if (src->type == archive) {
+        reset(p, ARCHIVE, NULL,
+              src->entry ? gtk_editable_get_text(GTK_EDITABLE(src->entry)) : d->target);
+    } else {
+        reset(p, PROJECT, NULL, NULL);
+    }
+    render(p);
+}
+
+void cc_statistics_open(struct page *p)
+{
+    if (p) {
+        capture(new_panel(p->desk), p);
+    }
+}
+
+static struct page *visible(struct desk *d, int i)
+{
+    GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
+    int index = gtk_notebook_get_current_page(book);
+    GtkWidget *w = index < 0 ? NULL : gtk_notebook_get_nth_page(book, index);
+    return w ? g_object_get_data(G_OBJECT(w), "page") : NULL;
+}
+
+void cc_statistics_follow(struct page *p)
+{
+    if (!transferable(p) || p->desk->closing || p->desk->loading || p->desk->restoring) {
+        return;
+    }
+    for (int i = 0; i < p->desk->n_groups; ++i) {
+        struct page *tab = visible(p->desk, i);
+        if (tab && tab->type == statistics && !tab->pinned) {
+            capture(tab, p);
+        }
+    }
+}
+
+static void toggle_pin(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct page *p = data;
+    p->pinned = !p->pinned;
+    if (!p->pinned) {
+        struct page *last = NULL;
+        for (int i = 0; i < p->desk->n_groups; ++i) {
+            struct page *tab = visible(p->desk, i);
+            if (transferable(tab) && (!last || tab->visit_order > last->visit_order)) {
+                last = tab;
+            }
+        }
+        if (last) {
+            capture(p, last);
+            return;
+        }
+    }
+    render(p);
+}
+
+static void jump(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    guint scope = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "subject"));
+    const char *id = scope == SOURCE ? p->selection_id : NULL;
+    const char *path = scope == ARCHIVE ? p->desk->target : "";
+    reset(p, scope, id, path);
+    p->pinned = TRUE;
+    render(p);
+}
+
+static void shortcut(struct page *p, guint scope)
+{
+    GtkWidget *b = action(p->header, names[scope], "link", G_CALLBACK(jump), p);
+    g_object_set_data(G_OBJECT(b), "subject", GUINT_TO_POINTER(scope));
+}
+
+static void refresh(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    render(data);
+}
+
+static void apply(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct page *p = data;
+    if (p->usage_scope == ARCHIVE) {
+        replace(&p->path, gtk_editable_get_text(GTK_EDITABLE(p->entry)));
+    } else {
+        p->usage_treemap = !p->usage_treemap;
+    }
+    p->offset = 0;
+    p->pinned = TRUE;
+    render(p);
+}
+
+static void stop(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct page *p = data;
+    stop_directory(p);
+    ++p->serial;
+    g_object_set_data(G_OBJECT(p->header), "directory-progress", NULL);
+    clear_box(p->content);
+    caption(p->content, "sub", "Statistics cancelled. Refresh to try again.");
+}
+
+void cc_statistics_stop(GtkWidget *parent, struct page *p, const char *text)
+{
+    GtkWidget *line = row(parent, 5);
+    GtkWidget *progress = stretch(caption(line, "sub", "%s", text));
+    g_object_set_data(G_OBJECT(p->header), "directory-progress", progress);
+    action(line, "Cancel", "border", G_CALLBACK(stop), p);
+}
+
+static gboolean selection_args(struct page *p, GPtrArray *args, GPtrArray *owned)
+{
+    g_autofree char *token = search_publication(p->desk);
+    if (!*token || g_strcmp0(token, p->publication) || !g_hash_table_size(p->marks)) {
+        return FALSE;
+    }
+    GHashTableIter iter;
+    gpointer value;
+    g_hash_table_iter_init(&iter, p->marks);
+    while (g_hash_table_iter_next(&iter, &value, NULL)) {
+        char *key = value;
+        if (strlen(key) < 38 || key[36] != ':') {
+            return FALSE;
+        }
+        char *id = g_strndup(key, 36);
+        g_ptr_array_add(owned, id);
+        g_ptr_array_add(args, id);
+        g_ptr_array_add(args, key + 37);
+    }
+    return TRUE;
+}
+
+static void submit_scope(struct page *p)
+{
+    struct desk *d = p->desk;
+    guint scope = p->usage_scope;
+    g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
+    g_autoptr(GPtrArray) args = g_ptr_array_new();
+    g_autoptr(GPtrArray) owned = g_ptr_array_new_with_free_func(g_free);
+    g_auto(GStrv) parts = NULL;
+    g_ptr_array_add(args, d->cli);
+    g_ptr_array_add(args, "scope");
+    g_ptr_array_add(args, d->project);
+    g_ptr_array_add(args, "--statistics");
+    if (scope == ARCHIVE) {
+        if (!*p->path) {
+            caption(p->content, "sub", "Choose an archive root or detached .ccr index.");
+            return;
+        }
+        g_ptr_array_add(args, "archive");
+        g_ptr_array_add(args, p->path);
+        g_ptr_array_add(args, offset);
+    } else {
+        g_ptr_array_add(args, (char *)cc_statistics_key(p->usage_mode));
+        g_ptr_array_add(args, offset);
+        if (scope < G_N_ELEMENTS(subjects)) {
+            g_ptr_array_add(args, (char *)subjects[scope]);
+        }
+        if (scope == MARKS) {
+            if (!selection_args(p, args, owned)) {
+                caption(p->content, "gold",
+                        "Selection expired. Mark paths in the current catalogs.");
+                return;
+            }
+        } else if (scope == SOURCES) {
+            GHashTableIter iter;
+            gpointer key;
+            g_hash_table_iter_init(&iter, p->omit);
+            while (g_hash_table_iter_next(&iter, &key, NULL)) {
+                g_ptr_array_add(args, key);
+            }
+        } else if (scope == COMPARED) {
+            if (g_str_has_prefix(p->path, "@groups:")) {
+                parts = g_strsplit(p->path + 1, ":", -1);
+                for (guint i = 0; parts[i]; ++i) {
+                    g_ptr_array_add(args, parts[i]);
+                }
+            } else {
+                g_ptr_array_add(args, *p->path ? "pair" : "single");
+                g_ptr_array_add(args, p->selection_id);
+                if (*p->path) {
+                    g_ptr_array_add(args, p->path);
+                }
+            }
+        } else {
+            if (scope == SOURCE || scope == FOLDER || scope == ENTRY) {
+                g_ptr_array_add(args, p->selection_id);
+            }
+            if (scope == ENTRY || scope == FOLDER || scope == RESULTS || scope == PLAN) {
+                g_ptr_array_add(args, p->path);
+            }
+            if (scope == FOLDER) {
+                g_ptr_array_add(args, p->folder_filter ? p->folder_filter : "");
+                g_ptr_array_add(args, p->usage_treemap ? "eligible" : "all");
+            }
+        }
+    }
+    g_ptr_array_add(args, NULL);
+    cc_statistics_stop(p->summary, p, "Reading indexed evidence…");
+    submit(d, p, cc_statistics_display, (const char **)args->pdata);
+}
+
+void cc_statistics_page(struct page *p)
+{
+    struct desk *d = p->desk;
+    guint scope = p->usage_scope;
+    g_object_set_data(G_OBJECT(p->header), "directory-progress", NULL);
+    action(p->header, p->pinned ? "Follow" : "Pin", "border", G_CALLBACK(toggle_pin), p);
+    action(p->header, "Refresh", "link", G_CALLBACK(refresh), p);
+    shortcut(p, PROJECT);
+    if (scope == ENTRY || scope == FOLDER) {
+        shortcut(p, SOURCE);
+    }
+    shortcut(p, PLAN);
+    shortcut(p, ARCHIVE);
+    if (scope >= N_SUBJECTS || !cc_statistics_key(p->usage_mode)) {
+        caption(p->content, "gold", "This saved scope is unavailable. Choose a new subject.");
+        return;
+    }
+    char **s = lookup(d, p->selection_id);
+    g_autofree char *path = cc_display_path(p->path);
+    caption(p->header, "sub", "%s    /    %s", p->pinned ? "Pinned" : "Following", names[scope]);
+    if (scope == ARCHIVE) {
+        p->entry = input(p->actions, "Archive root or .ccr", p->path);
+        choose(p->actions, p->entry, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
+        choose(p->actions, p->entry, GTK_FILE_CHOOSER_ACTION_OPEN);
+        action(p->actions, "Read index", "border", G_CALLBACK(apply), p);
+        g_signal_connect(p->entry, "activate", G_CALLBACK(apply), p);
+    } else if (scope == FOLDER) {
+        action(p->actions, p->usage_treemap ? "Show all paths" : "Exclude rejected paths", "border",
+               G_CALLBACK(apply), p);
+        caption(p->actions, "sub", "%s", p->usage_treemap ? "Eligible paths" : "All paths");
+    }
+    if (scope == MARKS) {
+        caption(p->content, "strong", "%u marked paths   /   nested marks count once",
+                g_hash_table_size(p->marks));
+    } else if (scope == SOURCES) {
+        caption(p->content, "strong", "%u selected sources", g_hash_table_size(p->omit));
+    } else if (scope == COMPARED && g_str_has_prefix(p->path, "@groups:")) {
+        g_auto(GStrv) fields = g_strsplit(p->path, ":", 4);
+        if (g_strv_length(fields) < 4) {
+            caption(p->content, "gold", "Comparison filter unavailable.");
+            return;
+        }
+        caption(p->content, "strong", "Comparison filter    %s    %s", fields[1], fields[2]);
+    } else if (scope == COMPARED) {
+        char **other = lookup(d, p->path);
+        caption(p->content, "strong", "%s    /    %s", s ? s[label] : "Unavailable",
+                other ? other[label] : "Single source outside plan");
+    } else if (scope == SOURCE || scope == FOLDER || scope == ENTRY) {
+        if (!s) {
+            caption(p->content, "gold", "Selected source unavailable.");
+            return;
+        }
+        caption(p->content, "strong", "%s    /    %s", s[label], *path ? path : "Root");
+        if (p->folder_filter && *p->folder_filter) {
+            caption(p->content, "sub", "Child name contains “%s” and includes descendants",
+                    p->folder_filter);
+        }
+    } else {
+        caption(p->content, "strong", "%s    /    %s", names[scope],
+                scope == PROJECT ? d->name
+                : *path          ? path
+                                 : "Root");
+    }
+    p->summary = column(p->content, 6);
+    g_object_set_data(G_OBJECT(p->header), "proof", NULL);
+    submit_scope(p);
+}
+
+static void source_metric(GtkWidget *button, gpointer data)
+{
+    struct desk *d = data;
+    const char *id = g_object_get_data(G_OBJECT(button), "uuid");
+    const char *metric = g_object_get_data(G_OBJECT(button), "metric");
+    struct page *p = new_panel(d);
+    reset(p, SOURCE, id, NULL);
+    p->usage_mode = cc_statistics_index(metric);
+    p->pinned = TRUE;
+    render(p);
+}
+
+static void source_link(GtkWidget *parent, struct desk *d, const char *id, const char *key,
+                        const char *name, const char *count, const char *size)
+{
+    g_autofree char *desc =
+        g_strdup_printf("%s    %s    /    %s", name, count ? count : "…", size ? size : "…");
+    GtkWidget *button = action(parent, desc, "link", G_CALLBACK(source_metric), d);
+    g_object_set_data_full(G_OBJECT(button), "uuid", g_strdup(id), g_free);
+    g_object_set_data(G_OBJECT(button), "metric", (char *)key);
+}
+
+void cc_statistics_overlap(struct desk *d, char **s, char **shared)
+{
+    GtkWidget *box = g_hash_table_lookup(d->stats, s[uuid]);
+    if (!box || g_strv_length(s) <= empty_files) {
+        return;
+    }
+    if (shared) {
+        g_object_set_data(G_OBJECT(d->tree), "statistics-ready", GINT_TO_POINTER(1));
+    }
+    clear_box(box);
+    guint64 bytes = g_ascii_strtoull(s[logical], NULL, 10);
+    guint64 unique = g_ascii_strtoull(s[distinct], NULL, 10);
+    guint64 paths = g_ascii_strtoull(s[n_files], NULL, 10);
+    guint64 sets = g_ascii_strtoull(s[groups], NULL, 10);
+    guint64 empties = g_ascii_strtoull(s[empty_files], NULL, 10);
+    guint64 unresolved = g_ascii_strtoull(s[pending], NULL, 10);
+    guint64 unknown = shared && shared[4] ? g_ascii_strtoull(shared[4], NULL, 10) : 0;
+    gboolean known = !unresolved || (shared && shared[4]);
+    if (unique > bytes || unknown > bytes - unique || sets > paths || empties > paths - sets ||
+        unresolved > paths - sets - empties ||
+        (shared && (g_ascii_strtoull(shared[2], NULL, 10) > sets ||
+                    g_ascii_strtoull(shared[3], NULL, 10) > unique))) {
+        caption(box, "gold", "Inconsistent source inventory");
+        return;
+    }
+    g_autofree char *n = g_strdup_printf("%" G_GUINT64_FORMAT, paths - sets - empties - unresolved);
+    g_autofree char *only =
+        shared ? g_strdup_printf("%" G_GUINT64_FORMAT, sets - g_ascii_strtoull(shared[2], NULL, 10))
+               : NULL;
+    g_autofree char *local =
+        shared ? g_format_size_full(unique - g_ascii_strtoull(shared[3], NULL, 10),
+                                    G_FORMAT_SIZE_IEC_UNITS)
+               : NULL;
+    g_autofree char *common = shared ? size_text(shared[3]) : NULL;
+    g_autofree char *distinct_size = size_text(s[distinct]);
+    g_autofree char *repeat_size =
+        g_format_size_full(bytes - unique - unknown, G_FORMAT_SIZE_IEC_UNITS);
+    g_autofree char *pending_size = g_format_size_full(unknown, G_FORMAT_SIZE_IEC_UNITS);
+    g_autofree char *all = size_text(s[logical]);
+    source_link(box, d, s[uuid], "summary", "Statistics", s[n_files], all);
+    source_link(box, d, s[uuid], "distinct", "Distinct", s[groups], distinct_size);
+    source_link(box, d, s[uuid], "repeats", "Extra paths", n, known ? repeat_size : NULL);
+    source_link(box, d, s[uuid], "shared", "Shared", shared ? shared[2] : NULL, common);
+    source_link(box, d, s[uuid], "exclusive", "Only here", only, local);
+    source_link(box, d, s[uuid], "pending", "Unverified", s[pending], known ? pending_size : NULL);
+}
+
+static void overlaps_ready(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    (void)p;
+    if (error || d->closing || d->unavailable) {
+        return;
+    }
+    for (char **line = lines; *line; ++line) {
+        if (g_str_has_prefix(*line, "shared\t")) {
+            g_auto(GStrv) result = fields(*line, 5);
+            char **source = result ? lookup(d, result[1]) : NULL;
+            if (source) {
+                cc_statistics_overlap(d, source, result);
+            }
+        }
+    }
+}
+
+/* Reopening a workspace without Overview must still resolve Explorer values.
+ * Request at most one cached project comparison when a source becomes visible. */
+static void source_visible(GtkWidget *widget, gpointer data)
+{
+    (void)widget;
+    struct desk *d = data;
+    if (!d->closing && !d->unavailable &&
+        !g_object_get_data(G_OBJECT(d->tree), "statistics-ready")) {
+        g_object_set_data(G_OBJECT(d->tree), "statistics-ready", GINT_TO_POINTER(1));
+        request(d, NULL, overlaps_ready, "compare", d->project, "--explorer", NULL);
+    }
+}
+
+void cc_statistics_source(GtkWidget *parent, struct desk *d, char **s)
+{
+    if (!g_hash_table_size(d->stats)) {
+        g_object_set_data(G_OBJECT(d->tree), "statistics-ready", NULL);
+    }
+    GtkWidget *box = column(parent, 0);
+    g_hash_table_insert(d->stats, g_strdup(s[uuid]), box);
+    cc_statistics_overlap(d, s, NULL);
+    if (d->unavailable) {
+        caption(box, "gold", "Incomplete project coverage");
+    }
+    g_signal_connect(box, "map", G_CALLBACK(source_visible), d);
+    if (gtk_widget_get_mapped(box)) {
+        source_visible(box, d);
+    }
+}

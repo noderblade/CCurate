@@ -76,6 +76,17 @@ int cc_restore_parent(int root, const char *rel, struct cc_parent *parent, gid_t
 int cc_open_read(int parent, const char *name);
 int cc_open_input(int root, const char *rel);
 int cc_verify_fd(int fd, const struct cc_entry *entry, struct cc_error *err);
+enum cc_check_reason {
+    CC_CHECK_OK,
+    CC_CHECK_PENDING,
+    CC_CHECK_ACCESS,
+    CC_CHECK_BYTES,
+    CC_CHECK_METADATA,
+    CC_CHECK_UNSTABLE,
+    CC_CHECK_REASONS
+};
+int cc_verify_observation(int root, const char *path, const struct cc_entry *entry, bool metadata,
+                          enum cc_check_reason *reason, struct cc_error *err);
 int cc_verify_path(int root, const char *path, const struct cc_entry *entry, bool metadata,
                    struct cc_error *err);
 int cc_parent_time(struct cc_book *book, int parent, const char *path, struct cc_error *err);

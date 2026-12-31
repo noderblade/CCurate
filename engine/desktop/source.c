@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "attempts.h"
 
 /* A dialog keeps its entry alive, but the form and its signal handlers'
  * page may have been replaced while the user was choosing a path. */
@@ -445,6 +446,32 @@ static void exclusions(GtkWidget *button, gpointer data)
     gtk_widget_set_sensitive(g_object_get_data(G_OBJECT(tree), "start"), FALSE);
     g_autoptr(GFile) directory = g_file_new_for_path(folder);
     list_folder(column(tree, 2), directory, "");
+    GKeyFile *record = g_object_get_data(G_OBJECT(p->box), "attempt");
+    if (!record)
+        return;
+    g_autofree char *prior = g_key_file_get_string(record, "attempt", "folder", NULL);
+    if (g_strcmp0(prior, folder)) {
+        caption(tree, "gold", "Root changed. Review exclusions for this new location.");
+        return;
+    }
+    for (guint i = 0;; ++i) {
+        g_autofree char *key = g_strdup_printf("omit-%u", i);
+        g_autofree char *encoded = g_key_file_get_string(record, "attempt", key, NULL);
+        if (!encoded)
+            break;
+        gsize n = 0;
+        g_autofree guchar *raw = g_base64_decode(encoded, &n);
+        if (!n || memchr(raw, 0, n))
+            continue;
+        g_autofree char *rule = g_strndup((char *)raw, n);
+        g_autofree char *display = cc_display_path(rule);
+        GtkWidget *line = row(tree, 4);
+        GtkWidget *keep = put(line, gtk_check_button_new_with_label("Keep saved exclusion"), NULL);
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(keep), TRUE);
+        g_object_set_data_full(G_OBJECT(keep), "exclude", g_steal_pointer(&rule), g_free);
+        g_signal_connect(keep, "toggled", G_CALLBACK(scope_changed), NULL);
+        caption(line, "mono", "%s", display);
+    }
 }
 
 static void gather(GtkWidget *parent, GPtrArray *args)
@@ -489,7 +516,9 @@ static void scope_changed(GtkCheckButton *button, gpointer data)
     gtk_label_set_text(summary, description);
     gtk_widget_set_tooltip_text(GTK_WIDGET(summary), description);
     gtk_button_set_label(start, paths->len ? "Scan with exclusions" : "Scan entire source");
-    gtk_widget_set_sensitive(GTK_WIDGET(start), TRUE);
+    GtkWidget *listing = gtk_widget_get_first_child(tree);
+    gtk_widget_set_sensitive(GTK_WIDGET(start),
+                             listing && g_object_get_data(G_OBJECT(listing), "ready"));
 }
 
 static void source_edited(GtkEditable *entry, gpointer data)
@@ -500,33 +529,6 @@ static void source_edited(GtkEditable *entry, gpointer data)
     gtk_label_set_text(g_object_get_data(G_OBJECT(tree), "scan-summary"),
                        "Review exclusions after changing the mounted root.");
     gtk_widget_set_sensitive(g_object_get_data(G_OBJECT(tree), "start"), FALSE);
-}
-
-void scan_job(struct desk *d, const char **args, const char *error)
-{
-    g_clear_pointer(&d->scan_error, g_free);
-    if (error) {
-        d->scan_error = g_strdup(error);
-        return;
-    }
-    g_clear_pointer(&d->scan_name, g_free);
-    g_clear_pointer(&d->scan_path, g_free);
-    g_clear_pointer(&d->scan_file, g_free);
-    if (!args)
-        return;
-    d->scan_file = g_strdup(args[3]);
-    d->scan_path = g_strdup(args[4]);
-    d->scan_name = g_strdup(args[5]);
-    d->scan_omissions = g_strv_length((char **)args + 7);
-    /* A new source UUID only becomes known after the catalog is sealed. */
-    struct page *p = show(d, scan, NULL, main_group);
-    render(p);
-    GtkNotebook *book = GTK_NOTEBOOK(gtk_widget_get_ancestor(p->box, GTK_TYPE_NOTEBOOK));
-    GtkWidget *tab = gtk_notebook_get_tab_label(book, p->box);
-    GtkWidget *title_w = gtk_widget_get_first_child(tab);
-    g_autofree char *title = g_strdup_printf("%s   /   Scan", d->scan_name);
-    gtk_label_set_text(GTK_LABEL(title_w), title);
-    gtk_widget_set_tooltip_text(title_w, title);
 }
 
 static void start_scan(GtkWidget *button, gpointer data)
@@ -554,8 +556,20 @@ static void start_scan(GtkWidget *button, gpointer data)
     g_ptr_array_add(args, (gpointer)value(button, "name"));
     g_ptr_array_add(args, (gpointer)value(button, "comment"));
     gather(tree, args);
+    g_autoptr(GHashTable) seen = g_hash_table_new(g_str_hash, g_str_equal);
+    guint out = 7;
+    for (guint i = 7; i < args->len; ++i) {
+        if (g_hash_table_add(seen, args->pdata[i]))
+            args->pdata[out++] = args->pdata[i];
+    }
+    g_ptr_array_set_size(args, out);
     g_ptr_array_add(args, NULL);
+    guint before = d->job_token;
     submit(d, NULL, changed, (const char **)args->pdata);
+    if (before != d->job_token) {
+        g_object_set_data(G_OBJECT(p->box), "attempt", NULL);
+        render(p);
+    }
 }
 
 static void scan_warning(GtkWidget *box, const char *style, const char *text);
@@ -628,6 +642,20 @@ static void retry_files(GtkWidget *button, gpointer data)
     }
 }
 
+static void retry_attributes(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    const char *path = g_object_get_data(G_OBJECT(button), "scope");
+    if (!g_object_get_data(G_OBJECT(button), "confirm")) {
+        g_object_set_data(G_OBJECT(button), "confirm", GINT_TO_POINTER(1));
+        gtk_button_set_label(GTK_BUTTON(button), *path ? "Confirm folder refresh"
+                                                       : "Confirm source refresh");
+        return;
+    }
+    request(p->desk, NULL, changed, "incremental", p->desk->project, p->id,
+            *path ? path : NULL, NULL);
+}
+
 static void load_pending(GtkWidget *button, gpointer data);
 
 static void pending_loaded(struct desk *d, struct page *p, char **lines, const char *error)
@@ -643,13 +671,13 @@ static void pending_loaded(struct desk *d, struct page *p, char **lines, const c
         return;
     }
     gboolean online = *s[root] && !binding_conflict(s) && strcmp(s[field_count], "changed");
-    guint count = 0;
+    guint count = 0, retryable = 0;
     guint64 next = 0;
     GtkWidget *toolbar = row(p->table, 5);
-    stretch(caption(toolbar, "small", "UNVERIFIED FILES"));
+    stretch(caption(toolbar, "small", "UNVERIFIED FILES AND INCOMPLETE METADATA"));
     scan_warning(
         p->table, "sub",
-        online ? "Locked, unreadable or changing files stay here until a stable read."
+        online ? "Last observed causes. Retrying a file requires a fresh, stable read."
                : "Reconnect the same source and refresh any changed catalog before retrying.");
     for (char **line = lines; *line; ++line) {
         g_auto(GStrv) record = fields(*line, 2);
@@ -660,21 +688,45 @@ static void pending_loaded(struct desk *d, struct page *p, char **lines, const c
             next = g_ascii_strtoull(record[1], NULL, 10);
             continue;
         }
-        if (strcmp(record[0], "pending") || !record[2]) {
+        gboolean file_pending = !strcmp(record[0], "pending");
+        if ((!file_pending && strcmp(record[0], "metadata")) || g_strv_length(record) != 5) {
             continue;
         }
-        GtkWidget *item = row(p->table, 4);
+        GtkWidget *item = column(p->table, 3);
+        GtkWidget *line_box = row(item, 4);
         g_autofree char *size = size_text(record[1]);
-        GtkWidget *name = stretch(caption(item, "mono", "%s", record[2]));
-        gtk_widget_set_tooltip_text(name, gtk_label_get_text(GTK_LABEL(name)));
-        caption(item, "sub", "%s", size);
-        GtkWidget *retry = action(item, "Retry file", "border", G_CALLBACK(retry_files), p);
-        gtk_widget_set_sensitive(retry, online);
-        g_object_set_data_full(G_OBJECT(item), "pending-path", g_strdup(record[2]), g_free);
-        g_object_set_data_full(G_OBJECT(retry), "path", g_strdup(record[2]), g_free);
+        g_autofree char *path = cc_display_path(record[2]);
+        GtkWidget *name = stretch(caption(line_box, "mono", "%s", path));
+        gtk_widget_set_tooltip_text(name, path);
+        caption(line_box, "sub", "%s", size);
+        scan_warning(item, file_pending ? "gold" : "mint", record[3]);
+        if (*record[4]) {
+            scan_warning(item, "sub", record[4]);
+        }
+        if (file_pending) {
+            GtkWidget *retry =
+                action(line_box, "Retry file", "border", G_CALLBACK(retry_files), p);
+            gtk_widget_set_sensitive(retry, online);
+            g_object_set_data_full(G_OBJECT(item), "pending-path", g_strdup(record[2]), g_free);
+            g_object_set_data_full(G_OBJECT(retry), "path", g_strdup(record[2]), g_free);
+            ++retryable;
+        } else {
+            g_autofree char *parent = g_path_get_dirname(record[2]);
+            const char *scope = strcmp(parent, ".") ? parent : "";
+            GtkWidget *retry = action(line_box, *scope ? "Refresh parent folder"
+                                                       : "Refresh whole source",
+                                      "border", G_CALLBACK(retry_attributes), p);
+            gtk_widget_set_sensitive(retry, online);
+            g_object_set_data_full(G_OBJECT(retry), "scope", g_strdup(scope), g_free);
+            g_autofree char *display = cc_display_path(scope);
+            g_autofree char *notice = g_strdup_printf(
+                "Incremental rescan in all linked projects    /    %s",
+                *display ? display : "Source root");
+            gtk_widget_set_tooltip_text(retry, notice);
+        }
         ++count;
     }
-    if (count > 1) {
+    if (retryable > 1) {
         GtkWidget *retry = action(toolbar, "Retry page", "border", G_CALLBACK(retry_files), p);
         gtk_widget_set_sensitive(retry, online);
     }
@@ -687,7 +739,7 @@ static void pending_loaded(struct desk *d, struct page *p, char **lines, const c
                                g_strdup_printf("%" G_GUINT64_FORMAT, next), g_free);
     }
     if (!count) {
-        caption(p->table, "sub", "No unverified files in this part of the catalog.");
+        caption(p->table, "sub", "No pending issues in this part of the catalog.");
     }
 }
 
@@ -698,7 +750,7 @@ static void load_pending(GtkWidget *button, gpointer data)
     p->offset = offset ? g_ascii_strtoull(offset, NULL, 10) : 0;
     gtk_widget_set_sensitive(p->apply, FALSE);
     request(p->desk, p, pending_loaded, "unverified", p->desk->project, p->id,
-            offset ? offset : "0", NULL);
+            offset ? offset : "0", "--details", NULL);
     clear_box(p->table);
     caption(p->table, "sub", "Loading unverified files…");
 }
@@ -725,7 +777,8 @@ static void review_details(struct desk *d, struct page *p, char **lines, const c
         }
     }
     char **s = lookup(d, p->id);
-    if (s && atoi(s[pending])) {
+    if (s && (atoi(s[pending]) || (g_strv_length(s) > partial_metadata &&
+                                atoi(s[partial_metadata])))) {
         load_pending(NULL, p);
     }
 }
@@ -1170,24 +1223,25 @@ void edit_source(struct page *p)
     GtkWidget *box = p->content;
     struct desk *d = p->desk;
     if (p->type == scan) {
-        if (!*p->id) {
+        if (!*p->id || *p->id == '~') {
             caption(p->header, "strong", "  Scan    /    New source");
             job_controls(p);
-            if (!d->scan_name) {
-                caption(box, "sub", "No new scan running.");
-                return;
-            }
-            caption(box, "title", "%s", d->scan_name);
-            caption(box, "mono", "Root    %s", d->scan_path);
-            caption(box, "mono", "Catalog    %s", d->scan_file);
-            caption(box, "sub", "%u excluded paths", d->scan_omissions);
-            if (d->scan_error) {
-                scan_warning(box, "gold", d->scan_error);
-                link_view(box, d, add_source, NULL, "Review the source and retry", "link");
-            } else {
+            char **args = cc_running_scan(p);
+            const char *failure = g_object_get_data(G_OBJECT(p->box), "scan-failure");
+            if (failure) {
+                scan_warning(box, "gold", failure);
+                link_view(box, d, jobs, NULL, "Review this attempt in Activity", "link");
+            } else if (args) {
+                caption(box, "title", "%s", args[5]);
+                caption(box, "mono", "Root    %s", args[4]);
+                caption(box, "mono", "Catalog    %s", args[3]);
+                caption(box, "sub", "%u excluded paths", g_strv_length(args + 7));
                 caption(box, "sub", "Indexing. The catalog will appear after verification.");
                 caption(box, "sub", "Closing this tab leaves the scan running in Copy jobs.");
+            } else {
+                caption(box, "sub", "No new scan running.");
             }
+            link_view(box, d, add_source, NULL, "Add another source", "link");
             return;
         }
         char **s = lookup(d, p->id);
@@ -1234,7 +1288,17 @@ void edit_source(struct page *p)
         }
         caption(box, "mint", "%s files    /    %s folders    /    %s distinct files", s[n_files],
                 s[n_dirs], s[groups]);
-        caption(box, "gold", "%s unverified", s[pending]);
+        guint64 unverified = g_ascii_strtoull(s[pending], NULL, 10);
+        guint64 regular = g_ascii_strtoull(s[n_files], NULL, 10);
+        caption(box, "sub", "Stored traversal    /    %s",
+                !strcmp(s[scan_timestamp], "0") ? "Full scan required" : "Complete at publication");
+        caption(box, unverified ? "gold" : "mint",
+                "File contents    /    %" G_GUINT64_FORMAT " verified    /    %s unverified",
+                regular - MIN(regular, unverified), s[pending]);
+        if (g_strv_length(s) > partial_metadata) {
+            caption(box, atoi(s[partial_metadata]) ? "gold" : "sub",
+                    "Extended metadata    /    %s incomplete records", s[partial_metadata]);
+        }
         p->table = column(box, 4);
         gboolean conflict = binding_conflict(s);
         if (conflict)
@@ -1302,6 +1366,18 @@ void edit_source(struct page *p)
     g_object_set_data(G_OBJECT(start), "tree", tree);
     g_object_set_data(G_OBJECT(review), "tree", tree);
     g_object_set_data(G_OBJECT(review), "root", folder);
+    GKeyFile *record = g_object_get_data(G_OBJECT(p->box), "attempt");
+    if (record) {
+        GtkWidget *entries[] = {folder, file, name, comment};
+        const char *names[] = {"folder", "catalog", "name", "comment"};
+        for (guint i = 0; i < G_N_ELEMENTS(names); ++i) {
+            g_autofree char *text = g_key_file_get_string(record, "attempt", names[i], NULL);
+            if (text)
+                gtk_editable_set_text(GTK_EDITABLE(entries[i]), text);
+        }
+        scan_warning(box, "gold", "Earlier setup. Check the source, catalog and exclusions. "
+                                  "If the catalog was already created, open it below.");
+    }
     put(box, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
     GtkWidget *saved =
         location(box, "OR ATTACH AN EXISTING CATALOG", NULL, GTK_FILE_CHOOSER_ACTION_OPEN);

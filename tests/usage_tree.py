@@ -119,7 +119,7 @@ with tempfile.TemporaryDirectory() as temp:
         result, nodes, _ = tree('source', a, folder, fragment)
         assert result[:9] == totals(selected)
         check_nodes(nodes, selected)
-    for order in ('bytes', 'files', 'name', 'distinct', 'repeats'):
+    for order in ('bytes', 'files', 'name', 'distinct', 'repeats', 'unverified'):
         cursor, rows = '-', []
         for offset in range(0, 96, 32):
             result, nodes, cursor = tree('source', a, 'set', order=order, after=cursor)
@@ -129,6 +129,13 @@ with tempfile.TemporaryDirectory() as temp:
         assert len(set(rows)) == 96
         assert rows == sorted(rows, key=lambda p: (-len(paths[a, p]), p) if
                               order in ('bytes', 'distinct') else p)
+        cursor, backward = '-', []
+        for offset in range(0, 96, 32):
+            result, nodes, cursor = tree('source', a, 'set', order='reverse-' + order, after=cursor)
+            assert result[9:] == [96, offset] and len(nodes) == 32
+            assert bool(cursor) == (offset < 64)
+            backward.extend(node[4] for node in nodes)
+        assert backward == rows[::-1], order
     assert Path('p').read_bytes() == before
     run('reject', 'p', a, 'two', 'on')
     eligible = {k: v for k, v in paths.items() if k != (a, 'two/also')}
@@ -158,7 +165,7 @@ with tempfile.TemporaryDirectory() as temp:
     f, = run('scan', 'p', 'f.cci', 'flat', 'Flat', '')
     Path('flat').rename('flat-offline')
     flat_rows = {(f, k): v for k, v in flat.items()}
-    for order in ('bytes', 'files', 'name', 'distinct', 'repeats'):
+    for order in ('bytes', 'files', 'name', 'distinct', 'repeats', 'unverified'):
         cursor = '-'
         while cursor:
             output = tree('source', f, order=order, after=cursor)

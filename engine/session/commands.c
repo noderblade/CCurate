@@ -1,6 +1,7 @@
 #include "ccurate/binding.h"
 #include "internal.h"
 #include "search.h"
+#include "scan_batch.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -398,8 +399,12 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         return cc_fail(err, "Choose a project name");
     if (view ? cc_project_view(file, p, err) : cc_project_read(file, p, err))
         return -1;
-    if (is("job-progress") && !n) {
-        return cc_job_history(file, p, err);
+    if (is("job-progress")) {
+        uint64_t offset = 0, limit = 0;
+        if (n && (n != 2 || cc_decimal(v[0], &offset) || cc_decimal(v[1], &limit))) {
+            return cc_fail(err, "Use job-progress PROJECT [OFFSET LIMIT]");
+        }
+        return cc_job_history(file, p, offset, limit, err);
     }
     /* Verify the frozen revision independently of any now-missing catalogs. */
     if ((is("verify-migration") && n == 1) || (is("job-status") && (n == 1 || n == 3))) {
@@ -459,7 +464,8 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
     if (cc_open_sources(p, err))
         return -1;
     if (cc_active_job->expected && *cc_active_job->expected &&
-        strcmp(p->snapshot, cc_active_job->expected))
+        strcmp(p->snapshot, cc_active_job->expected) &&
+        !(is("scan") && cc_scan_matches(cc_active_job->scan_batch, p, cc_active_job->expected)))
         return cc_fail(err, "Project or catalog changed. Refresh and review the current selection");
     if ((is("archive-manage") && n >= 3) || (is("archive-folder") && (n == 2 || n == 3))) {
         char *target = realpath(v[0], NULL);
@@ -544,8 +550,7 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
             if (!rc && !access(path, F_OK))
                 rc = cc_fail(err, "Catalog already exists. Attach it first");
             if (!rc)
-                rc = cc_scan_guarded(path, root, v[2], v[3], (const char *const *)(v + 4), n - 4,
-                                     true, false, NULL, &observed, err);
+                rc = cc_new_source(p, path, root, n, v, &observed, err);
             free(root);
         }
         if (!rc)
@@ -728,25 +733,35 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
 
 static int schedule(const char *file, const char *op, int n, char **v, struct cc_error *err)
 {
-    uint64_t offset = 0, limit = 100, days = 0;
-    const char *scope = NULL;
-    bool status = !strcmp(op, "audit-status"), all = false;
+    struct cc_check_request query = {.file = file, .limit = 100};
+    bool status = !strcmp(op, "audit-status");
     if (status) {
-        if (n && (n != 2 || cc_decimal(v[0], &offset) || cc_decimal(v[1], &limit)))
-            return cc_fail(err, "Use audit-status STATE [OFFSET LIMIT]");
+        if (n && ((n != 2 && n != 3) || cc_decimal(v[0], &query.offset) ||
+                  cc_decimal(v[1], &query.limit))) {
+            return cc_fail(err, "Use audit-status STATE [OFFSET LIMIT [FILTER]]");
+        }
+        query.filter = n == 3 ? v[2] : NULL;
     } else if (!strcmp(op, "audit-plan")) {
-        if ((n != 2 && n != 3) || cc_decimal(v[1], &days) || !days || days > 36500)
+        if ((n != 2 && n != 3) || cc_decimal(v[1], &query.days) || !query.days ||
+            query.days > 36500) {
             return cc_fail(err, "Use audit-plan STATE TARGET DAYS [SUBTREE] with 1 to 36500 days");
-        if (n == 3)
-            scope = v[2];
+        }
+        query.target = v[0];
+        query.scope = n == 3 ? v[2] : NULL;
     } else {
-        if ((n != 1 && n != 2) || (n == 2 && strcmp(v[1], "all") && strcmp(v[1], "due")))
-            return cc_fail(err, "Use audit-run STATE TARGET [due|all]");
-        all = n == 2 && !strcmp(v[1], "all");
+        if (n == 3 && !strcmp(v[1], "path")) {
+            query.path = v[2];
+        } else if ((n != 1 && n != 2) ||
+                   (n == 2 && strcmp(v[1], "all") && strcmp(v[1], "due"))) {
+            return cc_fail(err, "Use audit-run STATE TARGET [due|all|path RELATIVE_PATH]");
+        }
+        query.target = v[0];
+        query.all = n == 2 && !strcmp(v[1], "all");
     }
-    if (hold(file, !status, err) < 0)
+    if (hold(file, !status, err) < 0) {
         return -1;
-    return cc_schedule(file, status ? NULL : v[0], days, scope, all, offset, limit, err);
+    }
+    return cc_schedule(&query, err);
 }
 
 static int dispatch(int argc, char **argv, struct cc_error *err)
@@ -829,9 +844,14 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
             writer = false;
     bool view = !writer && !preview && strcmp(op, "impact") && strcmp(op, "validate");
     bool verify = !strcmp(op, "verify-migration") || !strcmp(op, "job-status");
-    int rc = writer && hold(file, !verify, err) < 0
-                 ? -1
-                 : command(op, file, &p, argc - 3, argv + 3, view, err);
+    struct cc_scan_batch *batch = !strcmp(op, "scan") ? cc_active_job->scan_batch : NULL;
+    int rc = batch ? cc_scan_enter(batch, file, err)
+                   : writer && hold(file, !verify, err) < 0 ? -1 : 0;
+    if (!rc) {
+        rc = command(op, file, &p, argc - 3, argv + 3, view, err);
+        if (batch)
+            cc_scan_leave(batch, &p, !rc);
+    }
     cc_project_close(&p);
     free(file);
     return rc;

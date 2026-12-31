@@ -1,4 +1,5 @@
 #include "ui.h"
+#include <math.h>
 
 static const char *const families[] = {
     "Sans", "Monospace", "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", NULL};
@@ -47,8 +48,8 @@ static GtkWidget *font_menu(GtkWidget *box, struct desk *d)
 
 void restore_appearance(struct desk *d, GKeyFile *key)
 {
-    int scale = g_key_file_get_integer(key, "ui", "scale", NULL);
-    d->scale = scale ? CLAMP(scale, 50, 400) : 100;
+    double scale = g_key_file_get_double(key, "ui", "scale", NULL);
+    d->scale = isfinite(scale) && scale ? CLAMP(scale, 50, 400) : 100;
     d->compact = g_key_file_get_boolean(key, "ui", "compact", NULL);
     d->palette = g_key_file_get_integer(key, "ui", "palette", NULL);
     if (d->palette > 9)
@@ -72,13 +73,13 @@ void save_appearance(const struct desk *d, GKeyFile *key)
     if (d->custom_font) {
         g_key_file_set_string(key, "ui", "font-name", d->custom_font);
     }
-    g_key_file_set_integer(key, "ui", "scale", d->scale);
+    g_key_file_set_double(key, "ui", "scale", d->scale);
     g_key_file_set_boolean(key, "ui", "compact", d->compact);
 }
 
 static int px(const struct desk *d, int normal)
 {
-    return MAX(1, (normal * (int)d->scale + 50) / 100);
+    return MAX(1, (int)((normal * d->scale + 50) / 100));
 }
 
 char *appearance_css(struct desk *d)
@@ -113,16 +114,16 @@ char *appearance_css(struct desk *d)
     return g_string_free(g_steal_pointer(&css), FALSE);
 }
 
-void zoom(struct desk *d, int amount)
+void zoom(struct desk *d, double amount)
 {
-    int scale = (int)d->scale + amount;
+    double scale = d->scale + amount;
     d->scale = amount ? CLAMP(scale, 50, 400) : 100;
     theme(d);
-    g_autofree char *notice = g_strdup_printf("Text scale    /    %u%%", d->scale);
+    g_autofree char *notice = g_strdup_printf("Text scale    /    %g%%", d->scale);
     message(d, notice);
 }
 
-static void apply_appearance(GtkWidget *button, gpointer data)
+static void read_controls(GtkWidget *button, gpointer data)
 {
     struct desk *d = data;
     GObject *obj = G_OBJECT(button);
@@ -137,15 +138,51 @@ static void apply_appearance(GtkWidget *button, gpointer data)
         d->family = 1;
     }
     d->palette = gtk_drop_down_get_selected(g_object_get_data(obj, "palette"));
-    d->scale = gtk_spin_button_get_value_as_int(g_object_get_data(obj, "scale"));
+    d->scale = gtk_spin_button_get_value(g_object_get_data(obj, "scale"));
     d->compact = gtk_check_button_get_active(g_object_get_data(obj, "compact"));
-    gtk_popover_popdown(GTK_POPOVER(gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER)));
     theme(d);
+}
+
+static void preview_controls(GObject *control, GParamSpec *prop, gpointer data)
+{
+    (void)control;
+    (void)prop;
+    GtkWidget *apply = data;
+    if (gtk_widget_get_mapped(apply)) {
+        read_controls(apply, g_object_get_data(G_OBJECT(apply), "desk"));
+    }
+}
+
+static void discard_preview(GtkPopover *popover, gpointer data)
+{
+    struct desk *d = data;
+    g_autoptr(GKeyFile) saved = g_object_steal_data(G_OBJECT(popover), "original-style");
+    if (saved && !d->closing) {
+        restore_appearance(d, saved);
+    }
+}
+
+static void apply_appearance(GtkWidget *button, gpointer data)
+{
+    GtkWidget *popover = gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER);
+    read_controls(button, data);
+    g_object_set_data(G_OBJECT(popover), "original-style", NULL);
+    gtk_popover_popdown(GTK_POPOVER(popover));
+}
+
+static void reset_scale(GtkWidget *widget, gpointer data)
+{
+    (void)widget;
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(data), 100);
 }
 
 static void appearance_menu(GtkWidget *popover, gpointer data)
 {
     struct desk *d = data;
+    GKeyFile *original = g_key_file_new();
+    save_appearance(d, original);
+    g_object_set_data_full(G_OBJECT(popover), "original-style", original,
+                           (GDestroyNotify)g_key_file_unref);
     GtkWidget *box = column(NULL, 8);
     gtk_widget_set_size_request(box, 295, -1);
     caption(box, "small", "COLOR THEME");
@@ -158,18 +195,36 @@ static void appearance_menu(GtkWidget *popover, gpointer data)
     GtkWidget *family = font_menu(box, d);
     GtkWidget *line = row(box, 8);
     stretch(caption(line, "strong", "Text scale"));
-    GtkWidget *scale = put(line, gtk_spin_button_new_with_range(50, 400, 10), NULL);
+    GtkWidget *scale = put(line, gtk_spin_button_new_with_range(50, 400, 12.5), NULL);
+    gtk_spin_button_set_digits(GTK_SPIN_BUTTON(scale), 1);
     gtk_spin_button_set_value(GTK_SPIN_BUTTON(scale), d->scale);
+    GtkAdjustment *adjustment = gtk_spin_button_get_adjustment(GTK_SPIN_BUTTON(scale));
+    GtkWidget *slider = put(box, gtk_scale_new(GTK_ORIENTATION_HORIZONTAL, adjustment), NULL);
+    gtk_scale_set_digits(GTK_SCALE(slider), 1);
+    action(line, "Reset", "border", G_CALLBACK(reset_scale), scale);
     caption(line, "mono", "%%");
     GtkWidget *compact = put(box, gtk_check_button_new_with_label("Compact spacing"), NULL);
     gtk_check_button_set_active(GTK_CHECK_BUTTON(compact), d->compact);
-    caption(box, "sub", "Zoom with Ctrl + / −    ·    Reset with Ctrl 0");
+    caption(box, "sub", "Live preview    /    Esc to discard    ·    Ctrl+0 to reset zoom");
+    GtkWidget *sample = row(box, 10);
+    caption(sample, "mint", "Verified");
+    caption(sample, "gold", "Pending");
+    caption(sample, "link", "Planned");
+    caption(sample, "mono", "0O  1Il  []  Żź");
     GtkWidget *apply = action(box, "Apply appearance", "primary", G_CALLBACK(apply_appearance), d);
     g_object_set_data(G_OBJECT(apply), "family", family);
     g_object_set_data(G_OBJECT(apply), "palette", palette);
     g_object_set_data(G_OBJECT(apply), "scale", scale);
     g_object_set_data(G_OBJECT(apply), "compact", compact);
+    g_object_set_data(G_OBJECT(apply), "desk", d);
+    g_object_set_data(G_OBJECT(popover), "font", family);
+    g_object_set_data(G_OBJECT(popover), "palette", palette);
+    g_object_set_data(G_OBJECT(popover), "scale", scale);
     cc_menu_content(popover, box);
+    g_signal_connect_object(family, "notify::selected", G_CALLBACK(preview_controls), apply, 0);
+    g_signal_connect_object(palette, "notify::selected", G_CALLBACK(preview_controls), apply, 0);
+    g_signal_connect_object(scale, "notify::value", G_CALLBACK(preview_controls), apply, 0);
+    g_signal_connect_object(compact, "notify::active", G_CALLBACK(preview_controls), apply, 0);
 }
 
 void appearance_button(GtkWidget *parent, struct desk *d)
@@ -178,5 +233,21 @@ void appearance_button(GtkWidget *parent, struct desk *d)
     gtk_menu_button_set_label(GTK_MENU_BUTTON(menu), "Appearance");
     GtkWidget *popover = gtk_popover_new();
     g_signal_connect(popover, "show", G_CALLBACK(appearance_menu), d);
+    g_signal_connect(popover, "closed", G_CALLBACK(discard_preview), d);
+    g_object_set_data(G_OBJECT(d->window), "appearance", menu);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);
+}
+
+void cc_open_appearance(struct desk *d, const char *control)
+{
+    GtkMenuButton *menu = g_object_get_data(G_OBJECT(d->window), "appearance");
+    if (!menu) {
+        return;
+    }
+    gtk_menu_button_popup(menu);
+    GtkPopover *popover = gtk_menu_button_get_popover(menu);
+    GtkWidget *field = g_object_get_data(G_OBJECT(popover), control);
+    if (field) {
+        gtk_widget_grab_focus(field);
+    }
 }

@@ -115,6 +115,7 @@ check-fault: cli
 	python3 tests/migration.py $(OUT)/ccurate
 	python3 tests/compare_archive.py $(OUT)/ccurate
 	python3 tests/decisions.py $(OUT)/ccurate
+	python3 tests/statistics.py $(OUT)/ccurate
 	python3 tests/folders.py $(OUT)/ccurate
 	python3 tests/audit_schedule.py $(OUT)/ccurate
 	python3 tests/archive_inspect.py $(OUT)/ccurate
@@ -142,6 +143,7 @@ clean:
 .PHONY: check-desktop check-desktop-jobs
 check-desktop: all
 	python3 tests/next_gui_e2e.py $(OUT)
+	python3 tests/next_gui_e2e.py $(OUT) --commands
 
 desktop_test_objects := $(filter-out $(OUT)/engine/desktop/main.o,$(desktop))
 $(OUT)/desktop-jobs: tests/desktop_jobs.c $(desktop_test_objects) $(lib)

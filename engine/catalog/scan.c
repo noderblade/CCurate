@@ -3,6 +3,7 @@
 #endif
 #include "ccurate/root.h"
 #include "private.h"
+#include "fields.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -74,7 +75,12 @@ bool cc_stat_matches(const struct stat *st, const struct cc_entry *entry)
            ns(CC_MTIME(st)) == entry->mtime_ns && ns(CC_CTIME(st)) == entry->ctime_ns;
 }
 
-static int attributes(int fd, struct cc_entry *e)
+static uint8_t attribute_failure(uint8_t cause)
+{
+    return errno == EACCES || errno == EPERM ? CC_ATTR_DENIED : cause;
+}
+
+static uint8_t attributes(int fd, struct cc_entry *e)
 {
 #if defined(__linux__) || defined(__APPLE__)
 #ifdef __APPLE__
@@ -86,25 +92,37 @@ static int attributes(int fd, struct cc_entry *e)
 #endif
     ssize_t len = list_keys(fd, NULL, 0);
     if (len <= 0) {
-        return len == 0 || errno == ENOTSUP || errno == ENOSYS ? 0 : -1;
+        return len == 0 || errno == ENOTSUP || errno == ENOSYS
+                   ? CC_ATTR_OK
+                   : attribute_failure(CC_ATTR_LIST);
     }
     char *keys = malloc((size_t)len);
-    if (!keys || list_keys(fd, keys, (size_t)len) != len) {
-        free(keys);
-        return -1;
+    if (!keys) {
+        return CC_ATTR_MEMORY;
     }
-    int rc = -1;
+    ssize_t actual = list_keys(fd, keys, (size_t)len);
+    uint8_t rc = CC_ATTR_OK;
+    if (actual != len) {
+        rc = actual < 0 ? attribute_failure(CC_ATTR_LIST) : CC_ATTR_CHANGED;
+        goto done;
+    }
     for (char *p = keys; p < keys + len; p += strlen(p) + 1) {
         size_t n = strlen(p);
         if (cc_alternate_stream(p, n))
             continue;
         ssize_t size = read_key(fd, p, NULL, 0);
-        if (size < 0 || (uint64_t)size + 8 + n + e->metadata_size > CC_FRAME_MAX) {
+        if (size < 0) {
+            rc = attribute_failure(CC_ATTR_VALUE);
+            goto done;
+        }
+        if ((uint64_t)size + 8 + n + e->metadata_size > CC_FRAME_MAX) {
+            rc = CC_ATTR_LIMIT;
             goto done;
         }
         size_t next = 8 + n + (size_t)size + e->metadata_size;
         uint8_t *data = realloc(e->metadata, next);
         if (!data) {
+            rc = CC_ATTR_MEMORY;
             goto done;
         }
         e->metadata = data;
@@ -112,7 +130,9 @@ static int attributes(int fd, struct cc_entry *e)
         cc_put32(data, (uint32_t)n);
         cc_put32(data + 4, (uint32_t)size);
         memcpy(data + 8, p, n);
-        if (read_key(fd, p, data + 8 + n, (size_t)size) != size) {
+        actual = read_key(fd, p, data + 8 + n, (size_t)size);
+        if (actual != size) {
+            rc = actual < 0 ? attribute_failure(CC_ATTR_VALUE) : CC_ATTR_CHANGED;
             goto done;
         }
         e->metadata_size = next;
@@ -130,7 +150,8 @@ done:
 
 static void capture_attributes(int fd, struct cc_entry *e)
 {
-    if (attributes(fd, e)) {
+    e->attribute_issue = attributes(fd, e);
+    if (e->attribute_issue) {
         e->meta_flags |= CC_META_PARTIAL;
         cc_progress("Incomplete extended metadata for %s. File bytes are checked separately.\n",
                     e->path ? e->path : "source entry");
@@ -147,7 +168,14 @@ struct file_progress {
     struct scan *scan;
     const struct cc_entry *entry;
     int64_t began;
+    struct cc_sample sample;
 };
+
+static void observe_header(void *data, const uint8_t *bytes, size_t count)
+{
+    struct file_progress *progress = data;
+    cc_sample_input(&progress->sample, bytes, count);
+}
 
 /* The current file has a known observed length. Traversal has no such
  * denominator and never extrapolates an ETA from a previous catalog. */
@@ -186,6 +214,10 @@ static int file_read(struct scan *s, int parent, const char *name, const struct 
     int fd = openat(parent, name, flags);
 #endif
     if (fd < 0) {
+        e->read_issue = errno == EACCES || errno == EPERM ? CC_READ_DENIED
+                        : errno == ENOENT                 ? CC_READ_MISSING
+                                                          : CC_READ_OPEN;
+        e->attribute_issue = CC_ATTR_UNOBSERVED;
         e->meta_flags |= CC_META_PARTIAL;
         if (e->path) {
             cc_progress("Unverified file %s. Open failed. %s\n", e->path, strerror(errno));
@@ -194,12 +226,17 @@ static int file_read(struct scan *s, int parent, const char *name, const struct 
     }
     int rc = 0;
     struct stat snapshot;
-    if (fstat(fd, &snapshot) || !cc_stat_unchanged(st, &snapshot)) {
+    bool failed_stat = fstat(fd, &snapshot) != 0;
+    if (failed_stat || !cc_stat_unchanged(st, &snapshot)) {
+        e->read_issue = failed_stat ? CC_READ_STAT : CC_READ_CHANGED;
+        e->attribute_issue = CC_ATTR_UNOBSERVED;
         s->unstable = true;
         e->meta_flags |= CC_META_PARTIAL;
         goto done;
     }
     if (flock(fd, LOCK_SH | LOCK_NB) && errno != ENOTSUP && errno != ENOSYS) {
+        e->read_issue = errno == EAGAIN || errno == EWOULDBLOCK ? CC_READ_BUSY : CC_READ_LOCK;
+        e->attribute_issue = CC_ATTR_UNOBSERVED;
         if (e->path) {
             cc_progress("Unverified file %s. Shared lock failed. %s\n", e->path, strerror(errno));
         }
@@ -221,24 +258,38 @@ static int file_read(struct scan *s, int parent, const char *name, const struct 
             prior.mtime_ns == e->mtime_ns && prior.ctime_ns == e->ctime_ns) {
             key = prior.key;
             hint = prior.format_hint;
+            cc_reuse_fields(&prior, e, fd);
             reuse = true;
         }
         cc_entry_clear(&prior);
     }
     struct cc_error read_error = {0};
     bool monitor = !reuse && e->key.size >= 1048576;
-    struct file_progress progress = {s, e, monitor ? monotonic() : 0};
-    bool unreadable = (!reuse && cc_hash_stream(fd, &key, &hint, monitor ? reading : NULL,
-                                                &progress, &read_error)) ||
-                      key.size != e->key.size;
-    if (fstat(fd, &snapshot) || !cc_stat_unchanged(st, &snapshot) ||
-        fstatat(parent, name, &snapshot, AT_SYMLINK_NOFOLLOW) ||
-        !cc_stat_unchanged(st, &snapshot)) {
+    struct file_progress progress = {.scan = s, .entry = e, .began = monitor ? monotonic() : 0};
+    bool unreadable = !reuse && cc_hash_capture(fd, &key, &hint, monitor ? reading : NULL,
+                                                 &progress, observe_header, &read_error);
+    if (!reuse && !unreadable && key.size == e->key.size)
+        cc_sample_finish(&progress.sample, e, hint);
+    free(progress.sample.bytes);
+    failed_stat = fstat(fd, &snapshot) != 0;
+    bool changed = !failed_stat && !cc_stat_unchanged(st, &snapshot);
+    if (!failed_stat && !changed) {
+        failed_stat = fstatat(parent, name, &snapshot, AT_SYMLINK_NOFOLLOW) != 0;
+        changed = !failed_stat && !cc_stat_unchanged(st, &snapshot);
+    }
+    if (failed_stat || changed) {
+        e->read_issue = failed_stat ? CC_READ_STAT : CC_READ_CHANGED;
+        e->attribute_issue = CC_ATTR_CHANGED;
+        free(e->metadata);
+        e->metadata = NULL;
+        e->metadata_size = 0;
+        e->meta_flags &= ~(CC_META_EMBEDDED | CC_META_HEADER_PARTIAL);
         s->unstable = true;
         e->meta_flags |= CC_META_PARTIAL;
         goto done;
     }
-    if (unreadable) {
+    if (unreadable || key.size != e->key.size) {
+        e->read_issue = unreadable ? CC_READ_DATA : CC_READ_LENGTH;
         if (e->path && !cc_cancelled) {
             cc_progress("Unverified file %s. %s\n", e->path,
                         *read_error.message ? read_error.message : "Unexpected file length");
@@ -507,7 +558,7 @@ static int observe(struct scan *s, int fd, const char *name, struct cc_error *er
     }
     rc = cc_builder_push(s->builder, &e, s->head->row, name, err);
     if (!rc) {
-        s->metadata_partial += !!(e.meta_flags & CC_META_PARTIAL);
+        s->metadata_partial += !!(e.meta_flags & CC_META_INCOMPLETE);
         report_scan(s, false, e.path);
     }
 done:
@@ -573,7 +624,7 @@ static int check_child(struct scan *s, int fd, const char *name, struct cc_error
                      e.mtime_ns != ns(CC_MTIME(&st)) || e.ctime_ns != ns(CC_CTIME(&st)) ||
                      (e.kind == CC_FILE && e.key.size != (uint64_t)st.st_size))
                 ++check->changed;
-            else if ((e.kind == CC_FILE && !e.verified) || (e.meta_flags & CC_META_PARTIAL))
+            else if ((e.kind == CC_FILE && !e.verified) || (e.meta_flags & CC_META_INCOMPLETE))
                 ++check->unresolved;
             else
                 ++check->same;
@@ -994,6 +1045,7 @@ static int sample_root(struct cc_catalog *old, int root, struct cc_error *err)
 static bool same_observation(const struct cc_entry *a, const struct cc_entry *b)
 {
     return a->verified == b->verified && a->format_hint == b->format_hint &&
+           a->read_issue == b->read_issue && a->attribute_issue == b->attribute_issue &&
            !cc_key_cmp(&a->key, &b->key) && a->mtime_ns == b->mtime_ns &&
            a->ctime_ns == b->ctime_ns && a->btime_ns == b->btime_ns && a->mode == b->mode &&
            a->uid == b->uid && a->gid == b->gid && a->meta_flags == b->meta_flags &&

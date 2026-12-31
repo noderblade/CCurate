@@ -41,6 +41,7 @@ with tempfile.TemporaryDirectory() as work:
     manage('review-remove', 'old/empty', expected=1)
     manage('review-remove', '../drive/extra', expected=1)
     run('audit-plan', 'state', 'archive', '3')
+    run('audit-run', 'state', 'archive', 'all')
     Path('archive/old').rename('archive/current')
     manage('review-move', 'old', '.ccurate', expected=1)
     manage('review-move', 'old', 'extra', expected=1)
@@ -50,6 +51,9 @@ with tempfile.TemporaryDirectory() as work:
     assert original == ledger.read_bytes()
     manage('accept-move', 'old', 'current', token)
     run('audit', 'archive')
+    revised = run('audit-plan', 'state', 'archive', '3').splitlines()
+    assert revised[0].split('\t')[4:] == ['6', '5', '0', '0', '1']
+    assert any(line.startswith('check\textra\tverified\t') for line in revised)
     run('audit-run', 'state', 'archive', 'all')
     items = export()
     entry = next(r for r in items if r.get('destination') == 'current/sub/two')
@@ -89,6 +93,8 @@ with tempfile.TemporaryDirectory() as work:
     assert not stage.exists()
     assert any(r.get('status') == 'removed' and r['path'] == 'source/one' for r in export())
     run('audit', 'archive')
+    revised = run('audit-plan', 'state', 'archive', '3').splitlines()
+    assert revised[0].split('\t')[4:] == ['5', '0', '0', '0', '5']
     run('audit-run', 'state', 'archive', 'all')
     run('move', 'project', 'old', 'current')
     run('approve', 'project')

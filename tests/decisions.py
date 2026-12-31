@@ -42,6 +42,16 @@ with tempfile.TemporaryDirectory() as temp:
     run('set-goal', 'p', 'unknown', expected=1)
     assert coverage()['goal'] == ['decide']
     assert coverage()['unreviewed'] == ['3', '7']
+    unchanged = Path('p').read_bytes()
+    run('review', 'p', '--batch', 'on', a, 'tree/x', b, 'missing', expected=1)
+    run('review', 'p', '--batch', 'toggle', a, 'tree/x', expected=1)
+    assert Path('p').read_bytes() == unchanged
+    for value, flag in [('on', 1), ('off', 0)]:
+        run('review', 'p', '--batch', value, a, 'tree/x', b, 'alias')
+        for uid, name in [(a, 'tree/x'), (b, 'alias')]:
+            assert run('decisions', 'p', uid, name) == f'state\t{flag}\t0'
+        assert run('decisions', 'other', a, 'tree/x') == 'state\t0\t0'
+        assert not run('plan', 'p')
     run('review', 'p', a, 'tree/x', 'toggle')
     run('review', 'p', a, 'tree2', 'on')
     assert coverage()['reviewed'] == ['1', '2']

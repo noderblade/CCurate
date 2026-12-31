@@ -1,0 +1,157 @@
+"""Independent path, digest, placement and evidence checks for Statistics."""
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import tempfile
+from urllib.parse import unquote_to_bytes
+
+from system import first_copy, run, scan
+
+
+def stats(*args, expected=0):
+    text = run('scope', 'p', '--statistics', *args, expected=expected)
+    return [[os.fsdecode(unquote_to_bytes(field)) for field in line.split('\t')]
+            for line in text.splitlines()]
+
+
+def measure(*subject, bucket='summary', offset=0):
+    rows = stats(bucket, str(offset), *subject)
+    assert rows[-1][0] == 'complete', rows
+    items = [(r[1], r[2], int(r[3])) for r in rows if r[0] == 'item']
+    metrics = {r[1]: (int(r[2]), int(r[3])) for r in rows if r[0] == 'metric'}
+    count = 0 if bucket == 'summary' else metrics[bucket][0]
+    assert [len(items), count] == list(map(int, rows[-1][2:]))
+    assert len(items) == min(100, max(0, count - offset)), (subject, bucket, items)
+    return metrics, items
+
+
+def verify_buckets(*subject):
+    totals, _ = measure(*subject)
+    for name, (count, size) in totals.items():
+        values = []
+        for offset in range(0, count + 1, 100):
+            row, entries = measure(*subject, bucket=name, offset=offset)
+            assert row == totals
+            values += entries
+        assert len(values) == len(set(values)) == count, (name, values)
+        assert sum(entry[2] for entry in values) == size, (name, size, values)
+    return totals
+
+
+with tempfile.TemporaryDirectory() as temp:
+    os.chdir(temp)
+    run('init', 'p', 'Catalog evidence')
+    for folder in ('a/tree/deeper', 'b', 'c', 'out'):
+        Path(folder).mkdir(parents=True)
+    for name, body in [('a/tree/file', b'test'), ('a/tree/deeper/alias', b'test'),
+                       ('a/tree/empty', b''), ('a/tree/unique', b'other'),
+                       ('a/tree%:\n', b'different'), ('b/copy', b'test'),
+                       ('b/marker', b''), ('c/late', b'123456')]:
+        Path(name).write_bytes(body)
+    a, b = scan('p', 'a'), scan('p', 'b')
+    with Path('c/late').open('rb') as locked:
+        fcntl.flock(locked, fcntl.LOCK_EX)
+        c = scan('p', 'c')
+
+    run('add', 'p', a, 'tree/file', 'photos/master', 'tree/empty', 'photos/empty')
+    run('reject', 'p', a, 'tree/deeper', 'on')
+    run('approve', 'p')
+    first_copy('p', 'out')
+    Path('b').rename('offline')
+    old = {file: Path(file).read_bytes() for file in
+           ['a.ccs', 'b.ccs', 'c.ccs', 'p', 'out/.ccurate/archive.ccr']}
+    whole = verify_buckets('project')
+    assert whole['logical'] == (8, 32), whole
+    assert whole['shared'] == (1, 4)
+    assert whole['exclusive'] == (2, 14)
+    assert whole['elsewhere'] == (3, 12)
+    assert whole['planned'] == (1, 4)
+    assert whole['repeats'] == (2, 8)
+    assert whole['empty'] == (2, 0)
+    assert whole['pending'] == (1, 6)
+    assert f'shared\t{c}\t0\t0\t6' in run('compare', 'p', '--explorer').splitlines()
+    assert f'shared\t{a}\t1\t4\t0' in run('compare', 'p', '--explorer').splitlines()
+    assert verify_buckets('sources', a, c)['shared'] == (0, 0)
+    assert verify_buckets('source', a)['shared'] == (1, 4)
+    page = verify_buckets('folder', a, 'tree', '', 'all')
+    assert page['logical'] == (4, 13)
+    assert page['elsewhere'] == page['placed'] == (2, 8)
+    assert page['eligible'] == (3, 9)
+    eligible = verify_buckets('folder', a, 'tree', '', 'eligible')
+    assert eligible['logical'] == (3, 9)
+    assert eligible['placed'] == eligible['elsewhere'] == (1, 4)
+    assert measure('folder', a, '', 'tree%', 'all', bucket='logical')[1] == [
+        (a, 'tree%:\n', 9)]
+    union = verify_buckets('selection', a, 'tree/deeper', b, 'copy', a, 'tree', a, 'tree/file')
+    assert union['distinct'] == (2, 9)
+    assert union['logical'] == (5, 17)
+    assert union['repeats'] == (2, 8)
+    assert verify_buckets('search', '? distinct:yes')['logical'] == whole['distinct']
+    assert verify_buckets('search', '? status:unverified')['logical'] == (1, 6)
+    assert verify_buckets('pair', a, b)['shared'] == (1, 4)
+    assert verify_buckets('single', a)['exclusive'] == (2, 14)
+    assert verify_buckets('groups', 'sources', '2', b, a)['distinct'] == (1, 4)
+    assert verify_buckets('plan', 'photos')['logical'] == (2, 4)
+
+    entries = stats('summary', '0', 'entry', a, 'tree/file')
+    assert entries[0][4:8] == ['1', '3', '2', '1']
+    assert entries[0][9] == hashlib.sha512(b'test').hexdigest()
+    assert sum(r[0] == 'match' for r in entries) == 3
+    assert any(r[:4] == ['observed', b, '0', 'offline'] for r in entries)
+    assert any(r[:2] == ['availability', 'openable'] for r in entries)
+    live, = stats('verify', a, 'tree/file')
+    assert live[:3] == ['verified', a, 'tree/file'] and live[4] == entries[0][9]
+    stats('verify', b, 'copy', expected=1)
+    stats('verify', c, 'late', expected=1)
+    with Path('a/tree/file').open('rb') as locked:
+        fcntl.flock(locked, fcntl.LOCK_EX)
+        stats('verify', a, 'tree/file', expected=1)
+    Path('a/tree/file').write_bytes(b'else')
+    stats('verify', a, 'tree/file', expected=1)
+    assert stats('summary', '0', 'entry', a, 'tree/file')[0] == entries[0]
+    record, summary = stats('ledger', b, 'copy', 'out')
+    assert record[:3] == ['placement', 'recorded', 'photos/master']
+    assert record[6:] == [a, 'a', 'tree/file']
+    assert summary[2:6] == ['connected', '1', '4', '0'] and summary[-1] == '0'
+    assert stats('ledger', b, 'marker', 'out')[-1][3] == '0'
+    assert int(stats('audit-file', b, 'copy', 'out')[-1][-1]) > 0
+    assert int(stats('audit-file', a, 'tree/empty', 'out')[-1][-1]) > 0
+    detached = 'out/.ccurate/archive.ccr'
+    assert stats('archive', detached, '0')[-1][2:5] == ['detached', '2', '4']
+    assert len(stats('archive', detached, '2')) == 1
+    stats('audit-file', a, 'tree/file', detached, expected=1)
+    Path('out/photos/master').write_bytes(b'lost')
+    stats('audit-file', a, 'tree/file', 'out', expected=1)
+    assert stats('ledger', a, 'tree/file', 'out')[-1][-1] == '0'
+    assert old == {file: Path(file).read_bytes() for file in old}
+    Path('b.ccs').rename('absent')
+    assert stats('summary', '0', 'project')[-1][1] == 'partial'
+    assert stats('exclusive', '0', 'project')[-1][1] == 'partial'
+    assert stats('summary', '0', 'entry', a, 'tree/file')[-1][1] == 'partial'
+    stats('summary', '0', 'source', b, expected=1)
+
+with tempfile.TemporaryDirectory() as temp:
+    os.chdir(temp)
+    run('init', 'p', 'Wide search')
+    ids = []
+    for name in ('one', 'two'):
+        Path(name, 'set').mkdir(parents=True)
+        for i in range(4100):
+            Path(name, 'set', f'{i:05d}.bin').write_bytes(i.to_bytes(4, 'big'))
+        ids.append(scan('p', name))
+    a, b = ids
+    run('add', 'p', a, 'set/00009.bin', 'one')
+    for subject in [('search', '? ext:bin'), ('selection', a, 'set', b, 'set'), ('project',)]:
+        summary, _ = measure(*subject)
+        assert summary['logical'] == summary['elsewhere'] == (8200, 32800)
+        assert summary['shared'] == summary['repeats'] == (4100, 16400)
+        assert summary['planned'] == (1, 4)
+        assert summary['placed'] == (2, 8)
+        for name in ('shared', 'repeats'):
+            result, hits = measure(*subject, bucket=name, offset=4098)
+            assert result == summary, (subject, summary, result)
+            assert len(hits) == 2
+
+print('Scoped statistics, overlapping marks, contribution pages, file and archive evidence passed.')
+

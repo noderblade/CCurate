@@ -3,17 +3,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-void cc_drop_facts(struct cc_selection *a)
-{
-    for (uint32_t i = 0; i < a->n_facts; i++) {
-        free(a->facts[i].alias);
-        free(a->facts[i].metadata);
-    }
-    free(a->facts);
-    a->facts = NULL;
-    a->n_facts = 0;
-}
-
 /* The project registry owns the UUID. These display values are the ones
  * seen at approval, even after a later catalog relocation or rename. */
 static int intern(struct cc_project *p, const struct cc_origin *o, uint32_t *id,

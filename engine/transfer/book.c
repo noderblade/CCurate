@@ -1,3 +1,4 @@
+#include "ccurate/embedded.h"
 #include "internal.h"
 
 #ifndef _WIN32
@@ -250,7 +251,7 @@ bool cc_valid_placement(const struct cc_placement *p)
         const struct cc_entry *e = &o->entry;
         if (!uuid_ok(o->uuid) || !o->root || !*o->root || !o->label || !e->path ||
             !cc_valid_path(e->path) || e->metadata_size > UINT32_MAX || !cc_metadata_valid(e) ||
-            e->meta_flags > (CC_META_PARTIAL | CC_META_LOCAL_OWNER) || e->kind != first->kind ||
+            (e->meta_flags & ~CC_META_SAVED) || e->kind != first->kind ||
             (e->kind == CC_FILE && (!e->verified || cc_key_cmp(&first->key, &e->key)))) {
             return false;
         }
@@ -455,7 +456,7 @@ static int decode(struct cc_book *book, struct stream *b, struct cc_placement *p
         o->root = s->root;
         e->path = text(b);
         unsigned flags = value(b, 1);
-        if (flags > 15) {
+        if ((flags >> 2) & ~CC_META_SAVED) {
             return -1;
         }
         o->eligible = flags & 1;

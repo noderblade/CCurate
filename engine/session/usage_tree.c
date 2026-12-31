@@ -9,7 +9,7 @@
 #include <string.h>
 
 enum { LEVELS = 5, SPARSE_LIMIT = 1024 };
-enum order { BY_BYTES, BY_FILES, BY_NAME, BY_DISTINCT, BY_REPEATS };
+enum order { BY_BYTES, BY_FILES, BY_NAME, BY_DISTINCT, BY_REPEATS, BY_UNVERIFIED };
 enum scope { SOURCE, PROJECT, PLAN, SOURCES, SELECTION, SEARCH };
 
 struct amount {
@@ -55,6 +55,7 @@ struct tree {
     unsigned depth, level;
     int id, focus;
     enum order order;
+    bool reverse;
     enum scope scope;
     bool eligible, combined;
 };
@@ -69,6 +70,8 @@ static uint64_t weight(const struct tree *t, const struct node *node)
         return a->files;
     case BY_DISTINCT:
         return a->distinct;
+    case BY_UNVERIFIED:
+        return a->unverified;
     case BY_REPEATS:
         return a->bytes - a->unverified - a->distinct;
     default:
@@ -92,10 +95,13 @@ static bool precedes(const struct tree *t, const struct node *a, const struct no
 {
     uint64_t x = weight(t, a), y = weight(t, b);
     if (x != y) {
-        return x > y;
+        return t->reverse ? x < y : x > y;
     }
     int order = strcmp(a->id, b->id);
-    return order ? order < 0 : strcmp(a->path, b->path) < 0;
+    if (!order) {
+        order = strcmp(a->path, b->path);
+    }
+    return t->reverse ? order > 0 : order < 0;
 }
 
 /* The cursor holds the last weight and the raw source/path tie break.
@@ -104,11 +110,14 @@ static bool behind(const struct tree *t, const struct node *node)
 {
     uint64_t w = weight(t, node);
     if (w != t->bound) {
-        return w < t->bound;
+        return t->reverse ? w > t->bound : w < t->bound;
     }
     size_t n = strlen(node->id);
     int order = strncmp(node->id, t->after, n);
-    return order ? order > 0 : t->after[n] == ':' && strcmp(node->path, t->after + n + 1) > 0;
+    if (!order && t->after[n] == ':') {
+        order = strcmp(node->path, t->after + n + 1);
+    }
+    return t->reverse ? order < 0 : order > 0;
 }
 
 static int retain(struct tree *t, struct node *child)
@@ -807,7 +816,8 @@ static void emit(const struct tree *t, const struct node *parent, unsigned level
 
 int cc_usage_tree(struct cc_project *p, int n, char **args, struct cc_error *err)
 {
-    static const char *const orders[] = {"bytes", "files", "name", "distinct", "repeats", NULL};
+    static const char *const orders[] = {"bytes",   "files",      "name", "distinct",
+                                         "repeats", "unverified", NULL};
     static const char *const scopes[] = {"source",    "project", "plan", "sources",
                                          "selection", "search",  NULL};
     uint64_t depth;
@@ -815,7 +825,8 @@ int cc_usage_tree(struct cc_project *p, int n, char **args, struct cc_error *err
         return cc_fail(err, "Choose 1 to 5 levels and a Disk Usage scope");
     }
     struct tree t = {.p = p, .err = err, .depth = (unsigned)depth, .dir = args[6], .focus = -1};
-    while (orders[t.order] && strcmp(orders[t.order], args[1])) {
+    t.reverse = !strncmp(args[1], "reverse-", 8);
+    while (orders[t.order] && strcmp(orders[t.order], args[1] + (t.reverse ? 8 : 0))) {
         t.order++;
     }
     while (scopes[t.scope] && strcmp(scopes[t.scope], args[4])) {

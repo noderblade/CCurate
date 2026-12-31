@@ -40,7 +40,13 @@ def check_state():
     assert planned[2][1:] == ['photos2/two', 'due', '0', '0', '0', '1']
     assert rows('audit-status', 'calendar', '1', '1') == [planned[0], planned[2]]
     assert rows('audit-status', 'calendar', '0', '0') == planned[:1]
+    initial = rows('audit-status', 'calendar', '1', '1', 'attention')
+    assert initial[1][:2] == ['run', 'configured'] and initial[1][9:] == ['2', '0', '0', '0']
+    assert initial[2][1:3] == ['photos2/two', 'due']
     prior = Path('calendar').read_bytes()
+    run('audit-status', 'calendar', '0', '10', 'unknown', expected=1)
+    for invalid in ('photos', '../outside', 'missing', ''):
+        run('audit-run', 'calendar', 'out', 'path', invalid, expected=1)
     run('audit', 'out')
     run('verify-migration', 'p', 'out')
     run('audit-plan', 'calendar', 'out', '7', 'photos', expected=1)
@@ -68,12 +74,34 @@ def check_state():
     assert result[0][4:] == ['2', '0', '1', '0', '1']
     assert result[1][2:4] == ['failed', verified[1][3]]
     assert result == rows('audit-status', 'calendar')
+    detail = rows('audit-status', 'calendar', '0', '100', 'failed')
+    assert len(detail) == 3 and detail[0] == result[0]
+    assert detail[1][:2] == ['run', 'all']
+    assert detail[1][4:10] == ['2', '2', '1', '0', '0', '1']
+    assert detail[1][10:] == [result[2][5], '2', min(result[1][3], result[2][3])]
+    assert detail[2][:7] == result[1] and detail[2][7:9] == ['content', verified[1][3]]
+    assert rows('audit-status', 'calendar', '0', '100', 'verified')[2][:7] == result[2]
     assert path.read_bytes() == b'4321' and ledger.read_bytes() == original
     path.write_bytes(b'1234')
     os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    path.chmod(st.st_mode ^ 0o100)
+    single = rows('audit-run', 'calendar', 'out', 'path', 'photos/one%', expected=2)
+    assert single[2] == result[2]
+    detail = rows('audit-status', 'calendar', '0', '1', 'attention')
+    assert detail[1][:2] == ['run', 'path'] and detail[1][4:6] == ['1', '1']
+    assert detail[2][7:9] == ['metadata', single[1][4]]
+    assert detail[2][3] == verified[1][3]
+    path.chmod(st.st_mode)
     retry = rows('audit-run', 'calendar', 'out', 'due')
     assert retry[1][2] == 'verified'
     assert retry[2] == result[2]
+    assert len(rows('audit-status', 'calendar', '0', '1', 'attention')) == 2
+    path.rename('away')
+    rows('audit-run', 'calendar', 'out', 'path', 'photos/one%', expected=2)
+    assert rows('audit-status', 'calendar', '0', '1', 'failed')[2][7] == 'inaccessible'
+    Path('away').rename(path)
+    retry = rows('audit-run', 'calendar', 'out', 'path', 'photos/one%')
+    assert retry[1][2] == 'verified' and retry[2] == result[2]
     # Appending archive operations must retain previous observations.
     run('add', 'p', source, 'third', 'extra')
     run('approve', 'p')
@@ -111,6 +139,7 @@ def skipped():
     run('audit-plan', 'schedule', 'out', '3')
     report = rows('audit-run', 'schedule', 'out', expected=2)
     assert report[1][2] == 'skipped' and report[0][4:] == ['1', '0', '0', '1', '0']
+    assert rows('audit-status', 'schedule', '0', '1', 'skipped')[2][7] == 'pending'
     Path('offline').rename('d')
     run('execute', 'p', 'out')
     report = rows('audit-run', 'schedule', 'out', 'due')

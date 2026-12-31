@@ -1,3 +1,4 @@
+#include "ccurate/embedded.h"
 #include "ccurate/report_text.h"
 #include "internal.h"
 
@@ -177,15 +178,20 @@ static void export_origin(FILE *out, const struct cc_operation *op, size_t j, bo
     cc_json_string(out, e->path, raw);
     fprintf(out, ",\"owner_policy\":\"%s\",\"metadata_partial\":%s",
             e->meta_flags & CC_META_LOCAL_OWNER ? "local" : "numeric",
-            e->meta_flags & CC_META_PARTIAL ? "true" : "false");
+            e->meta_flags & CC_META_INCOMPLETE ? "true" : "false");
     fprintf(out, ",\"chosen\":%s,\"eligible\":%s,\"supplier\":%s", j ? "false" : "true",
             o->eligible ? "true" : "false", op->supplier == j + 1 ? "true" : "false");
     fprintf(out,
             ",\"mode\":%u,\"uid\":%u,\"gid\":%u,\"mtime_ns\":%" PRId64 ",\"atime_ns\":%" PRId64
             ",\"ctime_ns\":%" PRId64 ",\"btime_ns\":%" PRId64 ",\"metadata_hex\":\"",
             e->mode, e->uid, e->gid, e->mtime_ns, e->atime_ns, e->ctime_ns, e->btime_ns);
-    for (size_t k = 0; k < e->metadata_size; k++) {
+    for (size_t k = 0; k < cc_attribute_size(e); k++) {
         fprintf(out, "%02x", (unsigned)e->metadata[k]);
+    }
+    if (e->meta_flags & (CC_META_EMBEDDED | CC_META_HEADER_PARTIAL)) {
+        fprintf(out, "\",\"embedded_issue\":\"%s\",\"embedded_hex\":\"", cc_header_problem(e));
+        for (size_t k = cc_attribute_size(e); k < e->metadata_size; ++k)
+            fprintf(out, "%02x", (unsigned)e->metadata[k]);
     }
     fputs("\"}\n", out);
 }
@@ -311,7 +317,7 @@ static void table_origin(FILE *out, const struct cc_book *book, bool html, size_
                             op->item.count ? ctime : "",
                             op->item.count ? btime : "",
                             e->meta_flags & CC_META_LOCAL_OWNER ? "local" : "numeric",
-                            e->meta_flags & CC_META_PARTIAL ? "true" : "false",
+                            e->meta_flags & CC_META_INCOMPLETE ? "true" : "false",
                             ""};
     _Static_assert(sizeof(values) == sizeof(columns), "report field count");
     row(out, html, false, values, e);

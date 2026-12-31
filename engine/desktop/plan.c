@@ -31,9 +31,10 @@ enum { job_page = 100 };
 
 static void preflight(GtkWidget *button, gpointer data);
 
+static void read_local(GtkWidget *button, gpointer data);
+
 static void local_evidence(struct desk *d, struct page *p, char **lines, const char *error)
 {
-    (void)d;
     GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
     clear_box(box);
     g_auto(GStrv) result = !error && lines[0] ? fields(lines[0], 12) : NULL;
@@ -58,20 +59,74 @@ static void local_evidence(struct desk *d, struct page *p, char **lines, const c
     caption(box, "sub", "%s copied    /    %s reused    /    %s folders", result[7], result[9], result[11]);
     caption(box, "sub", "%" G_GUINT64_FORMAT " unfinished    /    %" G_GUINT64_FORMAT " bytes remaining",
             planned - count, bytes - recorded);
-    caption(box, "gold", "Historical counts only. Reconnect and verify the current migration.");
+    caption(box, "gold", "Historical evidence only. Reconnect and verify the current migration.");
+    if (count == planned || strcmp(result[3], "same-revision")) {
+        return;
+    }
+    if (!strcmp(result[4], "copying")) {
+        caption(box, "gold", "No final checkpoint. These rows may lag behind the archive.");
+    }
+    GtkWidget *nav = row(box, 8);
+    stretch(caption(nav, "small", "UNFINISHED AT LAST CHECKPOINT    /    PAGE %" G_GUINT64_FORMAT,
+                    1 + p->offset / job_page));
+    if (p->offset) {
+        GtkWidget *back = action(nav, "Previous", "border", G_CALLBACK(read_local), p);
+        g_object_set_data(G_OBJECT(back), "back", GINT_TO_POINTER(1));
+    }
+    if (p->offset + job_page < planned - count) {
+        GtkWidget *next = action(nav, "Next", "border", G_CALLBACK(read_local), p);
+        g_object_set_data(G_OBJECT(next), "next", GINT_TO_POINTER(1));
+    }
+    caption(box, "sub", "Sources listed at approval. Check their current eligibility before copying.");
+    for (guint i = 1; lines[i]; ++i) {
+        g_auto(GStrv) entry = fields(lines[i], 5);
+        if (!entry || strcmp(entry[0], "unfinished")) {
+            continue;
+        }
+        g_autofree char *size = size_text(entry[2]);
+        g_autofree char *display = cc_display_path(entry[1]);
+        GtkWidget *line = row(box, 10);
+        stretch(caption(line, "mono", "%s", display));
+        caption(line, "sub", "%s", size);
+        caption(line, "gold", "%s", entry[3]);
+        if (*entry[4]) {
+            g_auto(GStrv) ids = g_strsplit(entry[4], ",", -1);
+            GtkWidget *options = row(box, 8);
+            for (guint j = 0; ids[j]; ++j) {
+                char **source = lookup(d, ids[j]);
+                if (!source) {
+                    caption(options, "sub", "%s", ids[j]);
+                    continue;
+                }
+                g_autofree char *name = g_strdup_printf("%s    %s    %.8s",
+                    *source[root] ? "Inspect" : "Locate", source[label], ids[j]);
+                GtkWidget *jump = link_view(options, d, scan, ids[j], name, "link");
+                if (*source[note]) {
+                    gtk_widget_set_tooltip_text(jump, source[note]);
+                }
+            }
+        }
+    }
 }
 
 static void read_local(GtkWidget *button, gpointer data)
 {
-    (void)button;
     struct page *p = data;
     if (p->desk->busy || p->desk->loading) {
         message(p->desk, "Wait for the current operation to finish first.");
         return;
     }
+    if (g_object_get_data(G_OBJECT(button), "next")) {
+        p->offset += job_page;
+    } else if (g_object_get_data(G_OBJECT(button), "back")) {
+        p->offset -= MIN(p->offset, job_page);
+    } else {
+        p->offset = 0;
+    }
+    g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
     g_object_set_data(G_OBJECT(p->box), "checked-target", NULL);
     clear_box(g_object_get_data(G_OBJECT(p->box), "report"));
-    request(p->desk, p, local_evidence, "job-progress", p->desk->project, NULL);
+    request(p->desk, p, local_evidence, "job-progress", p->desk->project, start, "100", NULL);
 }
 
 static void defer_queue(GtkWidget *button, gpointer data)
@@ -292,13 +347,6 @@ static void verify_migration(GtkWidget *button, gpointer data)
     request(d, p, migration_result, "verify-migration", d->project, path, NULL);
 }
 
-static void log_filter_changed(GtkDropDown *filter, GParamSpec *spec, gpointer data)
-{
-    (void)filter;
-    (void)spec;
-    display_log(data);
-}
-
 static void report(struct desk *d, struct page *p, char **lines, const char *error)
 {
     (void)d;
@@ -317,7 +365,10 @@ static void report(struct desk *d, struct page *p, char **lines, const char *err
         if (!entry)
             continue;
         size_t n = g_strv_length(entry);
-        if (n == 6 && !strcmp(entry[0], "example")) {
+        if (n == 2 && !strcmp(entry[0], "reuse")) {
+            g_autofree char *display = cc_display_path(entry[1]);
+            caption(box, "mint", "Existing match    /%s", display);
+        } else if (n == 6 && !strcmp(entry[0], "example")) {
             char **s = lookup(d, entry[4]);
             g_autofree char *bytes = size_text(entry[3]);
             g_autofree char *name = g_utf8_make_valid(entry[5], -1);
@@ -743,17 +794,44 @@ static void cancel_review(GtkWidget *button, gpointer data)
     message(p->desk, "Destination released. Check the target again before copying.");
 }
 
+static void propose_location(GtkWidget *box, struct page *p, char **entry)
+{
+    g_autofree char *display = cc_display_path(entry[2]);
+    caption(box, "strong", "Verified bytes and metadata at /%s", display);
+    if (!g_utf8_validate(entry[2], -1, NULL) || strpbrk(entry[2], "\r\n")) {
+        caption(box, "sub", "This path cannot be edited here. Choose another destination root.");
+        return;
+    }
+    caption(box, "sub", "Change the planned location, approve again and check this root again. "
+                        "The existing file stays in place.");
+    GtkWidget *line = row(box, 6);
+    output_actions(line, p, entry[1], "1");
+    GtkMenuButton *menu = g_object_get_data(G_OBJECT(line), "output-edit");
+    gtk_menu_button_set_label(menu, "Review planned move");
+    GtkPopover *popover = gtk_menu_button_get_popover(menu);
+    g_object_set_data_full(G_OBJECT(popover), "proposed-path", g_strdup(entry[2]), g_free);
+}
+
 static void checked(struct desk *d, struct page *p, char **lines, const char *error)
 {
     report(d, p, lines, error);
     if (error) {
         GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
-        caption(box, "sub", "No target changes made. Resolve the issues and check again.");
+        caption(box, "sub", "No target changes made. Choose an empty root or resolve the issues "
+                            "and recheck this target.");
+        GtkWidget *choices = row(box, 6);
+        caption(choices, "sub", "Another destination");
+        choose(choices, p->entry, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
+        action(choices, "Recheck target", "border", G_CALLBACK(preflight), p);
         for (char **line = lines; line && *line; ++line) {
             g_auto(GStrv) entry = fields(*line, 2);
             if (entry && !strcmp(entry[0], "blocked") && entry[2]) {
-                caption(box, "mono", "/%s", entry[1]);
-                caption(box, "gold", "%s", entry[2]);
+                g_autofree char *display = cc_display_path(entry[1]);
+                g_autofree char *why = cc_display_path(entry[2]);
+                caption(box, "mono", "/%s", display);
+                caption(box, "gold", "%s", why);
+            } else if (entry && !strcmp(entry[0], "propose-location") && entry[2]) {
+                propose_location(box, p, entry);
             } else if (entry && !strcmp(entry[0], "conflicts")) {
                 caption(box, "strong", "%s conflicts    /    up to 100 shown", entry[1]);
                 link_view(box, d, output, NULL, "Review planned paths", "link");
@@ -925,9 +1003,9 @@ void transfer(struct page *p)
                         d->approved ? "Approved" : "Draft"));
         action(p->header, "Refresh sources", "link", G_CALLBACK(refresh), d);
         job_controls(p);
-        if (d->scan_name)
-            link_view(box, d, scan, NULL, d->scan_name, "link");
         caption(box, "title", "%s planned", bytes);
+        action(box, "Offline progress    /    Pending paths and last copy record", "border",
+               G_CALLBACK(read_local), p);
         if (d->approved) {
             GtkWidget *line = row(box, 6);
             p->entry = input(line, "Physical destination root", d->target);
@@ -943,77 +1021,13 @@ void transfer(struct page *p)
         }
         caption(box, "sub",
                 "If a source is missing, reconnect it, refresh sources and check again.");
-        action(box, "Offline progress    /    Last copy record", "border", G_CALLBACK(read_local), p);
         action(box, "Verify project database", "border", G_CALLBACK(verify_project), p);
         g_object_set_data(G_OBJECT(p->box), "report", column(box, 6));
         if (p->entry)
             g_signal_connect(p->entry, "changed", G_CALLBACK(root_edited), p);
-        GtkWidget *filters = row(box, 6);
-        stretch(caption(filters, "small", "RECENT PROJECT ACTIVITY"));
-        const char *levels[] = {"All activity", "Warnings and errors", "Errors", NULL};
-        p->log_filter = put(filters, gtk_drop_down_new_from_strings(levels), NULL);
-        if (d->log_failed || !d->log_path)
-            caption(box, "gold", "Persistent activity unavailable. Showing session messages.");
-        else {
-            GtkWidget *log_file = caption(box, "sub", "%s", d->log_path);
-            gtk_label_set_selectable(GTK_LABEL(log_file), TRUE);
-        }
-        GtkWidget *log = p->activity_text = caption(box, "mono", "%s", "");
-        gtk_label_set_selectable(GTK_LABEL(log), TRUE);
-        gtk_label_set_ellipsize(GTK_LABEL(log), PANGO_ELLIPSIZE_NONE);
-        gtk_label_set_wrap(GTK_LABEL(log), TRUE);
-        gtk_label_set_max_width_chars(GTK_LABEL(log), 85);
-        g_signal_connect(p->log_filter, "notify::selected", G_CALLBACK(log_filter_changed), p);
-        display_log(p);
+        cc_activity_controls(p, box);
+        cc_job_attention(p);
         return;
     }
     g_object_set_data(G_OBJECT(p->box), "report", column(box, 6));
-}
-
-static void filter(GtkEditable *entry, gpointer data)
-{
-    GtkWidget *box = data;
-    g_autofree char *query = g_utf8_casefold(gtk_editable_get_text(entry), -1);
-    for (GtkWidget *w = gtk_widget_get_first_child(box); w; w = gtk_widget_get_next_sibling(w)) {
-        if (!GTK_IS_BUTTON(w))
-            continue;
-        g_autofree char *title = g_utf8_casefold(gtk_button_get_label(GTK_BUTTON(w)), -1);
-        gtk_widget_set_visible(w, strstr(title, query) != NULL);
-    }
-}
-
-void hotkeys(struct page *p)
-{
-    struct desk *d = p->desk;
-    caption(p->header, "strong", "Actions    /    %s", d->name);
-    GtkWidget *entry = input(p->content, "Find an action", NULL);
-    caption(p->content, "sub",
-            "Ctrl+M    Move tab      Ctrl+W    Close tab      Ctrl+Alt+S    Save layout");
-    caption(p->content, "sub",
-            "Files    /    Filter this folder      Ctrl+T    Modified or created");
-    caption(p->content, "sub",
-            "Ctrl+Shift+S    Reverse folder order      *    Incomplete metadata");
-    caption(p->content, "sub",
-            "F3    Preview      Ctrl+Enter or double click    Open with default app");
-    caption(p->content, "sub",
-            "Ctrl+P    Toggle reviewed      F8    Reject in project      Shift+F8    Restore "
-            "eligibility");
-    caption(p->content, "sub", "Double click a column divider to fit the visible values.");
-    GtkWidget *box = column(p->content, 4);
-    link_view(box, d, overview, NULL, "Overview    /    Ctrl+B", NULL);
-    link_view(box, d, search, NULL, "Find files    /    Ctrl+K", NULL);
-    link_view(box, d, add_source, NULL, "Add source or attach catalog", NULL);
-    link_view(box, d, compare, NULL, "Compare sources", NULL);
-    link_view(box, d, curation, NULL, "Project decisions, tags and collections", NULL);
-    link_view(box, d, output, NULL, "Virtual output    /    F5 adds the selection", NULL);
-    link_view(box, d, jobs, NULL, "Copy jobs and activity    /    Ctrl+L", NULL);
-    link_view(box, d, analysis, NULL, "Similarity and metadata quality", NULL);
-    link_view(box, d, archive, NULL, "Audit archive", NULL);
-    for (guint i = 0; i < d->sources->len; i++) {
-        char **s = g_ptr_array_index(d->sources, i);
-        g_autofree char *name = g_strdup_printf("Files    /    %s", s[label]);
-        link_view(box, d, files, s[uuid], name, "link");
-    }
-    g_signal_connect(entry, "changed", G_CALLBACK(filter), box);
-    gtk_widget_grab_focus(entry);
 }

@@ -1,0 +1,84 @@
+/* Uses the production GTK signal handlers and the live second test source.
+ * Return to the same project/plan before testing decisions and transfer. */
+static void check_statistics(struct desk *d)
+{
+    char **first = g_ptr_array_index(d->sources, 0);
+    char **second = g_ptr_array_index(d->sources, 1);
+    guint64 placements = d->placements;
+    struct page *home = show(d, overview, NULL, main_group);
+    await_widget(home, "Source inventory", FALSE);
+    GtkWidget *stats = g_hash_table_lookup(d->stats, first[uuid]);
+    g_assert_nonnull(stats);
+    GtkWidget *shared = find_widget(stats, "Shared    1 ", TRUE);
+    g_assert_nonnull(shared);
+    d->active = main_group;
+    g_signal_emit_by_name(shared, "clicked");
+    struct page *drill = current(d, side_group);
+    g_assert_cmpint(drill->type, ==, statistics);
+    g_assert_true(drill->pinned);
+    await_widget(drill, "Primary    /    original", TRUE);
+    close_tab(NULL, drill);
+
+    struct page *src = cc_new_tab(d, files, second[uuid], main_group);
+    replace(&src->folder_filter, "alias");
+    render(src);
+    await_widget(src, "alias", TRUE);
+    d->active = main_group;
+    cc_statistics_open(src);
+    struct page *tab = current(d, side_group);
+    g_assert_cmpint(tab->type, ==, statistics);
+    g_assert_false(tab->pinned);
+    await_widget(tab, "Child name contains", FALSE);
+    await_widget(tab, "Shared groups", TRUE);
+    d->active = side_group;
+    click(tab, "Shared groups");
+    drill = current(d, main_group);
+    g_assert_cmpint(drill->type, ==, statistics);
+    g_assert_true(drill->pinned);
+    await_widget(drill, "Secondary    /    alias", TRUE);
+    close_tab(NULL, drill);
+    /* Change the subject before the folder reply can reach GTK. */
+    cc_statistics_follow(src);
+    replace(&src->selection_id, second[uuid]);
+    replace(&src->selection, "alias");
+    cc_statistics_follow(src);
+    await_widget(tab, "Indexed SHA-512", FALSE);
+    await_widget(tab, "Primary    /    original", TRUE);
+    click(tab, "Verify live file");
+    await_widget(tab, "Live SHA-512 and size matched", FALSE);
+    g_assert_cmpstr(tab->path, ==, "alias");
+    GtkWidget *pin = find_widget(tab->header, "Pin", TRUE);
+    g_assert_nonnull(pin);
+    g_signal_emit_by_name(pin, "clicked");
+    g_assert_true(tab->pinned);
+    replace(&src->selection, "");
+    cc_statistics_follow(src);
+    g_assert_cmpstr(tab->path, ==, "alias");
+    await_widget(tab, "Indexed SHA-512", FALSE);
+    g_assert_null(find_widget(tab->content, "Live SHA-512 and size matched", FALSE));
+    GtkWidget *follow = find_widget(tab->header, "Follow", TRUE);
+    g_assert_nonnull(follow);
+    g_signal_emit_by_name(follow, "clicked");
+    cc_statistics_follow(src);
+    g_assert_false(tab->pinned);
+    await_widget(tab, "Shared groups", TRUE);
+    g_hash_table_add(src->marks, g_strdup("alias"));
+    cc_statistics_follow(src);
+    await_widget(tab, "1 marked paths", FALSE);
+    await_widget(tab, "Shared groups", TRUE);
+    g_hash_table_remove_all(src->marks);
+    g_assert_cmpuint(g_hash_table_size(tab->marks), ==, 1);
+    GtkWidget *plan = find_widget(tab->header, "Virtual output", TRUE);
+    g_assert_nonnull(plan);
+    g_signal_emit_by_name(plan, "clicked");
+    await_widget(tab, "Draft plan", FALSE);
+    d->active = side_group;
+    click(tab, "File paths");
+    drill = current(d, main_group);
+    click(drill, "Next");
+    await_widget(drill, "Output    /    Sorted/result-100", TRUE);
+    close_tab(NULL, drill);
+    close_tab(NULL, tab);
+    close_tab(NULL, src);
+    g_assert_cmpuint(d->placements, ==, placements);
+}
