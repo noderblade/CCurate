@@ -72,10 +72,22 @@ An optional leading `-` reverses the requested key. Ties keep their natural orde
 | `plan` | Outside the plan first, then covered. |
 | `status` | Unverified, special, link, empty file, verified nonempty file, directory. |
 
-Search returns every matching path. The other views emit one representative per distinct verified nonempty content group. The first occurrence on the first participating source in scope supplies its name, source and time. `groups` uses only the supplied catalogs, or all catalogs when no list is given. `pair` requires both specified sources and includes all available project catalogs in its counts. If a third catalog is missing the header includes `partial-coverage` and counts can be lower bounds. `single` shows content found only on the selected source and still outside the plan. It requires all catalogs.
+By default, search returns every matching path. The other views emit one representative per distinct verified nonempty content group. The first occurrence on the first participating source in scope supplies its name, source and time. `groups` uses only the supplied catalogs, or all catalogs when no list is given. `pair` requires both specified sources and includes all available project catalogs in its counts. If a third catalog is missing the header includes `partial-coverage` and counts can be lower bounds. `single` shows content found only on the selected source and still outside the plan. It requires all catalogs.
 
 Ordered commands begin with a tab-separated `page` record. Its next fields give the exact result count twice, followed by the effective zero-based offset. Both counts describe the filtered result. With a positive page size an offset beyond the end selects the last page, or offset zero for an empty result. A zero limit returns only the header. Each `match` uses the full ten-field combined-search layout, including for literal queries.
 
 The desktop can reuse one complete order across pages while the query, order, scope and project snapshot stay unchanged. A stored result uses two 32-bit local references, about 130 MiB for 17 million matches. Natural content order on a lone catalog uses its existing digest index directly. Other orders may temporarily require additional memory for sort keys, work rows, count maps and the original matching path strings for a name sort. A failed allocation reports an error. Cached orders never authorize a copy.
 
 For a synthetic benchmark, build with `make out/catalog-scale`, then run `CC_BENCH_RESULTS=1 out/catalog-scale 17000000`. It times the first 100 rows and a cached middle page against a flat, single-source catalog. These timings exclude disk enumeration, GTK drawing and multi-source merging.
+
+## Filter aliases before selecting one per content group
+
+Add `distinct:yes` to a compound query to retain a single representative of each matching, verified, nonempty content group. The path conditions run before choosing the representative. A matching alias remains visible even when the first known path does not match. Bare All Content uses this view. A normal search can also include empty files and unresolved rows.
+
+~~~sh
+ccurate impact-results PROJECT '? distinct:yes plan:out' Incoming
+ccurate add-results PROJECT '? distinct:yes plan:out' Incoming
+ccurate report PROJECT jsonl --mixed UUID_A PATH_A UUID_B PATH_B
+~~~
+
+The two results commands process the whole query across pages. Regular files are placed below `Incoming/<source UUID>/<relative path>` to keep different source trees separate. Independent verified empty files can participate when the query allows them. Review skips, conflicts and repeated content before applying the batch. One undo reverses the batch. A mixed report keeps its explicit source and path pairs. See [planning and conflicts](Planning.md).

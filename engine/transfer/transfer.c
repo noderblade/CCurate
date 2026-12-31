@@ -640,6 +640,16 @@ int cc_preflight(const char *target, const struct cc_placement *items, size_t n,
     return run(target, items, n, false, NULL, err);
 }
 
+int cc_preflight_bound(const char *target, const struct cc_placement *items, size_t n,
+                       const char *expected, int target_fd, struct cc_error *err)
+{
+    if (!expected || target_fd < 0) {
+        return cc_fail(err, "Missing destination binding");
+    }
+    const struct destination_binding binding = {.expected = expected, .target_fd = target_fd};
+    return run(target, items, n, false, &binding, err);
+}
+
 int cc_execute(const char *target, const struct cc_placement *items, size_t n, struct cc_error *err)
 {
     return run(target, items, n, true, NULL, err);

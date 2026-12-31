@@ -57,15 +57,16 @@ The project file now uses [CCPROJ revision 3](engine/project/FORMAT.md). Start a
 - In **Virtual output**, open **Originals** on a nonempty file. Rank aliases by source, metadata presence, name or path. Changing the selected metadata requires a separate confirmation. This leaves the output path intact and requires a fresh approval. Read [preferred originals](docs/nextgen/Preferred.md) before changing an approved plan.
 - **Report** exports the current comparison scope, all pages of a filtered group or the explicitly marked source paths. CSV, HTML and JSONL exports include a scope description. See [report fields](docs/nextgen/Reports.md). The desktop writes a new file outside the known source and target folders.
 - **Archive → Inspect physical archive** reads current files, checks recorded placements and lists untracked files. Unique matches to missing destinations are possible moves. This operation cannot change the archive. Its paged results use temporary local storage.
+- **Archive → Original names and portable index** browses original trees and exports a checked binary ledger. Imported indexes stay inactive until a live audit succeeds. Read the [recovery and maintenance instructions](docs/nextgen/Archive.md) before accepting a moved path or removing a physical copy.
 - **Archive → Compare archive** accepts an archive root or detached ledger. The comparison checks recorded evidence. **Integrity** stores a local schedule and per-file check results. **Run due** checks overdue, skipped and failed items when explicitly invoked. No service starts in the background.
 
 **Detected format** and searches such as `? format:jpeg,png,heif plan:out` use a header hint recorded while hashing. An unknown signature is distinct from an older catalog entry with no observation. Rehash such files to populate their hints. New flags may prevent earlier development builds from opening newly written catalogs. Similarity and metadata quality remain separate, manual actions.
 
 ## Working in Files
 
-Use **Ctrl+S** or click a header to sort the entire current folder, including rows on other pages. Click again or press **Ctrl+Shift+S** to reverse the direction. Folders stay first. Press **/** to focus the case-sensitive name filter, **Enter** to apply and **Esc** in the field to clear it. **Ctrl+T** switches between modification and creation time. Unknown creation times sort last. Use **Alt+Left** and **Alt+Right** for folder history. A long sort can be cancelled inside the tab. **Ctrl+R** reloads it.
+Use **Ctrl+S** or click a header to sort the entire current folder, including rows on other pages. Click again or press **Ctrl+Shift+S** to reverse the direction. Folders stay first. Press **/** to focus the case-sensitive name filter, **Enter** to apply and **Esc** in the field to clear it. **Ctrl+T** switches between modification and creation time. Unknown creation times sort last. Use **Alt+Left** and **Alt+Right** for folder history. A long sort can be cancelled inside the tab. **Ctrl+R** starts an incremental scan on a connected source. **Ctrl+Shift+R** requests a rehash.
 
-Each Files tab keeps its own last order in memory. Marks survive changing page, order or filter. Review the off-page count before pressing **F5**. The first F5 on a marked batch shows its impact. Press it again to apply the batch. **Ctrl+Alt+S** saves the filter, date choice and pending marks in the active workspace. A replaced or missing catalog invalidates its own marks. Applying a named layout does not restore marks.
+Each Files tab keeps its own last order in memory. Marks survive changing page, order or filter. Review the off-page count before pressing **F5**. The first F5 on a marked batch shows its impact. Press it again to apply the batch. **Ctrl+Alt+S** saves the filter, date choice and pending marks in the active workspace. A replaced or missing catalog invalidates its own marks. Applying a named layout preserves live pending marks, pinned tabs and unfinished source forms.
 
 **Plan** shows coverage in the virtual output. **Status** reports the scan result in the current catalog. An asterisk flags incomplete metadata, even on a verified or planned file. **Mode** shows the recorded Unix permission bits in octal. Hover there for owner, group, dates and checksum.
 
@@ -150,6 +151,7 @@ Use a case-sensitive destination that supports UTF-8 names, Linux-style permissi
 
 - [Catalog layout, bounds and publication](engine/catalog/FORMAT.md)
 - [Measured lookup, scan and merge costs](docs/nextgen/CatalogMeasurements.md)
+- [Planning, conflict review and offline job records](docs/nextgen/Planning.md)
 - [Source loss and donor ranking](docs/nextgen/Exposure.md)
 - [Test results, limitations and platform coverage](docs/nextgen/Status.md)
 - [Third-party notices](THIRD_PARTY.md)

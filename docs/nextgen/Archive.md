@@ -153,6 +153,40 @@ Use **Archive integrity** or invoke the CLI to start a run explicitly. No daemon
 
 The local `CCAUDIT1` file contains a checksummed snapshot with the last result and most recent success per output. It does not contain a full event log. Updates use a synchronized temporary file and atomic publication. Archive evidence, source catalogs and project decisions remain unchanged.
 
+## Browse, export and reactivate a portable index
+
+In **Archive → Original names and portable index**, choose **Browse original names**. The first page lists source identifiers and recorded labels. Open a source and its folders to see which physical path holds each original. A date beside an entry is the copy completion time. A detached index can be browsed with all drives disconnected.
+
+~~~sh
+ccurate archive-names TARGET_OR_INDEX
+ccurate archive-names TARGET_OR_INDEX UUID FOLDER 0 100
+ccurate archive-index TARGET NEW_FILE
+ccurate archive-import OTHER_TARGET NEW_FILE
+ccurate archive-activate OTHER_TARGET
+~~~
+
+Pass an empty folder string for the root of a source. The portable index is an exact binary copy of a checked, completed ledger. Save it outside all sources and archives under a new name. It contains paths and metadata, so protect it as carefully as the archive. CSV, HTML and JSONL exports are reports. They cannot be activated as indexes.
+
+Import requires a separate target with no existing `.ccurate` directory. CCurate first creates `.ccurate/unchecked.ccr`. An unchecked index is available for inspection only. Supply the corresponding physical tree, then choose **Audit and activate**. Activation verifies each recorded path, file and selected metadata before publishing the active ledger without overwrite. If a check fails, keep the index inactive, correct the underlying issue and rerun the audit. Activation preserves the archive UUID. Avoid operating independent writable clones under the same identity.
+
+## Correct a moved path or remove a physical copy
+
+Open the project's bound archive. Start with **Inspect physical archive**. These operations apply to physical storage. Editing the virtual plan is a separate action. Keep the target and the sources quiescent throughout the operation.
+
+~~~sh
+ccurate archive-manage PROJECT TARGET review-move FROM TO
+ccurate archive-manage PROJECT TARGET accept-move FROM TO TOKEN
+ccurate archive-manage PROJECT TARGET review-remove PATH
+ccurate archive-manage PROJECT TARGET remove PATH TOKEN
+ccurate archive-manage PROJECT TARGET recover PATH
+~~~
+
+- **Moved path.** Supply the missing recorded path and the existing new path, both relative to the archive. Review checks the entire recorded subtree at the new location and requires nonempty content evidence. Acceptance rechecks the proposal and records the change. It never moves the physical files. Update the virtual plan separately if intended.
+- **Physical removal.** Review one completed, nonempty regular file with one hard link. A connected, eligible recorded original must independently pass a fresh read. The confirmation token is returned in the second field of the review. The GTK confirmation starts on Cancel. Confirming repeats the checks, moves the file into a private recovery location, publishes the mapping change and checks the staged file and original again before unlinking. An unchanged approved plan can later place the file again.
+- **Interrupted removal.** Preserve any `.ccurate/recover-<archive UUID>-<serial>` file. Inspect the ledger and use **Recover** with the exact previous relative path. Recovery checks the bytes and refuses overwrite. If the mapping was already retired, the restored file is untracked. Inspect and reconcile it before continuing. Never discard the recovery file merely because the old mapping disappeared.
+
+Mapping events preserve the original executed destination. JSONL includes the execution evidence, retired placements and mapping changes. The new record kind is 4. A previous reader that does not understand it will reject the ledger. Publishing a change needs room for a second ledger image. Recheck affected audit scopes after maintenance.
+
 ## Tested scope and limitations
 
 The Linux integration suite in **tests/next_transfer.c** exercises missing and changed donors, selected metadata, empty entries, collision refusal, locking, target replacement, project binding failure, corruption detection, separately verified payloads, report escaping, scoped audits, original subtree and single-file restore without source files, waiting and cancelled directory trees, paged status by supplier, plan-to-archive discrepancies, and recovery on either side of final hard-link publication. These tests use disposable directories.
@@ -164,9 +198,9 @@ A reported failure while finalizing metadata can leave an unfinished directory. 
 - The target must support hard links, advisory locking and synchronization of regular files and directories. Unsupported operations stop the job. A torn ledger write, unrecognized staging file, uncertain ownership or interrupted directory metadata operation can require manual review. There is no automatic repair. Do not remove control files or edit the archive during execution.
 - The plan keeps the POSIX mode, original numeric owners, timestamps and captured extended attributes per occurrence. Mode and modification time are checked on files and explicit directories. Linux requests no-atime reads where permitted. Later reads can still change access time. Birth and status-change times remain evidence. Unsupported ACLs, privileged bits and foreign numeric Linux ownership require review. The macOS scanner requests local ownership for the destination while retaining the original numbers. The export fields `owner_policy` and `metadata_partial` describe each original. A partial metadata read can still supply verified bytes for an independent, complete metadata choice.
 - Linux applies supported `user.*` attributes. DOS attributes, SELinux labels and Apple annotations on Linux are retained for inspection. Standard Samba `user.DosStream.` and `user.DosStreamExt.` aliases are skipped during collection. A server using private attribute conventions may expose opaque values. CCurate does not enumerate Windows alternate streams. Colons in ordinary names are preserved. A source may need a fresh scan after a metadata error.
-- Changes to an already finalized directory can alter its timestamp and cause a later metadata check to fail. Space estimates exclude allocation rounding, ledger growth and concurrent changes. Destination inventory, operations and decoded origin lists still occupy memory. See the format and scale test below.
+- Changes to an already finalized directory can alter its timestamp and cause a later metadata check to fail. Space estimates include rounded payload allocation and archive records. They cannot predict concurrent changes or all filesystem overhead. Destination inventory, operations and decoded origin lists still occupy memory. See the format and scale test below.
 - Native macOS has POSIX traversal, selected extended-attribute support and regular-file full synchronization. Use case-sensitive storage for distinct letter cases. Windows transfer and restore are unavailable. Linux checks stay enabled.
-- Archive relocation, guarded removal and report import remain outside this implementation. Checksums detect damaged bytes. They do not authenticate an archive.
+- Checksums detect damaged bytes. They do not authenticate an archive. Use only trusted portable indexes and rehearse a restore on disposable media.
 
 ## Operation format and large alias sets
 

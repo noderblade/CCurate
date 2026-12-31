@@ -39,7 +39,7 @@ static const char help[] =
     "  Omit FOLDER for the whole root. Refresh hashes the selected files again.\n"
     "ccurate exclude|live-path PROJECT UUID RELATIVE_PATH\n"
     "ccurate scope PROJECT --analysis similarity|quality UUID PATH [UUID PATH ...]\n"
-    "ccurate quality|similarity PROJECT [--review TOKEN] UUID PATH [UUID PATH ...]\n"
+    "ccurate quality|similarity PROJECT [--review TOKEN [--resume CHECKPOINT]] UUID PATH [UUID PATH ...]\n"
     "ccurate hex PROJECT UUID RELATIVE_PATH BYTE_OFFSET\n"
     "ccurate locations PROJECT UUID RELATIVE_PATH [OFFSET LIMIT [--details]]\n"
     "ccurate list PROJECT UUID DIRECTORY [OFFSET LIMIT]\n"

@@ -245,6 +245,7 @@ void review_action(struct page *p, const char *verb, const char *state);
 void win_catalog_home(struct desk *d);
 void report_menu(struct page *p, GtkWidget *parent);
 void project_report(struct desk *d, const char *path, const char **argv);
+gboolean cc_separate_destination(struct desk *d, const char *path, gboolean tree);
 void cc_index_controls(GtkWidget *parent, struct page *p);
 void cc_archive_management(GtkWidget *parent, struct page *p);
 gboolean cc_archive_key(struct page *p, guint key, GdkModifierType state);

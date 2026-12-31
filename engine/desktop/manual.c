@@ -1,5 +1,8 @@
 #include "ui.h"
 #include <glib/gstdio.h>
+#ifdef G_OS_UNIX
+#include <unistd.h>
+#endif
 
 /* The tab retains the precise review request. A result stream is private to
  * one run. Neither paging nor dismissal can submit a new analysis job. */
@@ -9,7 +12,8 @@ struct manual {
     GPtrArray *pairs;
     GArray *pages;
     char *tool, *token, *snapshot;
-    char *state_path;
+    char *state_path, *checkpoint;
+    long committed;
     GKeyFile *dismissed;
     long next;
 };
@@ -23,6 +27,7 @@ static void release(gpointer data)
     g_free(m->token);
     g_free(m->snapshot);
     g_free(m->state_path);
+    g_free(m->checkpoint);
     g_key_file_unref(m->dismissed);
     g_free(m);
 }
@@ -103,6 +108,7 @@ static void present(struct manual *m, const char *line)
     /* Only a digest of a publication-bound finding is saved. No past file
      * attributes, absolute paths or candidate content persist here. */
     g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_SHA256);
+    g_checksum_update(sum, (const guchar *)m->token, -1);
     for (guint i = 0; i <= (guint)pair; ++i) {
         char **s = lookup(m->p->desk, entry[pair ? 4 + i : 3]);
         if (!s || g_strv_length(s) <= publication_token) {
@@ -170,7 +176,8 @@ static void render_page(struct manual *m)
             break;
         }
         g_string_truncate(line, line->len - 1);
-        if (g_str_has_prefix(line->str, "examined\t") ||
+        if (g_str_has_prefix(line->str, "checkpoint\t") ||
+            g_str_has_prefix(line->str, "examined\t") ||
             g_str_has_prefix(line->str, "incomplete\t")) {
             break;
         }
@@ -200,11 +207,23 @@ static void finished(struct desk *d, struct page *p, char **lines, const char *e
         return;
     }
     long end = ftell(file);
-    if (end <= 0 || fseek(file, MAX(0L, end - 192L), SEEK_SET)) {
+    if (end <= 0 || fseek(file, MAX(0L, end - 512L), SEEK_SET)) {
         return;
     }
-    char tail[193];
+    char tail[513];
     while (fgets(tail, sizeof(tail), file)) {
+        if (error && g_str_has_prefix(tail, "checkpoint\t")) {
+            g_strchomp(tail);
+            g_auto(GStrv) parts = fields(tail, 3);
+            guint64 offset;
+            if (parts && g_str_has_prefix(parts[1], m->token) &&
+                g_ascii_string_to_unsigned(parts[2], 10, 0, (guint64)end, &offset, NULL)) {
+                replace(&m->checkpoint, parts[1]);
+                m->committed = (long)offset;
+                caption(m->summary, "mint",
+                        "Checkpoint available. Review the same scope to resume.");
+            }
+        }
         if (g_str_has_prefix(tail, "examined\t") || g_str_has_prefix(tail, "incomplete\t")) {
             g_strchomp(tail);
             g_auto(GStrv) totals = fields(tail, 6);
@@ -314,6 +333,20 @@ static void launch(GtkWidget *button, gpointer data)
     g_ptr_array_add(args, d->project);
     g_ptr_array_add(args, "--review");
     g_ptr_array_add(args, m->token);
+#ifdef G_OS_UNIX
+    if (g_object_get_data(G_OBJECT(button), "resume") && m->checkpoint) {
+        FILE *prior = g_object_get_data(G_OBJECT(m->p->box), "inventory");
+        if (!prior || fseek(prior, m->committed, SEEK_SET) || fflush(prior) ||
+            ftruncate(fileno(prior), m->committed)) {
+            message(d, "Cannot recover the checkpoint. Review the scope and start a fresh run.");
+            return;
+        }
+        g_object_steal_data(G_OBJECT(m->p->box), "inventory");
+        g_object_set_data(G_OBJECT(m->p->box), "resume-findings", prior);
+        g_ptr_array_add(args, "--resume");
+        g_ptr_array_add(args, m->checkpoint);
+    }
+#endif
     for (guint i = 0; i < m->pairs->len; ++i) {
         g_ptr_array_add(args, g_ptr_array_index(m->pairs, i));
     }
@@ -322,6 +355,7 @@ static void launch(GtkWidget *button, gpointer data)
     caption(m->summary, "sub", "Running the reviewed scope. Stop analysis cancels this run.");
     g_object_set_data(G_OBJECT(m->p->box), "inventory", NULL);
     submit(d, m->p, finished, (const char **)args->pdata);
+    g_clear_pointer(&m->checkpoint, g_free);
 }
 
 static void reviewed(struct desk *d, struct page *p, char **lines, const char *error)
@@ -351,8 +385,21 @@ static void reviewed(struct desk *d, struct page *p, char **lines, const char *e
         "%s nonempty verified files on connected sources. Live access is checked during the run.",
         result[5]);
     if (strcmp(result[1], "0") && (quality || strcmp(result[5], "0"))) {
-        action(m->summary, quality ? "Run metadata quality" : "Run similarity", "primary",
+        GtkWidget *buttons = row(m->summary, 8);
+        action(buttons, quality ? "Run metadata quality" : "Run similarity", "primary",
                G_CALLBACK(launch), m);
+        if (m->checkpoint && g_str_has_prefix(m->checkpoint, m->token)) {
+            GtkWidget *resume = action(buttons,
+                                       quality ? "Run metadata quality    /    Resume"
+                                               : "Run similarity    /    Resume",
+                                       "border", G_CALLBACK(launch), m);
+            g_object_set_data(G_OBJECT(resume), "resume", GINT_TO_POINTER(1));
+            caption(
+                m->summary, "sub", "%s",
+                quality
+                    ? "Resume checks earlier file availability before processing remaining items."
+                    : "Resume rebuilds earlier samples to compare remaining items against them.");
+        }
     }
 }
 

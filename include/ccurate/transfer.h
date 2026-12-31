@@ -34,6 +34,9 @@ int cc_open_input(int root, const char *rel);
 bool cc_bound(int root, const char *path);
 int cc_preflight(const char *target, const struct cc_placement *items, size_t n,
                  struct cc_error *err);
+/* Require the selected directory and archive UUID under the preflight lock. */
+int cc_preflight_bound(const char *target, const struct cc_placement *items, size_t n,
+                       const char *expected, int target_fd, struct cc_error *err);
 /* 0 complete, 2 waiting on missing or changed sources, -1 error or uncertainty. */
 int cc_execute(const char *target, const struct cc_placement *items, size_t n,
                struct cc_error *err);

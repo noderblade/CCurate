@@ -1,4 +1,4 @@
-"""Optional Linux desktop exercise. Run under a dedicated 1600x900 Xvfb with xdotool."""
+"""Run with xdotool and a dedicated Xvfb. Use 1280x720 for --home or 1600x900 otherwise."""
 
 import base64
 import configparser
@@ -214,6 +214,67 @@ def focus_app(proc):
     time.sleep(1.0)
 
 
+def exercise_home(root, bin_dir):
+    engine = bin_dir / "ccurate"
+    source = root / "mount"
+    source.mkdir()
+    project = root / "keyboard.ccp"
+    recent = root / "config" / "ccurate" / "last-project"
+    env = dict(os.environ, XDG_CONFIG_HOME=str(root / "config"),
+               XDG_STATE_HOME=str(root / "state"), GTK_A11Y="none",
+               GDK_BACKEND="x11", GSK_RENDERER="cairo", G_DEBUG="fatal-criticals")
+    proc = subprocess.Popen([bin_dir / "ccurate-gui"], env=env)
+    try:
+        focus_app(proc)
+        window = command("xdotool", "getwindowfocus")
+        screen = list(map(int, command("xdotool", "getdisplaygeometry").split()))
+
+        def fits():
+            geometry = command("xdotool", "getwindowgeometry", "--shell", window)
+            size = dict(line.split("=", 1) for line in geometry.splitlines())
+            assert int(size["WIDTH"]) <= screen[0] and int(size["HEIGHT"]) <= screen[1]
+
+        fits()
+        key("F1")
+        key("Escape")
+        key("ctrl+3")
+        command("xdotool", "type", str(source))
+        key("Return")
+        fits()
+        key("ctrl+w")
+        assert not recent.exists() and not list(source.iterdir())
+        key("ctrl+2")
+        key("Escape")
+        key("ctrl+1")
+        for text in [str(source), "Quick index"]:
+            command("xdotool", "type", text)
+            key("Return")
+        assert not project.exists() and not recent.exists()
+        command("xdotool", "type", str(project))
+        key("Return")
+        wait_for(lambda: recent.exists() and recent.read_text() == str(project))
+
+        def review_ready():
+            if command(engine, "layout-load", project):
+                return True
+            key("ctrl+alt+s")
+            return False
+
+        wait_for(review_ready)
+        fits()
+        key("F10")
+        assert proc.wait(timeout=10) == 0
+        state = workspace(engine, project)
+        active = state["group0"].getint("active")
+        assert state[f"tab0.{active}"].getint("view") == 8
+        assert not list(root.glob("*.cci")) and not list(source.iterdir())
+        assert len(command(engine, "status", project).splitlines()) == 1
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+
 def exercise(root, bin_dir):
     engine = bin_dir / "ccurate"
     gui = bin_dir / "ccurate-gui"
@@ -232,8 +293,8 @@ def exercise(root, bin_dir):
     proc = subprocess.Popen([gui, project], env=env)
     try:
         focus_app(proc)
-        click(400, 628)
-        click(400, 628)
+        click(400, 676)
+        click(400, 676)
         for y in [237, 270, 304]:
             click(360, y)
         key("F5")
@@ -298,5 +359,10 @@ def exercise(root, bin_dir):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="ccurate-desktop-") as directory:
-        exercise(Path(directory), Path(sys.argv[1] if len(sys.argv) > 1 else "out").resolve())
-    print("Offline selection preview, batch deduplication and layout save passed.")
+        binaries = Path(sys.argv[1] if len(sys.argv) > 1 else "out").resolve()
+        if "--home" in sys.argv[2:]:
+            exercise_home(Path(directory), binaries)
+            print("Keyboard navigation from Home to archive and source review passed.")
+        else:
+            exercise(Path(directory), binaries)
+            print("Offline selection preview, batch deduplication and layout save passed.")

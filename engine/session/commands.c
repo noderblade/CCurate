@@ -447,6 +447,15 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         free(p->sources[id].file);
         p->sources[id].file = path;
     }
+    /* Hold publications from the initial read through review and storage.
+     * Execution can correct donor paths and therefore needs exclusive access. */
+    if (is("approve") || is("replace-current") || is("preflight") || is("execute")) {
+        for (size_t i = 0; i < p->count; ++i) {
+            if (hold(p->sources[i].file, is("execute"), err) < 0) {
+                return -1;
+            }
+        }
+    }
     if (cc_open_sources(p, err))
         return -1;
     if (cc_active_job->expected && *cc_active_job->expected &&
@@ -567,18 +576,6 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
             struct cc_source *s = p->sources + i;
             if (intersects(s->binding, target) || (s->info && intersects(s->info->root, target)))
                 rc = cc_fail(err, "Source and destination overlap");
-            else if (hold(s->file, is("execute"), err) < 0)
-                rc = -1;
-            else {
-                struct cc_catalog *check = NULL;
-                if (cc_catalog_open(s->file, &check, err))
-                    rc = -1;
-                else {
-                    if (!s->info || strcmp(cc_catalog_info(check)->token, s->info->token))
-                        rc = cc_fail(err, "Catalog changed. Review first");
-                    cc_catalog_close(check);
-                }
-            }
         }
         if (!rc && hold(target, true, err) < 0)
             rc = -1;

@@ -222,7 +222,8 @@ static gboolean workspace_key(GtkEventControllerKey *keys, guint key, guint code
     struct desk *d = data;
     struct page *p = current(d, d->active);
     gboolean sort = p && p->type == files && (state & GDK_CONTROL_MASK) &&
-                    !(state & GDK_ALT_MASK) && gdk_keyval_to_lower(key) == GDK_KEY_s;
+                    !(state & GDK_ALT_MASK) &&
+                    (gdk_keyval_to_lower(key) == GDK_KEY_s || key == GDK_KEY_t);
     if ((state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SHIFT_MASK)) !=
             (GDK_CONTROL_MASK | GDK_ALT_MASK) &&
         key != GDK_KEY_F10 && key != GDK_KEY_F1 && !tab && !sort) {
@@ -1118,6 +1119,8 @@ static void status_done(struct desk *d, struct page *p, char **lines, const char
         }
     }
     gtk_label_set_text(GTK_LABEL(d->project_title), d->name);
+    g_autofree char *location = g_utf8_make_valid(d->project, -1);
+    gtk_widget_set_tooltip_text(d->project_title, location);
     gtk_widget_set_visible(d->home, FALSE);
     gtk_widget_set_sensitive(d->home, TRUE);
     gtk_widget_set_visible(g_object_get_data(G_OBJECT(d->window), "rail"), TRUE);
@@ -1303,7 +1306,7 @@ static void saved(struct desk *d, struct page *p, char **lines, const char *erro
         load_project(d, path);
     } else if (d->closing)
         gtk_window_destroy(GTK_WINDOW(d->window));
-    else
+    else if (!gtk_widget_get_visible(d->home))
         message(d, "Workspace saved");
 }
 
@@ -2704,6 +2707,17 @@ static void context_help(GtkWidget *popover, gpointer data)
     struct desk *d = data;
     struct page *p = current(d, d->active);
     GtkWidget *box = column(NULL, 8);
+    if (gtk_widget_get_visible(d->home)) {
+        caption(box, "strong", "Home    /    Keyboard help");
+        caption(box, "sub", "Ctrl+N    New project   ·   Ctrl+O    Open project");
+        caption(box, "sub",
+                "Ctrl+1    Index source   ·   Ctrl+2    Open catalog   ·   Ctrl+3    Open archive");
+        caption(box, "sub",
+                "Enter    Next field or submit   ·   Esc    Dismiss form   ·   F10    Exit");
+        caption(box, "sub", "Only a new project needs a name and a save location.");
+        gtk_popover_set_child(GTK_POPOVER(popover), box);
+        return;
+    }
     caption(box, "strong", "%s    /    Keyboard help", p ? titles[p->type] : "Workspace");
     if (!*d->project) {
         caption(box, "sub", "Esc    Stop an active task   ·   Ctrl+W    Home   ·   F10    Exit");
@@ -2750,6 +2764,43 @@ static void context_help(GtkWidget *popover, gpointer data)
     gtk_popover_set_child(GTK_POPOVER(popover), box);
 }
 
+static gboolean home_key(struct desk *d, guint key, GdkModifierType state)
+{
+    if (!gtk_widget_get_visible(d->home) || !gtk_widget_is_sensitive(d->home)) {
+        return FALSE;
+    }
+    if (key == GDK_KEY_Escape && g_object_get_data(G_OBJECT(d->home), "form-status")) {
+        home_screen(d);
+        return TRUE;
+    }
+    if ((state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SHIFT_MASK)) != GDK_CONTROL_MASK) {
+        return FALSE;
+    }
+    const char *action_id;
+    switch (gdk_keyval_to_lower(key)) {
+    case GDK_KEY_n:
+        action_id = "home-new";
+        break;
+    case GDK_KEY_o:
+        action_id = "home-open";
+        break;
+    case GDK_KEY_1:
+        action_id = "home-1";
+        break;
+    case GDK_KEY_2:
+        action_id = "home-2";
+        break;
+    case GDK_KEY_3:
+        action_id = "home-3";
+        break;
+    default:
+        return FALSE;
+    }
+    GtkWidget *button = g_object_get_data(G_OBJECT(d->home), action_id);
+    g_signal_emit_by_name(button, "clicked");
+    return TRUE;
+}
+
 static void pin_clicked(GtkWidget *button, gpointer data)
 {
     struct desk *d = data;
@@ -2769,8 +2820,40 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
     for (int i = 1; i < d->n_groups; i++)
         if (d->floating[i] == receiver)
             d->active = i;
-    if (d->restoring || !gtk_widget_get_visible(d->workspace))
+    GtkWidget *focus = gtk_root_get_focus(GTK_ROOT(receiver));
+    if (d->restoring || (focus && gtk_widget_get_ancestor(focus, GTK_TYPE_POPOVER))) {
         return FALSE;
+    }
+    if (key == GDK_KEY_F10 && !(state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_ALT_MASK))) {
+        gtk_window_close(GTK_WINDOW(d->window));
+        return TRUE;
+    }
+    if (key == GDK_KEY_F1) {
+        gtk_menu_button_popup(GTK_MENU_BUTTON(d->help_button));
+        return TRUE;
+    }
+    if ((state & (GDK_CONTROL_MASK | GDK_ALT_MASK)) == GDK_CONTROL_MASK) {
+        switch (key) {
+        case GDK_KEY_0:
+        case GDK_KEY_KP_0:
+            zoom(d, 0);
+            return TRUE;
+        case GDK_KEY_plus:
+        case GDK_KEY_equal:
+        case GDK_KEY_KP_Add:
+            zoom(d, 10);
+            return TRUE;
+        case GDK_KEY_minus:
+        case GDK_KEY_KP_Subtract:
+            zoom(d, -10);
+            return TRUE;
+        default:
+            break;
+        }
+    }
+    if (!gtk_widget_get_visible(d->workspace)) {
+        return home_key(d, key, state);
+    }
     if (*d->project && (state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SHIFT_MASK)) ==
                            (GDK_CONTROL_MASK | GDK_ALT_MASK)) {
         switch (gdk_keyval_to_lower(key)) {
@@ -2831,11 +2914,7 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
         }
     }
     struct page *p = current(d, d->active);
-    GtkWidget *focus = gtk_root_get_focus(GTK_ROOT(receiver));
     gboolean editing = GTK_IS_EDITABLE(focus) || GTK_IS_TEXT_VIEW(focus);
-    if (focus && gtk_widget_get_ancestor(focus, GTK_TYPE_POPOVER)) {
-        return FALSE;
-    }
     if (p && !editing && (p->type == files || p->type == scan) && *p->id &&
         gdk_keyval_to_lower(key) == GDK_KEY_r && (state & GDK_CONTROL_MASK) &&
         !(state & GDK_ALT_MASK)) {
@@ -2851,14 +2930,6 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
         return TRUE;
     }
     if (p && !editing && p->type == usage && cc_usage_key(p, key, state)) {
-        return TRUE;
-    }
-    if (key == GDK_KEY_F10 && !(state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_ALT_MASK))) {
-        gtk_window_close(GTK_WINDOW(d->window));
-        return TRUE;
-    }
-    if (key == GDK_KEY_F1) {
-        gtk_menu_button_popup(GTK_MENU_BUTTON(d->help_button));
         return TRUE;
     }
     if (key == GDK_KEY_Escape && p && !editing) {
@@ -2969,19 +3040,6 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
     }
     if (state & GDK_CONTROL_MASK) {
         switch (key) {
-        case GDK_KEY_0:
-        case GDK_KEY_KP_0:
-            zoom(d, 0);
-            break;
-        case GDK_KEY_plus:
-        case GDK_KEY_equal:
-        case GDK_KEY_KP_Add:
-            zoom(d, 10);
-            break;
-        case GDK_KEY_minus:
-        case GDK_KEY_KP_Subtract:
-            zoom(d, -10);
-            break;
         case GDK_KEY_Tab:
             if (!(state & GDK_SHIFT_MASK)) {
                 return focus_recent(d, FALSE);

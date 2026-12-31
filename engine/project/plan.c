@@ -1310,7 +1310,7 @@ int cc_plan_run(struct cc_project *p, const struct cc_target *target, struct cc_
             }
         }
     } else
-        rc = cc_preflight(target->root, items, p->n, err);
+        rc = cc_preflight_bound(target->root, items, p->n, target->expected, target->fd, err);
     free(items[0].origins);
     free(items);
     return rc;

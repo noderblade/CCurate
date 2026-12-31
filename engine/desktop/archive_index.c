@@ -13,6 +13,25 @@ static GtkWidget *link_folder(GtkWidget *parent, const char *title, struct page 
     return b;
 }
 
+static void choose_restore(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    GObject *obj = G_OBJECT(p->box);
+    const char *source = g_object_get_data(G_OBJECT(button), "source");
+    const char *path = g_object_get_data(G_OBJECT(button), "original");
+    GtkEditable *entry = g_object_get_data(obj, "subtree");
+    gtk_editable_set_text(g_object_get_data(obj, "source"), source);
+    gboolean raw = !g_utf8_validate(path, -1, NULL) || strpbrk(path, "\r\n\t");
+    g_autofree char *escaped = raw ? g_uri_escape_string(path, "/", FALSE) : NULL;
+    gtk_editable_set_text(entry, raw ? escaped : path);
+    g_object_set_data_full(G_OBJECT(entry), "raw-path", raw ? g_strdup(path) : NULL, g_free);
+    gtk_editable_set_editable(entry, !raw);
+    gtk_widget_set_visible(g_object_get_data(obj, "raw-notice"), raw);
+    clear_box(g_object_get_data(obj, "report"));
+    gtk_widget_grab_focus(g_object_get_data(obj, "to"));
+    message(p->desk, "Choose a separate restore folder, then check the selected paths.");
+}
+
 static void names_ready(struct desk *d, struct page *p, char **lines, const char *error)
 {
     GObject *obj = G_OBJECT(p->box);
@@ -81,7 +100,16 @@ static void names_ready(struct desk *d, struct page *p, char **lines, const char
                 caption(line, "mono", "%s", date);
             }
         }
-        caption(line, !strcmp(entry[6], "recorded") ? "sub" : "gold", "%s", entry[6]);
+        gboolean recorded = !strcmp(entry[6], "recorded");
+        caption(line, recorded ? "sub" : "gold", "%s", entry[6]);
+        if (recorded) {
+            GtkWidget *pick = action(line, "Select for restore", "link",
+                                     G_CALLBACK(choose_restore), p);
+            char *path = !strcmp(entry[1], "source") ? g_strdup("") :
+                         g_strconcat(scope[2], *scope[2] ? "/" : "", entry[3], NULL);
+            g_object_set_data_full(G_OBJECT(pick), "source", g_strdup(entry[2]), g_free);
+            g_object_set_data_full(G_OBJECT(pick), "original", path, g_free);
+        }
     }
 }
 
@@ -134,6 +162,11 @@ static void exchange(GtkWidget *button, gpointer data)
         message(d, "Choose absolute paths and wait for pending jobs.");
         return;
     }
+    gboolean saving = !strcmp(op, "archive-index");
+    if (!cc_separate_destination(d, saving ? file : target, !saving)) {
+        message(d, "Use a separate destination outside every project source.");
+        return;
+    }
     clear_names(NULL, p);
     request(d, p, exchanged, op, target, file, NULL);
 }
@@ -152,6 +185,7 @@ void cc_index_controls(GtkWidget *parent, struct page *p)
     GtkWidget *entry = input(file, "Portable index path    /    .ccr", "");
     g_object_set_data(obj, "index-file", entry);
     choose(file, entry, GTK_FILE_CHOOSER_ACTION_OPEN);
+    choose(file, entry, GTK_FILE_CHOOSER_ACTION_SAVE);
     GtkWidget *actions = row(form, 6);
     const char *titles[] = {"Save new index", "Import unchecked", "Audit and activate"};
     const char *verbs[] = {"archive-index", "archive-import", "archive-activate"};

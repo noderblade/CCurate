@@ -146,7 +146,10 @@ with tempfile.TemporaryDirectory() as temp:
         run('usage', 'p', '--tree', depth, 'bytes', 'all', '-', 'source', a, '', expected=1)
     # Raw non-UTF-8 paths, tabs, line breaks, percent escapes and colons in every
     # cursor. Deep ancestors and xattrs must leave path identity and totals intact.
-    raw = os.fsdecode(b'odd/\xff:\n\t%41:')
+    # APFS refuses invalid UTF-8 on creation. Keep each cursor delimiter in
+    # the fixture and use a valid non-ASCII code point on that platform.
+    prefix = '磁' if sys.platform == 'darwin' else os.fsdecode(b'\xff')
+    raw = f'odd/{prefix}:\n\t%41:'
     names = {raw + str(i).zfill(3): f'payload{i}'.encode() for i in range(70)}
     deepest = 'tree/' * 145 + 'leaf'
     names[deepest] = b'one'

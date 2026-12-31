@@ -285,6 +285,11 @@ static void bound_execution(struct cc_placement *p)
     check(!mkdir("bound", 0700) && !mkdir("substitute", 0700));
     int pin = open("bound", O_RDONLY | O_DIRECTORY);
     check(pin >= 0);
+    check(cc_preflight_bound("substitute", p, 1, "", pin, &error) < 0);
+    check(cc_preflight_bound("bound", p, 1, "wrong", pin, &error) < 0);
+    check(cc_preflight_bound("bound", p, 1, "", -1, &error) < 0);
+    check(!cc_preflight_bound("bound", p, 1, "", pin, &error));
+    check(access("bound/.ccurate", F_OK) && access("substitute/.ccurate", F_OK));
     struct binding_probe probe = {.reject = true};
     check(cc_execute_bound("substitute", p, 1, "", pin, record_binding, &probe, &error) < 0);
     check(!probe.calls && access("substitute/.ccurate", F_OK));
@@ -294,6 +299,8 @@ static void bound_execution(struct cc_placement *p)
     char id[37];
     check(probe.calls == 1 && !cc_archive_identity("bound", id, &error));
     check(!strcmp(probe.uuid, id) && access("bound/zero", F_OK));
+    check(cc_preflight_bound("bound", p, 1, "", pin, &error) < 0);
+    check(!cc_preflight_bound("bound", p, 1, id, pin, &error));
     probe.reject = false;
     check(cc_execute_bound("bound", p, 1, "", pin, record_binding, &probe, &error) < 0);
     check(cc_execute_bound("bound", p, 1, "wrong", pin, record_binding, &probe, &error) < 0);

@@ -448,7 +448,10 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
          * stream. Pagination never launches a second analysis. */
         GSubprocessFlags flags = G_SUBPROCESS_FLAGS_STDERR_PIPE;
 #ifdef G_OS_UNIX
-        findings = tmpfile();
+        findings = p ? g_object_steal_data(G_OBJECT(p->box), "resume-findings") : NULL;
+        if (!findings) {
+            findings = tmpfile();
+        }
         int stream_fd = findings ? dup(fileno(findings)) : -1;
         if (stream_fd < 0) {
             if (findings) {
@@ -582,6 +585,40 @@ void submit(struct desk *d, struct page *p, response_fn done, const char **argv)
     launch(d, p, done, argv, NULL, NULL);
 }
 
+/* An archive can be opened on its own or from a project containing more
+ * sources than its historical ledger. Protect all known bindings in either case. */
+gboolean cc_separate_destination(struct desk *d, const char *path, gboolean tree)
+{
+#ifdef G_OS_UNIX
+    g_autofree char *selected = cc_canonical(path);
+    if (!selected || !g_path_is_absolute(path)) {
+        return FALSE;
+    }
+    const guint indices[] = {root, original_root, bound_path};
+    for (guint i = 0; d->sources && i < d->sources->len; ++i) {
+        char **s = g_ptr_array_index(d->sources, i);
+        guint count = g_strv_length(s);
+        for (guint j = 0; j < G_N_ELEMENTS(indices); ++j) {
+            if (indices[j] >= count || !*s[indices[j]]) {
+                continue;
+            }
+            const char *src = s[indices[j]];
+            g_autofree char *resolved = cc_canonical(src);
+            if (cc_under(src, selected) || cc_under(resolved, selected) ||
+                (tree && (cc_under(selected, src) || cc_under(selected, resolved)))) {
+                return FALSE;
+            }
+        }
+    }
+    return TRUE;
+#else
+    (void)d;
+    (void)path;
+    (void)tree;
+    return FALSE;
+#endif
+}
+
 void project_report(struct desk *d, const char *path, const char **argv)
 {
 #ifdef G_OS_UNIX
@@ -600,14 +637,9 @@ void project_report(struct desk *d, const char *path, const char **argv)
         message(d, "Choose a report path outside the archive.");
         return;
     }
-    for (guint i = 0; i < d->sources->len; ++i) {
-        char **s = g_ptr_array_index(d->sources, i);
-        if ((g_strv_length(s) > original_root && cc_under(s[original_root], selected)) ||
-            cc_under(s[root], selected) ||
-            (g_strv_length(s) > bound_path && cc_under(s[bound_path], selected))) {
-            message(d, "Choose a report path outside the source folders.");
-            return;
-        }
+    if (!cc_separate_destination(d, path, FALSE)) {
+        message(d, "Choose a report path outside the source folders.");
+        return;
     }
     launch(d, NULL, changed, argv, selected, NULL);
 #else

@@ -202,11 +202,37 @@ static void check_queue(GtkWidget *button, gpointer data)
     request(d, p, queue_result, "job-status", d->project, path, start, "100", NULL);
 }
 
+static void clear_restore_selection(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct page *p = data;
+    GObject *obj = G_OBJECT(p->box);
+    GtkEditable *entry = g_object_get_data(obj, "subtree");
+    if (entry) {
+        g_object_set_data(G_OBJECT(entry), "raw-path", NULL);
+        gtk_editable_set_editable(entry, TRUE);
+        gtk_editable_set_text(entry, "");
+        gtk_editable_set_text(g_object_get_data(obj, "source"), "");
+        gtk_widget_set_visible(g_object_get_data(obj, "raw-notice"), FALSE);
+        clear_box(g_object_get_data(obj, "report"));
+    }
+}
+
+static const char *restore_path(struct page *p)
+{
+    GtkEditable *entry = g_object_get_data(G_OBJECT(p->box), "subtree");
+    const char *raw = g_object_get_data(G_OBJECT(entry), "raw-path");
+    return raw ? raw : gtk_editable_get_text(entry);
+}
+
 static void root_edited(GtkEditable *entry, gpointer data)
 {
     (void)entry;
     struct page *p = data;
     ++p->serial;
+    if (p->type == archive) {
+        clear_restore_selection(NULL, p);
+    }
     g_object_set_data(G_OBJECT(p->box), "inventory", NULL);
     g_object_set_data(G_OBJECT(p->box), "checked-target", NULL);
     clear_box(g_object_get_data(G_OBJECT(p->box), "report"));
@@ -433,11 +459,15 @@ static void restore_now(GtkWidget *button, gpointer data)
     const char *id = g_object_get_data(G_OBJECT(button), "source");
     const char *to = g_object_get_data(G_OBJECT(button), "to");
     const char *subtree = g_object_get_data(G_OBJECT(button), "subtree");
-    if (strcmp(subtree, gtk_editable_get_text(g_object_get_data(G_OBJECT(p->box), "subtree"))) ||
+    if (strcmp(subtree, restore_path(p)) ||
         strcmp(from, gtk_editable_get_text(GTK_EDITABLE(p->entry))) ||
         strcmp(id, gtk_editable_get_text(g_object_get_data(G_OBJECT(p->box), "source"))) ||
         strcmp(to, gtk_editable_get_text(g_object_get_data(G_OBJECT(p->box), "to")))) {
         message(d, "Paths changed. Check the restore location again.");
+        return;
+    }
+    if (!cc_separate_destination(d, to, TRUE)) {
+        message(d, "Choose a restore folder separate from every project source.");
         return;
     }
     request(d, NULL, changed, "restore", from, id, to, *subtree ? subtree : NULL, NULL);
@@ -453,7 +483,8 @@ static void restore_ready(struct desk *d, struct page *p, char **lines, const ch
     const char *id = g_object_get_data(G_OBJECT(p->box), "source-checked");
     const char *to = g_object_get_data(G_OBJECT(p->box), "to-checked");
     const char *subtree = g_object_get_data(G_OBJECT(p->box), "subtree-checked");
-    caption(box, "gold", "Restore %s / %s to %s?", id, *subtree ? subtree : "all recorded paths",
+    g_autofree char *display = g_uri_escape_string(subtree, "/", TRUE);
+    caption(box, "gold", "Restore %s / %s to %s?", id, *subtree ? display : "all recorded paths",
             to);
     GtkWidget *button = action(box, "Write original paths", "primary", G_CALLBACK(restore_now), p);
     g_object_set_data_full(G_OBJECT(button), "subtree", g_strdup(subtree), g_free);
@@ -477,7 +508,11 @@ static void restore_check(GtkWidget *button, gpointer data)
     g_object_set_data_full(G_OBJECT(p->box), "archive-checked", g_strdup(from), g_free);
     g_object_set_data_full(G_OBJECT(p->box), "source-checked", g_strdup(id), g_free);
     g_object_set_data_full(G_OBJECT(p->box), "to-checked", g_strdup(to), g_free);
-    const char *subtree = gtk_editable_get_text(g_object_get_data(G_OBJECT(p->box), "subtree"));
+    if (!cc_separate_destination(p->desk, to, TRUE)) {
+        message(p->desk, "Choose a restore folder separate from every project source.");
+        return;
+    }
+    const char *subtree = restore_path(p);
     g_object_set_data_full(G_OBJECT(p->box), "subtree-checked", g_strdup(subtree), g_free);
     request(p->desk, p, restore_ready, "restore-check", from, id, to, *subtree ? subtree : NULL,
             NULL);
@@ -862,7 +897,12 @@ void transfer(struct page *p)
         }
 #endif
         caption(box, "small", "RESTORE ONE SOURCE    /    SEPARATE WORKING FOLDER");
-        GtkWidget *source = input(box, "Source UUID from the report or Scan tab", NULL);
+        GtkWidget *source = input(box, "Source UUID or select an original above", NULL);
+        GtkWidget *raw = row(box, 6);
+        caption(raw, "gold", "Escaped name. Original bytes will be restored.");
+        action(raw, "Clear selection", "link", G_CALLBACK(clear_restore_selection), p);
+        gtk_widget_set_visible(raw, FALSE);
+        g_object_set_data(G_OBJECT(p->box), "raw-notice", raw);
         GtkWidget *subtree = input(box, "Optional original path or subtree to restore", NULL);
         g_object_set_data(G_OBJECT(p->box), "subtree", subtree);
         line = row(box, 6);

@@ -4,6 +4,8 @@ Each project starts with three groups. Sources normally open in the main group, 
 
 ## Start from Home
 
+On Home, press **Ctrl+N** for a new project or **Ctrl+O** to open one. Use **Ctrl+1** to index a mounted source, **Ctrl+2** for a catalog or **Ctrl+3** for an archive. Press **Enter** to move to the next field and to submit the final field. **Esc** dismisses the form. **Ctrl+W** closes a standalone archive.
+
 Choose **File** to return Home. Use **Reopen project** for the last project or choose an existing project file. Three additional entry points work from a fresh start.
 
 - **Index a mounted source** checks the selected root and your chosen new project file before creating a workspace. Review the catalog location and exclusion tree before starting the scan.

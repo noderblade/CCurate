@@ -24,7 +24,11 @@ struct run {
     uint64_t findings, examined, skipped, comparisons;
     struct cc_source *source;
     const char *path;
-    bool details, checking;
+    bool details, checking, rebuilding;
+    uint64_t resume, complete, saved_findings, saved_skipped;
+    off_t committed;
+    GChecksum *evidence;
+    const char *expected;
 };
 
 static void display(const char *text)
@@ -58,6 +62,9 @@ static void field_issue(void *data, const char *reason)
 
 static void skip(struct run *r, const char *reason)
 {
+    if (r->rebuilding) {
+        return;
+    }
     ++r->skipped;
     printf("skipped\t");
     display(r->path);
@@ -239,7 +246,7 @@ static int similar(struct run *r, struct cc_entry *e, const char *file, struct c
     }
     for (unsigned b = 0; b < 8; b++) {
         uint32_t *head = &r->first[b][(a.bits[0] >> (8 * b)) & 255];
-        for (uint32_t i = *head; i; i = r->samples[i - 1].next[b]) {
+        for (uint32_t i = r->rebuilding ? 0 : *head; i; i = r->samples[i - 1].next[b]) {
             if (!(++r->comparisons % 2048) && cc_manual_priority(err)) {
                 return -1;
             }
@@ -292,12 +299,22 @@ static int similar(struct run *r, struct cc_entry *e, const char *file, struct c
     return 0;
 }
 
+static char *checkpoint_hash(GChecksum *evidence, uint64_t complete, uint64_t findings,
+                             uint64_t skipped)
+{
+    g_autoptr(GChecksum) prefix = g_checksum_copy(evidence);
+    uint64_t counters[] = {complete, findings, skipped};
+    g_checksum_update(prefix, (const guchar *)counters, sizeof(counters));
+    return g_strdup(g_checksum_get_string(prefix));
+}
+
 static int examine(void *context, struct cc_source *s, struct cc_entry *e, struct cc_error *err)
 {
     struct run *r = context;
     r->source = s;
     r->path = e->path;
     r->examined++;
+    r->rebuilding = r->examined <= r->resume;
     if (cc_manual_priority(err)) {
         return -1;
     }
@@ -305,9 +322,11 @@ static int examine(void *context, struct cc_source *s, struct cc_entry *e, struc
     g_autofree char *resolved = path ? realpath(path, NULL) : NULL;
     struct stat st;
     bool available = resolved && !strcmp(path, resolved) && !lstat(path, &st) &&
-                     S_ISREG(st.st_mode) && cc_stat_matches(&st, e);
+                     S_ISREG(st.st_mode) && cc_stat_matches(&st, e) && !access(path, R_OK);
     if (r->checking) {
-        quality(r, e, available ? path : NULL);
+        if (!r->rebuilding) {
+            quality(r, e, available ? path : NULL);
+        }
     } else if (!available || !e->verified || !e->key.size) {
         skip(r, !s->online     ? "Source offline"
                 : !available   ? "Changed or inaccessible file"
@@ -316,7 +335,30 @@ static int examine(void *context, struct cc_source *s, struct cc_entry *e, struc
     } else if (similar(r, e, path, err)) {
         return -1;
     }
-    return ferror(stdout) ? cc_fail(err, "Cannot write analysis results") : 0;
+    if (ferror(stdout)) {
+        return cc_fail(err, "Cannot write analysis results");
+    }
+    if (r->evidence) {
+        /* Revalidate the prefix before accepting any new findings. Similarity
+         * needs its earlier samples but never compares old pairs twice. */
+        const guint8 state = available;
+        g_checksum_update(r->evidence, (const guchar *)s->uuid, -1);
+        g_checksum_update(r->evidence, (const guchar *)e->path, strlen(e->path) + 1);
+        g_checksum_update(r->evidence, &state, 1);
+        g_checksum_update(r->evidence, (const guchar *)&r->n, sizeof(r->n));
+        if (r->resume && r->examined == r->resume) {
+            g_autofree char *hash =
+                checkpoint_hash(r->evidence, r->resume, r->findings, r->skipped);
+            if (strcmp(r->expected, hash)) {
+                return cc_fail(err, "Evidence changed. Review the current scope and start again");
+            }
+        }
+        r->committed = ftello(stdout);
+        r->complete = r->examined;
+        r->saved_findings = r->findings;
+        r->saved_skipped = r->skipped;
+    }
+    return 0;
 }
 
 int analysis(const char *op, const char *project, int n, char **args, struct cc_error *err)
@@ -324,10 +366,28 @@ int analysis(const char *op, const char *project, int n, char **args, struct cc_
     struct cc_project p = {0};
     struct run r = {.checking = !strcmp(op, "quality"), .details = n > 2};
     const char *review = NULL;
+    g_auto(GStrv) checkpoint = NULL;
+    g_autoptr(GChecksum) evidence = NULL;
     if (n >= 2 && !strcmp(args[0], "--review")) {
         review = args[1];
         n -= 2;
         args += 2;
+        evidence = g_checksum_new(G_CHECKSUM_SHA256);
+        g_checksum_update(evidence, (const guchar *)review, -1);
+        r.evidence = evidence;
+        if (n >= 2 && !strcmp(args[0], "--resume")) {
+            checkpoint = g_strsplit(args[1], ":", 6);
+            if (g_strv_length(checkpoint) != 5 || strcmp(checkpoint[0], review) ||
+                !g_ascii_string_to_unsigned(checkpoint[1], 10, 1, INT64_MAX, &r.resume, NULL) ||
+                !g_ascii_string_to_unsigned(checkpoint[2], 10, 0, INT64_MAX, &r.findings, NULL) ||
+                !g_ascii_string_to_unsigned(checkpoint[3], 10, 0, r.resume, &r.skipped, NULL) ||
+                strlen(checkpoint[4]) != 64) {
+                return cc_fail(err, "Checkpoint does not match the reviewed analysis");
+            }
+            r.expected = checkpoint[4];
+            n -= 2;
+            args += 2;
+        }
     }
     int admission = cc_guard("scan/manual admission", true, err);
     if (admission < 0) {
@@ -340,6 +400,16 @@ int analysis(const char *op, const char *project, int n, char **args, struct cc_
     rc = cc_manual_walk(&p, op, n, args, review, examine, &r, err);
     if (!rc) {
         rc = cc_manual_priority(err);
+    }
+    if (!rc && r.complete < r.resume) {
+        rc = cc_fail(err, "Checkpoint exceeds the selected scope");
+    }
+    if (rc && review && !cc_cancelled && r.complete && r.complete >= r.resume &&
+        g_str_has_prefix(err->message, "Scan requested.")) {
+        g_autofree char *hash =
+            checkpoint_hash(evidence, r.complete, r.saved_findings, r.saved_skipped);
+        printf("checkpoint\t%s:%" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%s\t%jd\n", review, r.complete,
+               r.saved_findings, r.saved_skipped, hash, (intmax_t)r.committed);
     }
     printf("%s\t%" PRIu64 "\tfindings\t%" PRIu64 "\tskipped\t%" PRIu64 "\n",
            rc ? "incomplete" : "examined", r.examined, r.findings, r.skipped);

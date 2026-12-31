@@ -1100,7 +1100,8 @@ static gboolean exercise(gpointer data)
     click(queue, "Previous");
     await_widget(queue, "Sorted/result-000", FALSE);
     char **source = g_ptr_array_index(d->sources, 0);
-    request(d, NULL, changed, "bind", d->project, source[uuid], a, NULL);
+    g_autofree char *bound_source = g_strdup(source[uuid]);
+    request(d, NULL, changed, "bind", d->project, bound_source, a, NULL);
     settle();
     click(queue, "Check target");
     click(queue, "Start or resume copy");
@@ -1144,6 +1145,15 @@ static gboolean exercise(gpointer data)
     }
     g_signal_emit_by_name(primary, "clicked");
     await_widget(physical, "private-000 → Sorted/result-000", FALSE);
+    click(physical, "Select for restore");
+    GtkEditable *subtree = g_object_get_data(G_OBJECT(physical->box), "subtree");
+    g_assert_cmpstr(gtk_editable_get_text(subtree), ==, "private-000");
+    g_assert_cmpstr(gtk_editable_get_text(g_object_get_data(G_OBJECT(physical->box), "source")),
+                    ==, bound_source);
+    g_assert_false(cc_separate_destination(d, a, TRUE));
+    g_autofree char *project_parent = g_path_get_dirname(a);
+    g_assert_false(cc_separate_destination(d, project_parent, TRUE));
+    g_assert_true(cc_separate_destination(d, target, TRUE));
     gtk_expander_set_expanded(g_object_get_data(G_OBJECT(physical->box), "archive-index"), FALSE);
     click(physical, "Inspect physical archive");
     settle();

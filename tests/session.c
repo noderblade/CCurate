@@ -646,6 +646,17 @@ int main(void)
 
     char draft[65], approved[65];
     get_snapshot(draft);
+    char *catalog_file = cc_canonical("index.cci");
+    check(catalog_file);
+    int publishing = cc_guard(catalog_file, true, &error);
+    check(publishing >= 0);
+    check(run("approve", "project") < 0 && strstr(error.message, "busy"));
+    check(run("replace-current", "project", "output", "token") < 0);
+    check(strstr(error.message, "busy"));
+    check(!close(publishing));
+    free(catalog_file);
+    get_snapshot(approved);
+    check(!strcmp(draft, approved));
     check(!run("approve", "project"));
     get_snapshot(approved);
     check(strcmp(draft, approved));

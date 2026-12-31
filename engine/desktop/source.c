@@ -119,13 +119,14 @@ static void open_project(GtkWidget *button, gpointer data)
         replace(&d->name, "Archive");
         replace(&d->target, path);
         gtk_label_set_text(GTK_LABEL(d->project_title), "Archive");
+        gtk_widget_set_tooltip_text(d->project_title, path);
         gtk_widget_set_visible(d->home, FALSE);
         gtk_widget_set_visible(d->tree_scroll, FALSE);
         gtk_widget_set_visible(g_object_get_data(G_OBJECT(d->window), "rail"), FALSE);
         gtk_widget_set_visible(d->destination_hint, FALSE);
         show(d, archive, NULL, main_group);
         gtk_widget_set_visible(d->workspace, TRUE);
-        message(d, "Standalone archive. Choose File to return Home.");
+        message(d, "Standalone archive    /    Ctrl+W to return Home");
         return;
     }
     GtkWidget *location_field = g_object_get_data(G_OBJECT(button), "file");
@@ -148,6 +149,7 @@ static void open_project(GtkWidget *button, gpointer data)
         form_error(button, location_field, "Choose an existing project file.");
         return;
     }
+    gtk_window_set_focus(GTK_WINDOW(d->window), NULL);
     gtk_widget_set_sensitive(d->home, FALSE);
     if (entry) {
         reset_tabs(d);
@@ -158,6 +160,16 @@ static void open_project(GtkWidget *button, gpointer data)
         request(d, NULL, changed, "init", file, gtk_editable_get_text(entry), mode, path, NULL);
     } else {
         load_project(d, file);
+    }
+}
+
+static void next_field(GtkEntry *entry, gpointer data)
+{
+    (void)entry;
+    if (GTK_IS_BUTTON(data)) {
+        g_signal_emit_by_name(data, "clicked");
+    } else {
+        gtk_widget_grab_focus(data);
     }
 }
 
@@ -216,6 +228,15 @@ static void show_form(GtkWidget *button, gpointer data)
     g_object_set_data(G_OBJECT(run), "name", name);
     g_object_set_data(G_OBJECT(run), "mode", (gpointer)mode);
     g_object_set_data(G_OBJECT(run), "subject", subject);
+    if (subject) {
+        g_signal_connect_object(subject, "activate", G_CALLBACK(next_field), name ? name : run, 0);
+    }
+    if (name) {
+        g_signal_connect_object(name, "activate", G_CALLBACK(next_field), file, 0);
+    }
+    if (file) {
+        g_signal_connect_object(file, "activate", G_CALLBACK(next_field), run, 0);
+    }
     gtk_widget_grab_focus(subject ? subject : name ? name : file);
 }
 
@@ -228,6 +249,13 @@ void home_screen(struct desk *d)
 {
     g_object_set_data(G_OBJECT(d->home), "form-status", NULL);
     gtk_widget_set_sensitive(d->home, TRUE);
+    gtk_widget_set_visible(d->destination_hint, FALSE);
+    gtk_label_set_text(GTK_LABEL(d->project_title), "CCURATE");
+    gtk_widget_set_tooltip_text(d->project_title, "CCurate Home");
+    const char *hint = "Ctrl+N   New    Ctrl+O   Open    Ctrl+1   Index source    Ctrl+2   Catalog "
+                       "   Ctrl+3   Archive";
+    gtk_label_set_text(GTK_LABEL(d->status), hint);
+    gtk_widget_set_tooltip_text(d->status, hint);
     gtk_widget_set_visible(g_object_get_data(G_OBJECT(d->window), "view-owner"), FALSE);
     gtk_widget_set_visible(g_object_get_data(G_OBJECT(d->window), "attention"), FALSE);
     gtk_widget_set_visible(d->home, TRUE);
@@ -245,8 +273,10 @@ void home_screen(struct desk *d)
     caption(left, NULL, " ");
     GtkWidget *new_button = action(left, "＋    New project", "link", G_CALLBACK(show_form), d);
     g_object_set_data(G_OBJECT(new_button), "create", GINT_TO_POINTER(1));
+    g_object_set_data(G_OBJECT(d->home), "home-new", new_button);
     caption(left, "sub", "        Name the collection and choose where to save your work.");
-    action(left, "▱    Open project", "link", G_CALLBACK(show_form), d);
+    GtkWidget *open = action(left, "▱    Open project", "link", G_CALLBACK(show_form), d);
+    g_object_set_data(G_OBJECT(d->home), "home-open", open);
     caption(left, "sub", "        Restore its tabs, decisions and pending work.");
     g_autofree char *last = NULL;
     if (*d->project) {
@@ -266,6 +296,10 @@ void home_screen(struct desk *d)
     for (guint i = 0; i < G_N_ELEMENTS(titles); ++i) {
         GtkWidget *quick = action(left, titles[i], "link", G_CALLBACK(show_form), d);
         g_object_set_data(G_OBJECT(quick), "mode", (gpointer)modes[i]);
+        g_autofree char *key = g_strdup_printf("home-%u", i + 1);
+        g_object_set_data(G_OBJECT(d->home), key, quick);
+        g_autofree char *hint_text = g_strdup_printf("%s    Ctrl+%u", titles[i], i + 1);
+        gtk_widget_set_tooltip_text(quick, hint_text);
     }
     put(columns, gtk_separator_new(GTK_ORIENTATION_VERTICAL), NULL);
     GtkWidget *right = column(columns, 15);

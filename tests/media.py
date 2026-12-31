@@ -169,7 +169,10 @@ def interrupt_review(project, uuid, tool, scan_priority):
     import hashlib
     import select
     import signal
-    proc = subprocess.Popen([binary, tool, project, uuid, ''], stdout=subprocess.PIPE,
+    path = 'small' if tool == 'similarity' else ''
+    token = run('scope', project, '--analysis', tool, uuid, path).split('\t')[-1]
+    command = [tool, project, '--review', token]
+    proc = subprocess.Popen([binary, *command, uuid, path], stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE)
     try:
         assert select.select([proc.stdout], [], [], 25)[0], tool
@@ -186,6 +189,18 @@ def interrupt_review(project, uuid, tool, scan_priority):
             rest, diagnostic = proc.communicate(timeout=20)
             assert b'Cancelled' in diagnostic, diagnostic
         assert proc.returncode == 1 and b'incomplete\t' in rest, (tool, diagnostic, rest[-160:])
+        if scan_priority:
+            marker, = [line for line in rest.splitlines() if line.startswith(b'checkpoint\t')]
+            checkpoint = marker.split(b'\t')[1].decode('ascii')
+            previous = int(checkpoint.split(':')[2])
+            resumed = run(*command, '--resume', checkpoint, uuid, path).splitlines()
+            fresh = run(*command, uuid, path).splitlines()
+            assert resumed == fresh[previous:], (tool, previous, resumed[-1], fresh[-1])
+            run(*command, '--resume', checkpoint, uuid, 'small' if not path else '', expected=1)
+            bad = checkpoint[:-1] + ('1' if checkpoint[-1] == '0' else '0')
+            run(*command, '--resume', bad, uuid, path, expected=1)
+        else:
+            assert b'checkpoint\t' not in rest
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -194,11 +209,11 @@ def interrupt_review(project, uuid, tool, scan_priority):
 
 with tempfile.TemporaryDirectory() as work:
     os.chdir(work)
-    Path('manual').mkdir()
+    Path('manual/small').mkdir(parents=True)
     samples = [png(side) for side in range(32, 96)]
     for i in range(1200):
         name = f'{i:05}-' + 'x' * 170 + '.jpg'
-        Path('manual', name).write_bytes(samples[i % len(samples)])
+        Path('manual/small' if i < 80 else 'manual', name).write_bytes(samples[i % len(samples)])
     run('init', 'session', 'Explicit stops')
     uid = scan('session', 'manual')
     before = [Path(name).read_bytes() for name in ('session', 'manual.ccs')]
@@ -209,4 +224,4 @@ with tempfile.TemporaryDirectory() as work:
         assert 'candidate' not in run('status', 'session')
         assert run('scope', 'session', '--analysis', tool, uid, '').startswith('manual\t1200\t')
     assert before == [Path(name).read_bytes() for name in ('session', 'manual.ccs')]
-    print('Both manual tools mark cancellation and scan interruption as incomplete')
+    print('Both manual tools stop, require fresh reviews and resume at complete item boundaries')
