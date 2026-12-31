@@ -40,7 +40,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libssl-dev libzstd-dev \
             libgtk-4-dev libpoppler-glib-dev libarchive-dev libgdk-pixbuf-2.0-dev \
-            libavformat-dev libavcodec-dev libavutil-dev libswscale-dev xvfb xauth
+            libavformat-dev libavcodec-dev libavutil-dev libswscale-dev xvfb xauth xdotool
       - run: |
           make -j4 all
           make all
@@ -50,6 +50,13 @@ jobs:
           make install DESTDIR="$RUNNER_TEMP/install"
           make package
           if ldd out/ccurate | grep -iq sqlite; then exit 1; fi
+      - name: Exercise the desktop and resume a real copy in an isolated project
+        if: matrix.cc == 'gcc'
+        timeout-minutes: 5
+        run: |
+          xvfb-run -a -s '-screen 0 1600x900x24' make check-desktop-jobs
+          xvfb-run -a -s '-screen 0 1600x900x24' make check-desktop
+          CC_BENCH_PLAN=50000 out/session-test
       - name: Smoke test native Wayland with headless Weston
         if: matrix.cc == 'gcc'
         timeout-minutes: 3

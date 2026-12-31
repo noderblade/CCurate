@@ -193,6 +193,7 @@ static void expand_directory(GtkExpander *expander, GParamSpec *spec, gpointer d
 }
 
 static void more_files(GtkWidget *button, gpointer data);
+static void scope_changed(GtkCheckButton *button, gpointer data);
 
 static void list_ready(GObject *source, GAsyncResult *result, gpointer data)
 {
@@ -209,9 +210,12 @@ static void list_ready(GObject *source, GAsyncResult *result, gpointer data)
         GtkWidget *line = row(GTK_WIDGET(box), 5);
         GtkWidget *check = put(line, gtk_check_button_new(), NULL);
         g_object_set_data_full(G_OBJECT(check), "exclude", g_strdup(path), g_free);
+        gtk_widget_set_tooltip_text(check, "Exclude from this catalog");
+        g_signal_connect(check, "toggled", G_CALLBACK(scope_changed), NULL);
         const char *name = g_file_info_get_display_name(info);
         if (g_file_info_get_file_type(info) == G_FILE_TYPE_DIRECTORY) {
             GtkWidget *expand = put(line, gtk_expander_new(name), NULL);
+            g_object_set_data(G_OBJECT(expand), "parent-check", check);
             gtk_expander_set_child(GTK_EXPANDER(expand), column(NULL, 2));
             GFile *file = g_file_enumerator_get_child(list->stream, info);
             g_object_set_data_full(G_OBJECT(expand), "folder", file, g_object_unref);
@@ -219,6 +223,13 @@ static void list_ready(GObject *source, GAsyncResult *result, gpointer data)
             g_signal_connect(expand, "notify::expanded", G_CALLBACK(expand_directory), file);
         } else {
             caption(line, "sub", "%s", name);
+        }
+    }
+    if (box && !*list->relative && !error) {
+        GtkWidget *tree = gtk_widget_get_parent(GTK_WIDGET(box));
+        if (tree && g_object_get_data(G_OBJECT(tree), "scan-summary")) {
+            g_object_set_data(box, "ready", GINT_TO_POINTER(1));
+            scope_changed(NULL, tree);
         }
     }
     if (box && items) {
@@ -271,22 +282,100 @@ static void exclusions(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
     const char *folder = value(button, "root");
-    if (!*folder)
+    if (!g_path_is_absolute(folder)) {
+        message(p->desk, "Select a mounted folder using its absolute path.");
         return;
+    }
     replace(&p->path, folder);
     GtkWidget *tree = g_object_get_data(G_OBJECT(button), "tree");
     clear_box(tree);
+    gtk_label_set_text(g_object_get_data(G_OBJECT(tree), "scan-summary"),
+                       "Reading the selected folder…");
+    gtk_widget_set_sensitive(g_object_get_data(G_OBJECT(tree), "start"), FALSE);
     g_autoptr(GFile) directory = g_file_new_for_path(folder);
     list_folder(column(tree, 2), directory, "");
 }
 
 static void gather(GtkWidget *parent, GPtrArray *args)
 {
+    GtkCheckButton *owner = g_object_get_data(G_OBJECT(parent), "parent-check");
+    if (owner && gtk_check_button_get_active(owner)) {
+        gtk_check_button_set_inconsistent(owner, FALSE);
+        gtk_widget_set_sensitive(parent, FALSE);
+        return;
+    }
+    guint before = args->len;
     const char *path = g_object_get_data(G_OBJECT(parent), "exclude");
     if (path && gtk_check_button_get_active(GTK_CHECK_BUTTON(parent)))
         g_ptr_array_add(args, (gpointer)path);
-    for (GtkWidget *w = gtk_widget_get_first_child(parent); w; w = gtk_widget_get_next_sibling(w))
-        gather(w, args);
+    if (owner) {
+        /* GTK unparents the content of a collapsed expander. Its selections
+         * still belong to this scan, even while the rows are hidden. */
+        gather(gtk_expander_get_child(GTK_EXPANDER(parent)), args);
+        gtk_widget_set_sensitive(parent, TRUE);
+        gtk_check_button_set_inconsistent(owner, args->len != before);
+    } else
+        for (GtkWidget *w = gtk_widget_get_first_child(parent); w;
+             w = gtk_widget_get_next_sibling(w))
+            gather(w, args);
+}
+
+static void scope_changed(GtkCheckButton *button, gpointer data)
+{
+    GtkWidget *tree = button ? GTK_WIDGET(button) : data;
+    while (tree && !g_object_get_data(G_OBJECT(tree), "scan-summary"))
+        tree = gtk_widget_get_parent(tree);
+    if (!tree)
+        return;
+    g_autoptr(GPtrArray) paths = g_ptr_array_new();
+    gather(tree, paths);
+    GtkLabel *summary = g_object_get_data(G_OBJECT(tree), "scan-summary");
+    GtkButton *start = g_object_get_data(G_OBJECT(tree), "start");
+    g_autofree char *description =
+        paths->len ? g_strdup_printf("%u excluded paths. A checked folder excludes its whole tree.",
+                                     paths->len)
+                   : g_strdup("No exclusions. All accessible folders and files will be scanned.");
+    gtk_label_set_text(summary, description);
+    gtk_widget_set_tooltip_text(GTK_WIDGET(summary), description);
+    gtk_button_set_label(start, paths->len ? "Scan with exclusions" : "Scan entire source");
+    gtk_widget_set_sensitive(GTK_WIDGET(start), TRUE);
+}
+
+static void source_edited(GtkEditable *entry, gpointer data)
+{
+    (void)entry;
+    GtkWidget *tree = data;
+    clear_box(tree);
+    gtk_label_set_text(g_object_get_data(G_OBJECT(tree), "scan-summary"),
+                       "Review exclusions after changing the mounted root.");
+    gtk_widget_set_sensitive(g_object_get_data(G_OBJECT(tree), "start"), FALSE);
+}
+
+void scan_job(struct desk *d, const char **args, const char *error)
+{
+    g_clear_pointer(&d->scan_error, g_free);
+    if (error) {
+        d->scan_error = g_strdup(error);
+        return;
+    }
+    g_clear_pointer(&d->scan_name, g_free);
+    g_clear_pointer(&d->scan_path, g_free);
+    g_clear_pointer(&d->scan_file, g_free);
+    if (!args)
+        return;
+    d->scan_file = g_strdup(args[3]);
+    d->scan_path = g_strdup(args[4]);
+    d->scan_name = g_strdup(args[5]);
+    d->scan_omissions = g_strv_length((char **)args + 7);
+    /* A new source UUID only becomes known after the catalog is sealed. */
+    struct page *p = show(d, scan, NULL, main_group);
+    render(p);
+    GtkNotebook *book = GTK_NOTEBOOK(gtk_widget_get_ancestor(p->box, GTK_TYPE_NOTEBOOK));
+    GtkWidget *tab = gtk_notebook_get_tab_label(book, p->box);
+    GtkWidget *title_w = gtk_widget_get_first_child(tab);
+    g_autofree char *title = g_strdup_printf("%s   /   Scan", d->scan_name);
+    gtk_label_set_text(GTK_LABEL(title_w), title);
+    gtk_widget_set_tooltip_text(title_w, title);
 }
 
 static void start_scan(GtkWidget *button, gpointer data)
@@ -294,7 +383,10 @@ static void start_scan(GtkWidget *button, gpointer data)
     struct page *p = data;
     struct desk *d = p->desk;
     const char *folder = value(button, "root");
-    if (!*folder || strcmp(folder, p->path)) {
+    GtkWidget *tree = g_object_get_data(G_OBJECT(button), "tree");
+    GtkWidget *listing = gtk_widget_get_first_child(tree);
+    if (!*folder || strcmp(folder, p->path) || !listing ||
+        !g_object_get_data(G_OBJECT(listing), "ready")) {
         message(d, "Open the exclusions tree for this folder before starting a scan");
         return;
     }
@@ -310,7 +402,7 @@ static void start_scan(GtkWidget *button, gpointer data)
     g_ptr_array_add(args, (gpointer)folder);
     g_ptr_array_add(args, (gpointer)value(button, "name"));
     g_ptr_array_add(args, (gpointer)value(button, "comment"));
-    gather(g_object_get_data(G_OBJECT(button), "tree"), args);
+    gather(tree, args);
     g_ptr_array_add(args, NULL);
     submit(d, NULL, changed, (const char **)args->pdata);
 }
@@ -356,11 +448,11 @@ static void source_cmd(GtkWidget *button, gpointer data)
         if (g_strcmp0(check, subject)) {
             g_object_set_data_full(G_OBJECT(button), "confirm", g_strdup(subject), g_free);
             gtk_button_set_label(GTK_BUTTON(button), arg ? "Confirm exclusion" : "Confirm unlink");
-            message(
-                d,
-                arg ? "Matching entries will be removed from this catalog. Originals remain intact."
-                    : "Only the project link is removed. Original files and the catalog stay "
-                      "intact.");
+            message(d,
+                    arg ? "Exclusion removes matching entries in every project sharing this "
+                          "catalog. Originals stay intact."
+                        : "Only the project link is removed. Original files and the catalog stay "
+                          "intact.");
             return;
         }
     }
@@ -485,9 +577,30 @@ void edit_source(struct page *p)
     GtkWidget *box = p->content;
     struct desk *d = p->desk;
     if (p->type == scan) {
+        if (!*p->id) {
+            caption(p->header, "strong", "  Scan    /    New source");
+            job_controls(p);
+            if (!d->scan_name) {
+                caption(box, "sub", "No new scan running.");
+                return;
+            }
+            caption(box, "title", "%s", d->scan_name);
+            caption(box, "mono", "Root    %s", d->scan_path);
+            caption(box, "mono", "Catalog    %s", d->scan_file);
+            caption(box, "sub", "%u excluded paths", d->scan_omissions);
+            if (d->scan_error) {
+                scan_warning(box, "gold", d->scan_error);
+                link_view(box, d, add_source, NULL, "Review the source and retry", "link");
+            } else {
+                caption(box, "sub", "Indexing. The catalog will appear after verification.");
+                caption(box, "sub", "Closing this tab leaves the scan running in Copy jobs.");
+            }
+            return;
+        }
         char **s = lookup(d, p->id);
         g_autofree char *db = size_text(s[catalog_size]);
         caption(p->header, "strong", "  %s    /    Scan", s[label]);
+        job_controls(p);
         caption(box, "title", "%s", s[label]);
         if (s[field_count] && !strcmp(s[field_count], "changed"))
             scan_warning(box, "gold",
@@ -565,8 +678,13 @@ void edit_source(struct page *p)
     GtkWidget *file = location(box, "CATALOG FILE", default_file, GTK_FILE_CHOOSER_ACTION_SAVE);
     GtkWidget *review = action(box, "Review exclusions    /    Check paths to skip", "link",
                                G_CALLBACK(exclusions), p);
-    GtkWidget *tree = column(box, 0);
+    GtkWidget *summary = caption(box, "sub", "Review the folder tree before starting a scan.");
     GtkWidget *start = action(box, "Start scan", "primary", G_CALLBACK(start_scan), p);
+    gtk_widget_set_sensitive(start, FALSE);
+    GtkWidget *tree = column(box, 0);
+    g_object_set_data(G_OBJECT(tree), "scan-summary", summary);
+    g_object_set_data(G_OBJECT(tree), "start", start);
+    g_signal_connect_object(folder, "changed", G_CALLBACK(source_edited), tree, 0);
     g_object_set_data(G_OBJECT(start), "root", folder);
     g_object_set_data(G_OBJECT(start), "catalog", file);
     g_object_set_data(G_OBJECT(start), "name", name);

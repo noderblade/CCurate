@@ -36,10 +36,10 @@ On Windows, the [UCRT64 catalog reader](engine/windows/README.md) can inspect an
 
 1. Choose **New project** and save a named project outside the source and destination trees. Use a location with space for independent catalogs and temporary work.
 2. Select **Add source**. Choose a mounted folder, enter a label and comment, select a catalog path and review exclusions before scanning. Repeat for other drives. An existing catalog can be attached without connecting the original drive. Use **Bind root** to confirm where it can be read.
-3. In **Overview**, check distinct bytes, unverified files and the size of each catalog. **Capacity Planner** compares a hypothetical drive with the current plan and the low and high estimates for all distinct content. Edit the reserve, archive and other allowances. **Compare** supports selected sources, a weighted graph and pair drill-down. **Analysis** includes source-loss and donor reports. Similarity and metadata quality require an explicit manual run.
+3. In **Overview**, check distinct bytes, unverified files and the size of each catalog. **Capacity Planner** compares a hypothetical drive with the current plan and the low and high estimates for all distinct content. Edit the reserve, archive and other allowances. **Compare** supports selected sources, a weighted graph with source focus and a minimum overlap filter, directional coverage, exact intersections and clickable source or path count buckets. **Analysis** includes source-loss and donor reports. Similarity and metadata quality require an explicit manual run.
 4. Open **Files** and **Virtual output** in different groups. Pin an output folder. F5 adds a focused file or reviews a batch of marked entries. A duplicate with another name adds no bytes. The plan records the selected origin. Other known occurrences are resolved from the linked catalog publications. Ctrl+S saves the workspace. Use **Layout** to save, apply or delete named arrangements of tabs and panes. Applying one keeps the virtual result and pinned folder intact.
-5. Validate and approve the result. In **Copy jobs**, select an existing dedicated target directory, check it and explicitly start copying. **Release target** closes the checked directory if you decide to unmount it before copying. If a source is absent, reconnect it or bind a verified equivalent and resume. Copying never removes source files.
-6. Use **Archive** to verify the provenance database, audit the copied files, export a report or restore original paths to another location. See [archive operation and recovery](docs/nextgen/Archive.md).
+5. Validate the plan, inspect the result and approve the reviewed revision. Up to 32 reversible plan edits survive a restart. In **Copy jobs**, select an existing dedicated target directory, check it and explicitly start copying. **Release target** closes the checked directory if you decide to unmount it before copying. If a source is absent, reconnect it or bind a verified equivalent and resume. Copying never removes source files.
+6. Inspect remaining work and supplier counts in **Copy jobs**. Run **Verify migration** against the saved plan. A ledger audit alone cannot prove all planned files arrived. Use **Archive** to verify the provenance database, audit the copied files, export a report or restore original paths to another location. See [archive operation and recovery](docs/nextgen/Archive.md).
 
 ## Working in Files
 
@@ -50,6 +50,12 @@ Each Files tab keeps its own last order in memory. Marks survive changing page, 
 **Plan** shows coverage in the virtual output. **Status** reports the scan result in the current catalog. An asterisk flags incomplete metadata, even on a verified or planned file. **Mode** shows the recorded Unix permission bits in octal. Hover there for owner, group, dates and checksum.
 
 The CLI command `directory PROJECT UUID FOLDER ORDER FILTER OFFSET LIMIT` performs the same query. Supply an empty folder for the root and an empty filter for all names. Orders are `name`, `size`, `mtime`, `btime`, `paths`, `sources`, `plan`, `status` and `mode`. Prefix with a minus for descending order. The page header gives the match count, total number of entries and effective offset. Counts reflect the catalogs available to the project. Offline drives remain included when their catalogs are accessible.
+
+### Offline comparisons
+
+Use `groups PROJECT sources|paths COUNT OFFSET LIMIT [UUID ...]` for exact multiplicity or `min-sources` and `min-paths` for cumulative buckets. Use `groups PROJECT only UUID[,UUID...] OFFSET LIMIT [UUID ...]` for an exact set of source catalogs. The optional trailing UUIDs fix the analysis scope. A content group on A, B and C belongs to the A+B pair. It appears under **Only these two** only when C is outside the chosen scope. Empty files remain individual markers.
+
+Unplugged drives still contribute their saved catalogs. A missing catalog file instead makes global search, location counts and whole-project comparisons incomplete. A pair still works when both selected catalogs are available. Folder listings mark partial coverage and show available counts as lower bounds.
 
 ## CLI example
 
@@ -66,11 +72,14 @@ b=$("$cc" scan "$p" "$HOME/b.cci" /mnt/b "Studio" "")
 "$cc" capacity "$p" "$a" "$b"
 "$cc" list "$p" "$a" Photos 0 100
 "$cc" directory "$p" "$a" Photos -size .jpg 0 100
-"$cc" locations "$p" "$a" Photos/beach.jpg
+"$cc" locations "$p" "$a" Photos/beach.jpg 0 100
+"$cc" groups "$p" min-sources 2 0 100
+"$cc" groups "$p" only "$a,$b" 0 100
 "$cc" impact "$p" "$a" Photos/beach.jpg Family/2016.jpg
 "$cc" add "$p" "$a" Photos/beach.jpg Family/2016.jpg
 "$cc" plan "$p"
 "$cc" donors "$p"
+"$cc" validate "$p"
 "$cc" approve "$p"
 "$cc" preflight "$p" /mnt/result
 ~~~
@@ -78,13 +87,15 @@ b=$("$cc" scan "$p" "$HOME/b.cci" /mnt/b "Studio" "")
 After reviewing the destination, run these steps separately.
 
 ~~~sh
-"$cc" execute "$p" /mnt/result
+"$cc" execute "$p" /mnt/result --interactive
+"$cc" job-status "$p" /mnt/result
+"$cc" verify-migration "$p" /mnt/result
 "$cc" archive-verify /mnt/result
 "$cc" audit /mnt/result
 "$cc" export /mnt/result
 ~~~
 
-Use `ccurate --help` for additional operations. Commands report success with exit code 0, failure with 1 and a waiting transfer with 2. Listing commands use tab-separated fields. Names use percent escapes for control bytes, non-ASCII bytes and the percent sign. Decode once to recover the original bytes. Archive reports have their own documented encodings.
+Use `ccurate --help` for additional operations. Commands report success with exit code 0, failure with 1 and either a waiting transfer or completed verification with discrepancies with 2. Listing commands use tab-separated fields. Names use percent escapes for control bytes, non-ASCII bytes and the percent sign. Decode once to recover the original bytes. Archive reports have their own documented encodings.
 
 If multiple drives use the same mount path in one project, scanning or explicitly binding one of them releases that exact path from other sources. Their catalogs, original root paths and plan entries remain available offline. Use **Bind root** after swapping a drive. A populated path alone cannot establish physical identity.
 
@@ -100,7 +111,7 @@ The desktop planner defaults to an illustrative 500 GB drive, 20% free space, 2 
 
 An ordinary refresh stops if there is no evidence for the original source or if at least two previously indexed file paths disappear and they represent at least half the eligible set. Check the physical mount first. In **Scan and details**, expand the exceptional replacement section and confirm the exact bound root. In the CLI, only use `ccurate refresh-confirmed PROJECT SOURCE_UUID` after independently confirming the correct source and the expected removals. This command replaces the current index and bypasses both coverage checks. It does not keep a previous version.
 
-A missing file during transfer never deletes a catalog row. A changed donor triggers a targeted reread under the pinned root. The program can still use another approved path if its bytes pass the full check. In the desktop app the checked target is pinned across the two buttons. Separate CLI calls cannot keep a directory handle open across processes. Check the mount again before the first `execute`. Later runs also check the archive UUID.
+A missing file during transfer never deletes a catalog row. A changed donor triggers a targeted reread under the pinned root. The program can still use another approved path if its bytes pass the full check. In the desktop app the checked target is pinned across the two buttons. For the first CLI write use `execute PROJECT TARGET --interactive` or pass the review token from preflight with `--review TOKEN`. An unconfirmed first write stops. Once bound, resume with `execute PROJECT TARGET`. Every resume checks the archive UUID.
 
 ### What stays fixed after approval
 
@@ -110,7 +121,7 @@ The optional volume UUID and root creation time are saved once per source bindin
 
 Use a case-sensitive destination that supports UTF-8 names, Linux-style permissions, hard links and the required metadata and synchronization operations. Windows alternate data streams are excluded. Original IDs from macOS remain visible in the provenance report, while the copy uses local ownership. See [metadata and validation](docs/nextgen/Archive.md).
 
-**Format change.** This development build uses project revision 2 and `CCARCH02`. It cannot open older projects or destination ledgers. Use a fresh project and a separate empty test destination. Independent source catalogs can be attached without the earlier project. Rescan catalogs created before alternate streams were excluded.
+**Format change.** This development build uses [project revision 3](engine/project/FORMAT.md) and `CCARCH02`. It cannot open older projects or destination ledgers. Use a fresh project and a separate empty test destination. Independent source catalogs can be attached without the earlier project. Rescan catalogs created before alternate streams were excluded.
 
 ## Engineering references
 

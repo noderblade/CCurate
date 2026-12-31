@@ -66,13 +66,16 @@ int cc_restore_parent(int root, const char *rel, struct cc_parent *parent, gid_t
 int cc_open_read(int parent, const char *name);
 int cc_open_input(int root, const char *rel);
 int cc_verify_fd(int fd, const struct cc_entry *entry, struct cc_error *err);
-int cc_verify_path(int root, const char *path, const struct cc_entry *entry, struct cc_error *err);
+int cc_verify_path(int root, const char *path, const struct cc_entry *entry, bool metadata,
+                   struct cc_error *err);
 int cc_metadata(int fd, const struct cc_entry *entry, bool apply, struct cc_error *err);
 int cc_sync(int fd);
 bool cc_log_only(const struct cc_entry *e);
 bool cc_metadata_supported(const struct cc_entry *entry);
 int cc_stream(int src, int dst, const struct cc_entry *entry, bool *changed, struct cc_error *err);
 int cc_book_open(struct cc_book *book, const char *target, bool exclusive, struct cc_error *err);
+int cc_book_snapshot(struct cc_book *book, const char *target, struct cc_error *err);
+int cc_snapshot_check(const struct cc_book *book, struct cc_error *err);
 int cc_book_create(struct cc_book *book, struct cc_error *err);
 void cc_book_close(struct cc_book *book);
 int cc_book_check(const struct cc_book *book, struct cc_error *err);
@@ -83,6 +86,8 @@ int cc_ready(struct cc_book *book, size_t id, uint32_t donor, const char *stage,
              struct cc_error *err);
 int cc_complete(struct cc_book *book, size_t id, struct cc_error *err);
 bool cc_same_approval(const struct cc_placement *a, const struct cc_placement *b);
+bool cc_same_record(const struct cc_entry *a, const struct cc_entry *b);
+bool cc_pending_directory(int fd, const struct cc_operation *op);
 bool cc_valid_placement(const struct cc_placement *p);
 int cc_inspect(struct cc_book *book, const struct cc_placement *items, size_t n, size_t *ids,
                struct cc_error *err);
@@ -91,6 +96,11 @@ int cc_discard(int dir, const char *name, int owned);
 bool cc_under_parent(int root, const char *path, int fd);
 int cc_space(int root, uint64_t need, struct cc_error *err);
 int cc_check_unique(const struct cc_placement **items, size_t n, struct cc_error *err);
+int cc_check_originals(const struct cc_placement **items, size_t n, struct cc_error *err);
+int cc_transfer_order(const char *a, const char *b);
+typedef int (*cc_observe_fn)(void *ctx, int fd, const char *path, const struct stat *st,
+                             struct cc_error *err);
+int cc_walk_target(struct cc_book *book, cc_observe_fn observe, void *ctx, struct cc_error *err);
 #endif
 
 #endif

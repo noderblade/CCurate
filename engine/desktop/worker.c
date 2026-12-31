@@ -11,7 +11,9 @@ struct operation {
     struct desk *desk;
     response_fn done;
     GWeakRef page;
-    guint serial, generation;
+    guint serial, generation, token;
+    enum view origin;
+    int result;
     char **args, *text, *error;
     gboolean mutation;
     GSubprocess *helper;
@@ -24,6 +26,17 @@ struct operation {
     char *progress;
     guint timer;
 };
+
+#ifdef G_OS_UNIX
+static struct cc_project_cache project_cache;
+#endif
+
+void release_project_cache(void)
+{
+#ifdef G_OS_UNIX
+    cc_project_cache_clear(&project_cache);
+#endif
+}
 
 static void release_directory(gpointer data)
 {
@@ -45,16 +58,90 @@ static void release_review(gpointer data)
     g_free(review);
 }
 
-void stop_writer(struct desk *d)
+/* A stop button is scoped to its job category and current run. Recheck
+ * both when clicked, even if an old tab still has keyboard focus. */
+static gboolean owns_job(const struct page *p, const struct operation *op)
 {
+    if (!op || op->generation != p->desk->generation)
+        return FALSE;
+    const char *verb = op->args[1];
+    if (!strcmp(verb, "verify-migration"))
+        return p->type == op->origin;
+    if (p->type == analysis)
+        return op->helper != NULL;
+    if (p->type == jobs)
+        return !strcmp(verb, "execute");
+    if (p->type == archive)
+        return !strcmp(verb, "restore") || !strcmp(verb, "audit") ||
+               !strcmp(verb, "compare-archive");
+    if (p->type != scan)
+        return FALSE;
+    if (!*p->id)
+        return !strcmp(verb, "scan");
+    return (!strcmp(verb, "refresh") || !strcmp(verb, "incremental") ||
+            !strcmp(verb, "refresh-confirmed")) &&
+           !strcmp(op->args[3], p->id);
+}
+
+static void stop_clicked(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    struct desk *d = p->desk;
     struct operation *op = d->writer;
-    if (!op)
+    if (button != p->stop || !owns_job(p, op) || op->token != p->stop_token)
         return;
     atomic_store(&op->cancelled, 1);
 #ifdef G_OS_UNIX
     if (op->helper)
         g_subprocess_send_signal(op->helper, SIGINT);
 #endif
+    gtk_widget_set_sensitive(button, FALSE);
+    diagnostic(d, "WARN", "Stop requested. Waiting for the worker to finish safely.");
+}
+
+static void sync_job(struct page *p)
+{
+    struct desk *d = p->desk;
+    struct operation *op = d->writer;
+    if (!p->stop || !p->job_label)
+        return;
+    gboolean own = owns_job(p, op);
+    p->stop_token = own ? op->token : 0;
+    gtk_widget_set_sensitive(p->stop, own && !atomic_load(&op->cancelled));
+    gtk_widget_set_tooltip_text(p->stop, own ? "Request a safe stop for this job"
+                                             : "No running job for this view");
+    gboolean visible = own || (p->type == jobs && op);
+    gtk_widget_set_visible(p->job_label, visible);
+    if (visible) {
+        g_autofree char *state =
+            g_strdup_printf("%s    /    %s", op->args[1], d->progress ? d->progress : "Starting…");
+        gtk_label_set_text(GTK_LABEL(p->job_label), state);
+        gtk_widget_set_tooltip_text(p->job_label, state);
+    }
+}
+
+static void sync_jobs(struct desk *d)
+{
+    for (int i = 0; i < group_count; ++i) {
+        GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
+        for (int j = 0; j < gtk_notebook_get_n_pages(book); ++j) {
+            GtkWidget *w = gtk_notebook_get_nth_page(book, j);
+            struct page *p = g_object_get_data(G_OBJECT(w), "page");
+            if (p)
+                sync_job(p);
+        }
+    }
+}
+
+void job_controls(struct page *p)
+{
+    const char *name = p->type == scan       ? "Stop scan"
+                       : p->type == analysis ? "Stop analysis"
+                       : p->type == jobs     ? "Stop copy or check"
+                                             : "Stop archive job";
+    p->stop = action(p->header, name, "border", G_CALLBACK(stop_clicked), p);
+    p->job_label = caption(p->content, "mint", "%s", "");
+    sync_job(p);
 }
 
 /* Operations and this pointer are owned by the GTK main context. Workers
@@ -87,7 +174,11 @@ static gboolean progress_tick(gpointer data)
     if (!line || op->generation != op->desk->generation)
         return G_SOURCE_CONTINUE;
     if (op->mutation) {
-        message(op->desk, g_strchomp(line));
+        g_autofree char *safe = g_utf8_make_valid(g_strchomp(line), -1);
+        replace(&op->desk->progress, safe);
+        gtk_label_set_text(GTK_LABEL(op->desk->status), safe);
+        gtk_widget_set_tooltip_text(op->desk->status, safe);
+        sync_jobs(op->desk);
     } else {
         g_autoptr(GObject) widget = g_weak_ref_get(&op->page);
         struct page *p = widget ? g_object_get_data(widget, "page") : NULL;
@@ -121,9 +212,20 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
     if (op->mutation) {
         d->busy--;
         d->writer = NULL;
+        g_clear_pointer(&d->progress, g_free);
+        sync_jobs(d);
         gtk_spinner_stop(GTK_SPINNER(d->activity));
     }
     gboolean current = !op->serial || (p && p->serial == op->serial);
+    if (d->generation == op->generation && op->mutation && op->error) {
+        if (!strcmp(op->args[1], "scan"))
+            scan_job(d, NULL, op->error);
+        g_autofree char *status = g_strdup_printf("%s    /    %s", op->args[1], op->error);
+        diagnostic(d, op->result == 2 || atomic_load(&op->cancelled) ? "WARN" : "ERROR", status);
+    } else if (d->generation == op->generation && op->mutation) {
+        g_autofree char *status = g_strdup_printf("Completed    /    %s", op->args[1]);
+        message(d, status);
+    }
     if (d->generation == op->generation && (current || op->done == changed)) {
         if (!op->error && p && p->type == files && !strcmp(op->args[1], "add")) {
             for (guint i = 4; op->args[i] && op->args[i + 1]; i += 2)
@@ -140,10 +242,10 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
                 message(d, notice);
             } else
                 message(d, "Archive report exported");
-        } else if (op->error)
-            message(d, op->error);
-        else if (op->mutation && !op->helper)
-            message(d, *text ? text : "Project updated");
+        } else if (op->error && !op->mutation && !atomic_load(&op->cancelled)) {
+            g_autofree char *status = g_strdup_printf("%s    /    %s", op->args[1], op->error);
+            diagnostic(d, "ERROR", status);
+        }
         if (p && !op->error && !strcmp(op->args[1], "preflight"))
             g_object_set_data_full(widget, "checked-target", g_steal_pointer(&op->target),
                                    release_review);
@@ -181,6 +283,7 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
         FILE *out = op->report ? op->report : open_memstream(&buffer, &length);
         if (out) {
             struct cc_job job = {.target = op->target,
+                                 .project_cache = &project_cache,
                                  .directory = op->directory,
                                  .output = out,
                                  .expected = op->snapshot,
@@ -200,6 +303,7 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                 g_mutex_unlock(&compare_lock);
             if (fclose(out))
                 rc = cc_fail(&err, "Cannot finish writing results");
+            op->result = rc;
             if (rc)
                 op->error = g_utf8_make_valid(*err.message ? err.message : "Operation failed", -1);
             if (buffer) {
@@ -220,8 +324,9 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
                    FILE *report)
 {
     bool manual = !strcmp(argv[1], "quality") || !strcmp(argv[1], "similarity");
-    gboolean mutation =
-        done == changed || manual || !strcmp(argv[1], "restore") || !strcmp(argv[1], "layout-save");
+    gboolean mutation = done == changed || manual || !strcmp(argv[1], "restore") ||
+                        !strcmp(argv[1], "layout-save") || !strcmp(argv[1], "verify-migration") ||
+                        !strcmp(argv[1], "audit") || !strcmp(argv[1], "compare-archive");
     if (mutation && d->busy) {
         if (report)
             fclose(report);
@@ -242,6 +347,7 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         }
     }
     struct operation *op = g_new0(struct operation, 1);
+    op->origin = p ? p->type : view_count;
     op->helper = helper;
     op->desk = d;
     if (!strcmp(argv[1], "preflight")) {
@@ -261,7 +367,12 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
     }
     if ((mutation && strcmp(argv[1], "locate")) || !strcmp(argv[1], "compare") ||
         !strcmp(argv[1], "capacity") || !strcmp(argv[1], "directory") ||
-        !strcmp(argv[1], "impact") || !strcmp(argv[1], "preflight"))
+        !strcmp(argv[1], "impact") || !strcmp(argv[1], "preflight") ||
+        !strcmp(argv[1], "validate") || !strcmp(argv[1], "job-status") ||
+        !strcmp(argv[1], "live-path") || !strcmp(argv[1], "compare-archive") ||
+        !strcmp(argv[1], "plan-tree") || !strcmp(argv[1], "labels") ||
+        !strcmp(argv[1], "decisions") || !strcmp(argv[1], "members") ||
+        !strcmp(argv[1], "coverage") || !strcmp(argv[1], "groups"))
         g_strlcpy(op->snapshot, d->snapshot, sizeof(op->snapshot));
     op->generation = d->generation;
     op->done = done;
@@ -286,8 +397,17 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
     if (mutation) {
         d->busy++;
         d->writer = op;
+        op->token = ++d->job_token;
+        if (!strcmp(argv[1], "scan"))
+            scan_job(d, argv, NULL);
+        sync_jobs(d);
         gtk_spinner_start(GTK_SPINNER(d->activity));
-        g_autofree char *status = g_strdup_printf("Running   /   %s …", argv[1]);
+        const char *subject = !strcmp(argv[1], "scan") ? argv[5]
+                              : !strcmp(argv[1], "execute") || !strcmp(argv[1], "verify-migration")
+                                  ? argv[3]
+                                  : NULL;
+        g_autofree char *status =
+            g_strdup_printf("Running    /    %s    %s", argv[1], subject ? subject : "");
         message(d, status);
         op->timer = g_timeout_add(200, progress_tick, op);
     }

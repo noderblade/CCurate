@@ -140,12 +140,14 @@ static int file_read(struct scan *s, int parent, const char *name, const struct 
     int fd = openat(parent, name, flags);
 #endif
     if (fd < 0) {
+        e->meta_flags |= CC_META_PARTIAL;
         return 0;
     }
     int rc = 0;
     struct stat snapshot;
     if (fstat(fd, &snapshot) || !unchanged(st, &snapshot) ||
         (flock(fd, LOCK_SH | LOCK_NB) && errno != ENOTSUP && errno != ENOSYS)) {
+        e->meta_flags |= CC_META_PARTIAL;
         goto done;
     }
     capture_attributes(fd, e);
@@ -166,11 +168,14 @@ static int file_read(struct scan *s, int parent, const char *name, const struct 
         cc_entry_clear(&prior);
     }
     struct cc_error read_error = {0};
-    if ((!reuse && cc_hash_fd(fd, &key, &read_error)) || key.size != e->key.size ||
-        fstat(fd, &snapshot) || !unchanged(st, &snapshot) ||
+    bool unreadable = (!reuse && cc_hash_fd(fd, &key, &read_error)) || key.size != e->key.size;
+    if (fstat(fd, &snapshot) || !unchanged(st, &snapshot) ||
         fstatat(parent, name, &snapshot, AT_SYMLINK_NOFOLLOW) || !unchanged(st, &snapshot)) {
+        e->meta_flags |= CC_META_PARTIAL;
         goto done;
     }
+    if (unreadable)
+        goto done;
     e->key = key;
     e->verified = true;
 done:
@@ -666,6 +671,17 @@ static int sample_root(struct cc_catalog *old, int root, struct cc_error *err)
     return 0;
 }
 
+/* Reads can advance atime. All other recorded observations participate in
+ * correction, even when the approved output keeps its original metadata. */
+static bool same_observation(const struct cc_entry *a, const struct cc_entry *b)
+{
+    return a->verified == b->verified && !cc_key_cmp(&a->key, &b->key) &&
+           a->mtime_ns == b->mtime_ns && a->ctime_ns == b->ctime_ns && a->btime_ns == b->btime_ns &&
+           a->mode == b->mode && a->uid == b->uid && a->gid == b->gid &&
+           a->meta_flags == b->meta_flags && a->metadata_size == b->metadata_size &&
+           (!a->metadata_size || !memcmp(a->metadata, b->metadata, a->metadata_size));
+}
+
 int cc_correct_guarded(const char *file, const char *binding, const char *const *paths,
                        size_t count, const struct cc_root_hint *expected, int pinned_root,
                        struct cc_error *err)
@@ -740,8 +756,7 @@ int cc_correct_guarded(const char *file, const char *binding, const char *const 
         }
         struct cc_update fresh = {0};
         rc = correction(root, paths[i], prior.row, &fresh, err);
-        if (!rc && fresh.entry.verified &&
-            (!prior.verified || cc_key_cmp(&fresh.entry.key, &prior.key))) {
+        if (!rc && fresh.entry.verified && !same_observation(&fresh.entry, &prior)) {
             edits[n++] = fresh;
         } else {
             cc_entry_clear(&fresh.entry);
@@ -761,7 +776,7 @@ int cc_correct_guarded(const char *file, const char *binding, const char *const 
     qsort(edits, n, sizeof(*edits), by_row);
     for (size_t i = 1; i < n; ++i) {
         if (edits[i].entry.row == edits[i - 1].entry.row) {
-            if (cc_key_cmp(&edits[i].entry.key, &edits[i - 1].entry.key)) {
+            if (!same_observation(&edits[i].entry, &edits[i - 1].entry)) {
                 rc = cc_fail(err, "Unstable donor during correction");
                 goto done;
             }

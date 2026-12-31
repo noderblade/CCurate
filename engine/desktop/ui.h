@@ -19,6 +19,7 @@ enum view {
     analysis,
     commands,
     archive,
+    curation,
     view_count
 };
 enum field {
@@ -65,7 +66,11 @@ struct desk {
     GHashTable *stats, *expanded, *layouts;
     char *pending_name, *pending_layout;
     struct operation *writer;
-    char *new_id;
+    char *new_id, *progress, *log_path;
+    char *scan_name, *scan_path, *scan_file, *scan_error;
+    guint scan_omissions;
+    guint job_token;
+    gboolean log_failed;
     char snapshot[65];
     GString *log;
     guint64 planned, placements;
@@ -92,12 +97,16 @@ struct page {
     int widths[file_column_count], sort_key;
     char *batch_dest, *folder_filter, *publication;
     struct operation *directory_request;
-    gboolean show_created;
+    GtkWidget *stop, *job_label, *activity_text, *log_filter;
+    guint stop_token;
+    gboolean show_created, output_details;
 };
 
 void stop_directory(struct page *p);
 void toggle_file_date(struct page *p);
 void focus_folder_filter(struct page *p);
+void open_selected(struct page *p);
+void preview_selected(struct page *p);
 
 typedef void (*response_fn)(struct desk *, struct page *, char **, const char *);
 GtkWidget *row(GtkWidget *parent, int spacing);
@@ -115,11 +124,16 @@ char **fields(const char *line, size_t count);
 char *size_text(const char *value);
 char **lookup(struct desk *desk, const char *id);
 void message(struct desk *desk, const char *text);
+void diagnostic(struct desk *desk, const char *level, const char *text);
+void load_diagnostics(struct desk *desk);
+void display_log(struct page *p);
 void theme(struct desk *desk);
 void request(struct desk *desk, struct page *page, response_fn done, const char *verb,
              const char *file, ...) G_GNUC_NULL_TERMINATED;
 void submit(struct desk *desk, struct page *page, response_fn done, const char **argv);
-void stop_writer(struct desk *desk);
+void job_controls(struct page *p);
+void scan_job(struct desk *d, const char **args, const char *error);
+void release_project_cache(void);
 void export_report(struct desk *desk, const char *path, const char *archive_root,
                    const char *format);
 void changed(struct desk *desk, struct page *page, char **lines, const char *error);
@@ -138,6 +152,12 @@ void history(struct page *page, gboolean forward);
 void dashboard(struct page *page);
 void edit_source(struct page *page);
 void transfer(struct page *page);
+void decisions_page(struct page *p);
+void inspect_decisions(GtkWidget *button, gpointer data);
+void review_action(struct page *p, const char *verb, const char *state);
+void archive_comparison(GtkWidget *parent, struct page *p);
+void output_tree(struct page *p);
+void output_actions(GtkWidget *parent, struct page *p, const char *path, const char *count);
 void choose(GtkWidget *parent, GtkWidget *entry, GtkFileChooserAction mode);
 void hotkeys(struct page *page);
 void home_screen(struct desk *desk);

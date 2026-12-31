@@ -1,4 +1,5 @@
 #include "approval.h"
+#include "decisions.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -120,7 +121,12 @@ static bool revoke_excluded(struct cc_project *p, struct cc_selection *a, size_t
     for (uint32_t i = 0; i < a->n_facts; i++) {
         const struct cc_fact *f = a->facts + i;
         if (p->stamps[f->stamp].source == source && omitted(rules, count, i ? f->alias : a->path)) {
-            cc_drop_facts(a);
+            if (p->image) {
+                /* The private row borrows facts from the immutable image. */
+                a->facts = NULL;
+                a->n_facts = 0;
+            } else
+                cc_drop_facts(a);
             return true;
         }
     }
@@ -132,9 +138,21 @@ static void apply_rules(struct cc_project *p, size_t source, const char *const *
     for (size_t i = 0; i < p->n; i++)
         if (revoke_excluded(p, p->items + i, source, rules, count))
             p->approved = false;
-    if (p->edit.op == CC_EDIT_RESTORE)
-        for (size_t i = 0; i < p->edit.n; i++)
-            revoke_excluded(p, p->edit.saved + i, source, rules, count);
+    for (size_t j = 0; j < p->history.count; j++) {
+        struct cc_delta *d = &p->history.edits[j];
+        if (d->op != CC_EDIT_RESTORE)
+            continue;
+        for (size_t i = 0; i < d->n; i++) {
+            struct cc_selection *a = &d->saved[i];
+            if (a->source == source && omitted(rules, count, a->path)) {
+                /* Every older delta refers to ordinals in the sequence
+                 * containing this row. Do not retain or resurrect it. */
+                cc_forget(p);
+                return;
+            }
+            revoke_excluded(p, a, source, rules, count);
+        }
+    }
 }
 
 void cc_approval_exclude(struct cc_project *p, size_t source, const char *path)
@@ -146,6 +164,21 @@ void cc_approval_exclude(struct cc_project *p, size_t source, const char *path)
         for (size_t i = 0; i < p->n_stamps; i++)
             if (p->stamps[i].source > source)
                 p->stamps[i].source--;
+    }
+}
+
+/* A change to the user's donor policy needs a fresh decision for any
+ * affected placement, including ones currently on the undo stack. */
+void cc_revoke_donors(struct cc_project *p, size_t source, const char *path)
+{
+    for (size_t i = 0; i < p->n; i++)
+        if (revoke_excluded(p, &p->items[i], source, &path, 1))
+            p->approved = false;
+    for (size_t i = 0; i < p->history.count; i++) {
+        struct cc_delta *d = &p->history.edits[i];
+        if (d->op == CC_EDIT_RESTORE)
+            for (size_t j = 0; j < d->n; j++)
+                revoke_excluded(p, &d->saved[j], source, &path, 1);
     }
 }
 
@@ -162,7 +195,7 @@ int cc_approved_donor(const struct cc_project *p, const struct cc_selection *a, 
     const struct cc_fact *f = &a->facts[index];
     const struct cc_stamp *stamp = &p->stamps[f->stamp];
     const struct cc_source *s = &p->sources[stamp->source];
-    if (!s->info)
+    if (!s->info || cc_rejected(p, stamp->source, index ? f->alias : a->path))
         return 0;
     if (!strcmp(stamp->token, s->info->token))
         return 1;
@@ -175,29 +208,28 @@ int cc_approved_donor(const struct cc_project *p, const struct cc_selection *a, 
 }
 
 int cc_materialize(const struct cc_project *p, const struct cc_selection *a,
-                   struct cc_placement *item, struct cc_error *err)
+                   struct cc_placement *item, bool live, struct cc_error *err)
 {
     if (!a->n_facts)
         return cc_fail(err, "Missing approved origins: %s", a->dest);
     item->dest = a->dest;
-    item->origins = calloc(a->n_facts, sizeof(*item->origins));
-    if (!item->origins)
-        return cc_fail(err, "Cannot allocate transfer inputs");
     item->count = a->n_facts;
     for (uint32_t i = 0; i < a->n_facts; i++) {
         const struct cc_fact *f = &a->facts[i];
         const struct cc_stamp *stamp = &p->stamps[f->stamp];
         const struct cc_source *s = &p->sources[stamp->source];
         struct cc_origin *o = item->origins + i;
-        int available = cc_approved_donor(p, a, i, err);
+        if (cc_cancelled)
+            return cc_fail(err, "Cancelled while resolving approved origins");
+        int available = live ? cc_approved_donor(p, a, i, err) : 0;
         if (available < 0)
             return -1;
         memcpy(o->uuid, s->uuid, sizeof(o->uuid));
         o->label = stamp->label;
         o->root = stamp->root;
         o->live = available && s->online ? s->binding : NULL;
-        o->pinned_root_plus_one = s->pinned_root_plus_one;
-        o->eligible = true;
+        o->pinned_root_plus_one = live ? s->pinned_root_plus_one : 0;
+        o->eligible = !cc_rejected(p, stamp->source, i ? f->alias : a->path);
         o->entry = (struct cc_entry){.path = i ? f->alias : a->path,
                                      .key = a->key,
                                      .kind = a->kind,
@@ -236,12 +268,14 @@ int cc_any_donor(const struct cc_project *p, const struct cc_selection *a,
  * requires one pass over decisions, regardless of the number of rules. */
 int cc_reconcile_approval(struct cc_project *p, struct cc_error *err)
 {
-    if (!p->n_stamps)
+    if (!p->n_stamps && !p->history.count)
         return 0;
     for (size_t i = 0; i < p->count; i++) {
         const struct cc_info *info = p->sources[i].info;
         if (!info || !info->n_exclude || !strcmp(p->sources[i].token, info->token))
             continue;
+        if (cc_private_selections(p, err))
+            return -1;
         const char **rules = calloc(info->n_exclude, sizeof(*rules));
         if (!rules)
             return cc_fail(err, "Cannot check catalog exclusions");

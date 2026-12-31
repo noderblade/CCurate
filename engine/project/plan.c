@@ -132,9 +132,12 @@ static int reindex(struct cc_project *p, struct cc_error *err)
         p->index = table;
         p->slots = slots;
     }
-    for (size_t i = 0; i < p->n; i++)
+    for (size_t i = 0; i < p->n; i++) {
+        if (!(i % 4096) && cc_cancelled)
+            return cc_fail(err, "Plan indexing cancelled");
         if (index_item(p, i, err))
             return -1;
+    }
     return 0;
 }
 
@@ -172,6 +175,11 @@ static int destination_order(const void *x, const void *y)
 
 int cc_plan_check(struct cc_project *p, struct cc_error *err)
 {
+    p->planned_bytes = 0;
+    if (p->image)
+        return cc_fail(err, "Cannot rebuild a shared query view");
+    free(p->by_destination);
+    p->by_destination = NULL;
     if (reindex(p, err))
         return -1;
     if (!p->n)
@@ -179,12 +187,28 @@ int cc_plan_check(struct cc_project *p, struct cc_error *err)
     struct cc_selection **order = calloc(p->n, sizeof(*order));
     if (!order)
         return cc_fail(err, "Cannot allocate plan validation");
-    for (size_t i = 0; i < p->n; i++)
+    bool sorted = true;
+    for (size_t i = 0; i < p->n; i++) {
         order[i] = p->items + i;
-    qsort(order, p->n, sizeof(*order), destination_order);
+        if (order[i]->kind == CC_FILE) {
+            if (order[i]->key.size > UINT64_MAX - p->planned_bytes) {
+                free(order);
+                return cc_fail(err, "Plan size overflow");
+            }
+            p->planned_bytes += order[i]->key.size;
+        }
+        if (sorted && i && cc_path_order(order[i - 1]->dest, order[i]->dest) > 0)
+            sorted = false;
+    }
+    if (!sorted)
+        qsort(order, p->n, sizeof(*order), destination_order);
     int rc = 0;
     for (size_t i = 0; i < p->n; i++) {
         struct cc_selection *a = order[i];
+        if (!(i % 4096) && cc_cancelled) {
+            rc = cc_fail(err, "Plan validation cancelled");
+            break;
+        }
         if (!cc_valid_path(a->dest) || cc_under(".ccurate", a->dest) ||
             (i + 1 < p->n && (!strcmp(a->dest, order[i + 1]->dest) ||
                               (a->kind != CC_DIR && cc_under(a->dest, order[i + 1]->dest))))) {
@@ -192,7 +216,10 @@ int cc_plan_check(struct cc_project *p, struct cc_error *err)
             break;
         }
     }
-    free(order);
+    if (rc)
+        free(order);
+    else
+        p->by_destination = order;
     return rc;
 }
 
@@ -201,6 +228,8 @@ static int append_item(struct cc_project *p, size_t source, struct cc_entry *e, 
 {
     if (cc_cancelled)
         return cc_fail(err, "Cancelled");
+    if (cc_rejected(p, source, e->path))
+        return 0; /* A rejected directory never enters the traversal queue. */
     if (e->kind != CC_DIR && (e->kind != CC_FILE || !e->verified))
         return cc_fail(err, "Cannot place special or unresolved entry: %s", e->path);
     if (e->kind == CC_FILE && e->key.size && cc_covered(p, e, source)) {
@@ -233,6 +262,8 @@ static int add_path(struct cc_project *p, size_t source, const char *path, const
 {
     if (!cc_valid_path(dest))
         return cc_fail(err, "Unsafe output path");
+    if (cc_rejected(p, source, path))
+        return cc_fail(err, "Restore this rejected path before adding it to the plan");
     struct cc_catalog *c = p->sources[source].catalog;
     struct cc_entry e = {0};
     size_t start = p->n;
@@ -264,153 +295,235 @@ static int add_path(struct cc_project *p, size_t source, const char *path, const
     return 0;
 }
 
-void cc_forget(struct cc_project *p)
+static void release_delta(struct cc_delta *d)
 {
-    struct cc_delta *d = &p->edit;
     if (d->saved)
         for (size_t i = 0; i < d->n; i++) {
             cc_drop_facts(&d->saved[i]);
             free(d->saved[i].path);
             free(d->saved[i].dest);
         }
-    free(d->positions);
+    free(d->from);
+    free(d->to);
+    free(d->spans);
     free(d->saved);
     *d = (struct cc_delta){0};
 }
 
-static int remember(struct cc_project *p, enum cc_edit op, size_t n, struct cc_error *err)
+void cc_forget(struct cc_project *p)
 {
-    cc_forget(p);
-    struct cc_delta *d = &p->edit;
-    d->op = op;
-    d->n = n;
-    d->positions = calloc(n, sizeof(*d->positions));
-    if (op != CC_EDIT_DROP)
-        d->saved = calloc(n, sizeof(*d->saved));
-    if (!d->positions || (op != CC_EDIT_DROP && !d->saved))
-        return cc_fail(err, "Cannot allocate plan edit");
-    return 0;
+    struct cc_history *history = &p->history;
+    while (history->count)
+        release_delta(&history->edits[--history->count]);
+    history->cursor = 0;
+}
+
+/* The caller discards the private working copy on failure. A new edit
+ * truncates only the redo branch. The retained tail is valid on its own. */
+static struct cc_delta *remember(struct cc_project *p, enum cc_edit op, size_t n,
+                                  size_t spans, struct cc_error *err)
+{
+    struct cc_history *history = &p->history;
+    while (history->count > history->cursor)
+        release_delta(&history->edits[--history->count]);
+    if (history->count == CC_MAX_EDITS) {
+        release_delta(history->edits);
+        history->count--;
+        memmove(history->edits, history->edits + 1, history->count * sizeof(*history->edits));
+    }
+    struct cc_delta *d = &history->edits[history->count++];
+    history->cursor = history->count;
+    *d = (struct cc_delta){.op = op, .n = n, .n_spans = spans};
+    d->spans = calloc(spans, sizeof(*d->spans));
+    if (!d->spans) {
+        cc_fail(err, "Cannot allocate plan edit");
+        return NULL;
+    }
+    return d;
 }
 
 int cc_plan_batch(struct cc_project *p, size_t source, int n, char **pairs, bool preview,
                   struct cc_error *err)
 {
+    if (p->image)
+        return cc_fail(err, "Cannot extend a shared query view");
     size_t before = p->n;
+    uint64_t previous_bytes = p->planned_bytes;
     for (int i = 0; i < n; i += 2)
         if (add_path(p, source, pairs[i], pairs[i + 1], err))
             return -1;
     if (cc_plan_check(p, err))
         return -1;
-    uint64_t extra = 0, total = 0;
-    for (size_t i = 0; i < p->n; i++)
-        if (p->items[i].kind == CC_FILE) {
-            if (p->items[i].key.size > UINT64_MAX - total)
-                return cc_fail(err, "Plan size overflow");
-            if (i >= before)
-                extra += p->items[i].key.size;
-            total += p->items[i].key.size;
-        }
     if (preview) {
+        uint64_t total = p->planned_bytes, extra = total - previous_bytes;
         fprintf(cc_output(), "impact\t%zu\t%llu\t%zu\t%llu\n", p->n - before,
                 (unsigned long long)extra, p->duplicates, (unsigned long long)total);
         return 0;
     }
     if (before < p->n) {
-        if (remember(p, CC_EDIT_DROP, p->n - before, err))
+        struct cc_delta *d = remember(p, CC_EDIT_DROP, p->n - before, 1, err);
+        if (!d)
             return -1;
-        for (size_t i = before; i < p->n; i++)
-            p->edit.positions[i - before] = i;
+        d->spans[0] = (struct cc_span){before, p->n - before};
     }
     fprintf(cc_output(), "Added %zu placements, %zu already covered\n", p->n - before,
             p->duplicates);
     return 0;
 }
 
-int cc_plan_edit(struct cc_project *p, const char *old, const char *new_name, struct cc_error *err)
+/* Keep changed paths as ranges of plan positions. A million-file batch
+ * appended in one action needs one range. A move stores two prefixes even
+ * when the moved folder has many descendants. */
+static int rename_rows(struct cc_project *p, struct cc_delta *d, struct cc_error *err)
 {
-    if (!cc_valid_path(old) || (new_name && !cc_valid_path(new_name)))
-        return cc_fail(err, "Invalid path");
-    size_t keep = 0, changed = 0;
-    for (size_t i = 0; i < p->n; i++)
-        if (cc_under(old, p->items[i].dest))
-            changed++;
-    if (!changed)
-        return cc_fail(err, "No planned destination matches");
-    if (remember(p, new_name ? CC_EDIT_RENAME : CC_EDIT_RESTORE, changed, err))
-        return -1;
-    size_t index = 0;
-    for (size_t i = 0; i < p->n; i++) {
-        struct cc_selection *a = &p->items[i];
-        if (cc_under(old, a->dest)) {
-            p->edit.positions[index] = i;
-            struct cc_selection *saved = &p->edit.saved[index++];
-            if (new_name) {
-                char *next = NULL;
-                if (asprintf(&next, "%s%s", new_name, a->dest + strlen(old)) < 0)
-                    return cc_fail(err, "Out of memory");
-                saved->dest = a->dest;
-                a->dest = next;
-            } else {
-                *saved = *a;
-                continue;
-            }
+    size_t prefix = strlen(d->from);
+    for (size_t j = 0; j < d->n_spans; j++) {
+        struct cc_span span = d->spans[j];
+        for (size_t i = 0; i < span.length; i++) {
+            struct cc_selection *a = &p->items[span.first + i];
+            if (cc_cancelled || !cc_under(d->from, a->dest))
+                return cc_fail(err, "Interrupted or inconsistent plan rename");
+            char *next = NULL;
+            if (asprintf(&next, "%s%s", d->to, a->dest + prefix) < 0)
+                return cc_fail(err, "Out of memory");
+            free(a->dest);
+            a->dest = next;
         }
-        p->items[keep++] = *a;
     }
-    p->n = keep;
-    p->approved = false;
-    return cc_plan_check(p, err);
+    char *temp = d->from;
+    d->from = d->to;
+    d->to = temp;
+    return 0;
 }
 
-/* Retain a single reversible edit inside the project. Moving a tree stores
- * only names. Adding a tree stores only the ordinals of its new placements. */
+static int drop_rows(struct cc_project *p, struct cc_delta *d, struct cc_error *err)
+{
+    d->saved = calloc(d->n, sizeof(*d->saved));
+    if (!d->saved)
+        return cc_fail(err, "Cannot retain removed placements");
+    size_t first = 0, saved = 0;
+    for (size_t j = 0; j < d->n_spans; j++) {
+        struct cc_span span = d->spans[j];
+        if (saved && first < span.first)
+            memmove(p->items + first - saved, p->items + first,
+                    (span.first - first) * sizeof(*p->items));
+        memcpy(d->saved + saved, p->items + span.first, span.length * sizeof(*p->items));
+        saved += span.length;
+        first = span.first + span.length;
+    }
+    if (first < p->n)
+        memmove(p->items + first - saved, p->items + first, (p->n - first) * sizeof(*p->items));
+    p->n -= saved;
+    d->op = CC_EDIT_RESTORE;
+    /* A current draft can still flag a lost reference after exclusion.
+     * Removing that reference is final. No undo may bring it back. */
+    for (size_t i = 0; i < d->n; i++) {
+        struct cc_selection *a = d->saved + i;
+        const struct cc_info *info = p->sources[a->source].info;
+        if (!info)
+            continue;
+        for (size_t j = 0; j < info->n_exclude; j++) {
+            if (cc_under(info->exclude[j], a->path)) {
+                cc_forget(p);
+                return 0;
+            }
+        }
+    }
+    return 0;
+}
+
+static int restore_rows(struct cc_project *p, struct cc_delta *d, struct cc_error *err)
+{
+    size_t n = p->n + d->n;
+    if (n > p->capacity) {
+        struct cc_selection *items = realloc(p->items, n * sizeof(*items));
+        if (!items)
+            return cc_fail(err, "Cannot restore removed placements");
+        p->items = items;
+        p->capacity = n;
+    }
+    /* Walk from the end so increasing the array never overwrites a row
+     * that still needs to move. The codec bounds every range in advance. */
+    size_t last = n, saved = d->n;
+    for (size_t j = d->n_spans; j; j--) {
+        struct cc_span span = d->spans[j - 1];
+        size_t end = span.first + span.length;
+        if (last > end)
+            memmove(p->items + end, p->items + end - saved, (last - end) * sizeof(*p->items));
+        saved -= span.length;
+        memcpy(p->items + span.first, d->saved + saved, span.length * sizeof(*p->items));
+        last = span.first;
+    }
+    free(d->saved);
+    d->saved = NULL;
+    d->op = CC_EDIT_DROP;
+    p->n = n;
+    return 0;
+}
+
+static int apply_delta(struct cc_project *p, struct cc_delta *d, struct cc_error *err)
+{
+    int rc;
+    switch (d->op) {
+    case CC_EDIT_RENAME:
+        rc = rename_rows(p, d, err);
+        break;
+    case CC_EDIT_DROP:
+        rc = drop_rows(p, d, err);
+        break;
+    case CC_EDIT_RESTORE:
+        rc = restore_rows(p, d, err);
+        break;
+    default:
+        return cc_fail(err, "Unknown plan edit");
+    }
+    p->approved = false;
+    return rc ? rc : cc_plan_check(p, err);
+}
+
+int cc_plan_edit(struct cc_project *p, const char *old, const char *new_name, struct cc_error *err)
+{
+    if (p->image)
+        return cc_fail(err, "Cannot edit a shared query view");
+    if (!cc_valid_path(old) || (new_name && !cc_valid_path(new_name)))
+        return cc_fail(err, "Invalid path");
+    size_t spans = 0, changed = 0;
+    bool previous = false;
+    for (size_t i = 0; i < p->n; i++) {
+        bool match = cc_under(old, p->items[i].dest);
+        spans += match && !previous;
+        changed += match;
+        previous = match;
+    }
+    if (!changed)
+        return cc_fail(err, "No planned destination matches");
+    struct cc_delta *d = remember(p, new_name ? CC_EDIT_RENAME : CC_EDIT_DROP, changed, spans, err);
+    if (!d)
+        return -1;
+    if (new_name) {
+        d->from = strdup(old);
+        d->to = strdup(new_name);
+        if (!d->from || !d->to)
+            return cc_fail(err, "Out of memory");
+    }
+    size_t next = 0;
+    for (size_t i = 0; i < p->n; i++) {
+        if (!cc_under(old, p->items[i].dest))
+            continue;
+        if (!next || d->spans[next - 1].first + d->spans[next - 1].length != i)
+            d->spans[next++].first = i;
+        d->spans[next - 1].length++;
+    }
+    return apply_delta(p, d, err);
+}
+
 int cc_plan_swap(struct cc_project *p, bool redo, struct cc_error *err)
 {
-    struct cc_delta *d = &p->edit;
-    if (!d->n || d->redo != redo)
+    struct cc_history *history = &p->history;
+    if (redo ? history->cursor == history->count : !history->cursor)
         return cc_fail(err, "No such reversible edit");
-    if (d->op == CC_EDIT_RENAME) {
-        for (size_t i = 0; i < d->n; i++) {
-            struct cc_selection *a = &p->items[d->positions[i]];
-            char *temp = a->dest;
-            a->dest = d->saved[i].dest;
-            d->saved[i].dest = temp;
-        }
-    } else if (d->op == CC_EDIT_DROP) {
-        d->saved = calloc(d->n, sizeof(*d->saved));
-        if (!d->saved)
-            return cc_fail(err, "Out of memory");
-        size_t keep = 0, j = 0;
-        for (size_t i = 0; i < p->n; i++) {
-            if (j < d->n && d->positions[j] == i)
-                d->saved[j++] = p->items[i];
-            else
-                p->items[keep++] = p->items[i];
-        }
-        p->n = keep;
-        d->op = CC_EDIT_RESTORE;
-    } else {
-        struct cc_selection *items = calloc(p->n + d->n, sizeof(*items));
-        if (!items)
-            return cc_fail(err, "Out of memory");
-        size_t j = 0, k = 0;
-        for (size_t i = 0; i < p->n + d->n; i++) {
-            if (j < d->n && d->positions[j] == i)
-                items[i] = d->saved[j++];
-            else
-                items[i] = p->items[k++];
-        }
-        free(p->items);
-        free(d->saved);
-        d->saved = NULL;
-        p->items = items;
-        p->n += d->n;
-        p->capacity = p->n;
-        d->op = CC_EDIT_DROP;
-    }
-    d->redo = !d->redo;
-    p->approved = false;
-    return cc_plan_check(p, err);
+    size_t i = redo ? history->cursor++ : --history->cursor;
+    return apply_delta(p, &history->edits[i], err);
 }
 
 void cc_drop_placement(struct cc_placement *item)
@@ -467,6 +580,8 @@ int cc_matches(struct cc_project *p, const struct cc_key *key, struct cc_placeme
 static int resolve(struct cc_project *p, struct cc_selection *a, struct cc_placement *item,
                    struct cc_error *err)
 {
+    if (cc_rejected(p, a->source, a->path))
+        return cc_fail(err, "Review rejected origin: %s", a->path);
     struct cc_source *s = p->sources + a->source;
     item->dest = a->dest;
     if (a->kind == CC_FILE && a->key.size) {
@@ -567,8 +682,74 @@ done:
     return rc;
 }
 
+/* One origin span for the complete batch. A plan with millions of placements
+ * should not need millions of individual allocations just to stage inputs. */
+static struct cc_placement *placements(struct cc_project *p, bool live, struct cc_error *err)
+{
+    size_t count = 0;
+    for (size_t i = 0; i < p->n; i++) {
+        if (!p->items[i].n_facts || p->items[i].n_facts > SIZE_MAX - count) {
+            cc_fail(err, "Invalid approved origin count");
+            return NULL;
+        }
+        count += p->items[i].n_facts;
+    }
+    struct cc_placement *items = calloc(p->n, sizeof(*items));
+    struct cc_origin *origins = calloc(count, sizeof(*origins));
+    if (!items || !origins) {
+        free(items);
+        free(origins);
+        cc_fail(err, "Cannot allocate approved placements");
+        return NULL;
+    }
+    size_t first = 0;
+    for (size_t i = 0; i < p->n; i++) {
+        items[i].origins = origins + first;
+        if (cc_materialize(p, &p->items[i], items + i, live, err)) {
+            free(origins);
+            free(items);
+            return NULL;
+        }
+        first += items[i].count;
+    }
+    return items;
+}
+
+int cc_plan_status(struct cc_project *p, const char *target, int fd, uint64_t offset,
+                   uint64_t limit, struct cc_error *err)
+{
+    if (!p->n || !p->approved || !*p->archive)
+        return cc_fail(err, "Select a bound archive and a saved, approved plan");
+    struct cc_placement *items = placements(p, false, err);
+    if (!items)
+        return -1;
+    int rc = cc_migration_status(target, items, p->n, p->archive, fd, offset, limit,
+                                 cc_output(), err);
+    free(items[0].origins);
+    free(items);
+    return rc;
+}
+
+int cc_plan_verify(struct cc_project *p, const char *target, int fd, struct cc_migration *report,
+                   struct cc_error *err)
+{
+    if (!p->n || !p->approved || !*p->archive)
+        return cc_fail(err, "Select a bound archive and a saved, approved plan");
+    /* Compare the exact frozen decision. Source catalogs and donor mounts
+     * may have moved or changed since the copy. Neither is required here. */
+    struct cc_placement *items = placements(p, false, err);
+    if (!items)
+        return -1;
+    int rc = cc_verify_migration(target, items, p->n, p->archive, fd, report, err);
+    free(items[0].origins);
+    free(items);
+    return rc;
+}
+
 int cc_plan_run(struct cc_project *p, const struct cc_target *target, struct cc_error *err)
 {
+    if (p->image)
+        return cc_fail(err, "Cannot execute a shared query view");
     if (!p->n || p->missing)
         return cc_fail(err, "No placements or a linked catalog is missing");
     if (target && !p->approved)
@@ -599,20 +780,11 @@ int cc_plan_run(struct cc_project *p, const struct cc_target *target, struct cc_
         p->approved = true;
         return 0;
     }
-    struct cc_placement *items = calloc(p->n, sizeof(*items));
+    struct cc_placement *items = placements(p, true, err);
     if (!items)
-        return cc_fail(err, "Out of memory");
+        return -1;
     int rc = 0;
-    for (size_t i = 0; i < p->n; i++) {
-        if (cc_cancelled) {
-            rc = cc_fail(err, "Transfer cancelled");
-            break;
-        }
-        rc = cc_materialize(p, &p->items[i], items + i, err);
-        if (rc)
-            break;
-    }
-    if (!rc && target->execute) {
+    if (target->execute) {
         struct publication pub = {p, target->file};
         rc = cc_execute_bound(target->root, items, p->n, target->expected, target->fd, bind_target,
                               &pub, err);
@@ -649,10 +821,9 @@ int cc_plan_run(struct cc_project *p, const struct cc_target *target, struct cc_
                 }
             }
         }
-    } else if (!rc)
+    } else
         rc = cc_preflight(target->root, items, p->n, err);
-    for (size_t i = 0; i < p->n; i++)
-        free(items[i].origins);
+    free(items[0].origins);
     free(items);
     return rc;
 }

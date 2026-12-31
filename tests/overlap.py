@@ -111,6 +111,38 @@ def check_content(files, ids, plan):
             ['match', ids[j], name, str(len(data))] for j, name in paths[data]), actual
 
 
+def check_filters(files, ids, selection):
+    scope = [ids[i] for i in selection]
+    all_groups = groups(files, selection)
+    for dimension, value in [('sources', 2), ('paths', 3), ('min-sources', 3), ('min-paths', 5),
+                             ('only', selection[:2]), ('only', selection[-1:])]:
+        wanted = []
+        for data, entries in all_groups.items():
+            members = {i for i, _ in entries}
+            if dimension == 'only':
+                match = members == set(value)
+            else:
+                number = len(members) if dimension.endswith('sources') else len(entries)
+                match = number >= value if dimension.startswith('min-') else number == value
+            if match:
+                wanted.append(data)
+        arg = ','.join(ids[i] for i in value) if dimension == 'only' else str(value)
+        args = ['groups', PROJECT, dimension, arg]
+        result = rows(*args, '0', '1000', *scope)
+        assert rows(*args, '1', '3', *scope) == result[1:4]
+        found = []
+        for tag, uuid, path, size, occurrences, sources, planned in result:
+            data = files[ids.index(uuid)][path]
+            assert tag == 'match' and int(size) == len(data)
+            assert int(occurrences) == len(all_groups[data])
+            assert int(sources) == len({i for i, _ in all_groups[data]})
+            found.append(data)
+        assert Counter(wanted) == Counter(found), (selection, dimension, value)
+    run('groups', PROJECT, 'only', scope[0] + ',' + scope[0], '0', '3', *scope, expected=1)
+    run('groups', PROJECT, 'only', scope[0] + ',', '0', '3', *scope, expected=1)
+    run('groups', PROJECT, 'sources', '-1', '0', '3', *scope, expected=1)
+
+
 def check_details(files, ids, plan):
     distinct = [set(items.values()) - {b''} for items in files]
 
@@ -165,6 +197,8 @@ def main():
         plan.add(files[i][path])
     verify(files, ids, plan, offline=True)
     check_details(files, ids, plan)
+    check_filters(files, ids, ALL)
+    check_filters(files, ids, (9, 0, 3, 5))
     before = rows('compare', PROJECT)
     for i in ALL:
         os.rename(source(i) + '.offline', source(i))
@@ -193,12 +227,15 @@ def main():
         os.rename(source(i), source(i) + '.offline')
     verify(files, ids, plan, offline=True)
     check_details(files, ids, plan)
+    check_filters(files, ids, ALL)
+    check_filters(files, ids, (9, 0, 3, 5))
 
     # A missing catalog is unknown evidence. A projection excluding it stays valid.
     os.rename('disk-6.ccs', 'unavailable.ccs')
     run('compare', PROJECT, expected=1)
     run('compare', PROJECT, ids[6], ids[8], expected=1)
     check_scope(files, ids, (9, 0, 3, 5), plan)
+    check_filters(files, ids, (9, 0, 3, 5))
     os.rename('unavailable.ccs', 'disk-6.ccs')
     check_scope(files, ids, ALL, plan)
     print('Ten-catalog byte oracle passed all 45 pairs, projections, offline edits and replacements')

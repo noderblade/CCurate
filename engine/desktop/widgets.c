@@ -1,4 +1,9 @@
 #include "ui.h"
+#include <fcntl.h>
+#include <glib/gstdio.h>
+#ifdef G_OS_UNIX
+#include <unistd.h>
+#endif
 
 GtkWidget *put(GtkWidget *parent, GtkWidget *widget, const char *style)
 {
@@ -124,18 +129,129 @@ char **lookup(struct desk *d, const char *id)
     return NULL;
 }
 
-void message(struct desk *d, const char *text)
+/* Keep a recent tail for the widget. Full diagnostics stay in the user's
+ * private state directory and never become a second source of job state. */
+enum { history_size = 128 * 1024 };
+
+#ifdef G_OS_UNIX
+static int open_log(const char *file, gboolean append)
+{
+    int flags = append ? O_WRONLY | O_APPEND | O_CREAT : O_RDONLY;
+    int fd = g_open(file, flags | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+    if (fd < 0)
+        return -1;
+    struct stat st;
+    if (fstat(fd, &st) || st.st_uid != geteuid() || !S_ISREG(st.st_mode) || st.st_nlink != 1 ||
+        (st.st_mode & 0077)) {
+        close(fd);
+        errno = EACCES;
+        return -1;
+    }
+    return fd;
+}
+#endif
+
+void load_diagnostics(struct desk *d)
+{
+    g_clear_pointer(&d->log_path, g_free);
+    g_string_truncate(d->log, 0);
+    d->log_failed = FALSE;
+#ifdef G_OS_UNIX
+    g_autofree char *dir = g_build_filename(g_get_user_state_dir(), "ccurate", NULL);
+    if (g_mkdir_with_parents(dir, 0700)) {
+        d->log_failed = TRUE;
+        return;
+    }
+    g_autofree char *path = g_canonicalize_filename(d->project, NULL);
+    g_autofree char *key = g_compute_checksum_for_string(G_CHECKSUM_SHA256, path, -1);
+    d->log_path = g_strdup_printf("%s/%s.log", dir, key);
+    int fd = open_log(d->log_path, FALSE);
+    if (fd < 0) {
+        d->log_failed = errno != ENOENT;
+        return;
+    }
+    off_t size = lseek(fd, 0, SEEK_END);
+    off_t offset = MAX(0, size - history_size);
+    g_autofree char *data = g_malloc(history_size + 1);
+    ssize_t n = pread(fd, data, history_size, offset);
+    close(fd);
+    if (n < 0) {
+        d->log_failed = TRUE;
+        return;
+    }
+    data[n] = 0;
+    g_autofree char *clean = g_utf8_make_valid(data, n);
+    g_auto(GStrv) lines = g_strsplit(clean, "\n", -1);
+    for (guint i = 0; lines[i]; i++) {
+        if ((i || !offset) && *lines[i]) {
+            g_string_prepend_c(d->log, '\n');
+            g_string_prepend(d->log, lines[i]);
+        }
+    }
+#endif
+}
+
+void display_log(struct page *p)
+{
+    if (!p->activity_text || !p->log_filter)
+        return;
+    guint level = gtk_drop_down_get_selected(GTK_DROP_DOWN(p->log_filter));
+    if (!level) {
+        gtk_label_set_text(GTK_LABEL(p->activity_text), p->desk->log->str);
+        return;
+    }
+    g_autoptr(GString) filtered = g_string_new("");
+    g_auto(GStrv) lines = g_strsplit(p->desk->log->str, "\n", -1);
+    for (char **s = lines; *s; s++) {
+        const char *field = strchr(*s, '\t');
+        if (field && (g_str_has_prefix(field, "\tERROR\t") ||
+                      (level == 1 && g_str_has_prefix(field, "\tWARN\t"))))
+            g_string_append_printf(filtered, "%s\n", *s);
+    }
+    gtk_label_set_text(GTK_LABEL(p->activity_text),
+                       filtered->len ? filtered->str : "No matching recent entries");
+}
+
+void diagnostic(struct desk *d, const char *level, const char *text)
 {
     g_autofree char *clean = g_utf8_make_valid(text, -1);
     g_strchomp(clean);
+    g_strdelimit(clean, "\t\r\n", ' ');
     g_autoptr(GDateTime) now = g_date_time_new_now_local();
-    g_autofree char *time = g_date_time_format(now, "%T");
-    if (d->log->len > 65536)
-        g_string_truncate(d->log, 0);
-    g_autofree char *line = g_strdup_printf("%s   %s\n", time, clean);
+    g_autofree char *time = g_date_time_format(now, "%F %T%z");
+    g_autofree char *line = g_strdup_printf("%s\t%s\t%s\n", time, level, clean);
     g_string_prepend(d->log, line);
+    if (d->log->len > history_size) {
+        char *end = strchr(d->log->str + history_size, '\n');
+        if (end)
+            g_string_truncate(d->log, end + 1 - d->log->str);
+    }
+#ifdef G_OS_UNIX
+    if (d->log_path && !d->log_failed) {
+        int fd = open_log(d->log_path, TRUE);
+        size_t length = strlen(line);
+        if (fd < 0 || write(fd, line, length) != (ssize_t)length)
+            d->log_failed = TRUE;
+        if (fd >= 0 && close(fd))
+            d->log_failed = TRUE;
+    }
+#endif
+    for (int i = 0; i < group_count; ++i) {
+        GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
+        for (int j = 0; j < gtk_notebook_get_n_pages(book); ++j) {
+            GtkWidget *w = gtk_notebook_get_nth_page(book, j);
+            struct page *p = g_object_get_data(G_OBJECT(w), "page");
+            if (p && p->type == jobs)
+                display_log(p);
+        }
+    }
     gtk_label_set_text(GTK_LABEL(d->status), clean);
     gtk_widget_set_tooltip_text(d->status, clean);
+}
+
+void message(struct desk *d, const char *text)
+{
+    diagnostic(d, "INFO", text);
 }
 
 void theme(struct desk *d)
@@ -172,9 +288,9 @@ void theme(struct desk *d)
         ".cc .side {padding:12px;border-right:1px solid @line;}"
         ".cc .band {background:@surf;padding:8px 12px;border-bottom:1px solid @line;}"
         ".cc spinbutton, .cc entry,.cc button.border {background:@tab;border:1px solid "
-        "@line;border-radius:4px;}"
+        "@line;border-radius:0;}"
         ".cc button.primary,.cc .brandbar {background:#ae2145;color:white;font-weight:bold;}"
-        ".cc button.primary {padding:8px 16px;border-radius:4px;}"
+        ".cc button.primary {padding:8px 16px;}"
         ".cc button.primary:hover {background:#c82b52;}"
         ".cc .brandbar {padding:7px 22px;}"
         ".cc .status {background:@surf;}"

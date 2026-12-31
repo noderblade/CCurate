@@ -1,10 +1,12 @@
 #include "directory.h"
 #include "internal.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 void escaped(const char *s)
 {
@@ -16,7 +18,7 @@ void escaped(const char *s)
             fputc(ch, cc_output());
     }
 }
-static int decimal(const char *s, uint64_t *v)
+int cc_decimal(const char *s, uint64_t *v)
 {
     char *end;
     errno = 0;
@@ -26,13 +28,8 @@ static int decimal(const char *s, uint64_t *v)
 
 static int status(struct cc_project *p, struct cc_error *err)
 {
-    uint64_t size = 0;
-    for (size_t i = 0; i < p->n; i++) {
-        if (UINT64_MAX - size < p->items[i].key.size)
-            return cc_fail(err, "Plan size overflow");
-        if (p->items[i].kind == CC_FILE)
-            size += p->items[i].key.size;
-    }
+    (void)err;
+    uint64_t size = p->planned_bytes;
     fprintf(cc_output(), "project\t");
     escaped(p->name);
     fprintf(cc_output(), "\t%d\t%zu\t%" PRIu64 "\t%s\n", p->approved, p->n, size, p->snapshot);
@@ -133,6 +130,13 @@ static int row_fields(struct cc_project *p, int id, struct cc_entry *e, bool det
                 e->mode & 07777, e->uid, e->gid);
     else if (e->meta_flags & CC_META_PARTIAL)
         fputs("\tpartial", cc_output());
+    if (p->missing)
+        fputs("\tpartial-coverage", cc_output());
+    if (details) {
+        bool reviewed = cc_reviewed(p, id, e->path), rejected = cc_rejected(p, id, e->path);
+        if (reviewed || rejected)
+            fprintf(cc_output(), "%s\t%d\t%d", p->missing ? "" : "\t", reviewed, rejected);
+    }
     fputc('\n', cc_output());
     return 0;
 }
@@ -142,7 +146,7 @@ int print_row(struct cc_project *p, int id, struct cc_entry *e, struct cc_error 
     return row_fields(p, id, e, true, err);
 }
 
-static void match(const char *uuid, struct cc_entry *e)
+static void match(const char *uuid, const struct cc_entry *e)
 {
     fprintf(cc_output(), "match\t%s\t", uuid);
     escaped(e->path);
@@ -266,7 +270,9 @@ static int show_content(const char *uuid, struct cc_entry *e, uint64_t paths, si
 static int drill(struct cc_project *p, int id, int other, uint64_t offset, uint64_t limit,
                  struct cc_error *err)
 {
-    if (p->missing)
+    if (other >= 0 && !p->sources[other].catalog)
+        return cc_fail(err, "Locate both catalogs in the selected pair");
+    if (other < 0 && p->missing)
         return cc_fail(err, "Cannot establish full coverage until all catalogs are located");
     struct cc_source *s = p->sources + id;
     for (uint64_t j = 0; j < s->info->groups && limit; j++) {
@@ -307,6 +313,73 @@ static int drill(struct cc_project *p, int id, int other, uint64_t offset, uint6
     return 0;
 }
 
+/* Skip entire posting lists before the requested page. Even an unbounded
+ * CLI export streams one origin at a time instead of retaining all aliases. */
+static int locations(struct cc_project *p, int id, const struct cc_entry *file, uint64_t offset,
+                     uint64_t limit, struct cc_error *err)
+{
+    if (!file->verified || !file->key.size) {
+        if (!offset && limit)
+            match(p->sources[id].uuid, file);
+        return 0;
+    }
+    if (p->missing)
+        return cc_fail(err, "Location count unknown. Locate missing catalogs first");
+    for (size_t i = 0; i < p->count && limit; ++i) {
+        const struct cc_source *s = &p->sources[i];
+        struct cc_group g;
+        int rc = cc_find(s->catalog, &file->key, &g, err);
+        if (rc < 0)
+            return -1;
+        if (rc)
+            continue;
+        if (offset >= g.count) {
+            offset -= g.count;
+            continue;
+        }
+        for (uint64_t nth = offset; nth < g.count && limit; ++nth, --limit) {
+            struct cc_entry e = {0};
+            uint64_t row;
+            if (cc_cancelled)
+                return cc_fail(err, "Origin lookup cancelled");
+            if (cc_occurrence(s->catalog, &g, nth, &row, err) || cc_row(s->catalog, row, &e, err) ||
+                !e.verified || cc_key_cmp(&file->key, &e.key)) {
+                cc_entry_clear(&e);
+                return cc_fail(err, "Inconsistent origin list");
+            }
+            match(s->uuid, &e);
+            cc_entry_clear(&e);
+        }
+        offset = 0;
+    }
+    return 0;
+}
+
+static int live_path(const struct cc_source *s, const struct cc_entry *e, struct cc_error *err)
+{
+    if (!s->online || e->kind != CC_FILE)
+        return cc_fail(err, "Select a regular file on a connected source");
+    int root = open(s->binding, O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    struct cc_root_hint hint;
+    struct stat st, current;
+    int fd = root < 0 ? -1 : cc_open_input(root, e->path);
+    char *full = cc_join(s->binding, e->path);
+    bool ok = full && fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) &&
+              !cc_root_observe(root, &hint) && !memcmp(&s->observed, &hint, sizeof(hint)) &&
+              cc_bound(root, s->binding) && !lstat(full, &current) && st.st_ino == current.st_ino &&
+              st.st_dev == current.st_dev;
+    if (ok) {
+        escaped(full);
+        fputc('\n', cc_output());
+    }
+    free(full);
+    if (fd >= 0)
+        close(fd);
+    if (root >= 0)
+        close(root);
+    return ok ? 0 : cc_fail(err, "Cannot confirm this regular file on the selected source");
+}
+
 int query(struct cc_project *p, const char *op, int n, char **args, struct cc_error *err)
 {
     uint64_t offset = 0, limit = 500;
@@ -320,14 +393,31 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
         return cc_capacity(p, n, args, err);
     if (!strcmp(op, "compare"))
         return cc_compare(p, n, args, err);
+    if (!strcmp(op, "groups") && n >= 4) {
+        if (cc_decimal(args[2], &offset) || cc_decimal(args[3], &limit))
+            goto bad;
+        return cc_filtered_content(p, n - 4, args + 4, args[0], args[1], offset, limit,
+                                   show_content, p, err);
+    }
     if (!strcmp(op, "content") && n == 2) {
-        if (decimal(args[0], &offset) || decimal(args[1], &limit))
+        if (cc_decimal(args[0], &offset) || cc_decimal(args[1], &limit))
             goto bad;
         return cc_content(p, offset, limit, show_content, p, err);
     }
+    if (!strcmp(op, "compare-archive") && (n == 1 || n == 3)) {
+        limit = 100;
+        if (n == 3 && (cc_decimal(args[1], &offset) || cc_decimal(args[2], &limit)))
+            goto bad;
+        return cc_compare_archive(p, args[0], offset, limit, cc_output(), err);
+    }
+    if (!strcmp(op, "plan-tree") && n == 3) {
+        if (cc_decimal(args[1], &offset) || cc_decimal(args[2], &limit))
+            goto bad;
+        return cc_plan_tree(p, args[0], offset, limit, err);
+    }
     bool detailed = !strcmp(op, "plan-details");
     if ((detailed || !strcmp(op, "plan")) && (n == 0 || n == 2)) {
-        if (n && (decimal(args[0], &offset) || decimal(args[1], &limit)))
+        if (n && (cc_decimal(args[0], &offset) || cc_decimal(args[1], &limit)))
             goto bad;
         for (uint64_t i = offset; i < p->n && i - offset < limit; i++) {
             struct cc_selection *a = p->items + i;
@@ -349,7 +439,9 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
         return 0;
     }
     if (!strcmp(op, "search") && n == 3) {
-        if (decimal(args[1], &offset) || decimal(args[2], &limit))
+        if (p->missing)
+            return cc_fail(err, "Search incomplete. Locate missing catalogs first");
+        if (cc_decimal(args[1], &offset) || cc_decimal(args[2], &limit))
             goto bad;
         for (size_t i = 0; i < p->count && limit; i++) {
             struct cc_source *s = p->sources + i;
@@ -381,7 +473,7 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
         return cc_fail(err, "Locate the source catalog first");
     struct cc_catalog *c = p->sources[id].catalog;
     if (!strcmp(op, "directory")) {
-        if (n != 6 || decimal(args[4], &offset) || decimal(args[5], &limit) ||
+        if (n != 6 || cc_decimal(args[4], &offset) || cc_decimal(args[5], &limit) ||
             (*args[1] && !cc_valid_path(args[1])))
             goto bad;
         return cc_directory(p, id, args[1], args[2], args[3], offset, limit, err);
@@ -397,8 +489,8 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
     }
     if ((!strcmp(op, "single") && n == 3) || (!strcmp(op, "pair") && n == 4)) {
         int other = n == 4 ? cc_source_id(p, args[1]) : -1;
-        if ((n == 4 && (other < 0 || other == id)) || decimal(args[n - 2], &offset) ||
-            decimal(args[n - 1], &limit))
+        if ((n == 4 && (other < 0 || other == id)) || cc_decimal(args[n - 2], &offset) ||
+            cc_decimal(args[n - 1], &limit))
             goto bad;
         return drill(p, id, other, offset, limit, err);
     }
@@ -431,21 +523,16 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
                 pending, s->online);
         return 0;
     }
-    if (!strcmp(op, "locations") && n == 2) {
+    bool live = !strcmp(op, "live-path");
+    if ((live && n == 2) || (!strcmp(op, "locations") && (n == 2 || n == 4))) {
+        limit = UINT64_MAX;
+        if (n == 4 && (cc_decimal(args[2], &offset) || cc_decimal(args[3], &limit)))
+            goto bad;
         struct cc_entry e = {0};
         if (cc_lookup(c, args[1], &e, err))
             return cc_fail(err, "No such file");
-        struct cc_placement item = {0};
-        uint64_t paths, sources;
-        int rc = 0;
-        if (e.verified && e.key.size) {
-            rc = cc_matches(p, &e.key, &item, &paths, &sources, err);
-            if (!rc)
-                for (size_t i = 0; i < item.count; i++)
-                    match(item.origins[i].uuid, &item.origins[i].entry);
-        } else
-            match(args[0], &e);
-        cc_drop_placement(&item);
+        int rc =
+            live ? live_path(p->sources + id, &e, err) : locations(p, id, &e, offset, limit, err);
         cc_entry_clear(&e);
         return rc;
     }
@@ -453,12 +540,12 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
     if (cc_children(c, args[1], &first, &count, err))
         return cc_fail(err, "Cannot read directory");
     if (!strcmp(op, "usage") && (n == 2 || n == 3)) {
-        if (n == 3 && decimal(args[2], &limit))
+        if (n == 3 && cc_decimal(args[2], &limit))
             goto bad;
         return usage(c, first, count, limit, err);
     }
     if (!strcmp(op, "list") && (n == 2 || n == 4)) {
-        if (n == 4 && (decimal(args[2], &offset) || decimal(args[3], &limit)))
+        if (n == 4 && (cc_decimal(args[2], &offset) || cc_decimal(args[3], &limit)))
             goto bad;
         for (uint64_t i = offset; i < count && i - offset < limit; i++) {
             struct cc_entry e = {0};

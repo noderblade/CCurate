@@ -4,12 +4,11 @@
 #include <dirent.h>
 #include <sys/statvfs.h>
 
-static int by_name(const void *x, const void *y)
+int cc_transfer_order(const char *a, const char *b)
 {
-    const struct cc_placement *const *a = x, *const *b = y;
     /* Sort descendants immediately after their parent, even before "foo!". */
-    const unsigned char *p = (const unsigned char *)(*a)->dest;
-    const unsigned char *q = (const unsigned char *)(*b)->dest;
+    const unsigned char *p = (const unsigned char *)a;
+    const unsigned char *q = (const unsigned char *)b;
     while (*p && *p == *q) {
         p++;
         q++;
@@ -17,6 +16,55 @@ static int by_name(const void *x, const void *y)
     int left = *p == '/' ? 1 : (*p ? *p + 1 : 0);
     int right = *q == '/' ? 1 : (*q ? *q + 1 : 0);
     return left - right;
+}
+
+static int by_name(const void *x, const void *y)
+{
+    const struct cc_placement *const *a = x, *const *b = y;
+    return cc_transfer_order((*a)->dest, (*b)->dest);
+}
+
+static int by_origin(const void *x, const void *y)
+{
+    const struct cc_origin *const *a = x, *const *b = y;
+    int cmp = strcmp((*a)->uuid, (*b)->uuid);
+    return cmp ? cmp : cc_transfer_order((*a)->entry.path, (*b)->entry.path);
+}
+
+/* Original paths must also form a restorable tree per source. Repeated
+ * empty files and directories may project the same fact to several names. */
+int cc_check_originals(const struct cc_placement **list, size_t n, struct cc_error *err)
+{
+    size_t count = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (list[i]->count > SIZE_MAX - count)
+            return cc_fail(err, "Too many original paths");
+        count += list[i]->count;
+    }
+    const struct cc_origin **all = calloc(count, sizeof(*all));
+    if (!all)
+        return cc_fail(err, "Cannot validate original paths");
+    size_t pos = 0;
+    for (size_t i = 0; i < n; i++)
+        for (size_t j = 0; j < list[i]->count; j++)
+            all[pos++] = list[i]->origins + j;
+    qsort(all, count, sizeof(*all), by_origin);
+    int rc = 0;
+    for (size_t i = 1; i < count; i++) {
+        if (strcmp(all[i - 1]->uuid, all[i]->uuid))
+            continue;
+        const struct cc_entry *a = &all[i - 1]->entry, *b = &all[i]->entry;
+        size_t len = strlen(a->path);
+        if (strncmp(a->path, b->path, len))
+            continue;
+        if ((!b->path[len] && ((a->kind == CC_FILE && a->key.size) || !cc_same_record(a, b))) ||
+            (b->path[len] == '/' && a->kind != CC_DIR)) {
+            rc = cc_fail(err, "Conflicting original paths on %s: %s", all[i]->uuid, b->path);
+            break;
+        }
+    }
+    free(all);
+    return rc;
 }
 
 static int by_content(const void *x, const void *y)
@@ -58,6 +106,8 @@ struct existing {
 struct inventory {
     struct existing *files;
     size_t count, cap;
+    cc_observe_fn observe;
+    void *context;
 };
 
 static int compare_file(const void *x, const void *y)
@@ -141,8 +191,12 @@ static int visit(struct inventory *inv, int fd, const char *prefix, bool control
         bool known = child >= 0 && !fstat(child, &after) && cc_unchanged(&before, &after);
         int result = -1;
         if (known) {
-            result = is_dir ? visit(inv, child, path, control, depth + 1, err)
-                            : remember(inv, child, path, err);
+            if (inv->observe)
+                result = inv->observe(inv->context, child, path, &before, err);
+            else
+                result = is_dir ? 0 : remember(inv, child, path, err);
+            if (is_dir && !result)
+                result = visit(inv, child, path, control, depth + 1, err);
         }
         bool stable = known && !fstat(child, &after) && cc_unchanged(&before, &after) &&
                       !fstatat(fd, name, &after, AT_SYMLINK_NOFOLLOW) &&
@@ -150,10 +204,10 @@ static int visit(struct inventory *inv, int fd, const char *prefix, bool control
         if (child >= 0) {
             close(child);
         }
-        if (!stable || (result && !is_dir)) {
+        if (!stable || (result && !is_dir && !inv->observe)) {
             cc_fail(err, "Unstable or unreadable target: %s", path);
         }
-        if (result || is_dir) {
+        if (result || is_dir || inv->observe) {
             free(path);
         }
         if (!stable || result) {
@@ -204,6 +258,10 @@ static int check_path(struct cc_book *book, const struct cc_placement *p,
     if (!rc) {
         rc = fstatat(parent.fd, parent.leaf, &s, AT_SYMLINK_NOFOLLOW);
         if (rc && errno == ENOENT) {
+            if (faccessat(parent.fd, ".", W_OK | X_OK, 0)) {
+                close(parent.fd);
+                return cc_fail(err, "Destination parent is not writable: %s", p->dest);
+            }
             rc = 1;
         }
         close(parent.fd);
@@ -229,9 +287,10 @@ static int check_path(struct cc_book *book, const struct cc_placement *p,
         if ((e->kind == CC_DIR) != !!S_ISDIR(s.st_mode)) {
             return cc_fail(err, "Destination type conflict: %s", p->dest);
         }
-        if (e->kind == CC_DIR && (!op || op->state != CC_COMPLETE)) {
+        if (e->kind == CC_DIR) {
             int fd = cc_open_input(book->root, p->dest);
-            bool match = fd >= 0 && !cc_metadata(fd, e, false, err);
+            bool match =
+                fd >= 0 && (cc_pending_directory(fd, op) || !cc_metadata(fd, e, false, err));
             if (fd >= 0) {
                 close(fd);
             }
@@ -253,7 +312,7 @@ static int check_path(struct cc_book *book, const struct cc_placement *p,
             }
         }
     }
-    if (op && op->state == CC_READY && *op->stage) {
+    if (e->kind == CC_FILE && op && op->state == CC_READY && *op->stage) {
         int stage = cc_open_read(book->control, op->stage);
         int output = rc == 0 ? cc_open_input(book->root, p->dest) : -1;
         bool ok = stage >= 0 && !cc_verify_fd(stage, e, err) &&
@@ -315,7 +374,7 @@ static int control_check(const struct cc_book *book, struct cc_error *err)
                 break;
             }
             for (size_t i = 0; i < book->count; i++) {
-                if (*book->ops[i].stage) {
+                if (*book->ops[i].stage && book->ops[i].item.origins->entry.kind == CC_FILE) {
                     list[count++] = &book->ops[i];
                 }
             }
@@ -351,6 +410,14 @@ static int control_check(const struct cc_book *book, struct cc_error *err)
     free(list);
     closedir(dir);
     return rc;
+}
+
+int cc_walk_target(struct cc_book *book, cc_observe_fn observe, void *ctx, struct cc_error *err)
+{
+    struct inventory inv = {.observe = observe, .context = ctx};
+    if (!observe || control_check(book, err) || visit(&inv, book->root, "", book->db >= 0, 0, err))
+        return -1;
+    return cc_book_check(book, err);
 }
 
 static int inspect(struct cc_book *book, const struct cc_placement *items, size_t n, size_t *ids,
@@ -409,8 +476,8 @@ static int inspect(struct cc_book *book, const struct cc_placement *items, size_
             ids[*match - items] = i;
         }
     }
-    if (cc_check_unique(list, total, err) || control_check(book, err) ||
-        visit(inv, book->root, "", book->db >= 0, 0, err)) {
+    if (cc_check_unique(list, total, err) || cc_check_originals(list, total, err) ||
+        control_check(book, err) || visit(inv, book->root, "", book->db >= 0, 0, err)) {
         return -1;
     }
     if (inv->count) {

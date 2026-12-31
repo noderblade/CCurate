@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
-from system import run, scan, rows
+from system import first_copy, run, scan, rows
 
 
 def setup():
@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory() as work:
     for command in ('incremental', 'refresh'):
         run(command, 'p', a, expected=1)
         assert before == Path('A.ccs').read_bytes()
-    run('execute', 'p', 'target')
+    first_copy('p', 'target')
     assert before == Path('A.ccs').read_bytes()
     check_output(a, b)
     run('refresh-confirmed', 'p', a)
@@ -81,7 +81,7 @@ with tempfile.TemporaryDirectory() as work:
     assert details[6:] == ['alternate', 'A', '0640', '1650000000123456000', 'B'], details
     os.rename('B', 'B.offline')
     assert rows('plan-details', 'p')[0][6] == 'offline'
-    run('execute', 'p', 'target', expected=2)
+    first_copy('p', 'target', expected=2)
     assert not Path('target/album/picture').exists()
     os.rename('B.offline', 'B')
     run('execute', 'p', 'target')
@@ -114,7 +114,7 @@ if sys.platform == 'linux':
         run('add', 'p', a, 'Żaba:1', 'Żaba:1', 'żaba:1', 'żaba:1')
         run('approve', 'p')
         run('preflight', 'p', 'out')
-        run('execute', 'p', 'out')
+        first_copy('p', 'out')
         run('restore', 'out', a, 'restore')
         for root in ('out', 'restore'):
             assert Path(root, 'Żaba:1').read_bytes() == b'upper'

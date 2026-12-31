@@ -99,7 +99,8 @@ def exercise(root, bin_dir):
     command(engine, "init", project, "Test collection")
     source_id = command(engine, "scan", project, root / "one.cci", source, "Field drive", "")
     command(engine, "unbind", project, source_id)
-    env = dict(os.environ, XDG_CONFIG_HOME=str(root / "config"), GTK_A11Y="none",
+    env = dict(os.environ, XDG_CONFIG_HOME=str(root / "config"),
+               XDG_STATE_HOME=str(root / "state"), GTK_A11Y="none",
                GDK_BACKEND="x11", GSK_RENDERER="cairo", G_DEBUG="fatal-criticals")
     proc = subprocess.Popen([gui, project], env=env)
     try:

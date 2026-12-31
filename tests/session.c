@@ -4,10 +4,13 @@
 #endif
 #include "ccurate/project.h"
 #include <dirent.h>
+#include <fcntl.h>
 #include <ftw.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static struct cc_error error;
@@ -353,8 +356,15 @@ static void test_shared_exclusion(void)
     /* A purged alias also invalidates a live decision. Its sibling with a
      * similar path prefix was still eligible until the second exclusion. */
     check(!run("approve", "p"));
+    struct cc_project_cache cache = {0};
+    job.project_cache = &cache;
     check(!run("donors", "p") && strstr(output, "replaceable\t1\t3\n"));
     check(!run("exclude", "other", b, "hide2"));
+    check(!run("status", "p") && strstr(output, "Exclusions\t0\t2\t6\t"));
+    check(!run("plan-details", "p") && strstr(output, "\tdraft\n"));
+    check(cache.loads == 1 && cache.hits == 2);
+    cc_project_cache_clear(&cache);
+    job.project_cache = NULL;
     check(run("preflight", "p", "out") < 0);
     check_empty("out");
     check(!run("approve", "p"));
@@ -365,6 +375,215 @@ static void test_shared_exclusion(void)
     check(!run("execute", "p", "out"));
     check(!run("export", "out"));
     check(!strstr(output, "hide/") && !strstr(output, "hide2/"));
+    check(!chdir(".."));
+}
+
+static void test_plan_history(void)
+{
+    char id[37];
+    check(!mkdir("history", 0700) && !chdir("history") && !mkdir("a", 0700));
+    put("a/x", "x");
+    put("a/y", "yy");
+    put("a/z", "zzz");
+    put("a/w", "wwww");
+    check(!run("init", "p", "Edits"));
+    scan(id, "a.cci", "a");
+    check(!run("add", "p", id, "x", "group/x", "y", "other/y", "z", "group/z",
+               "w", "other/w"));
+    check(!run("approve", "p"));
+    check(!run("plan", "p"));
+    char *original = strdup(output);
+    check(original);
+    /* Rename into an existing prefix. Undo must leave its other rows
+     * alone. Every command opens the project from disk again. */
+    check(!run("move", "p", "group", "other"));
+    check(!run("move", "p", "other/x", "group/x"));
+    check(!run("remove", "p", "other"));
+    check(!run("plan", "p") && strstr(output, "group/x") && !strstr(output, "other/"));
+    for (int i = 0; i < 3; i++)
+        check(!run("undo", "p"));
+    check(!run("plan", "p") && !strcmp(output, original));
+    check(!run("undo", "p"));
+    check(!run("plan", "p") && !*output);
+    check(run("undo", "p") < 0);
+    for (int i = 0; i < 4; i++)
+        check(!run("redo", "p"));
+    check(!run("plan", "p") && strstr(output, "group/x") && !strstr(output, "other/"));
+    check(run("redo", "p") < 0);
+    for (int i = 0; i < 3; i++)
+        check(!run("undo", "p"));
+    check(!run("remove", "p", "group"));
+    check(!run("plan", "p") && !strstr(output, "group/") && strstr(output, "other/w"));
+    check(run("redo", "p") < 0);
+    check(!run("undo", "p"));
+    check(!run("plan", "p") && !strcmp(output, original));
+    free(original);
+
+    char before[32] = "group", after[32];
+    for (unsigned i = 0; i < CC_MAX_EDITS + 2; i++) {
+        snprintf(after, sizeof(after), "name-%u", i);
+        check(!run("move", "p", before, after));
+        strcpy(before, after);
+    }
+    for (unsigned i = 0; i < CC_MAX_EDITS; i++)
+        check(!run("undo", "p"));
+    check(run("undo", "p") < 0);
+    check(!run("plan", "p") && strstr(output, "name-1/x") && strstr(output, "name-1/z"));
+    check(!run("remove", "p", "name-1"));
+    check(!run("exclude", "p", id, "x"));
+    check(run("undo", "p") < 0);
+    check(!run("verify", "p"));
+
+    /* A foreign catalog exclusion also revokes a draft-only redo. */
+    check(!run("init", "other", "Other"));
+    check(!run("attach", "other", "a.cci"));
+    check(!run("add", "other", id, "y", "y"));
+    check(!run("undo", "other"));
+    check(!run("exclude", "p", id, "y"));
+    check(run("redo", "other") < 0);
+    check(!run("plan", "other") && !*output);
+    check(!chdir(".."));
+}
+
+struct read_request {
+    struct cc_project_cache *cache;
+    const char *expected;
+};
+
+static void *read_status(void *context)
+{
+    struct read_request *request = context;
+    struct cc_error problem = {0};
+    char *text = NULL;
+    size_t size = 0;
+    struct cc_job worker = {.project_cache = request->cache,
+                            .output = open_memstream(&text, &size)};
+    char *args[] = {"ccurate", "status", "p"};
+    check(worker.output && !cc_run(&worker, 3, args, &problem));
+    check(!fclose(worker.output) && !strcmp(text, request->expected));
+    free(text);
+    return NULL;
+}
+
+static void test_project_cache(void)
+{
+    char id[37];
+    check(!mkdir("views", 0700) && !chdir("views") && !mkdir("a", 0700));
+    put("a/source", "shared");
+    check(!run("init", "p", "View"));
+    scan(id, "a.cci", "a");
+    check(!run("add", "p", id, "source", "original"));
+    check(!run("approve", "p"));
+    check(!run("status", "p"));
+    check(strstr(output, "View\t1\t1\t6\t"));
+    struct cc_project_cache cache = {0};
+    struct read_request request = {&cache, output};
+    pthread_t threads[8];
+    for (size_t i = 0; i < 8; i++)
+        check(!pthread_create(&threads[i], NULL, read_status, &request));
+    for (size_t i = 0; i < 8; i++)
+        check(!pthread_join(threads[i], NULL));
+    check(cache.loads == 1 && cache.hits == 7);
+    job.project_cache = &cache;
+    check(!rename("a", "offline"));
+    check(!run("plan-details", "p") && strstr(output, "\toffline\t"));
+    check(!rename("offline", "a"));
+    check(!run("plan-details", "p") && strstr(output, "\tselected\t"));
+    check(!run("impact", "p", id, "source", "other") && strstr(output, "impact\t0\t0\t1\t6"));
+    check(cache.loads == 1 && cache.hits == 9);
+
+    /* A reader holds the old revision while a concurrent writer publishes
+     * a layout-only edit, then another revision changes the plan. */
+    struct cc_project previous = {0};
+    cc_active_job = &job;
+    check(!cc_project_view("p", &previous, &error));
+    cc_active_job = NULL;
+    check(!run("layout-save", "p", "changed"));
+    check(!run("layout-load", "p") && !strcmp(output, "changed\n"));
+    check(!run("move", "p", "original", "renamed"));
+    check(!run("plan", "p") && strstr(output, "item\trenamed\t"));
+    check(cache.loads == 3 && !*previous.layout && previous.approved);
+    check(!strcmp(previous.items[0].dest, "original"));
+    cc_project_close(&previous);
+
+    /* Reuse must check the actual file, even when the trailer is unchanged.
+     * Set a specific earlier mtime so this also works on coarse clocks. */
+    int fd = open("p", O_RDWR);
+    struct timespec times[2] = {{1, 0}, {1, 0}};
+    check(fd >= 0 && pwrite(fd, "X", 1, 0) == 1 && !futimens(fd, times) && !close(fd));
+    check(run("status", "p") < 0 && !cache.last);
+    check(run("verify", "p") < 0);
+    cc_project_cache_clear(&cache);
+    job.project_cache = NULL;
+    check(!chdir(".."));
+}
+
+static double now(void)
+{
+    struct timespec t;
+    check(!clock_gettime(CLOCK_MONOTONIC, &t));
+    return t.tv_sec + 1e-9 * t.tv_nsec;
+}
+
+static int by_time(const void *x, const void *y)
+{
+    double a = *(const double *)x, b = *(const double *)y;
+    return (a > b) - (a < b);
+}
+
+/* Same in-process directory command in both modes. Keep the directory
+ * order cache disabled to isolate project handling. Timings are advisory. */
+static void measure_plan(const char *state, char *id)
+{
+    struct cc_project_cache cache = {0};
+    char *expected = NULL;
+    double elapsed[7], median[2];
+    for (int use = 0; use < 2; use++) {
+        job.project_cache = use ? &cache : NULL;
+        for (int i = -1; i < 7; i++) {
+            double start = now();
+            check(!run("directory", "p", id, "", "name", "", "0", "100"));
+            if (i >= 0)
+                elapsed[i] = (now() - start) * 1000;
+            if (!expected)
+                expected = strdup(output);
+            check(expected && !strcmp(expected, output) && strstr(output, "row\tdir\tPhotos\t"));
+        }
+        qsort(elapsed, 7, sizeof(*elapsed), by_time);
+        median[use] = elapsed[3];
+    }
+    struct stat st;
+    check(!stat("p", &st) && cache.loads == 1 && cache.hits == 7);
+    printf("%s project, %lld bytes, median of 7 requests, reload %.3f ms, shared %.3f ms\n",
+           state, (long long)st.st_size, median[0], median[1]);
+    cc_project_cache_clear(&cache);
+    job.project_cache = NULL;
+    free(expected);
+}
+
+static void benchmark_plan(const char *files)
+{
+    char *end;
+    unsigned long count = strtoul(files, &end, 10);
+    check(!*end && count && count < UINT32_MAX);
+    check(!mkdir("bench", 0700) && !chdir("bench"));
+    check(!mkdir("a", 0700) && !mkdir("a/Photos", 0700));
+    for (uint32_t i = 0; i < count; i++) {
+        char name[64];
+        snprintf(name, sizeof(name), "a/Photos/%05u", i);
+        FILE *f = fopen(name, "wb");
+        check(f && fwrite(&i, 1, sizeof(i), f) == sizeof(i) && !fclose(f));
+    }
+    char id[37];
+    check(!run("init", "p", "Timing"));
+    scan(id, "a.cci", "a");
+    check(!rename("a", "offline"));
+    printf("Offline query with %lu files and one folder\n", count);
+    measure_plan("Empty", id);
+    check(!run("add", "p", id, "Photos", "Photos"));
+    measure_plan("Draft", id);
+    check(!run("approve", "p"));
+    measure_plan("Approved", id);
     check(!chdir(".."));
 }
 
@@ -427,6 +646,10 @@ int main(void)
     test_directory_cache();
     test_mixed_approval();
     test_shared_exclusion();
+    test_plan_history();
+    test_project_cache();
+    if (getenv("CC_BENCH_PLAN"))
+        benchmark_plan(getenv("CC_BENCH_PLAN"));
     free(output);
     check(!chdir("/") && !nftw(temp, cleanup, 16, FTW_DEPTH | FTW_PHYS));
     puts("Snapshot, target, cache, approval, mixed donor and shared exclusion checks passed");

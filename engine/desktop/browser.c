@@ -325,6 +325,83 @@ static void navigate(GtkWidget *button, gpointer data)
     render(p);
 }
 
+static void launched(GObject *source, GAsyncResult *result, gpointer data)
+{
+    (void)source;
+    struct desk *d = data;
+    g_autoptr(GError) error = NULL;
+    if (!g_app_info_launch_default_for_uri_finish(result, &error))
+        diagnostic(d, "ERROR", error->message);
+}
+
+static void open_live(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    (void)p;
+    if (error)
+        return;
+    g_auto(GStrv) result = lines[0] ? fields(lines[0], 1) : NULL;
+    if (!result || !g_path_is_absolute(result[0])) {
+        message(d, "Choose a regular file on a connected source.");
+        return;
+    }
+    g_autofree char *uri = g_filename_to_uri(result[0], NULL, NULL);
+    if (!uri) {
+        message(d, "The desktop cannot represent this path.");
+        return;
+    }
+    g_autofree char *display = display_path(result[0]);
+    g_autofree char *msg = g_strdup_printf("Opening the live file    /    %s", display);
+    message(d, msg);
+    g_app_info_launch_default_for_uri_async(uri, NULL, NULL, launched, d);
+}
+
+static void open_path(struct desk *d, const char *id, const char *path)
+{
+    char **s = lookup(d, id);
+    if (!s || !path || !*path) {
+        message(d, "Select a file first.");
+        return;
+    }
+    if (!*s[root] || binding_conflict(s)) {
+        message(d, "Source unavailable. Connect the original drive and check its binding.");
+        show(d, scan, id, main_group);
+        return;
+    }
+    request(d, NULL, open_live, "live-path", d->project, id, path, NULL);
+}
+
+void open_selected(struct page *p)
+{
+    open_path(p->desk, p->type == preview ? p->path : p->selection_id, p->selection);
+}
+
+void preview_selected(struct page *p)
+{
+    struct desk *d = p->desk;
+    if (p->type != preview && p->selection && *p->selection) {
+        replace(&d->selected, p->selection);
+        replace(&d->selected_id, p->selection_id);
+    }
+    struct page *view = show(d, preview, NULL, lower_group);
+    gtk_widget_child_focus(view->header, GTK_DIR_TAB_FORWARD);
+}
+
+static void twice(GtkGestureClick *gesture, int count, double x, double y, gpointer data)
+{
+    (void)x;
+    (void)y;
+    if (count != 2)
+        return;
+    struct page *p = data;
+    GtkWidget *b = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
+    gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+    if (g_object_get_data(G_OBJECT(b), "folder"))
+        navigate(b, p);
+    else
+        open_path(p->desk, g_object_get_data(G_OBJECT(b), "uuid"),
+                  g_object_get_data(G_OBJECT(b), "path"));
+}
+
 static void apply_filter(GtkWidget *entry, gpointer data)
 {
     struct page *p = data;
@@ -641,6 +718,18 @@ static void resize_begin(GtkGestureDrag *drag, double x, double y, gpointer data
     g_object_set_data(G_OBJECT(drag), "start", GINT_TO_POINTER(gtk_widget_get_width(header)));
 }
 
+static void set_width(struct page *p, GtkWidget *header, int i, int width)
+{
+    p->widths[i] = CLAMP(width, 52, 800);
+    gtk_widget_set_size_request(header, p->widths[i], -1);
+    for (GtkWidget *w = gtk_widget_get_first_child(p->table); w;
+         w = gtk_widget_get_next_sibling(w)) {
+        struct list_row *item = g_object_get_data(G_OBJECT(w), "row");
+        if (item && item->cells[i])
+            gtk_widget_set_size_request(item->cells[i], p->widths[i], -1);
+    }
+}
+
 static void resize_column(GtkGestureDrag *drag, double x, double y, gpointer data)
 {
     struct page *p = data;
@@ -649,14 +738,46 @@ static void resize_column(GtkGestureDrag *drag, double x, double y, gpointer dat
     int i = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(drag), "key"));
     GtkWidget *header =
         gtk_widget_get_parent(gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(drag)));
-    p->widths[i] = CLAMP(start + (int)x, 52, 800);
-    gtk_widget_set_size_request(header, p->widths[i], -1);
+    set_width(p, header, i, start + (int)x);
+}
+
+static int measured_width(GtkWidget *widget)
+{
+    if (!widget)
+        return 0;
+    if (GTK_IS_LABEL(widget)) {
+        g_autoptr(PangoLayout) layout =
+            gtk_widget_create_pango_layout(widget, gtk_label_get_text(GTK_LABEL(widget)));
+        int width = 0;
+        pango_layout_get_pixel_size(layout, &width, NULL);
+        return width + 8;
+    }
+    int total = GTK_IS_BUTTON(widget) ? 22 : 0;
+    if (GTK_IS_CHECK_BUTTON(widget))
+        return 26;
+    for (GtkWidget *w = gtk_widget_get_first_child(widget); w; w = gtk_widget_get_next_sibling(w))
+        total += 4 + measured_width(w);
+    return total;
+}
+
+static void fit_column(GtkGestureClick *click, int count, double x, double y, gpointer data)
+{
+    (void)x;
+    (void)y;
+    if (count != 2)
+        return;
+    struct page *p = data;
+    GtkWidget *handle = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(click));
+    GtkWidget *header = gtk_widget_get_parent(handle);
+    int i = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(click), "key"));
+    int width = measured_width(header);
     for (GtkWidget *w = gtk_widget_get_first_child(p->table); w;
          w = gtk_widget_get_next_sibling(w)) {
         struct list_row *item = g_object_get_data(G_OBJECT(w), "row");
         if (item && item->cells[i])
-            gtk_widget_set_size_request(item->cells[i], p->widths[i], -1);
+            width = MAX(width, measured_width(item->cells[i]));
     }
+    set_width(p, header, i, width);
 }
 
 static void heading(struct page *p, int i, const char *title, int width)
@@ -691,6 +812,11 @@ static void heading(struct page *p, int i, const char *title, int width)
     g_signal_connect(drag, "drag-begin", G_CALLBACK(resize_begin), p);
     g_signal_connect(drag, "drag-update", G_CALLBACK(resize_column), p);
     gtk_widget_add_controller(handle, GTK_EVENT_CONTROLLER(drag));
+    GtkGesture *click = gtk_gesture_click_new();
+    g_object_set_data(G_OBJECT(click), "key", GINT_TO_POINTER(i));
+    g_signal_connect(click, "pressed", G_CALLBACK(fit_column), p);
+    gtk_widget_add_controller(handle, GTK_EVENT_CONTROLLER(click));
+    gtk_widget_set_tooltip_text(handle, "Drag to resize. Double click to fit this page.");
 }
 
 static char *date_text(const char *ns, gboolean creation, gboolean detailed)
@@ -731,10 +857,14 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
         total = g_ascii_strtoull(page[2], NULL, 10);
         p->offset = g_ascii_strtoull(page[3], NULL, 10);
         lines++;
+        if (d->unavailable)
+            caption(p->content, "gold",
+                    "Partial coverage. Counts include only the available catalogs.");
     }
     p->headings = row(p->content, 8);
     heading(p, 0, "NAME", 160);
-    gboolean content = p->type == search && !*p->id && !*p->path;
+    gboolean content = p->type == search && ((!*p->id && !*p->path) ||
+                                             (*p->id && g_str_has_prefix(p->path, "@groups:")));
     if (p->type == search)
         heading(p, 1, "SOURCE", 120);
     heading(p, 2, "SIZE", 90);
@@ -768,6 +898,11 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
         g_autofree char *name = display_path(basename);
         g_autofree char *bytes = size_text(entry[3]);
         if (!is_find) {
+            if (g_strv_length(entry) >= 18) {
+                gboolean rejected = atoi(entry[17]) != 0;
+                caption(name_box, rejected ? "gold" : "mint", "%s",
+                        rejected ? "Rejected" : "Reviewed");
+            }
             GtkWidget *check = put(name_box, gtk_check_button_new(), NULL);
             g_object_set_data_full(G_OBJECT(check), "path", g_strdup(path), g_free);
             gtk_check_button_set_active(GTK_CHECK_BUTTON(check),
@@ -784,6 +919,12 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
             stretch(action(name_box, name, folder ? "gold" : "mono", G_CALLBACK(picked), p));
         g_object_set_data_full(G_OBJECT(b), "uuid", g_strdup(id), g_free);
         g_object_set_data_full(G_OBJECT(b), "path", g_strdup(path), g_free);
+        g_object_set_data(G_OBJECT(b), "folder", GINT_TO_POINTER(folder));
+        GtkGesture *twice_click = gtk_gesture_click_new();
+        gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(twice_click),
+                                                   GTK_PHASE_CAPTURE);
+        g_signal_connect(twice_click, "pressed", G_CALLBACK(twice), p);
+        gtk_widget_add_controller(b, GTK_EVENT_CONTROLLER(twice_click));
         struct list_row *item = g_new0(struct list_row, 1);
         g_object_set_data_full(G_OBJECT(line_box), "row", item, free_row);
         item->path = g_strdup(path);
@@ -797,11 +938,15 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
         if (content || !is_find) {
             int idx = content ? 4 : 5;
             gboolean valid = content || atoi(entry[4]);
+            gboolean partial = !is_find && entry[15] && !strcmp(entry[15], "partial-coverage");
             for (int j = 0; j < 3; j++)
                 item->numbers[3 + j] = g_ascii_strtoull(entry[idx + j], NULL, 10);
-            item->cells[3] = caption(line_box, "link", "%s", valid && !folder ? entry[idx] : "—");
-            item->cells[4] =
-                caption(line_box, "link", "%s", valid && !folder ? entry[idx + 1] : "—");
+            item->cells[3] = caption(line_box, partial ? "gold" : "link", "%s%s",
+                                     partial && valid && !folder ? "≥ " : "",
+                                     valid && !folder ? entry[idx] : "—");
+            item->cells[4] = caption(line_box, partial ? "gold" : "link", "%s%s",
+                                     partial && valid && !folder ? "≥ " : "",
+                                     valid && !folder ? entry[idx + 1] : "—");
             gboolean planned = atoi(entry[idx + 2]);
             item->cells[5] = caption(line_box, planned ? "mint" : "sub", "%s",
                                      planned           ? "Planned"
@@ -886,54 +1031,88 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
 static void preview_ready(GObject *source, GAsyncResult *result, gpointer data)
 {
     GWeakRef *ref = data;
-    g_autoptr(GObject) picture = g_weak_ref_get(ref);
+    g_autoptr(GObject) panel = g_weak_ref_get(ref);
     g_weak_ref_clear(ref);
     g_free(ref);
     g_autoptr(GBytes) bytes = NULL;
-    if (g_subprocess_communicate_finish(G_SUBPROCESS(source), result, &bytes, NULL, NULL) &&
-        picture && g_subprocess_get_successful(G_SUBPROCESS(source))) {
+    gboolean ok = g_subprocess_communicate_finish(G_SUBPROCESS(source), result, &bytes, NULL, NULL);
+    if (!panel)
+        return;
+    g_object_set_data(source, "finished", GINT_TO_POINTER(1));
+    clear_box(GTK_WIDGET(panel));
+    if (ok && g_subprocess_get_successful(G_SUBPROCESS(source))) {
         g_autoptr(GdkTexture) texture = gdk_texture_new_from_bytes(bytes, NULL);
         if (texture) {
+            GtkWidget *picture = put(GTK_WIDGET(panel), gtk_picture_new(), NULL);
+            gtk_widget_set_size_request(picture, 200, 150);
             gtk_picture_set_paintable(GTK_PICTURE(picture), GDK_PAINTABLE(texture));
-            gtk_widget_set_visible(GTK_WIDGET(picture), TRUE);
+            return;
         }
     }
+    caption(GTK_WIDGET(panel), "gold", "Preview unavailable for this file.");
 }
 
-static void load_preview(struct desk *d, GtkWidget *line, char **s, const char *path)
+static void release_preview(gpointer data)
 {
+    GSubprocess *child = data;
+    if (!g_object_get_data(G_OBJECT(child), "finished"))
+        g_subprocess_force_exit(child);
+    g_object_unref(child);
+}
+
+static void load_preview(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    GtkWidget *panel = g_object_get_data(G_OBJECT(p->box), "preview-panel");
+    clear_box(panel);
+    g_auto(GStrv) entry = !error && lines[0] ? fields(lines[0], 1) : NULL;
+    if (!entry || !g_path_is_absolute(entry[0])) {
+        caption(panel, "gold", "%s", error ? error : "Live file unavailable");
+        return;
+    }
     g_autofree char *folder = g_path_get_dirname(d->cli);
 #ifdef G_OS_WIN32
     g_autofree char *media = g_build_filename(folder, "ccurate-media.exe", NULL);
 #else
     g_autofree char *media = g_build_filename(folder, "ccurate-media", NULL);
 #endif
-    g_autofree char *file = g_build_filename(s[root], path, NULL);
     g_autoptr(GSubprocess) child =
         g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL,
-                         media, "preview", file, NULL);
-    if (!child)
+                         media, "preview", entry[0], NULL);
+    if (!child) {
+        caption(panel, "gold", "Preview helper unavailable.");
         return;
-    GtkWidget *picture = put(line, gtk_picture_new(), NULL);
-    gtk_widget_set_size_request(picture, 200, 150);
-    gtk_widget_set_visible(picture, FALSE);
+    }
+    caption(panel, "sub", "Reading preview…");
+    g_object_set_data_full(G_OBJECT(panel), "decoder", g_object_ref(child), release_preview);
     GWeakRef *ref = g_new0(GWeakRef, 1);
-    g_weak_ref_init(ref, G_OBJECT(picture));
+    g_weak_ref_init(ref, G_OBJECT(panel));
     g_subprocess_communicate_async(child, NULL, NULL, preview_ready, ref);
 }
 
 static void locations(struct desk *d, struct page *p, char **lines, const char *error)
 {
-    if (error) {
+    if (error)
         caption(p->content, "gold", "%s", error);
-        return;
-    }
     GtkWidget *line = row(p->content, 20);
     char **selected = lookup(d, p->path);
-    if (selected && *selected[root])
-        load_preview(d, line, selected, p->selection);
+    if (selected && *selected[root] && !binding_conflict(selected)) {
+        GtkWidget *panel = column(line, 4);
+        g_object_set_data(G_OBJECT(p->box), "preview-panel", panel);
+        caption(panel, "sub", "Checking the live file…");
+        request(d, p, load_preview, "live-path", d->project, p->path, p->selection, NULL);
+    } else if (selected)
+        link_view(line, d, scan, p->path, "Offline    /    Reconnect", "link");
+    if (error)
+        return;
     GtkWidget *paths = stretch(column(line, 6));
-    caption(paths, "small", "KNOWN LOCATIONS");
+    GtkWidget *bar = row(paths, 8);
+    stretch(caption(bar, "small", "KNOWN LOCATIONS    /    PAGE %" G_GUINT64_FORMAT,
+                    1 + p->offset / visible_count));
+    if (p->offset) {
+        GtkWidget *back = action(bar, "Previous", "border", G_CALLBACK(paginate), p);
+        g_object_set_data(G_OBJECT(back), "back", GINT_TO_POINTER(1));
+    }
+    guint count = 0;
     for (char **item = lines; *item; item++) {
         g_auto(GStrv) entry = fields(*item, 4);
         if (!entry || strcmp(entry[0], "match"))
@@ -941,13 +1120,24 @@ static void locations(struct desk *d, struct page *p, char **lines, const char *
         char **s = lookup(d, entry[1]);
         if (!s)
             continue;
+        if (++count > visible_count) {
+            action(bar, "Next", "border", G_CALLBACK(paginate), p);
+            break;
+        }
         GtkWidget *r = row(paths, 10);
         caption(r, "link", "%s", s[label]);
-        stretch(caption(r, "mono", "%s", entry[2]));
+        g_autofree char *path = display_path(entry[2]);
+        stretch(caption(r, "mono", "%s", path));
         g_autofree char *bytes = size_text(entry[3]);
         caption(r, "sub", "%s", bytes);
         caption(r, *s[root] ? "mint" : "sub", *s[root] ? "Online" : "Offline");
     }
+}
+
+static void open_preview(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    open_selected(data);
 }
 
 static void toggle_pin(GtkWidget *button, gpointer data)
@@ -994,6 +1184,8 @@ void browse(struct page *p)
     GtkWidget *bar = p->header;
     if (p->type == preview) {
         if (!p->pinned) {
+            if (g_strcmp0(p->path, d->selected_id) || g_strcmp0(p->selection, d->selected))
+                p->offset = 0;
             replace(&p->path, d->selected_id);
             replace(&p->selection, d->selected);
         }
@@ -1002,10 +1194,15 @@ void browse(struct page *p)
             caption(bar, "sub", "Select an indexed file to see its locations");
             return;
         }
-        stretch(caption(bar, "strong", "%s    /    %s", s[label], p->selection));
+        g_autofree char *display = display_path(p->selection ? p->selection : "");
+        stretch(caption(bar, "strong", "%s    /    %s", s[label], display));
+        if (*s[root])
+            action(bar, "Open    Ctrl+Enter", "border", G_CALLBACK(open_preview), p);
         action(bar, p->pinned ? "Pinned    /    Follow selection" : "Pin", "border",
                G_CALLBACK(toggle_pin), p);
-        request(d, p, locations, "locations", d->project, p->path, p->selection, NULL);
+        g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
+        request(d, p, locations, "locations", d->project, p->path, p->selection, start, "101",
+                NULL);
         return;
     }
     g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
@@ -1037,6 +1234,50 @@ void browse(struct page *p)
         g_autofree char *order = directory_order(p);
         request(d, p, listing, "directory", d->project, p->id, p->path, order, folder_filter(p),
                 offset, "100", NULL);
+    } else if (*p->id && g_str_has_prefix(p->path, "@groups:")) {
+        g_auto(GStrv) parts = g_strsplit(p->path, ":", -1);
+        if (g_strv_length(parts) < 4) {
+            caption(p->content, "gold", "Invalid comparison scope");
+            return;
+        }
+        g_autoptr(GString) context = g_string_new(NULL);
+        g_autoptr(GPtrArray) args = g_ptr_array_new();
+        g_ptr_array_add(args, d->cli);
+        g_ptr_array_add(args, "groups");
+        g_ptr_array_add(args, d->project);
+        g_ptr_array_add(args, parts[1]);
+        g_ptr_array_add(args, parts[2]);
+        g_ptr_array_add(args, offset);
+        g_ptr_array_add(args, "100");
+        for (guint i = 3; parts[i]; i++) {
+            char **source = lookup(d, parts[i]);
+            if (!source) {
+                caption(p->content, "gold", "Comparison source unavailable");
+                return;
+            }
+            if (i > 3)
+                g_string_append(context, ", ");
+            g_string_append(context, source[label]);
+            g_ptr_array_add(args, parts[i]);
+        }
+        g_ptr_array_add(args, NULL);
+        if (!strcmp(parts[1], "only")) {
+            g_auto(GStrv) selected = g_strsplit(parts[2], ",", -1);
+            g_autoptr(GString) names = g_string_new(NULL);
+            for (guint i = 0; selected[i]; ++i) {
+                char **source = lookup(d, selected[i]);
+                if (i)
+                    g_string_append(names, " + ");
+                g_string_append(names, source ? source[label] : "?");
+            }
+            caption(bar, "strong", "Only %s", names->str);
+        } else {
+            gboolean minimum = g_str_has_prefix(parts[1], "min-");
+            caption(bar, "strong", "%s %s %s", minimum ? "At least" : "Exactly", parts[2],
+                    minimum ? parts[1] + 4 : parts[1]);
+        }
+        stretch(caption(bar, "sub", "Within    %s", context->str));
+        submit(d, p, listing, (const char **)args->pdata);
     } else if (*p->id) {
         char **a = lookup(d, p->id), **b = lookup(d, p->path);
         caption(bar, "strong", "%s    /    %s", a[label],
@@ -1065,6 +1306,7 @@ void browse(struct page *p)
                      g_hash_table_size(p->marks) ? "Destination folder   /   Root"
                                                  : "Relative output path",
                      p->batch_dest);
+    action(p->actions, "Decisions", "border", G_CALLBACK(inspect_decisions), p);
     p->apply = action(p->actions, "F5    Add to plan", "primary", G_CALLBACK(add_clicked), p);
     if (p->type == files) {
         GtkWidget *menu = put(p->review, gtk_menu_button_new(), NULL);

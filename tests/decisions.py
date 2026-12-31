@@ -1,0 +1,113 @@
+"""Independent project labels, explicit review and donor rejection."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+exe = Path(sys.argv[1]).resolve()
+
+
+def run(*args, expected=0, input_data=None):
+    proc = subprocess.run([exe, *args], text=True, capture_output=True, timeout=30, input=input_data)
+    assert proc.returncode == expected, (args, proc)
+    return proc.stdout.rstrip('\n')
+
+
+def coverage():
+    return dict((key, vals) for key, *vals in
+                (line.split('\t') for line in run('coverage', 'p').splitlines()))
+
+
+with tempfile.TemporaryDirectory() as temp:
+    os.chdir(temp)
+    for folder in ('a', 'b', 'a/tree', 'a/tree/sub', 'out'):
+        Path(folder).mkdir()
+    Path('a/tree/x').write_bytes(b'copy')
+    Path('a/tree/sub/z').write_bytes(b'x')
+    Path('a/tree2').write_bytes(b'ab')
+    Path('a/empty').touch()
+    Path('b/alias').write_bytes(b'copy')
+    run('init', 'p', 'Project')
+    a = run('scan', 'p', 'a.cci', 'a', 'A', '')
+    b = run('scan', 'p', 'b.cci', 'b', 'B', '')
+    raw = Path('a.cci').read_bytes()
+    run('init', 'other', 'Other')
+    run('attach', 'other', 'a.cci')
+    run('attach', 'other', 'b.cci')
+    Path('a').rename('offline')
+    assert run('goal', 'p') == 'goal\tall'
+    run('set-goal', 'p', 'decide')
+    run('set-goal', 'p', 'unknown', expected=1)
+    assert coverage()['goal'] == ['decide']
+    assert coverage()['unreviewed'] == ['3', '7']
+    run('review', 'p', a, 'tree/x', 'toggle')
+    run('review', 'p', a, 'tree2', 'on')
+    assert coverage()['reviewed'] == ['1', '2']
+    run('reject', 'p', a, 'tree/x', 'on')
+    assert run('decisions', 'p', a, 'tree/x') == 'state\t1\t1'
+    assert coverage()['omitted'] == ['0', '0']
+    run('reject', 'p', b, 'alias', 'on')
+    assert coverage()['omitted'] == ['1', '4']
+    run('reject', 'p', b, 'alias', 'off')
+    run('reject', 'p', a, 'tree', 'on')
+    assert run('decisions', 'p', a, 'tree/sub/z') == 'state\t0\t1'
+    assert run('decisions', 'p', a, 'tree2') == 'state\t1\t0'
+    run('reject', 'p', a, 'tree/x', 'off', expected=1)
+    run('add', 'p', a, 'tree/x', 'bad', expected=1)
+    run('reject', 'p', a, 'tree', 'off')
+    run('review', 'p', a, 'tree/x', 'toggle')
+    assert run('decisions', 'p', a, 'tree/x') == 'state\t0\t0'
+
+    for path in ('tree', 'empty'):
+        run('tag', 'p', a, path, 'content', 'no', 'on', expected=1)
+    run('tag', 'p', a, 'tree/x', 'path', 'A only', 'on')
+    run('tag', 'p', a, 'tree/x', 'content', 'Both', 'on')
+    for label in ('Family', 'Trip'):
+        run('collection', 'p', a, 'tree/x', 'content', label, 'on')
+    run('collection', 'p', a, 'tree/x', 'path', 'Trip', 'on')
+    expected_labels = ['goal\tdecide', 'tag\tA only', 'tag\tBoth',
+                       'collection\tFamily', 'collection\tTrip']
+    assert run('labels', 'p').splitlines() == expected_labels
+    assert run('decisions', 'p', b, 'alias').splitlines() == [
+        'state\t0\t0', 'tag\tcontent\tBoth', 'collection\tcontent\tFamily',
+        'collection\tcontent\tTrip']
+    assert run('members', 'p', 'collection', 'Trip', '0', '1') == f'match\t{a}\ttree/x\t4'
+    assert run('members', 'p', 'collection', 'Trip', '1', '10') == f'match\t{b}\talias\t4'
+    assert run('labels', 'other') == 'goal\tall'
+    assert run('decisions', 'other', a, 'tree2') == 'state\t0\t0'
+    assert raw == Path('a.cci').read_bytes()
+
+    run('reject', 'p', a, 'tree/sub', 'on')
+    run('add', 'p', a, 'tree', 'copied')
+    assert 'sub' not in run('plan', 'p')
+    run('approve', 'p')
+    assert coverage()['planned'] == ['1', '4']
+    run('reject', 'p', b, 'alias', 'on')
+    assert run('status', 'p').startswith('project\tProject\t0\t')
+    run('approve', 'p')
+    assert 'offline' in run('plan-details', 'p')
+    run('execute', 'p', 'out', '--interactive', expected=2, input_data='COPY\n')
+    assert not Path('out/copied/x').exists()
+    Path('offline').rename('a')
+    run('execute', 'p', 'out')
+    rows = [json.loads(row) for row in run('export', 'out').splitlines()]
+    assert any(r['path'] == 'alias' and not r['eligible'] and not r['supplier'] for r in rows)
+
+    Path('a/tree/x').write_bytes(b'new bytes')
+    run('refresh', 'p', a)
+    assert 'tag\tcontent\tBoth' not in run('decisions', 'p', a, 'tree/x')
+    assert 'tag\tpath\tA only' in run('decisions', 'p', a, 'tree/x')
+    assert 'tag\tcontent\tBoth' in run('decisions', 'p', b, 'alias')
+    run('exclude', 'p', a, 'tree/x')
+    assert 'A only' not in run('labels', 'p')
+    run('exclude', 'p', b, 'alias')
+    assert run('labels', 'p') == 'goal\tdecide'
+    assert coverage()['excluded'] == ['2', '0']
+    run('verify', 'p')
+    Path('b.cci').rename('missing')
+    run('coverage', 'p', expected=1)
+    run('members', 'p', 'tag', 'Both', '0', '1', expected=1)
+    os.chdir('/')
+print('Project goals, review, subtree rejection, donor eligibility and scoped labels passed')

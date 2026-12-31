@@ -252,6 +252,16 @@ bool cc_valid_placement(const struct cc_placement *p)
     return true;
 }
 
+bool cc_same_record(const struct cc_entry *a, const struct cc_entry *b)
+{
+    return !strcmp(a->path, b->path) && a->kind == b->kind && a->verified == b->verified &&
+           !cc_key_cmp(&a->key, &b->key) && a->mode == b->mode && a->uid == b->uid &&
+           a->gid == b->gid && a->mtime_ns == b->mtime_ns && a->atime_ns == b->atime_ns &&
+           a->ctime_ns == b->ctime_ns && a->btime_ns == b->btime_ns &&
+           a->meta_flags == b->meta_flags && a->metadata_size == b->metadata_size &&
+           (!a->metadata_size || !memcmp(a->metadata, b->metadata, a->metadata_size));
+}
+
 bool cc_same_approval(const struct cc_placement *a, const struct cc_placement *b)
 {
     if (strcmp(a->dest, b->dest) || a->count != b->count) {
@@ -259,12 +269,8 @@ bool cc_same_approval(const struct cc_placement *a, const struct cc_placement *b
     }
     for (size_t i = 0; i < a->count; i++) {
         const struct cc_origin *x = a->origins + i, *y = b->origins + i;
-        const struct cc_entry *u = &x->entry, *v = &y->entry;
-        if (strcmp(x->uuid, y->uuid) || x->eligible != y->eligible || strcmp(u->path, v->path) ||
-            u->kind != v->kind || cc_key_cmp(&u->key, &v->key) || u->mode != v->mode ||
-            u->mtime_ns != v->mtime_ns || u->uid != v->uid || u->gid != v->gid ||
-            u->meta_flags != v->meta_flags || u->metadata_size != v->metadata_size ||
-            (u->metadata_size && memcmp(u->metadata, v->metadata, u->metadata_size))) {
+        if (strcmp(x->uuid, y->uuid) || x->eligible != y->eligible || strcmp(x->root, y->root) ||
+            strcmp(x->label, y->label) || !cc_same_record(&x->entry, &y->entry)) {
             return false;
         }
     }
@@ -435,6 +441,10 @@ static struct cc_operation *new_operation(struct cc_book *book)
 
 static bool valid_stage(const struct cc_operation *op, uint32_t supplier, const char *stage)
 {
+    /* A pending directory carries a private ownership token rather than
+     * a staging filename. An empty token permits reuse of a matching entry. */
+    if (op->item.origins->entry.kind == CC_DIR)
+        return !supplier && stage && (!*stage || (strlen(stage) == 36 && uuid_ok(stage)));
     return stage &&
            (!*stage ? !supplier
                     : (strlen(stage) == 36 && uuid_ok(stage) && supplier &&
@@ -595,6 +605,40 @@ int cc_book_open(struct cc_book *book, const char *target, bool exclusive, struc
         return cc_fail(err, "Unknown or inaccessible destination control directory");
     }
     return load(book, err);
+}
+
+/* A detached copy is admissible only as ledger evidence. Do not set root or
+ * control descriptors, so it cannot become a publication or audit target. */
+int cc_book_snapshot(struct cc_book *book, const char *target, struct cc_error *err)
+{
+    struct stat s;
+    *book = (struct cc_book){.path = target, .root = -1, .control = -1, .db = -1};
+    if (!target || lstat(target, &s))
+        return cc_fail(err, "Cannot locate archive root or detached ledger");
+    if (S_ISDIR(s.st_mode)) {
+        if (cc_book_open(book, target, false, err))
+            return -1;
+        return book->db < 0 ? cc_fail(err, "No archive in this directory") : 0;
+    }
+    if (!S_ISREG(s.st_mode) || (book->db = open(target, CC_READ_FLAGS)) < 0 ||
+        flock(book->db, LOCK_SH | LOCK_NB))
+        return cc_fail(err, "Detached archive ledger is busy or inaccessible");
+    book->block = malloc(OVERHEAD + PAYLOAD);
+    if (!book->block)
+        return cc_fail(err, "Insufficient memory for archive buffer");
+    if (load(book, err))
+        return -1;
+    return cc_snapshot_check(book, err);
+}
+
+int cc_snapshot_check(const struct cc_book *book, struct cc_error *err)
+{
+    if (book->root >= 0)
+        return cc_book_check(book, err);
+    struct stat s;
+    if (lstat(book->path, &s) || !S_ISREG(s.st_mode) || !cc_unchanged(&s, &book->publication))
+        return cc_fail(err, "Detached ledger replaced or changed during comparison");
+    return 0;
 }
 
 int cc_book_create(struct cc_book *book, struct cc_error *err)

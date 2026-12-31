@@ -2,6 +2,7 @@
 #include "internal.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -98,6 +99,7 @@ static int detach(struct cc_project *p, size_t id, struct cc_error *err)
         if (p->items[i].source == id)
             return cc_fail(err, "Remove dependent placement first: %s", p->items[i].dest);
     cc_approval_exclude(p, id, NULL);
+    cc_decision_detach(p, id);
     for (size_t i = 0; i < p->n; i++)
         if (p->items[i].source > id)
             --p->items[i].source;
@@ -112,7 +114,7 @@ static int detach(struct cc_project *p, size_t id, struct cc_error *err)
     cc_forget(p);
     p->count--;
     memmove(s, s + 1, (p->count - id) * sizeof(*s));
-    return 0;
+    return cc_decision_prune(p, err);
 }
 static int check_file(const char *file, struct cc_error *err)
 {
@@ -155,7 +157,7 @@ static int check_root(struct cc_project *p, const char *file, const char *root,
 /* The project and catalog locks are both held. An intentional edit advances
  * this project's publication reference. Frozen facts are checked separately.
  * Other projects sharing the catalog observe a changed publication. */
-static int publication(const struct cc_source *s, bool after, struct cc_error *err)
+static int publication(struct cc_source *s, bool after, struct cc_error *err)
 {
     struct cc_catalog *current = NULL;
     if (cc_catalog_open(s->file, &current, err))
@@ -164,8 +166,13 @@ static int publication(const struct cc_source *s, bool after, struct cc_error *e
     int rc = 0;
     if (strcmp(info->uuid, s->uuid) || (!after && strcmp(info->token, s->info->token)))
         rc = cc_fail(err, "Source changed. Review the current catalog first");
-    else if (after)
+    else if (after) {
         memcpy(s->token, info->token, 37);
+        cc_catalog_close(s->catalog);
+        s->catalog = current;
+        s->info = info;
+        return 0;
+    }
     cc_catalog_close(current);
     return rc;
 }
@@ -200,8 +207,69 @@ static void unpin_sources(struct cc_project *p)
     }
 }
 
+/* A token only detects a changed selection between CLI processes. It grants
+ * no authority to skip preflight. Use descriptor review for weak roots. */
+static int target_token(const struct cc_project *p, const char *path, const char *identity, int fd,
+                        char token[65], struct cc_error *err)
+{
+    struct cc_root_hint hint;
+    struct stat st;
+    if (cc_root_observe(fd, &hint) || fstat(fd, &st))
+        return cc_fail(err, "Cannot observe the selected destination");
+    if (!*identity && cc_root_compare(&hint, &hint) != CC_ROOT_MATCH)
+        return 1;
+    char *text = NULL;
+    int n = asprintf(&text, "review1\n%s\n%s\n%s\n%" PRId64 "\n%ju\n%s", p->snapshot, identity,
+                     hint.volume, hint.birth_ns, (uintmax_t)st.st_ino, path);
+    uint8_t digest[32];
+    if (n < 0)
+        return cc_fail(err, "Cannot allocate review token");
+    int rc = cc_sha256(text, (size_t)n, digest);
+    free(text);
+    if (rc)
+        return cc_fail(err, "Cannot create review token");
+    cc_hex(digest, sizeof(digest), token);
+    return 0;
+}
+
+static int migration(struct cc_project *p, bool status, int n, char **args, struct cc_error *err)
+{
+    uint64_t offset = 0, limit = 100;
+    if (n == 3 && (cc_decimal(args[1], &offset) || cc_decimal(args[2], &limit)))
+        return cc_fail(err, "Invalid job page");
+    char *target = realpath(args[0], NULL);
+    if (!target || !*p->archive || !p->approved || !p->n) {
+        free(target);
+        return cc_fail(err, "Select a bound archive and a saved, approved plan");
+    }
+    int fd = hold(target, false, err) < 0
+                 ? -1
+                 : open(target, O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC);
+    struct cc_migration report = {0};
+    int rc = fd < 0   ? cc_fail(err, "Archive unavailable or busy")
+             : status ? cc_plan_status(p, target, fd, offset, limit, err)
+                      : cc_plan_verify(p, target, fd, &report, err);
+    if (fd >= 0)
+        close(fd);
+    free(target);
+    if (status || (rc != 0 && rc != 2))
+        return rc;
+#define total(field)                                                                               \
+    fprintf(cc_output(), #field "\t%" PRIu64 "\t%" PRIu64 "\n", report.field, report.field##_bytes)
+    total(expected);
+    total(verified);
+    total(missing);
+    total(pending);
+    total(unexpected);
+    total(mismatch);
+#undef total
+    if (rc == 2 && !*err->message)
+        cc_fail(err, "Migration incomplete. Review the counts and the approved plan");
+    return rc;
+}
+
 static int command(const char *op, const char *file, struct cc_project *p, int n, char **v,
-                   struct cc_error *err)
+                   bool view, struct cc_error *err)
 {
 #define is(name) (!strcmp(op, name))
     if (is("init") && n == 1 && *v[0]) {
@@ -212,8 +280,19 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
     }
     if (is("init"))
         return cc_fail(err, "Choose a project name");
-    if (cc_project_read(file, p, err))
+    if (view ? cc_project_view(file, p, err) : cc_project_read(file, p, err))
         return -1;
+    /* Verify the frozen revision independently of any now-missing catalogs. */
+    if ((is("verify-migration") && n == 1) || (is("job-status") && (n == 1 || n == 3))) {
+        const char *expected = cc_active_job->expected;
+        if (expected && *expected) {
+            if (cc_open_sources(p, err))
+                return -1;
+            if (strcmp(p->snapshot, expected))
+                return cc_fail(err, "Plan changed. Refresh the project before verification");
+        }
+        return migration(p, is("job-status"), n, v, err);
+    }
     if (is("layout-load") && !n) {
         fprintf(cc_output(), "%s\n", p->layout);
         return 0;
@@ -238,6 +317,10 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
     if (cc_active_job->expected && *cc_active_job->expected &&
         strcmp(p->snapshot, cc_active_job->expected))
         return cc_fail(err, "Project or catalog changed. Refresh and review the current selection");
+    if (is("goal") || is("coverage") || is("decisions") || is("members") || is("labels"))
+        return cc_decide(p, op, n, v, err);
+    if (!view && p->stale && cc_decision_prune(p, err))
+        return -1;
     bool scan = is("scan") || is("refresh") || is("refresh-confirmed") || is("incremental") ||
                 is("execute");
     /* Descriptors intentionally live until the job ends, covering the
@@ -257,7 +340,9 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         err->message[0] = 0;
     }
     int rc = 0;
-    if ((is("scan") && n >= 4) || (is("attach") && n == 1)) {
+    if (is("set-goal") || is("review") || is("reject") || is("tag") || is("collection"))
+        rc = cc_decide(p, op, n, v, err);
+    else if ((is("scan") && n >= 4) || (is("attach") && n == 1)) {
         char *path = cc_canonical(v[0]);
         if (!path)
             return cc_fail(err, "Unknown catalog directory");
@@ -290,6 +375,9 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         free(path);
     } else if ((is("undo") || is("redo")) && !n) {
         rc = cc_plan_swap(p, is("redo"), err);
+    } else if (is("validate") && !n) {
+        /* Validation owns a private project. Discard captured facts on return. */
+        return cc_plan_run(p, NULL, err);
     } else if (is("approve") && !n) {
         rc = cc_plan_run(p, NULL, err);
     } else if ((is("preflight") || is("execute")) && n == 1) {
@@ -331,9 +419,20 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         }
         if (!rc && is("execute") && review) {
             struct stat a, b;
-            if (review->fd < 0 || strcmp(review->uuid, identity) || fstat(review->fd, &a) ||
+            if (review->fd < 0 || strcmp(review->uuid, identity) ||
+                strcmp(p->snapshot, review->snapshot) || fstat(review->fd, &a) ||
                 fstat(target_fd, &b) || a.st_dev != b.st_dev || a.st_ino != b.st_ino)
                 rc = cc_fail(err, "The checked destination changed. Review the target again");
+        }
+        const char *token = cc_active_job->review_token;
+        char actual[65] = {0};
+        if (!rc && token && (!*p->archive || *token)) {
+            int weak = target_token(p, target, identity, target_fd, actual, err);
+            if (weak < 0)
+                rc = -1;
+            else if (is("execute") && (weak || !*token || strcmp(actual, token)))
+                rc = cc_fail(err, "First destination or plan not confirmed. Run preflight and "
+                                  "supply --review TOKEN or use execute --interactive");
         }
         if (!rc) {
             struct cc_target scope = {target, file, identity, target_fd, is("execute")};
@@ -346,7 +445,10 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
                 review->fd = target_fd;
                 target_fd = -1;
                 memcpy(review->uuid, identity, 37);
+                memcpy(review->snapshot, p->snapshot, sizeof(review->snapshot));
             }
+            if (!rc && token && !scope.execute && !*p->archive)
+                fprintf(cc_output(), "review\t%s\n", *actual ? actual : "interactive");
         }
         if (target_fd >= 0)
             close(target_fd);
@@ -397,6 +499,8 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
                 rc = cc_refresh_bound(s, !is("incremental"), is("refresh-confirmed"), err);
             if (!rc)
                 rc = publication(s, true, err);
+            if (!rc && !is("describe"))
+                rc = cc_decision_prune(p, err);
         }
     } else
         return query(p, op, n, v, err);
@@ -433,17 +537,21 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
     if (!file)
         return cc_fail(err, "Invalid project location");
     struct cc_project p = {0};
-    const char *reads[] = {
-        "status",       "capacity", "list",        "directory",  "compare", "plan",
-        "plan-details", "usage",    "search",      "locations",  "scope",   "impact",
-        "donors",       "exposure", "layout-load", "exclusions", "content", "pair",
-        "single",       "quality",  "similarity",  NULL};
+    const char *reads[] = {"goal", "coverage", "decisions", "members", "labels",
+                           "status",     "capacity",     "list",      "directory", "compare",
+                           "plan",       "compare-archive", "plan-tree", "plan-details", "usage",     "search",    "locations",
+                           "scope",      "impact",       "donors",    "exposure",  "layout-load",
+                           "exclusions", "content",      "pair",      "single",    "quality",
+                           "similarity", "groups",       "live-path", "validate",  NULL};
     bool writer = true;
     for (size_t i = 0; reads[i]; i++)
         if (!strcmp(op, reads[i]))
             writer = false;
-    int rc =
-        writer && hold(file, true, err) < 0 ? -1 : command(op, file, &p, argc - 3, argv + 3, err);
+    bool view = !writer && strcmp(op, "impact") && strcmp(op, "validate");
+    bool verify = !strcmp(op, "verify-migration") || !strcmp(op, "job-status");
+    int rc = writer && hold(file, !verify, err) < 0
+                 ? -1
+                 : command(op, file, &p, argc - 3, argv + 3, view, err);
     cc_project_close(&p);
     free(file);
     return rc;

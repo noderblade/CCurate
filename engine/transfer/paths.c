@@ -168,7 +168,8 @@ static int walk_parent(int root, const char *rel, bool create, struct cc_parent 
         }
         int saved = errno;
         free(name);
-        if (next < 0 && !create && saved == ENOENT && creation_group(fd, group)) {
+        if (next < 0 && !create && saved == ENOENT && group &&
+            (creation_group(fd, group) || faccessat(fd, ".", W_OK | X_OK, 0))) {
             close(fd);
             return -1;
         }
@@ -240,16 +241,23 @@ int cc_verify_fd(int fd, const struct cc_entry *e, struct cc_error *err)
     return 0;
 }
 
-int cc_verify_path(int root, const char *path, const struct cc_entry *e, struct cc_error *err)
+int cc_verify_path(int root, const char *path, const struct cc_entry *e, bool metadata,
+                   struct cc_error *err)
 {
     int fd = cc_open_input(root, path);
     if (fd < 0) {
         return cc_fail(err, "Output missing or inaccessible: %s", path);
     }
-    int rc = cc_verify_fd(fd, e, err);
+    /* A restore may select an alternate origin whose metadata differs from
+     * the output. An audit checks bytes and metadata on one stable handle. */
+    struct stat before, after;
+    int rc =
+        fstat(fd, &before) ? cc_fail(err, "Cannot inspect %s", path) : cc_verify_fd(fd, e, err);
+    if (!rc && metadata)
+        rc = cc_metadata(fd, e, false, err);
     if (!rc) {
         int now = cc_open_input(root, path);
-        if (now < 0 || !cc_same_object(fd, now)) {
+        if (now < 0 || fstat(now, &after) || !cc_unchanged(&before, &after)) {
             rc = cc_fail(err, "Output replaced during verification: %s", path);
         }
         if (now >= 0) {
@@ -343,6 +351,53 @@ static struct timespec timestamp(int64_t ns)
     return t;
 }
 
+/* Looking up each approved attribute detects loss or modification. Enumerate
+ * the live user namespace too, so added portable attributes cannot slip
+ * through an audit or authorize reuse of an unrelated pre-existing file. */
+static bool portable_names_match(int fd, const struct cc_entry *e)
+{
+#if defined(__linux__) || defined(__APPLE__)
+#ifdef __APPLE__
+#define list_attrs(buf, size) flistxattr(fd, buf, size, 0)
+#else
+#define list_attrs(buf, size) flistxattr(fd, buf, size)
+#endif
+    ssize_t n = list_attrs(NULL, 0);
+    if (n <= 0)
+        return !n || errno == ENOSYS || errno == ENOTSUP;
+    char *keys = malloc((size_t)n);
+    bool ok = keys && list_attrs(keys, (size_t)n) == n;
+#undef list_attrs
+    for (size_t i = 0; ok && i < (size_t)n;) {
+        const char *key = keys + i;
+        size_t len = strnlen(key, n - i);
+        if (len == n - i) {
+            ok = false;
+            break;
+        }
+        i += len + 1;
+        if (len < 6 || memcmp(key, "user.", 5) || recorded_only((const uint8_t *)key, len))
+            continue;
+        ok = false;
+        for (size_t j = 0; j < e->metadata_size;) {
+            const uint8_t *p = e->metadata + j;
+            size_t name = le32(p);
+            if (name == len && !memcmp(key, p + 8, len)) {
+                ok = true;
+                break;
+            }
+            j += 8 + name + le32(p + 4);
+        }
+    }
+    free(keys);
+    return ok;
+#else
+    (void)fd;
+    (void)e;
+    return true;
+#endif
+}
+
 int cc_metadata(int fd, const struct cc_entry *e, bool apply, struct cc_error *err)
 {
     struct stat s;
@@ -383,6 +438,8 @@ int cc_metadata(int fd, const struct cc_entry *e, bool apply, struct cc_error *e
         n -= 8 + name + size;
         p += 8 + name + size;
     }
+    if (!portable_names_match(fd, e))
+        return cc_fail(err, "Unexpected or unreadable user attributes: %s", e->path);
     if ((apply && (fchmod(fd, e->mode & 0777) || futimens(fd, t))) || fstat(fd, &s) ||
         (s.st_mode & 07777) != (e->mode & 07777) || s.CC_MTIME.tv_sec != t[1].tv_sec ||
         s.CC_MTIME.tv_nsec != t[1].tv_nsec) {
@@ -432,6 +489,17 @@ int cc_stream(int src, int dst, const struct cc_entry *e, bool *changed, struct 
                 *changed = true;
                 rc = 2;
             } else {
+                /* The content is still an authorized donor. Ask the catalog
+                 * owner to refresh current facts without changing the frozen
+                 * output metadata. Reads alone may update the access time. */
+                struct timespec mtime = timestamp(e->mtime_ns);
+                struct timespec ctime = timestamp(e->ctime_ns);
+                *changed = (before.st_mode & 07777) != (e->mode & 07777) ||
+                           before.st_uid != e->uid || before.st_gid != e->gid ||
+                           before.CC_MTIME.tv_sec != mtime.tv_sec ||
+                           before.CC_MTIME.tv_nsec != mtime.tv_nsec ||
+                           before.CC_CTIME.tv_sec != ctime.tv_sec ||
+                           before.CC_CTIME.tv_nsec != ctime.tv_nsec;
                 rc = 0;
             }
             break;

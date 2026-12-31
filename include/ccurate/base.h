@@ -59,6 +59,7 @@ FILE *cc_output(void);
 struct cc_review {
     int fd;
     char uuid[37];
+    char snapshot[65];
 };
 /* Optional, zero-initialized, single-owner aggregate cache. */
 struct cc_compare_cache {
@@ -72,10 +73,20 @@ struct cc_directory_cache {
     uint64_t hits, builds;
 };
 void cc_directory_clear(struct cc_directory_cache *cache);
+/* Shared by concurrent readers. Initialize to zero. A retained revision
+ * owns neither catalog handles nor observations of live source roots. */
+struct cc_project_cache {
+    struct cc_project_image *last;
+    uint64_t hits, loads, generation;
+    bool loading;
+};
+void cc_project_cache_clear(struct cc_project_cache *cache);
 struct cc_job {
+    struct cc_project_cache *project_cache;
     struct cc_directory_cache *directory;
     struct cc_compare_cache *comparisons;
     struct cc_review *target;
+    const char *review_token; /* CLI cross-process review, empty until supplied */
     FILE *output;
     const char *expected;
     atomic_int *cancel;

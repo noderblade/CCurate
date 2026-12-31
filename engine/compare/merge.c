@@ -146,10 +146,36 @@ static int coverage(struct cc_project *p, struct cc_summary *s, struct cursor *c
     return 0;
 }
 
+/* The caller fixes the ordered scope for the entire query. Match source
+ * membership using only current, full-length keys from the merge. */
+struct group_filter {
+    uint64_t value;
+    bool paths, minimum;
+    bool *required;
+};
+
+static bool included(const struct group_filter *filter, const size_t *members, size_t count,
+                     uint64_t occurrences)
+{
+    if (!filter)
+        return true;
+    uint64_t v = filter->paths ? occurrences : count;
+    if (filter->minimum)
+        return v >= filter->value;
+    if (v != filter->value)
+        return false;
+    if (filter->required)
+        for (size_t i = 0; i < count; ++i)
+            if (!filter->required[members[i]])
+                return false;
+    return true;
+}
+
 /* Exact merge over independent streams. A cursor only advances if it
  * contributed to this key. Unrelated local row positions never line up. */
 static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint64_t limit,
-                 cc_match_fn visit, void *context, bool capacity, struct cc_error *err)
+                 cc_match_fn visit, void *context, bool capacity, const struct group_filter *filter,
+                 struct cc_error *err)
 {
     size_t count = n ? (size_t)n : p->count;
     if (count > p->count || count > 4096)
@@ -256,6 +282,8 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
                 goto done;
         }
         if (visit) {
+            if (!included(filter, members, k, occurrences))
+                continue;
             if (offset) {
                 offset--;
                 continue;
@@ -373,14 +401,66 @@ done:
 
 int cc_compare(struct cc_project *p, int n, char **ids, struct cc_error *err)
 {
-    return merge(p, n, ids, 0, 0, NULL, NULL, false, err);
+    return merge(p, n, ids, 0, 0, NULL, NULL, false, NULL, err);
 }
 int cc_capacity(struct cc_project *p, int n, char **ids, struct cc_error *err)
 {
-    return merge(p, n, ids, 0, 0, NULL, NULL, true, err);
+    return merge(p, n, ids, 0, 0, NULL, NULL, true, NULL, err);
 }
 int cc_content(struct cc_project *p, uint64_t offset, uint64_t limit, cc_match_fn visit,
                void *context, struct cc_error *err)
 {
-    return merge(p, 0, NULL, offset, limit, visit, context, false, err);
+    return merge(p, 0, NULL, offset, limit, visit, context, false, NULL, err);
+}
+
+int cc_filtered_content(struct cc_project *p, int n, char **ids, const char *dimension,
+                        const char *value, uint64_t offset, uint64_t limit, cc_match_fn visit,
+                        void *context, struct cc_error *err)
+{
+    struct group_filter filter = {0};
+    size_t count = n ? (size_t)n : p->count;
+    if (!count || count > p->count || count > 4096 || !*value || !visit)
+        return cc_fail(err, "Choose an analysis scope and a filter");
+    if (!strcmp(dimension, "only")) {
+        bool *required = calloc(count, sizeof(*required));
+        if (!required)
+            return cc_fail(err, "Cannot allocate exact source selection");
+        filter.required = required;
+        for (const char *id = value;; id += 37) {
+            size_t i = 0;
+            if (strcspn(id, ",") == 36)
+                for (; i < count; i++) {
+                    const char *uuid = n ? ids[i] : p->sources[i].uuid;
+                    if (strlen(uuid) == 36 && !memcmp(id, uuid, 36))
+                        break;
+                }
+            else
+                i = count;
+            if (i == count || required[i]) {
+                free(required);
+                return cc_fail(err, "Choose distinct sources inside the analysis scope");
+            }
+            required[i] = true;
+            filter.value++;
+            if (!id[36])
+                break;
+        }
+    } else {
+        filter.minimum = !strncmp(dimension, "min-", 4);
+        const char *field = dimension + (filter.minimum ? 4 : 0);
+        filter.paths = !strcmp(field, "paths");
+        if (!filter.paths && strcmp(field, "sources"))
+            return cc_fail(err, "Unknown group dimension");
+        for (const char *digit = value; *digit; digit++) {
+            if (*digit < '0' || *digit > '9' ||
+                filter.value > (UINT64_MAX - (unsigned)(*digit - '0')) / 10)
+                return cc_fail(err, "Invalid multiplicity");
+            filter.value = filter.value * 10 + (unsigned)(*digit - '0');
+        }
+        if (!filter.value)
+            return cc_fail(err, "Multiplicity must be positive");
+    }
+    int rc = merge(p, n, ids, offset, limit, visit, context, false, &filter, err);
+    free(filter.required);
+    return rc;
 }

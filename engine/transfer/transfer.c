@@ -8,6 +8,9 @@ struct destination_binding {
 };
 
 #ifndef _WIN32
+#if defined(__linux__) || defined(__APPLE__)
+#include <sys/xattr.h>
+#endif
 
 int cc_stage(int dir, char name[37], struct cc_error *err)
 {
@@ -268,7 +271,63 @@ struct new_directory {
     dev_t device;
     ino_t inode;
     size_t id;
+    const char *path;
+    bool waiting;
+    bool marked;
 };
+
+/* A process-local inode check alone cannot prove ownership after a restart.
+ * Bind a randomly named, temporary xattr to the durably recorded READY
+ * operation. Never claim an existing directory merely because it is 0700. */
+#define CC_MARK "user.ccurate.pending."
+
+enum mark_operation { create_mark, check_mark, remove_mark };
+
+static int directory_mark(int fd, const char *token, enum mark_operation action)
+{
+#if defined(__linux__) || defined(__APPLE__)
+    char name[sizeof(CC_MARK) + 36];
+    memcpy(name, CC_MARK, sizeof(CC_MARK) - 1);
+    memcpy(name + sizeof(CC_MARK) - 1, token, 37);
+    if (action == create_mark) {
+#ifdef __APPLE__
+        int rc = fsetxattr(fd, name, token, 36, 0, XATTR_CREATE);
+#else
+        int rc = fsetxattr(fd, name, token, 36, XATTR_CREATE);
+#endif
+        if (rc && (errno == ENOTSUP || errno == ENOSYS))
+            return 1; /* Same-process completion only. */
+        return rc;
+    }
+    char value[36];
+#ifdef __APPLE__
+    ssize_t n = fgetxattr(fd, name, value, sizeof(value), 0, 0);
+#else
+    ssize_t n = fgetxattr(fd, name, value, sizeof(value));
+#endif
+    if (n != 36 || memcmp(value, token, 36))
+        return -1;
+    if (action == check_mark)
+        return 0;
+#ifdef __APPLE__
+    return fremovexattr(fd, name, 0);
+#else
+    return fremovexattr(fd, name);
+#endif
+#else
+    (void)fd;
+    (void)token;
+    return action == create_mark ? 1 : -1;
+#endif
+}
+
+bool cc_pending_directory(int fd, const struct cc_operation *op)
+{
+    struct stat s;
+    return op && op->state == CC_READY && op->item.origins->entry.kind == CC_DIR && *op->stage &&
+           !fstat(fd, &s) && S_ISDIR(s.st_mode) && (s.st_mode & 07777) == 0700 &&
+           s.st_uid == geteuid() && !directory_mark(fd, op->stage, check_mark);
+}
 
 static int directory(struct cc_book *book, size_t id, struct new_directory *created, size_t *count,
                      struct cc_error *err)
@@ -277,8 +336,10 @@ static int directory(struct cc_book *book, size_t id, struct new_directory *crea
     if (op->state == CC_COMPLETE) {
         return 0;
     }
-    if (op->state == CC_INTENT && cc_ready(book, id, 0, "", err)) {
-        return -1;
+    if (op->state == CC_INTENT) {
+        char token[37];
+        if (cc_uuid(token, err) || cc_ready(book, id, 0, token, err))
+            return -1;
     }
     const char *path = op->item.dest;
     struct cc_parent parent;
@@ -292,11 +353,15 @@ static int directory(struct cc_book *book, size_t id, struct new_directory *crea
     if (fd < 0 || !cc_under_parent(book->root, path, parent.fd) || fstat(fd, &s) || cc_sync(fd) ||
         cc_sync(parent.fd)) {
         cc_fail(err, "Cannot confirm directory creation: %s", path);
-    } else if (made) {
-        /* No persisted device identity. While this execution owns the new
-         * directories, keep them private until their children are in place. */
-        created[(*count)++] = (struct new_directory){s.st_dev, s.st_ino, id};
-        rc = 0;
+    } else if (made || cc_pending_directory(fd, op)) {
+        int marked = made && *op->stage ? directory_mark(fd, op->stage, create_mark) : !*op->stage;
+        if (marked < 0 || cc_sync(fd)) {
+            cc_fail(err, "Cannot record pending directory ownership: %s", path);
+        } else {
+            created[(*count)++] =
+                (struct new_directory){s.st_dev, s.st_ino, id, path, false, marked == 0};
+            rc = 0;
+        }
     } else if (!cc_metadata(fd, &op->item.origins->entry, false, err)) {
         rc = cc_complete(book, id, err);
     }
@@ -310,18 +375,26 @@ static int directory(struct cc_book *book, size_t id, struct new_directory *crea
 static int finish_directory(struct cc_book *book, const struct new_directory *d,
                             struct cc_error *err)
 {
-    const struct cc_placement *p = &book->ops[d->id].item;
+    const struct cc_operation *op = book->ops + d->id;
+    const struct cc_placement *p = &op->item;
     int fd = cc_open_input(book->root, p->dest);
     struct stat s;
     if (fd < 0 || cc_book_check(book, err) || fstat(fd, &s) || !S_ISDIR(s.st_mode) ||
         s.st_dev != d->device || s.st_ino != d->inode ||
+        (d->marked && directory_mark(fd, op->stage, remove_mark)) ||
         cc_metadata(fd, &p->origins->entry, true, err) || cc_sync(fd)) {
         if (fd >= 0) {
             close(fd);
         }
         return cc_fail(err, "Cannot confirm directory or selected metadata: %s", p->dest);
     }
+    int current = cc_open_input(book->root, p->dest);
+    bool stable = current >= 0 && cc_same_object(fd, current);
+    if (current >= 0)
+        close(current);
     close(fd);
+    if (!stable)
+        return cc_fail(err, "Directory replaced during finalization: %s", p->dest);
     return cc_complete(book, d->id, err);
 }
 
@@ -329,6 +402,28 @@ static int directory_order(const void *x, const void *y)
 {
     const struct cc_placement *const *a = x, *const *b = y;
     return strcmp((*a)->dest, (*b)->dest);
+}
+
+/* created[] is a subsequence of directories sorted by destination. Mark
+ * just the strict ancestors of a waiting file. Other subtrees can finish. */
+static void defer_parents(struct new_directory *created, size_t count, const char *path)
+{
+    for (const char *slash = strchr(path, '/'); count && slash; slash = strchr(slash + 1, '/')) {
+        size_t len = slash - path;
+        size_t lo = 0, hi = count;
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            int cmp = strncmp(created[mid].path, path, len);
+            if (!cmp && !created[mid].path[len]) {
+                created[mid].waiting = true;
+                break;
+            }
+            if (cmp < 0)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+    }
 }
 
 static int run(const char *target, const struct cc_placement *items, size_t n, bool execute,
@@ -417,6 +512,7 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
             goto done;
         }
         if (result == 2) {
+            defer_parents(created, made, p->dest);
             if (!waiting) {
                 first = p->dest;
             }
@@ -424,7 +520,12 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
         }
     }
     while (made) {
-        if (finish_directory(&book, &created[--made], err)) {
+        struct new_directory *d = created + --made;
+        if (cc_cancelled) {
+            cc_fail(err, "Copy interrupted while finalizing directories");
+            goto done;
+        }
+        if (!d->waiting && finish_directory(&book, d, err)) {
             goto done;
         }
     }
@@ -439,13 +540,8 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
         rc = 0;
     }
 done:
-    if (cc_cancelled && made) {
-        /* Graceful cancellation can close directories already created in
-         * this run. The initiating error is preserved for the caller. */
-        struct cc_error cleanup = {0};
-        while (made && !finish_directory(&book, &created[--made], &cleanup)) {
-        }
-    }
+    /* A cancelled run keeps its private directories pending for the next
+     * invocation, even when some children have already been published. */
     cc_book_close(&book);
     free(created);
     free(dirs);

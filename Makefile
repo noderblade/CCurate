@@ -17,6 +17,10 @@ $(error Refusing to build into $(OUT))
 endif
 CPPFLAGS += -Iinclude -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE
 CFLAGS ?= -O2 -g
+ifneq ($(OS),Windows_NT)
+CPPFLAGS += -pthread
+LDLIBS += -pthread
+endif
 warnings := -Wall -Wextra -Wshadow -Wformat=2 -Wstrict-prototypes
 compile = $(CC) $(CPPFLAGS) $(CFLAGS) $(warnings) -std=c11 -MMD -MP
 engine := $(wildcard engine/base/*.c engine/session/*.c engine/catalog/*.c engine/transfer/*.c engine/project/*.c engine/compare/*.c)
@@ -92,6 +96,9 @@ check-media: cli media
 check-fault: cli
 	python3 tests/fault.py $(OUT)/ccurate
 	python3 tests/binding.py $(OUT)/ccurate
+	python3 tests/migration.py $(OUT)/ccurate
+	python3 tests/compare_archive.py $(OUT)/ccurate
+	python3 tests/decisions.py $(OUT)/ccurate
 check-gui: all
 	GSK_RENDERER=cairo GTK_A11Y=none $(OUT)/ccurate-gui --smoke
 bench: $(OUT)/catalog-scale
@@ -101,15 +108,22 @@ install: all
 	install -m 755 $(programs) "$(DESTDIR)$(PREFIX)/bin/"
 package: all
 	mkdir -p dist
-	tar -czf dist/ccurate-$(shell uname -s)-$(shell uname -m).tar.gz README.md THIRD_PARTY.md docs/nextgen engine/catalog/FORMAT.md engine/windows/README.md -C $(OUT) $(notdir $(programs))
+	tar -czf dist/ccurate-$(shell uname -s)-$(shell uname -m).tar.gz README.md THIRD_PARTY.md docs/nextgen engine/catalog/FORMAT.md engine/project/FORMAT.md engine/windows/README.md -C $(OUT) $(notdir $(programs))
 clean:
 	$(RM) -r -- "$(OUT)"
 -include $(core:.o=.d) $(cli:.o=.d) $(desktop:.o=.d) $(media:.o=.d)
 
 -include $(OUT)/root-test.d $(OUT)/volume-test.d $(OUT)/catalog-test.d $(OUT)/transfer-test.d $(OUT)/session-test.d $(OUT)/catalog-scale.d
 
-.PHONY: check-desktop
+.PHONY: check-desktop check-desktop-jobs
 check-desktop: all
 	python3 tests/next_gui_e2e.py $(OUT)
+
+desktop_test_objects := $(filter-out $(OUT)/engine/desktop/main.o,$(desktop))
+$(OUT)/desktop-jobs: tests/desktop_jobs.c $(desktop_test_objects) $(lib)
+	$(compile) $(shell $(PKG_CONFIG) --cflags gtk4) $< $(desktop_test_objects) $(lib) $(LDFLAGS) -o $@ $(shell $(PKG_CONFIG) --libs gtk4) -lm -lcrypto -lzstd $(LDLIBS)
+check-desktop-jobs: all $(OUT)/desktop-jobs
+	python3 tests/desktop_jobs.py $(OUT)
+-include $(OUT)/desktop-jobs.d
 
 include engine/windows/reader.mk

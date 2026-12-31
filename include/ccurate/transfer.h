@@ -24,6 +24,9 @@ struct cc_placement {
 };
 
 bool cc_metadata_valid(const struct cc_entry *entry);
+/* Opens every component relative to the supplied descriptor, no symlinks. */
+int cc_open_input(int root, const char *rel);
+bool cc_bound(int root, const char *path);
 int cc_preflight(const char *target, const struct cc_placement *items, size_t n,
                  struct cc_error *err);
 /* 0 complete, 2 waiting on missing or changed sources, -1 error or uncertainty. */
@@ -38,6 +41,26 @@ int cc_execute_bound(const char *target, const struct cc_placement *items, size_
                      int (*bind)(const char *uuid, void *ctx, struct cc_error *err), void *ctx,
                      struct cc_error *err);
 int cc_archive_verify(const char *target, bool audit, struct cc_error *err);
+/* Compare the open source catalogs with a target directory or a detached
+ * ledger. No live payload or source is read. No approval is required. */
+struct cc_project;
+int cc_compare_archive(struct cc_project *p, const char *target, uint64_t offset, uint64_t limit,
+                       FILE *out, struct cc_error *err);
+/* An audit covers recorded operations. Migration verification additionally
+ * reconciles the complete approved plan and actual files under the root.
+ * 0 exact match, 2 discrepancies, -1 unable to complete the check. */
+struct cc_migration {
+    uint64_t expected, verified, missing, pending, unexpected, mismatch;
+    uint64_t expected_bytes, verified_bytes, missing_bytes, pending_bytes;
+    uint64_t unexpected_bytes, mismatch_bytes;
+};
+int cc_verify_migration(const char *target, const struct cc_placement *items, size_t n,
+                        const char *expected, int target_fd, struct cc_migration *report,
+                        struct cc_error *err);
+/* Read the durable job state without streaming destination contents. */
+int cc_migration_status(const char *target, const struct cc_placement *items, size_t n,
+                        const char *expected, int target_fd, uint64_t offset, uint64_t limit,
+                        FILE *out, struct cc_error *err);
 /* Scope is a nonempty relative archive destination path. A file selects
  * one placement, a directory also selects descendants at component boundaries. */
 int cc_audit_scope(const char *target, const char *subtree, struct cc_error *err);

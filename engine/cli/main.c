@@ -15,13 +15,21 @@ static const char help[] =
     "ccurate init PROJECT NAME\n"
     "ccurate scan PROJECT CATALOG ROOT LABEL NOTE [EXCLUSION ...]\n"
     "ccurate attach PROJECT CATALOG\n"
-    "ccurate status|approve|layout-load PROJECT\n"
+    "ccurate status|validate|approve|layout-load PROJECT\n"
     "ccurate layout-save PROJECT STATE\n"
+    "ccurate goal|coverage|labels PROJECT\n"
+    "ccurate set-goal PROJECT all|subset|decide\n"
+    "ccurate decisions PROJECT UUID RELATIVE_PATH\n"
+    "ccurate review PROJECT UUID RELATIVE_PATH on|off|toggle\n"
+    "ccurate reject PROJECT UUID RELATIVE_PATH on|off\n"
+    "ccurate tag|collection PROJECT UUID RELATIVE_PATH path|content NAME on|off\n"
+    "ccurate members PROJECT tag|collection NAME OFFSET LIMIT\n"
     "ccurate describe PROJECT UUID LABEL NOTE\n"
     "ccurate bind|locate PROJECT UUID ROOT_OR_CATALOG\n"
     "ccurate refresh-confirmed PROJECT UUID (allow verified mass removal)\n"
     "ccurate unbind|detach|refresh|incremental|exclusions PROJECT UUID\n"
-    "ccurate exclude|locations|quality|similarity PROJECT UUID RELATIVE_PATH\n"
+    "ccurate exclude|live-path|quality|similarity PROJECT UUID RELATIVE_PATH\n"
+    "ccurate locations PROJECT UUID RELATIVE_PATH [OFFSET LIMIT]\n"
     "ccurate list PROJECT UUID DIRECTORY [OFFSET LIMIT]\n"
     "ccurate directory PROJECT UUID DIRECTORY ORDER FILTER OFFSET LIMIT\n"
     "  ORDER    name, size, paths, sources, plan, status, mode, mtime or btime. Prefix - for "
@@ -33,6 +41,8 @@ static const char help[] =
     "ccurate capacity PROJECT [UUID ...]\n"
     "ccurate exposure PROJECT UUID [UUID ...]\n"
     "ccurate donors PROJECT\n"
+    "ccurate groups PROJECT sources|paths|min-sources|min-paths COUNT OFFSET LIMIT [UUID ...]\n"
+    "ccurate groups PROJECT only UUID[,UUID...] OFFSET LIMIT [UUID ...]\n"
     "ccurate content PROJECT OFFSET LIMIT\n"
     "ccurate pair PROJECT UUID UUID OFFSET LIMIT\n"
     "ccurate single PROJECT UUID OFFSET LIMIT\n"
@@ -40,8 +50,15 @@ static const char help[] =
     "ccurate move PROJECT OUTPUT_PATH NEW_PATH\n"
     "ccurate undo|redo PROJECT\n"
     "ccurate remove PROJECT OUTPUT_PATH\n"
+    "ccurate plan-tree PROJECT DIRECTORY OFFSET LIMIT\n"
     "ccurate plan|plan-details PROJECT [OFFSET LIMIT]\n"
-    "ccurate preflight|execute PROJECT TARGET\n"
+    "ccurate preflight PROJECT TARGET\n"
+    "ccurate execute PROJECT TARGET [--review TOKEN | --interactive]\n"
+    "  Use the preflight token or interactive confirmation for the first write.\n"
+    "  Resume an already bound project with execute PROJECT TARGET.\n"
+    "ccurate compare-archive PROJECT TARGET_OR_LEDGER [OFFSET LIMIT]\n"
+    "ccurate job-status PROJECT TARGET [OFFSET LIMIT]\n"
+    "ccurate verify-migration PROJECT TARGET\n"
     "ccurate verify PROJECT_OR_CATALOG\n"
     "ccurate archive-verify TARGET\n"
     "ccurate audit TARGET [SUBTREE]\n"
@@ -99,7 +116,30 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
         free(tool);
         return cc_fail(err, "Cannot launch media helper");
     }
-    struct cc_job job = {.output = stdout};
+    struct cc_job job = {.output = stdout, .review_token = ""};
+    if (!strcmp(argv[1], "execute") && argc == 6 && !strcmp(argv[4], "--review")) {
+        if (strlen(argv[5]) != 64)
+            return cc_fail(err, "Pass the review token from preflight");
+        job.review_token = argv[5];
+        argc = 4;
+    } else if (!strcmp(argv[1], "execute") && argc == 5 && !strcmp(argv[4], "--interactive")) {
+        struct cc_review review = {.fd = -1};
+        struct cc_job pinned = {.output = stdout, .target = &review};
+        char *check[] = {argv[0], "preflight", argv[2], argv[3], NULL};
+        int rc = cc_run(&pinned, 4, check, err);
+        if (!rc) {
+            char line[16];
+            fprintf(stderr, "Destination checked and pinned: %s\nType COPY to execute: ", argv[3]);
+            fflush(stderr);
+            if (!fgets(line, sizeof(line), stdin) || strcmp(line, "COPY\n") || cc_cancelled)
+                rc = cc_fail(err, "Copy cancelled");
+            else
+                rc = cc_run(&pinned, 4, argv, err);
+        }
+        if (review.fd >= 0)
+            close(review.fd);
+        return rc;
+    }
     return cc_run(&job, argc, argv, err);
 }
 int main(int argc, char **argv)
@@ -115,7 +155,7 @@ int main(int argc, char **argv)
                 *err.message ? err.message
                 : rc == 2    ? "Mount the missing source and resume"
                              : "Operation failed");
-    if (!rc && (fflush(stdout) || ferror(stdout)))
+    if (fflush(stdout) || ferror(stdout))
         return 1;
     return rc < 0 ? 1 : rc;
 }

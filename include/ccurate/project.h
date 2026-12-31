@@ -33,20 +33,43 @@ struct cc_selection {
     uint32_t source, kind, n_facts;
 };
 enum cc_edit { CC_EDIT_NONE, CC_EDIT_DROP, CC_EDIT_RESTORE, CC_EDIT_RENAME };
+struct cc_span {
+    size_t first, length;
+};
 struct cc_delta {
     struct cc_selection *saved;
-    size_t *positions, n;
+    struct cc_span *spans;
+    char *from, *to;
+    size_t n, n_spans;
     enum cc_edit op;
-    bool redo;
+};
+#define CC_MAX_EDITS 32
+struct cc_history {
+    struct cc_delta edits[CC_MAX_EDITS];
+    size_t count, cursor;
+};
+enum cc_goal { CC_GOAL_ALL, CC_GOAL_SUBSET, CC_GOAL_DECIDE };
+enum cc_decision_kind { CC_REVIEWED, CC_REJECTED, CC_TAG, CC_COLLECTION };
+struct cc_decision {
+    char *path, *name;
+    struct cc_key *key; /* present only for labels on verified nonempty content */
+    uint32_t source;
+    enum cc_decision_kind kind;
 };
 struct cc_project {
-    struct cc_delta edit;
+    struct cc_project_image *image; /* immutable storage when reading a shared view */
+    uint64_t planned_bytes;
+    struct cc_history history;
+    struct cc_decision *decisions;
+    size_t n_decisions;
+    enum cc_goal goal;
     size_t duplicates;
     char *name, *layout, *notes;
     char archive[37], revision[37], snapshot[65];
     uint8_t prior[32];
     struct cc_source *sources;
     struct cc_selection *items;
+    struct cc_selection **by_destination; /* validated order, owned by a project image */
     struct cc_stamp *stamps;
     size_t n_stamps;
     size_t count, n, capacity, slots;
@@ -55,12 +78,20 @@ struct cc_project {
 };
 void cc_project_close(struct cc_project *p);
 int cc_project_read(const char *file, struct cc_project *p, struct cc_error *err);
+/* Query only. Use cc_project_read for validation, writes and edit previews. */
+int cc_project_view(const char *file, struct cc_project *p, struct cc_error *err);
 int cc_project_store(const char *file, struct cc_project *p, bool create, struct cc_error *err);
 int cc_guard(const char *key, bool exclusive, struct cc_error *err);
 char *cc_canonical(const char *path);
 bool cc_under(const char *root, const char *path);
 int cc_source_id(struct cc_project *p, const char *uuid);
+bool cc_rejected(const struct cc_project *p, size_t source, const char *path);
+bool cc_reviewed(const struct cc_project *p, size_t source, const char *path);
+int cc_decide(struct cc_project *p, const char *op, int n, char **args, struct cc_error *err);
+void cc_decision_detach(struct cc_project *p, size_t source);
+int cc_decision_prune(struct cc_project *p, struct cc_error *err);
 int cc_open_sources(struct cc_project *p, struct cc_error *err);
+int cc_path_order(const char *left, const char *right);
 int cc_plan_check(struct cc_project *p, struct cc_error *err);
 bool cc_covered(struct cc_project *p, const struct cc_entry *e, size_t source);
 int cc_plan_batch(struct cc_project *p, size_t source, int n, char **pairs, bool preview,
@@ -79,8 +110,15 @@ struct cc_target {
     bool execute;
 };
 int cc_plan_run(struct cc_project *p, const struct cc_target *target, struct cc_error *err);
+int cc_plan_status(struct cc_project *p, const char *target, int fd, uint64_t offset,
+                   uint64_t limit, struct cc_error *err);
+int cc_plan_verify(struct cc_project *p, const char *target, int fd, struct cc_migration *report,
+                   struct cc_error *err);
 typedef int (*cc_match_fn)(const char *uuid, struct cc_entry *entry, uint64_t paths, size_t sources,
                            void *context);
+int cc_filtered_content(struct cc_project *p, int n, char **ids, const char *dimension,
+                        const char *value, uint64_t offset, uint64_t limit, cc_match_fn visit,
+                        void *context, struct cc_error *err);
 int cc_content(struct cc_project *p, uint64_t offset, uint64_t limit, cc_match_fn visit,
                void *context, struct cc_error *err);
 int cc_capacity(struct cc_project *p, int n, char **ids, struct cc_error *err);

@@ -168,3 +168,26 @@ Run `CC_BENCH_DIRECTORY=1 make bench SCALE=17000000 SOURCES=0` for the one-catal
 This run produced 1,565,618,176 bytes (92.10 bytes per file), built in 98.06 s, opened in 20.4 ms and verified in 22.77 s. The median of 100,000 warm digest hits was 5.40 µs. A retained 32-bit order for all 17 million matches takes 68,000,000 bytes per tab, apart from the query descriptor and allocator overhead. Sorting also uses temporary arrays. These timings exclude project loading, GTK rendering, physical media and tree traversal. Cross-catalog rankings require additional work.
 
 The retained order is scoped by source UUID, publication, sibling range, query and, for content-dependent columns, project snapshot. A source-local group number is meaningful only in that publication. Across catalogs, the engine compares all 64 digest bytes and the length. An empty file or directory is covered by its exact source and path. Empty files can still receive multiple destinations.
+
+## Reading a large approved project
+
+The Linux session test creates one folder and distinct four-byte files, scans and disconnects the source, then asks for the first 100 root entries. Every query returns the same one folder. Both modes use the same in-process command, reopen the source catalog and format the output. The session checks byte-identical results. The directory-order cache is disabled to isolate project handling. The full-read mode decodes the complete revision 3 project and rebuilds and validates the plan. The shared mode borrows a previously checked immutable project, as the desktop can do between requests.
+
+| Generated files | Project state | Project bytes | Full read | Shared read |
+|---:|---|---:|---:|---:|
+| 50,000 | Empty | 372 | 0.100 ms | 0.093 ms |
+| 50,000 | Draft | 5,650,506 | 23.176 ms | 0.093 ms |
+| 50,000 | Approved | 8,300,645 | 38.439 ms | 0.123 ms |
+| 250,000 | Empty | 372 | 0.273 ms | 0.260 ms |
+| 250,000 | Draft | 28,550,506 | 420.178 ms | 0.311 ms |
+| 250,000 | Approved | 41,800,645 | 244.154 ms | 0.277 ms |
+
+These are seven-sample medians after one warm-up per mode on shared Linux x86-64, GCC `-O2`, tmpfs, 31 December 2026. Other workloads were running, including during the slower large draft trial. The planned folder adds one placement. The experiment excludes process startup, cold storage, GTK rendering, writes, initial approval and the actual copy. It does not establish latency at 17 million placements. A writer still needs its own decoded project and rewrites the complete file. Transfer operations allocate a contiguous span for all approved origins.
+
+Run on a disposable test host with enough free inodes and space under `/tmp`. The test removes its own fixture on success.
+
+~~~sh
+make out/session-test
+CC_BENCH_PLAN=50000 out/session-test
+CC_BENCH_PLAN=250000 out/session-test
+~~~

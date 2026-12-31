@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 
-from system import run, scan, rows
+from system import first_copy, run, scan, rows
 
 
 def lock(name):
@@ -46,12 +46,12 @@ with tempfile.TemporaryDirectory() as work:
     run('preflight', 'session', 'clash', expected=1)
     assert sorted(os.listdir('clash')) == ['duplicate']
     Path('redirect/folder').symlink_to('../elsewhere', target_is_directory=True)
-    run('execute', 'session', 'redirect', expected=1)
+    first_copy('session', 'redirect', expected=1)
     assert not list(Path('elsewhere').iterdir())
-    run('execute', 'session', 'A', expected=1)
+    first_copy('session', 'A', expected=1)
     assert sorted(os.listdir('A')) == ['image']
     Path('A/image').write_bytes(b'BBBB')
-    run('execute', 'session', 'target')
+    first_copy('session', 'target')
     assert Path('target/folder/result').read_bytes() == b'AAAA'
     assert rows('list', 'session', a, '')[0][-1] == hashlib.sha512(b'BBBB').hexdigest()
     assert rows('compare', 'session')[0] == ['total', '2', '8']
@@ -84,7 +84,7 @@ with tempfile.TemporaryDirectory() as work:
     for folder in ('D', 'E'):
         os.rename(folder, folder + '-offline')
         Path(folder).mkdir()
-    run('execute', 'curation', 'result', expected=2)
+    first_copy('curation', 'result', expected=2)
     assert Path('D.ccs').read_bytes() == before
     run('execute', 'curation', 'other', expected=1)
     assert not list(Path('other').iterdir())
@@ -116,7 +116,7 @@ with tempfile.TemporaryDirectory() as work:
     run('approve', 'curation')
     Path('D/a').write_bytes(b'new')
     Path('D/b').unlink()
-    run('execute', 'curation', 'result', expected=2)
+    first_copy('curation', 'result', expected=2)
     assert not Path('result/dest').exists()
     assert rows('status', 'curation')[0][2] == '0'
     listing = rows('list', 'curation', d, '')
@@ -177,7 +177,7 @@ with tempfile.TemporaryDirectory() as work:
     run('refresh', 'p', a, expected=1)
     run('add', 'p', a, 'name', 'original')
     run('approve', 'p')
-    run('execute', 'p', 'result', expected=2)
+    first_copy('p', 'result', expected=2)
     assert Path('A.cci').read_bytes() == before
     assert not Path('result/original').exists()
     os.rename('mount', 'disconnected-b')

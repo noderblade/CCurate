@@ -75,7 +75,7 @@ Linux retains [confined traversal](https://man7.org/linux/man-pages/man2/openat2
 
 ## Current binding and approval implementation
 
-In project revision 2 the registry stores the optional volume UUID and directory birth time once per source. Linux tries a descriptor-based UUID query and then an unambiguous canonical alias under `/dev/disk/by-uuid` on older kernels. macOS requests the UUID of the containing volume. Missing hints are allowed. A cloned filesystem may share its UUID and timestamps. The application cannot prove that two byte-identical copies are physically distinct.
+In [project revision 3](../../../engine/project/FORMAT.md) the registry stores the optional volume UUID and directory birth time once per source. Linux tries a descriptor-based UUID query and then an unambiguous canonical alias under `/dev/disk/by-uuid` on older kernels. macOS requests the UUID of the containing volume. Missing hints are allowed. A cloned filesystem may share its UUID and timestamps. The application cannot prove that two byte-identical copies are physically distinct.
 
 1. Opening a project compares the stored hints with the directory at the bound path. A conflict excludes live reads and normal refresh. The offline catalog stays accessible. The desktop review token also covers the observed hints.
 2. An ordinary refresh pins the root, checks continuity again and uses fresh hashes when the binding lacks independent evidence. Existing disappearance checks still apply. The exceptional confirmation route verifies the bound directory again and records the new hints after successful publication.

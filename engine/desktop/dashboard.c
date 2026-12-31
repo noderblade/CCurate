@@ -12,6 +12,10 @@ struct edge {
 
 struct plot {
     gboolean graph, treemap;
+    GtkWidget *canvas, *focus, *minimum, *summary;
+    guint highlighted;
+    guint focus_id;
+    double threshold;
     GPtrArray *labels;
     GArray *edges;
     double max, total;
@@ -83,6 +87,12 @@ static void draw_blocks(cairo_t *cr, struct plot *plot, guint start, guint end, 
     }
 }
 
+static gboolean visible_edge(const struct plot *plot, const struct edge *e)
+{
+    return e->bytes && e->bytes >= plot->threshold &&
+           (!plot->focus_id || e->a + 1 == plot->focus_id || e->b + 1 == plot->focus_id);
+}
+
 static void draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data)
 {
     struct plot *plot = data;
@@ -103,17 +113,20 @@ static void draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data)
     for (guint i = 0; i < plot->edges->len; i++) {
         struct edge e = g_array_index(plot->edges, struct edge, i);
         const double *c = colors[i % G_N_ELEMENTS(colors)];
-        if (!e.bytes)
+        if (!visible_edge(plot, &e))
             continue;
         if (plot->graph) {
             struct point a = position(e.a, n, w, h);
             struct point b = position(e.b, n, w, h);
-            cairo_set_source_rgba(cr, .48, .72, 1, .72);
+            if (plot->highlighted == i + 1)
+                cairo_set_source_rgb(cr, 1, .79, .43);
+            else
+                cairo_set_source_rgba(cr, .48, .72, 1, plot->highlighted ? .25 : .72);
             cairo_set_line_width(cr, 1 + sqrt(e.bytes / plot->max) * 8);
             cairo_move_to(cr, a.x, a.y);
             cairo_line_to(cr, b.x, b.y);
             cairo_stroke(cr);
-            if (n <= 5) {
+            if (n <= 5 || plot->highlighted == i + 1 || (plot->focus_id && n <= 10)) {
                 g_autofree char *size = g_format_size_full(e.bytes, G_FORMAT_SIZE_IEC_UNITS);
                 cairo_set_source_rgb(cr, .09, .14, .20);
                 cairo_rectangle(cr, (a.x + b.x) / 2 - 46, (a.y + b.y) / 2 - 11, 92, 22);
@@ -153,7 +166,8 @@ static struct plot *chart(GtkWidget *box, gboolean graph, const char *title)
     plot->text = g_strdup(title);
     plot->graph = graph;
     GtkWidget *area = put(box, gtk_drawing_area_new(), NULL);
-    gtk_widget_set_size_request(area, graph ? 510 : 225, graph ? 340 : 225);
+    plot->canvas = area;
+    gtk_widget_set_size_request(area, graph ? 430 : 225, graph ? 340 : 225);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), draw, plot, free_plot);
     return plot;
 }
@@ -206,17 +220,14 @@ static GtkWidget *pair_button(struct desk *d, const char *name, const char *a, c
     return button;
 }
 
-static void inspect_edge(GtkGestureClick *gesture, gint count, double x, double y, gpointer data)
+static guint hit_edge(struct plot *plot, double x, double y)
 {
-    struct plot *plot = data;
-    (void)count;
-    GtkWidget *area = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
-    double w = gtk_widget_get_width(area), h = gtk_widget_get_height(area);
-    double best = 14;
-    const struct edge *chosen = NULL;
+    double w = gtk_widget_get_width(plot->canvas), h = gtk_widget_get_height(plot->canvas);
+    double best = 12;
+    guint chosen = 0;
     for (guint i = 0; i < plot->edges->len; i++) {
         const struct edge *e = &g_array_index(plot->edges, struct edge, i);
-        if (!e->bytes)
+        if (!visible_edge(plot, e))
             continue;
         struct point a = position(e->a, plot->ids->len, w, h);
         struct point b = position(e->b, plot->ids->len, w, h);
@@ -225,12 +236,156 @@ static void inspect_edge(GtkGestureClick *gesture, gint count, double x, double 
         double dist = hypot(a.x + t * dx - x, a.y + t * dy - y);
         if (t > 0 && t < 1 && dist < best) {
             best = dist;
-            chosen = e;
+            chosen = i + 1;
         }
     }
-    if (chosen)
-        filter_matches(plot->desk, g_ptr_array_index(plot->ids, chosen->a),
-                       g_ptr_array_index(plot->ids, chosen->b));
+    return chosen;
+}
+
+static void graph_summary(struct plot *plot)
+{
+    g_autofree char *message = NULL;
+    if (plot->highlighted) {
+        struct edge e = g_array_index(plot->edges, struct edge, plot->highlighted - 1);
+        g_autofree char *size = g_format_size_full(e.bytes, G_FORMAT_SIZE_IEC_UNITS);
+        char **a = lookup(plot->desk, g_ptr_array_index(plot->ids, e.a));
+        char **b = lookup(plot->desk, g_ptr_array_index(plot->ids, e.b));
+        if (a && b)
+            message =
+                g_strdup_printf("%s    ↔    %s      /      %s shared    ·    Click to inspect",
+                                a[label], b[label], size);
+    }
+    if (!message) {
+        guint shown = 0, nonzero = 0;
+        for (guint i = 0; i < plot->edges->len; i++) {
+            struct edge e = g_array_index(plot->edges, struct edge, i);
+            nonzero += !!e.bytes;
+            shown += visible_edge(plot, &e);
+        }
+        g_autofree char *size =
+            g_format_size_full((guint64)plot->threshold, G_FORMAT_SIZE_IEC_UNITS);
+        message = g_strdup_printf("%u links shown    ·    %u hidden    ·    %u with no verified "
+                                  "overlap    /    Minimum %s",
+                                  shown, nonzero - shown, plot->edges->len - nonzero, size);
+    }
+    gtk_label_set_text(GTK_LABEL(plot->summary), message);
+    gtk_widget_set_tooltip_text(plot->summary, message);
+    gtk_widget_queue_draw(plot->canvas);
+}
+
+static void highlight_edge(GtkEventControllerMotion *controller, double x, double y, gpointer data)
+{
+    (void)controller;
+    struct plot *plot = data;
+    guint id = hit_edge(plot, x, y);
+    if (id != plot->highlighted) {
+        plot->highlighted = id;
+        graph_summary(plot);
+    }
+}
+
+static void leave_edge(GtkEventControllerMotion *controller, gpointer data)
+{
+    (void)controller;
+    struct plot *plot = data;
+    plot->highlighted = 0;
+    graph_summary(plot);
+}
+
+static void graph_filter(GtkWidget *control, gpointer data)
+{
+    (void)control;
+    struct plot *plot = data;
+    plot->focus_id = gtk_drop_down_get_selected(GTK_DROP_DOWN(plot->focus));
+    plot->threshold = plot->max * (gtk_range_get_value(GTK_RANGE(plot->minimum)) / 100.);
+    plot->highlighted = 0;
+    graph_summary(plot);
+}
+
+static void focus_source(GObject *control, GParamSpec *spec, gpointer data)
+{
+    (void)spec;
+    graph_filter(GTK_WIDGET(control), data);
+}
+
+static void reset_graph(GtkWidget *control, gpointer data)
+{
+    struct plot *plot = data;
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(plot->focus), 0);
+    gtk_range_set_value(GTK_RANGE(plot->minimum), 0);
+    graph_filter(control, data);
+}
+
+static void inspect_edge(GtkGestureClick *gesture, gint count, double x, double y, gpointer data)
+{
+    struct plot *plot = data;
+    (void)gesture;
+    (void)count;
+    for (guint i = 0; i < plot->ids->len; ++i) {
+        struct point a = position(i, plot->ids->len, gtk_widget_get_width(plot->canvas),
+                                  gtk_widget_get_height(plot->canvas));
+        if (hypot(a.x - x, a.y - y) <= 22) {
+            gtk_drop_down_set_selected(GTK_DROP_DOWN(plot->focus),
+                                       plot->focus_id == i + 1 ? 0 : i + 1);
+            return;
+        }
+    }
+    guint hit = hit_edge(plot, x, y);
+    if (!hit)
+        return;
+    struct edge chosen = g_array_index(plot->edges, struct edge, hit - 1);
+    filter_matches(plot->desk, g_ptr_array_index(plot->ids, chosen.a),
+                   g_ptr_array_index(plot->ids, chosen.b));
+}
+
+static void graph_controls(GtkWidget *box, struct plot *plot)
+{
+    GtkWidget *line = row(box, 12);
+    GtkStringList *options = gtk_string_list_new(NULL);
+    gtk_string_list_append(options, "All sources");
+    for (guint i = 0; i < plot->ids->len; i++) {
+        char **s = lookup(plot->desk, g_ptr_array_index(plot->ids, i));
+        g_autofree char *label_text =
+            g_strdup_printf("%s  ·  %s", (char *)g_ptr_array_index(plot->labels, i), s[label]);
+        gtk_string_list_append(options, label_text);
+    }
+    plot->focus = put(line, gtk_drop_down_new(G_LIST_MODEL(options), NULL), NULL);
+    caption(line, "small", "MINIMUM OVERLAP");
+    plot->minimum =
+        stretch(put(line, gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0, 100, 1), NULL));
+    gtk_widget_set_size_request(plot->minimum, 106, -1);
+    gtk_widget_set_tooltip_text(plot->minimum, "Percentage of the largest verified overlap");
+    action(line, "Reset", "border", G_CALLBACK(reset_graph), plot);
+    plot->summary = caption(box, "sub", "All links");
+    g_signal_connect(plot->focus, "notify::selected", G_CALLBACK(focus_source), plot);
+    g_signal_connect(plot->minimum, "value-changed", G_CALLBACK(graph_filter), plot);
+    GtkEventController *motion = gtk_event_controller_motion_new();
+    g_signal_connect(motion, "motion", G_CALLBACK(highlight_edge), plot);
+    g_signal_connect(motion, "leave", G_CALLBACK(leave_edge), plot);
+    gtk_widget_add_controller(plot->canvas, motion);
+    graph_summary(plot);
+}
+
+/* Persist the filter and the exact selected UUIDs in the result tab.
+ * The current focus and later graph changes cannot broaden that scope. */
+static GtkWidget *group_button(struct plot *plot, const char *title, const char *metric,
+                               const char *value)
+{
+    GString *query = g_string_new("@groups:");
+    g_string_append_printf(query, "%s:%s", metric, value);
+    for (guint i = 0; i < plot->ids->len; ++i)
+        g_string_append_printf(query, ":%s", (char *)g_ptr_array_index(plot->ids, i));
+    GtkWidget *button = pair_button(plot->desk, title, g_ptr_array_index(plot->ids, 0), query->str);
+    g_string_free(query, TRUE);
+    return button;
+}
+
+static char *coverage_text(guint64 shared, char **source)
+{
+    guint64 total = g_ascii_strtoull(source[distinct], NULL, 10);
+    if (!total)
+        return g_strdup("—");
+    return g_strdup_printf("%.1f%%", 100. * shared / total);
 }
 
 static void compare_rows(struct desk *d, struct page *p, char **lines)
@@ -269,16 +424,37 @@ static void compare_rows(struct desk *d, struct page *p, char **lines)
     GtkWidget *buckets = card(counts, "Copies by source count");
     GtkWidget *paths = card(counts, "Copies by path count");
     GtkWidget *pairs = card(box, "Pair comparison    /    Distinct bytes counted once per pair");
+    guint64 remaining_count[2] = {0}, remaining_size[2] = {0};
+    for (char **item = lines; *item; item++) {
+        g_auto(GStrv) entry = fields(*item, 3);
+        if (entry && !strcmp(entry[0], "total")) {
+            remaining_count[0] = remaining_count[1] = g_ascii_strtoull(entry[1], NULL, 10);
+            remaining_size[0] = remaining_size[1] = g_ascii_strtoull(entry[2], NULL, 10);
+        }
+    }
     for (char **item = lines; *item; item++) {
         g_auto(GStrv) entry = fields(*item, 4);
         if (!entry)
             continue;
         if (!strcmp(entry[0], "bucket") || !strcmp(entry[0], "paths")) {
             gboolean by_source = !strcmp(entry[0], "bucket");
-            g_autofree char *name = g_strdup_printf("%s %s    /    %s files", entry[1],
-                                                    by_source ? "sources" : "paths", entry[2]);
-            measure(by_source ? buckets : paths, name, g_ascii_strtoull(entry[3], NULL, 10),
-                    "mint");
+            guint index = by_source ? 0 : 1;
+            GtkWidget *line = row(by_source ? buckets : paths, 6);
+            g_autofree char *amount = size_text(entry[3]);
+            g_autofree char *name =
+                g_strdup_printf("Exactly %s   ·   %s   /   %s", entry[1], entry[2], amount);
+            stretch(put(line, group_button(plot, name, by_source ? "sources" : "paths", entry[1]),
+                        NULL));
+            g_autofree char *total =
+                g_format_size_full(remaining_size[index], G_FORMAT_SIZE_IEC_UNITS);
+            g_autofree char *at_least = g_strdup_printf("≥ %s   ·   %" G_GUINT64_FORMAT "   /   %s",
+                                                        entry[1], remaining_count[index], total);
+            stretch(
+                put(line,
+                    group_button(plot, at_least, by_source ? "min-sources" : "min-paths", entry[1]),
+                    NULL));
+            remaining_count[index] -= g_ascii_strtoull(entry[2], NULL, 10);
+            remaining_size[index] -= g_ascii_strtoull(entry[3], NULL, 10);
         } else if (!strcmp(entry[0], "pair") && entry[4]) {
             guint a = source_number(plot, entry[1]), b = source_number(plot, entry[2]);
             if (a >= plot->ids->len || b >= plot->ids->len)
@@ -289,15 +465,26 @@ static void compare_rows(struct desk *d, struct page *p, char **lines)
             g_autofree char *size = size_text(entry[4]);
             g_autofree char *name = g_strdup_printf("%s    ↔    %s      /      %s files    ·    %s",
                                                     sa[label], sb[label], entry[3], size);
-            put(pairs, pair_button(d, name, entry[1], entry[2]), NULL);
+            GtkWidget *line = row(pairs, 10);
+            stretch(put(line, pair_button(d, name, entry[1], entry[2]), NULL));
+            g_autofree char *left = coverage_text(bytes, sa);
+            g_autofree char *right = coverage_text(bytes, sb);
+            caption(line, "sub", "%s  %s   /   %s  %s", (char *)g_ptr_array_index(plot->labels, a),
+                    left, (char *)g_ptr_array_index(plot->labels, b), right);
+            g_autofree char *only = g_strdup_printf("%s,%s", entry[1], entry[2]);
+            put(line, group_button(plot, "Only these two", "only", only), NULL);
             gtk_grid_attach(GTK_GRID(grid), pair_button(d, size, entry[1], entry[2]), a + 1, b + 1,
                             1, 1);
             gtk_grid_attach(GTK_GRID(grid), pair_button(d, size, entry[2], entry[1]), b + 1, a + 1,
                             1, 1);
         }
     }
+    graph_controls(graph, plot);
     caption(graph, "sub",
-            "Select an edge to inspect shared files. Line width reflects shared bytes.");
+            "Select a source to focus. Hover for size or select a link to inspect shared files.");
+    caption(pairs, "sub",
+            "Percentages show the fraction of each source’s distinct bytes. Exclusive matches use "
+            "the checked sources.");
 }
 
 static void toggle_chart(GtkWidget *button, gpointer data)

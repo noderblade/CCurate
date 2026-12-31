@@ -11,12 +11,17 @@ from urllib.parse import unquote_to_bytes
 binary = Path(sys.argv[1]).resolve()
 
 
-def run(*args, expected=0):
+def run(*args, expected=0, input_data=None):
     cp = subprocess.run([binary, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                        timeout=60, check=False)
+                        timeout=60, check=False, input=input_data)
     assert cp.returncode == expected, (args, cp.returncode, cp.stdout, cp.stderr)
     assert b'runtime error:' not in cp.stderr, cp.stderr
     return cp.stdout.decode('utf-8').strip('\n')
+
+
+def first_copy(project, target, expected=0):
+    # The explicit confirmation remains pinned even on roots without birth times.
+    return run('execute', project, target, '--interactive', expected=expected, input_data=b'COPY\n')
 
 
 def rows(*args):
@@ -105,7 +110,7 @@ def workflow():
     assert run('layout-load', 'session') == 'tabs=(A+B)/C'
     run('preflight', 'session', 'output')
     assert not list(Path('output').iterdir())
-    run('execute', 'session', 'output', expected=2)
+    first_copy('session', 'output', expected=2)
     assert not Path('output/portraits/today').exists()
     run('execute', 'session', 'unrelated', expected=1)
     assert not list(Path('unrelated').iterdir())

@@ -11,6 +11,9 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#ifdef __linux__
+#include <sys/xattr.h>
+#endif
 #include <unistd.h>
 
 static struct cc_error error;
@@ -326,6 +329,198 @@ static void waiting_donor(struct cc_placement *p)
     check(!cc_archive_verify("wait", true, &error));
 }
 
+static void cancel_after_directories(void *context, const char *line)
+{
+    (void)context;
+    if (strstr(line, "Verifying output"))
+        cc_cancelled = 1;
+}
+
+static char *job_page(const char *target, const struct cc_placement *plan, size_t count,
+                      uint64_t offset, uint64_t limit)
+{
+    char id[37], *result = NULL;
+    size_t size = 0;
+    check(!cc_archive_identity(target, id, &error));
+    FILE *f = open_memstream(&result, &size);
+    check(f && !cc_migration_status(target, plan, count, id, -1, offset, limit, f, &error));
+    check(!fclose(f) && result && size);
+    return result;
+}
+
+static void job_suppliers(char *a, char *b)
+{
+    check(!mkdir("jobs", 0700));
+    struct cc_origin donors[] = {origin(a, "a", "picture", 0640, false),
+                                 origin(a, "a", "alias", 0640, false),
+                                 origin(b, "b", "other", 0600, false)};
+    for (size_t i = 0; i < 3; i++)
+        donors[i].live = NULL;
+    struct cc_origin empty = origin(a, "a", "zero", 0600, false);
+    empty.live = NULL;
+    struct cc_placement plan[] = {{"name%\t", donors, 3}, {"zero", &empty, 1}};
+    check(cc_execute("jobs", plan, 2, &error) == 2);
+    char *text = job_page("jobs", plan, 2, 0, 1);
+    char expected[512];
+    snprintf(expected, sizeof(expected),
+             "job\t2\t13\t0\t0\t2\t13\t0\t0\t0\t0\n"
+             "supplier\t%s\t2\t13\nsupplier\t%s\t1\t13\n"
+             "pending\tname%%25%%09\t13\tnew\t%s,%s\n",
+             a, b, a, b);
+    check(!strcmp(text, expected));
+    free(text);
+    text = job_page("jobs", plan, 2, 1, 1);
+    check(strstr(text, "pending\tzero\t0\tnew\t") && !strstr(text, "name%25"));
+    free(text);
+    text = job_page("jobs", plan, 2, 2, 1);
+    check(!strstr(text, "pending\t"));
+    free(text);
+}
+
+static void deferred_directory(char *uuid)
+{
+    check(!mkdir("a/tree", 0700) && !mkdir("a/tree/inside", 0700));
+    check(!mkdir("resume", 0700) && !mkdir("cancel", 0700));
+    file("a/tree/inside/file", "test");
+    struct cc_origin dir = origin(uuid, "a", "tree", 0555, true);
+    struct cc_origin inner = origin(uuid, "a", "tree/inside", 0555, true);
+    struct cc_origin other = origin(uuid, "a", "empty", 0755, true);
+    struct cc_origin child = origin(uuid, "a", "tree/inside/file", 0640, false);
+    struct cc_placement items[] = {{"tree/inside/file", &child, 1},
+                                   {"tree", &dir, 1},
+                                   {"tree/inside", &inner, 1},
+                                   {"tree!", &other, 1}};
+    child.live = NULL;
+    check(cc_execute("resume", items, 4, &error) == 2);
+    struct stat s;
+    check(!stat("resume/tree", &s) && (s.st_mode & 0777) == 0700);
+    check(!stat("resume/tree/inside", &s) && (s.st_mode & 0777) == 0700);
+    check(!stat("resume/tree!", &s) && (s.st_mode & 0777) == 0755);
+    check(!cc_archive_verify("resume", false, &error));
+    check(cc_archive_verify("resume", true, &error) < 0);
+    check(!cc_audit_scope("resume", "tree!", &error));
+    char identity[37];
+    check(!cc_archive_identity("resume", identity, &error));
+    struct cc_migration report;
+    check(cc_verify_migration("resume", items, 4, identity, -1, &report, &error) == 2);
+    check(report.expected == 4 && report.verified == 1 && report.pending == 3);
+    check(report.expected_bytes == 4 && report.pending_bytes == 4);
+    char *text = job_page("resume", items, 4, 0, 100);
+    check(strstr(text, "pending\ttree\t0\tready\t\n") &&
+          strstr(text, "pending\ttree/inside/file\t4\tnew\t"));
+    free(text);
+    child.live = "a";
+    check(!rename("resume/tree", "resume/save") && !mkdir("resume/tree", 0700));
+    check(cc_preflight("resume", items, 4, &error) < 0);
+    check(cc_execute("resume", items, 4, &error) < 0);
+    check(!rmdir("resume/tree") && !rename("resume/save", "resume/tree"));
+    check(!cc_preflight("resume", items, 4, &error));
+    check(!cc_execute("resume", items, 4, &error));
+    check(!stat("resume/tree", &s) && (s.st_mode & 0777) == 0555 && s.st_mtime == 1011111111);
+    check(!stat("resume/tree/inside", &s) && (s.st_mode & 0777) == 0555);
+    check(!cc_archive_verify("resume", true, &error));
+    check(!cc_verify_migration("resume", items, 4, identity, -1, &report, &error));
+    check(report.verified == 4 && report.verified_bytes == 4 && !report.pending);
+    check(!chmod("resume/tree", 0700) && !chmod("resume/tree/inside", 0700));
+    check(cc_archive_verify("resume", true, &error) < 0);
+    check(cc_verify_migration("resume", items, 4, identity, -1, &report, &error) == 2);
+    check(report.mismatch == 2 && !report.mismatch_bytes && report.verified == 2);
+
+    struct cc_job job = {.progress = cancel_after_directories};
+    cc_active_job = &job;
+    check(cc_execute("cancel", items, 4, &error) < 0 && cc_cancelled);
+    cc_active_job = NULL;
+    cc_cancelled = 0;
+    check(!stat("cancel/tree", &s) && (s.st_mode & 0777) == 0700);
+    check(!cc_execute("cancel", items, 4, &error));
+    check(!cc_archive_verify("cancel", true, &error));
+    check(!chmod("cancel/tree", 0700) && !chmod("cancel/tree/inside", 0700));
+}
+
+static void empty_aliases(struct cc_origin zero)
+{
+    check(!mkdir("markers", 0700) && !mkdir("restored-markers", 0700));
+    struct cc_origin other = zero;
+    struct cc_placement plan[] = {{"one", &zero, 1}, {"two", &other, 1}};
+    other.entry.mode = 0644;
+    check(cc_preflight("markers", plan, 2, &error) < 0);
+    check(cc_execute("markers", plan, 2, &error) < 0);
+    check(access("markers/.ccurate", F_OK) && errno == ENOENT);
+    other = zero;
+    check(!cc_execute("markers", plan, 2, &error));
+    check(!cc_archive_verify("markers", true, &error));
+    check(!cc_restore_check("markers", zero.uuid, "restored-markers", &error));
+    check(!cc_restore("markers", zero.uuid, "restored-markers", &error));
+    struct stat st;
+    check(!stat("restored-markers/zero", &st) && S_ISREG(st.st_mode) && !st.st_size);
+}
+
+static void migration(char *uuid)
+{
+    check(!mkdir("migration", 0700));
+    file("a/first", "1234");
+    file("a/second", "56789");
+    struct cc_origin first = origin(uuid, "a", "first", 0600, false);
+    struct cc_origin second = origin(uuid, "a", "second", 0600, false);
+    struct cc_placement plan[] = {{"implicit/a", &first, 1}, {"b", &second, 1}};
+    second.live = NULL;
+    check(cc_execute("migration", plan, 2, &error) == 2);
+    check(!cc_archive_verify("migration", true, &error));
+    char id[37];
+    check(!cc_archive_identity("migration", id, &error));
+    struct cc_migration r;
+    check(cc_verify_migration("migration", plan, 2, id, -1, &r, &error) == 2);
+    check(r.pending == 1 && r.pending_bytes == 5 && r.verified == 1 && r.verified_bytes == 4);
+    check(!r.unexpected && !r.mismatch && !r.missing && r.expected_bytes == 9);
+    second.live = "a";
+    check(!cc_execute("migration", plan, 2, &error));
+    check(!cc_verify_migration("migration", plan, 2, id, -1, &r, &error));
+    check(r.expected == 2 && r.verified == 2 && r.verified_bytes == 9);
+#ifdef __linux__
+    check(!setxattr("migration/b", "user.unplanned", "x", 1, XATTR_CREATE));
+    check(cc_archive_verify("migration", true, &error) < 0);
+    check(cc_verify_migration("migration", plan, 2, id, -1, &r, &error) == 2);
+    check(r.mismatch == 1 && r.mismatch_bytes == 5 && r.verified_bytes == 4);
+    check(!removexattr("migration/b", "user.unplanned"));
+    check(!cc_archive_verify("migration", true, &error));
+#endif
+    if (geteuid()) {
+        struct cc_placement blocked = {"readonly/deeper/name", &first, 1};
+        check(!mkdir("blocked", 0700) && !mkdir("blocked/readonly", 0555));
+        check(cc_preflight("blocked", &blocked, 1, &error) < 0);
+        blocked.dest = "readonly/file";
+        check(cc_preflight("blocked", &blocked, 1, &error) < 0);
+    }
+    check(cc_verify_migration("migration", plan, 2, uuid, -1, &r, &error) < 0);
+    int fd = open("a", O_RDONLY | O_DIRECTORY);
+    check(fd >= 0 && cc_verify_migration("migration", plan, 2, id, fd, &r, &error) < 0);
+    close(fd);
+    check(cc_verify_migration("migration", plan, 1, id, -1, &r, &error) == 2);
+    check(r.unexpected == 1 && r.unexpected_bytes == 5 && r.verified == 1);
+    first.entry.mode = 0644;
+    check(cc_verify_migration("migration", plan, 2, id, -1, &r, &error) == 2);
+    check(r.mismatch == 1 && r.mismatch_bytes == 4);
+    char *text = job_page("migration", plan, 1, 0, 1);
+    check(!strcmp(text, "job\t1\t4\t0\t0\t0\t0\t1\t4\t1\t5\n"
+                        "pending\timplicit/a\t4\tconflict\t\n"));
+    free(text);
+    first.entry.mode = 0600;
+    check(!unlink("migration/b"));
+    file("migration/extra", "xx");
+    corrupt("migration/implicit/a", 1);
+    check(cc_verify_migration("migration", plan, 2, id, -1, &r, &error) == 2);
+    check(r.missing == 1 && r.missing_bytes == 5 && !r.verified && !r.pending);
+    check(r.mismatch == 1 && r.mismatch_bytes == 4 && r.unexpected == 1 && r.unexpected_bytes == 2);
+    check(!symlink("../a", "migration/link"));
+    check(cc_verify_migration("migration", plan, 2, id, -1, &r, &error) < 0);
+    check(!r.expected && !r.verified);
+    /* No target enumeration or hash read. A recorded job can legitimately
+     * require a full audit even when every operation has been published. */
+    text = job_page("migration", plan, 2, 0, 1);
+    check(!strcmp(text, "job\t2\t9\t2\t9\t0\t0\t0\t0\t0\t0\n"));
+    free(text);
+}
+
 int main(void)
 {
     char temp[] = "/tmp/ccurate-transfer-XXXXXX";
@@ -349,6 +544,10 @@ int main(void)
     struct cc_origin dir = origin(a, "a", "empty", 0700, true);
     struct cc_placement plan[] = {
         {"photos/selected", candidates, 3}, {"zero", &zero, 1}, {"empty", &dir, 1}};
+    empty_aliases(zero);
+    job_suppliers(a, b);
+    deferred_directory(a);
+    migration(a);
     block_edges(zero);
     many_aliases(zero);
     bound_execution(&plan[1]);
@@ -396,7 +595,9 @@ int main(void)
     candidates[1].live = "b";
     check(!cc_execute("target", plan, 3, &error));
     check(!cc_archive_identity("target", identity, &error) && !strcmp(previous, identity));
-    check(candidates[0].observed_change && !candidates[1].observed_change);
+    /* Candidate B has valid bytes but synthetic timestamps in its approved
+     * metadata. Both changed reads must reach source reconciliation. */
+    check(candidates[0].observed_change && candidates[1].observed_change);
     check(!cc_archive_verify("target", true, &error));
     check(!cc_execute("target", plan, 3, &error));
     struct stat s;

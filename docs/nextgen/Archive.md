@@ -4,9 +4,11 @@ Use a dedicated, quiescent target directory. Keep source catalogs and the projec
 
 ~~~sh
 ccurate preflight PROJECT TARGET
-ccurate execute PROJECT TARGET
+ccurate execute PROJECT TARGET --interactive
+ccurate job-status PROJECT TARGET
 ccurate archive-verify TARGET
 ccurate audit TARGET
+ccurate verify-migration PROJECT TARGET
 ccurate export TARGET > origins.jsonl
 ccurate export TARGET csv > origins.csv
 ccurate export TARGET html > origins.html
@@ -14,14 +16,85 @@ ccurate restore-check TARGET SOURCE_UUID NEW_ROOT
 ccurate restore TARGET SOURCE_UUID NEW_ROOT
 ~~~
 
+## Confirm the first destination
+
+The first command above is a read-only estimate. With `--interactive` the CLI repeats preflight, keeps the selected directory open, then asks for `COPY`. It rechecks both the directory and the project snapshot before writing. A changed target or revision requires another review.
+
+For separate commands, run `ccurate preflight PROJECT TARGET` and review the result. If the last line contains `review` and a 64-digit hexadecimal value, pass it to `ccurate execute PROJECT TARGET --review TOKEN`. The token binds the canonical path, project snapshot, archive identity and current directory evidence. It is a change detector. It cannot authenticate media or distinguish perfect clones. An uninitialized target without a high-resolution creation time requires the in-process confirmation. Preflight never writes a marker to the target.
+
+Once execution has bound a project to the archive UUID, resume with `ccurate execute PROJECT TARGET`. Inspect the pending work with `job-status`. Use `verify-migration` to reconcile the saved plan with recorded and actual files, including when source catalogs have been put away.
+
 ## What each operation establishes
 
-- Preflight walks the target, hashes regular files including unindexed files, checks space for missing payload bytes and rejects links, special files, conflicting destinations and duplicate nonempty content. It creates no archive files. Execution repeats these checks under an exclusive advisory lock.
-- Execution checks the pinned destination directory and expected archive UUID under the writer lock. For a new target it creates **.ccurate/archive.ccr** and saves the UUID in the project before creating any planned paths. A failed project save may leave an empty archive. An approved placement names every known origin. The first occurrence supplies the chosen metadata. A different eligible donor can supply the bytes only after a stable read matches the full SHA-512 and byte count. Changed donors are reported to the project. Missing donors leave the placement waiting in the plan. A new file intent enters the ledger only after staging and verification, or verification of an existing match. Exit code 2 means reconnect a source and rerun execution.
+- Preflight walks the target, hashes regular files including unindexed files, checks space for missing payload bytes and rejects links, special files, conflicting destinations and duplicate nonempty content. Preflight also checks the source tree implied by the recorded origins and rejects contradictory facts for the same original path. It creates no archive files. Execution repeats these checks under an exclusive advisory lock.
+- Execution checks the pinned destination directory and expected archive UUID under the writer lock. For a new target it creates **.ccurate/archive.ccr** and saves the UUID in the project before creating any planned paths. A failed project save may leave an empty archive. An approved placement names every known origin. The first occurrence supplies the chosen metadata. A different eligible donor can supply the bytes only after a stable read matches the full SHA-512 and byte count. Changed donors are reported to the project. A change to mode, ownership, modification time or status-change time can trigger a targeted catalog correction even when the bytes still match. The approved output metadata stays frozen. Missing donors leave the placement waiting in the plan. A new file intent enters the ledger only after staging and verification, or verification of an existing match. Exit code 2 means reconnect a source and rerun execution.
 - Publication uses a private, independently reread staging file. The ledger records intent, verified donor or reuse, then completion after exclusive publication and directory synchronization. A recovery hard link lets a restarted job recognize an interrupted publication. A matching existing path can be reused after content and metadata checks. Empty files and directories retain individual placements.
-- Database verification reads the checked roots, frame chain, source references and operation transitions without reading payload files. A valid pending operation can pass this check. Audit additionally reads committed payloads and checks regular-file metadata. It fails on unsettled ledger operations and stops at the first discrepancy. A clean archive audit cannot establish that every planned placement has been copied. Audits leave no new verification history.
+- Database verification reads the checked roots, frame chain, source references and operation transitions without reading payload files. A valid pending operation can pass this check. Audit additionally reads committed payloads and checks the selected metadata for both regular files and explicit directories. It fails on unsettled ledger operations and stops at the first discrepancy. A clean archive audit cannot establish that every planned placement has been copied. Audits leave no new verification history.
 - Export emits one row per origin. Group by operation before summing output bytes. The chosen and supplier fields distinguish planned metadata from the actual byte donor. Status distinguishes reuse, copying, directories and incomplete operations. JSON Lines preserves UTF-8 where valid. A row marked **posix-bytes-latin1** maps each codepoint back to one original byte. CSV and HTML reports use reversible backslash-x hexadecimal escapes for controls, backslashes and invalid byte strings. CSV also escapes leading formula characters.
-- Restore checks original paths, space and archive payloads before writing. It recreates recorded names for one source UUID, including aliases, directories and empty files. It refuses to overwrite a path. Multiple original names can require more space than the archive. Restore can only reconstruct recorded entries. Interrupted restores can leave verified files in the working directory. Inspect these and use a separate empty directory for a fresh attempt.
+- Restore checks original paths, space and archive payloads before writing. It recreates recorded names for one source UUID, including aliases, directories and empty files. It refuses to overwrite a path. Two placements of the same original empty marker or directory restore to one path only if their recorded facts agree. Distinct original names remain separate. Multiple original names can require more space than the archive. Restore can only reconstruct recorded entries. Interrupted restores can leave verified files in the working directory. Inspect these and use a separate empty directory for a fresh attempt.
+
+## Comparing offline catalogs with archive evidence
+
+Run this before editing or approving a plan. The project can have different sources from the original migration. Choose the root of a quiescent archive or a detached copy of its `.ccurate/archive.ccr` ledger. A detached ledger records original paths and metadata, so keep it private.
+
+~~~sh
+ccurate compare-archive PROJECT TARGET 0 100
+ccurate compare-archive PROJECT detached.ccr 0 100
+~~~
+
+Both commands compare source catalogs with checked ledger records. They perform no live payload reads or writes. The first row contains the archive UUID, the evidence label `ledger-only` and the number of unavailable source catalogs. A recorded completion cannot prove an output is still intact. Use a live audit or migration verification for that purpose.
+
+| Total | What one row represents |
+| --- | --- |
+| `covered` | One distinct nonempty source key with a matching recorded completion |
+| `new-content` | One distinct nonempty source key with no matching completion |
+| `archive-only` | One distinct nonempty completed key absent from complete source evidence |
+| `new-name` | One source UUID and path for already covered content with no matching recorded origin |
+| `metadata` | One matching origin with different recorded mode, owner, group, timestamps other than access time, or extended attribute bytes |
+| `new-marker` | A source directory or empty-file path absent from completed origins |
+| `archive-marker` | A recorded directory or empty-file path absent from complete source evidence |
+| `unknown` | A missing catalog, unverified or special source entry, unresolved metadata or inconclusive evidence of archive-only data |
+| `pending` | A ledger operation awaiting completion |
+
+Each total includes a count and logical bytes. Never sum name, metadata and content bytes together. Two aliases can describe one key and each contributes its own length to the name total. Keys compare all SHA-512 bytes and length. A different payload at an old name remains a distinct key. A missing catalog or any unchecked regular file conservatively moves potential archive-only evidence into `unknown`. Detaching a disk while retaining its catalog does not have this effect.
+
+Only differences have detail rows. The offset and limit select these rows across categories. Each contains `diff`, category, source UUID, percent-escaped original path, percent-escaped destination and logical bytes. A new key uses one representative path. A missing catalog uses empty paths. Limit zero returns totals only. Large comparisons retain decoded ledger evidence, an alias lookup index and a temporary map for each catalog with shared content.
+
+## Inspecting a job after restart
+
+Connect the bound destination and open the saved, approved project. Both read-only commands below can run with all original drives disconnected and all source catalogs unavailable. Use the same destination root as the initial execution. A different archive UUID fails the check. Neither command starts copying, scanning or manual analysis.
+
+~~~sh
+ccurate job-status PROJECT TARGET 0 100
+ccurate verify-migration PROJECT TARGET
+~~~
+
+**Job status** compares saved decisions with the checked operation ledger. It does not enumerate or hash the live outputs. A deleted file can therefore still appear as recorded. This command reports the following tab-separated rows.
+
+| Row | Fields after the row name |
+| --- | --- |
+| `job` | Five count and byte pairs in order of expected placements, matching completions, pending placements, conflicting approvals and ledger entries outside this plan |
+| `supplier` | Approved source UUID, number of pending files this source could supply, corresponding bytes |
+| `pending` | Percent-escaped destination path, bytes, state and comma-separated potential source UUIDs |
+
+The page offset and limit apply to pending and conflicting paths together in destination tree order. The defaults are 0 and 100. Use 0 and 0 for totals and suppliers only. Source counts overlap when multiple drives can supply the same content. Duplicate aliases on one drive contribute once. Supply is provisional until the donor is read and verified. A `new` file has no recorded operation yet. An `intent` awaits staging or reuse. A `ready` file already has a verified staging or reuse decision. Ready entries, directories and conflicting approvals list no requested suppliers. Resolve a `conflict` before continuing.
+
+**Migration verification** reads the actual destination and checks it against both the approved plan and the validated ledger. It checks full SHA-512 and lengths for completed files, selected metadata, original paths and recorded approval facts. It reports one row per category with a placement count and logical payload bytes. Explicit directories and empty markers each count once with zero payload bytes. Implicit parent folders do not count as separate placements.
+
+| Category | Meaning |
+| --- | --- |
+| `expected` | All approved placements |
+| `verified` | Matching completion record, live object and approved facts |
+| `pending` | No ledger entry yet or publication incomplete |
+| `missing` | Matching completion record but no live object |
+| `mismatch` | Different recorded approval, live type, content or selected metadata |
+| `unexpected` | A path outside the plan found in the ledger or on disk, counted once |
+
+The verified, pending, missing and mismatch rows partition the approved plan. Each uses the planned byte count. Unexpected paths use their live size when present and their recorded size otherwise. Up to 20 diagnostics identify example paths while the totals cover all checked paths. Exit code 0 means the three views agree. Exit code 2 reports discrepancies. Exit code 1 means the comparison could not finish reliably, for example after disconnection, a changing directory, an unsafe entry, a damaged ledger or cancellation. A completed plan covers only approved data. Rehearse a separate restore before retiring any originals.
+
+## Resuming a directory tree
+
+New explicit directories stay private while descendants are waiting. On supported targets each receives a temporary `user.ccurate.pending.<UUID>` extended attribute tied to its random READY token. The application removes this marker before applying final metadata in child-first order. Independent finished subtrees can close while another source is absent. Cancellation leaves incomplete directories pending, and a later execution rechecks their ownership. A replacement with the same path and mode alone cannot be claimed. Unknown ownership, unsupported attributes during recovery or interruption during the last metadata change may require manual review.
 
 ## Checking or restoring just one folder
 
@@ -39,17 +112,17 @@ The complete ledger is still validated. Only selected payloads are read. A scope
 
 ## Tested scope and limitations
 
-The Linux integration suite in **tests/next_transfer.c** exercises missing and changed donors, selected metadata, empty entries, collision refusal, locking, target replacement, project binding failure, corruption detection, separately verified payloads, report escaping, scoped audits, original subtree and single-file restore without source files, and recovery on either side of final hard-link publication. These tests use disposable directories. They do not simulate actual power loss or every storage failure.
+The Linux integration suite in **tests/next_transfer.c** exercises missing and changed donors, selected metadata, empty entries, collision refusal, locking, target replacement, project binding failure, corruption detection, separately verified payloads, report escaping, scoped audits, original subtree and single-file restore without source files, waiting and cancelled directory trees, paged status by supplier, plan-to-archive discrepancies, and recovery on either side of final hard-link publication. These tests use disposable directories. They do not simulate actual power loss or every storage failure.
 
 - The target must support hard links, advisory locking and synchronization of regular files and directories. Unsupported operations stop the job. A torn ledger write, unrecognized staging file, uncertain ownership or interrupted directory metadata operation can require manual review. There is no automatic repair. Do not remove control files or edit the archive during execution.
-- The plan keeps the POSIX mode, original numeric owners, timestamps and captured extended attributes per occurrence. Regular-file mode and modification time are checked. Linux requests no-atime reads where permitted. Later reads can still change access time. Birth and status-change times remain evidence. Unsupported ACLs, privileged bits and foreign numeric Linux ownership require review. The macOS scanner requests local ownership for the destination while retaining the original numbers. The export fields `owner_policy` and `metadata_partial` describe each original. A partial metadata read can still supply verified bytes for an independent, complete metadata choice.
+- The plan keeps the POSIX mode, original numeric owners, timestamps and captured extended attributes per occurrence. Mode and modification time are checked on files and explicit directories. Linux requests no-atime reads where permitted. Later reads can still change access time. Birth and status-change times remain evidence. Unsupported ACLs, privileged bits and foreign numeric Linux ownership require review. The macOS scanner requests local ownership for the destination while retaining the original numbers. The export fields `owner_policy` and `metadata_partial` describe each original. A partial metadata read can still supply verified bytes for an independent, complete metadata choice.
 - Linux applies supported `user.*` attributes. DOS attributes, SELinux labels and Apple annotations on Linux are retained for inspection. Standard Samba `user.DosStream.` and `user.DosStreamExt.` aliases are skipped during collection. A server using private attribute conventions may expose opaque values. CCurate does not enumerate Windows alternate streams. Colons in ordinary names are preserved. A source may need a fresh scan after a metadata error.
-- Directory timestamps can change when more children arrive later. Space estimates exclude allocation rounding, ledger growth and concurrent changes. Destination inventory, operations and decoded origin lists still occupy memory. See the format and scale test below.
+- Changes to an already finalized directory can alter its timestamp and cause a later metadata check to fail. Space estimates exclude allocation rounding, ledger growth and concurrent changes. Destination inventory, operations and decoded origin lists still occupy memory. See the format and scale test below.
 - Native macOS has POSIX traversal, selected extended-attribute support and regular-file full synchronization. Use case-sensitive storage for distinct letter cases. Windows transfer and restore are unavailable. Linux checks stay enabled.
 - Archive relocation, guarded removal, recurring audits and report import remain outside this implementation. Checksums detect damaged bytes. They do not authenticate an archive.
 
 ## Operation format and large alias sets
 
-`CCARCH02` stores a 64-bit remaining payload length followed by a 32-bit kind, a 64-bit operation number, the preceding digest, up to 65,536 bytes of payload and a SHA-256 checksum. One reusable 65,620-byte buffer encodes or decodes blocks. The reader checks length, continuation identity, predecessor and checksum before consuming a block. Only the complete logical operation advances the committed root. The earlier 256 MiB single-record restriction has been removed. The number of origins and supplier ordinal use 32-bit fields. Individual strings, metadata and real memory remain bounded.
+`CCARCH02` stores a 64-bit remaining payload length followed by a 32-bit kind, a 64-bit operation number, the preceding digest, up to 65,536 bytes of payload and a SHA-256 checksum. One reusable 65,620-byte buffer encodes or decodes blocks. The reader checks length, continuation identity, predecessor and checksum before consuming a block. Only the complete logical operation advances the committed root. In a directory READY record the stage field can contain its temporary ownership token. A file READY record uses this field for its private recovery link. The earlier 256 MiB single-record restriction has been removed. The number of origins and supplier ordinal use 32-bit fields. Individual strings, metadata and real memory remain bounded.
 
 Run `make check` and then `CC_TEST_LARGE_ARCHIVE=1 out/transfer-test` for the large case. The Linux fixture exercised 2,097,152 distinct alias paths in one operation, including a metadata field crossing a block boundary and the last alias as supplier. Recovery, full audit, truncation and corruption detection passed. Peak process RSS for the complete transfer suite was 1,314,688 KiB with both the fixture and decoded evidence in memory. This test exceeds the old single-operation limit. The separate 17-million-row benchmark measures catalog access.

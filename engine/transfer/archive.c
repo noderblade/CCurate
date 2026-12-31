@@ -38,16 +38,8 @@ static int verify(const char *target, bool audit, const char *subtree, struct cc
         const struct cc_entry *e = &op->item.origins->entry;
         if (op->state != CC_COMPLETE) {
             rc = cc_fail(err, "Valid but pending operation %zu: %s", i, op->item.dest);
-        } else if (cc_cancelled || cc_verify_path(book.root, op->item.dest, e, err)) {
-            rc = cc_fail(err, "Archive payload check failed at %s", op->item.dest);
-        } else if (e->kind == CC_FILE) {
-            int fd = cc_open_input(book.root, op->item.dest);
-            if (fd < 0 || cc_metadata(fd, e, false, err)) {
-                rc = cc_fail(err, "Archive metadata check failed at %s", op->item.dest);
-            }
-            if (fd >= 0) {
-                close(fd);
-            }
+        } else if (cc_cancelled || cc_verify_path(book.root, op->item.dest, e, true, err)) {
+            rc = cc_fail(err, "Archive payload or metadata check failed at %s", op->item.dest);
         }
     }
     if (!rc && subtree && !matched) {
@@ -399,7 +391,7 @@ static int plan_restore(struct cc_book *book, const char *uuid, const char *subt
             if (op->state != CC_COMPLETE) {
                 return cc_fail(err, "Cannot restore uncommitted placement: %s", op->item.dest);
             }
-            if (!verified && cc_verify_path(book->root, op->item.dest, e, err)) {
+            if (!verified && cc_verify_path(book->root, op->item.dest, e, false, err)) {
                 return -1;
             }
             verified = true;
@@ -448,11 +440,23 @@ static int plan_restore(struct cc_book *book, const char *uuid, const char *subt
                        subtree ? subtree : "/");
     }
     qsort(*entries, *n, sizeof(**entries), compare_entry);
+    /* All selected outputs have been checked. The same empty marker or
+     * directory can legitimately represent one original more than once.
+     * Coalesce only identical recorded facts within this one source UUID. */
+    size_t kept = 0;
+    for (size_t i = 0; i < *n; i++) {
+        const struct cc_entry *e = (*entries)[i].entry;
+        if (kept && !strcmp(e->path, (*entries)[kept - 1].entry->path)) {
+            if ((e->kind == CC_FILE && e->key.size) ||
+                !cc_same_record(e, (*entries)[kept - 1].entry))
+                return cc_fail(err, "Conflicting original names: %s", e->path);
+            continue;
+        }
+        (*entries)[kept++] = (*entries)[i];
+    }
+    *n = kept;
     for (size_t i = 0; i < *n; i++) {
         const char *path = (*entries)[i].entry->path;
-        if (i && !strcmp(path, (*entries)[i - 1].entry->path)) {
-            return cc_fail(err, "Conflicting original names: %s", path);
-        }
         char *parent = strdup(path);
         if (!parent) {
             return cc_fail(err, "Insufficient memory for restore preview");
