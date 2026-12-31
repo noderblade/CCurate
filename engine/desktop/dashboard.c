@@ -1021,13 +1021,51 @@ static void capacity_form(struct page *p, guint64 verified, char **lines)
         "Logical lengths may differ from allocated space. Check the actual target before copying.");
 }
 
+static void inventory_units(GtkToggleButton *toggle, gpointer data)
+{
+    GtkWidget *grid = data;
+    const char *metric = gtk_toggle_button_get_active(toggle) ? "groups" : "volume";
+    for (GtkWidget *w = gtk_widget_get_first_child(grid); w; w = gtk_widget_get_next_sibling(w)) {
+        const char *value = g_object_get_data(G_OBJECT(w), metric);
+        if (value) {
+            GtkWidget *text = gtk_button_get_child(GTK_BUTTON(w));
+            gtk_label_set_text(GTK_LABEL(text), value);
+        }
+    }
+}
+
+static GtkWidget *inventory_cell(struct plot *scope, const char *metric, const char *id,
+                                 const char *volume, const char *count)
+{
+    GtkWidget *button = group_button(scope, volume, metric, id);
+    g_object_set_data_full(G_OBJECT(button), "volume", g_strdup(volume), g_free);
+    g_object_set_data_full(G_OBJECT(button), "groups", g_strdup(count), g_free);
+    g_autofree char *tip =
+        g_strdup_printf("%s verified groups    /    %s    ·    Inspect files", count, volume);
+    gtk_widget_set_tooltip_text(button, tip);
+    return button;
+}
+
 static void inventory(struct desk *d, GtkWidget *parent, char **lines)
 {
     GtkWidget *box = card(parent, "Source inventory");
+    GtkWidget *options = row(box, 12);
+    GtkWidget *units =
+        put(options, gtk_toggle_button_new_with_label("Show group counts"), "border");
+    stretch(caption(options, "sub",
+                    "Distinct, shared and only here use verified content across the project."));
     GtkWidget *grid = put(box, gtk_grid_new(), NULL);
+    g_signal_connect(units, "toggled", G_CALLBACK(inventory_units), grid);
+    g_autoptr(GPtrArray) ids = g_ptr_array_new();
+    struct plot scope = {.desk = d, .ids = ids};
+    for (guint i = 0; i < d->sources->len; ++i) {
+        char **s = g_ptr_array_index(d->sources, i);
+        g_ptr_array_add(ids, s[uuid]);
+    }
     gtk_grid_set_column_spacing(GTK_GRID(grid), 16);
     gtk_grid_set_row_spacing(GTK_GRID(grid), 9);
-    const char *head[] = {"SOURCE", "FILES", "LOGICAL", "DISTINCT", "SHARED", "PENDING", "CATALOG"};
+    const char *head[] = {"SOURCE", "FILES",     "LOGICAL", "DISTINCT",
+                          "SHARED", "ONLY HERE", "PENDING", "CATALOG"};
     for (guint i = 0; i < G_N_ELEMENTS(head); i++) {
         GtkWidget *w = caption(NULL, "small", "%s", head[i]);
         gtk_grid_attach(GTK_GRID(grid), stretch(w), i, 0, 1, 1);
@@ -1037,27 +1075,48 @@ static void inventory(struct desk *d, GtkWidget *parent, char **lines)
         g_autofree char *db = size_text(s[catalog_size]);
         g_autofree char *all = size_text(s[logical]);
         g_autofree char *unique = size_text(s[distinct]);
-        g_autofree char *shared = NULL;
+        g_autofree char *shared = NULL, *common = NULL, *local = NULL, *exclusive = NULL;
         for (char **line = lines; *line; line++) {
             if (!g_str_has_prefix(*line, "shared\t"))
                 continue;
             g_auto(GStrv) e = fields(*line, 4);
             if (e && !strcmp(e[1], s[uuid])) {
+                guint64 total = g_ascii_strtoull(s[distinct], NULL, 10);
+                guint64 part = g_ascii_strtoull(e[3], NULL, 10);
+                guint64 n = g_ascii_strtoull(s[groups], NULL, 10);
+                guint64 overlap = g_ascii_strtoull(e[2], NULL, 10);
+                if (part > total || overlap > n) {
+                    break;
+                }
                 shared = size_text(e[3]);
+                common = g_strdup(e[2]);
+                local = g_format_size_full(total - part, G_FORMAT_SIZE_IEC_UNITS);
+                exclusive = g_strdup_printf("%" G_GUINT64_FORMAT, n - overlap);
                 GtkWidget *stats = g_hash_table_lookup(d->stats, s[uuid]);
-                g_autofree char *description =
-                    g_strdup_printf("Shared    %s    /    %s files", shared, e[2]);
-                if (stats)
+                g_autofree char *description = g_strdup_printf(
+                    "Shared    %s    /    %s groups\nOnly here    %s    /    %s groups", shared,
+                    common, local, exclusive);
+                if (stats) {
                     gtk_label_set_text(GTK_LABEL(stats), description);
+                    gtk_widget_set_tooltip_text(stats, description);
+                }
                 break;
             }
         }
-        const char *values[] = {s[label],   s[n_files], all, unique, shared ? shared : "—",
-                                s[pending], db};
-        for (guint j = 0; j < G_N_ELEMENTS(values); j++) {
-            GtkWidget *w = j ? caption(NULL, j == 5 ? "gold" : NULL, "%s", values[j])
-                             : link_view(NULL, d, files, s[uuid], s[label], "link");
-            gtk_grid_attach(GTK_GRID(grid), w, j, i + 1, 1, 1);
+        g_autofree char *unverified = g_strdup_printf("? source:%s status:unverified", s[uuid]);
+        GtkWidget *cells[] = {link_view(NULL, d, files, s[uuid], s[label], "link"),
+                              caption(NULL, NULL, "%s", s[n_files]),
+                              caption(NULL, NULL, "%s", all),
+                              inventory_cell(&scope, "contains", s[uuid], unique, s[groups]),
+                              shared ? inventory_cell(&scope, "extra", s[uuid], shared, common)
+                                     : caption(NULL, NULL, "—"),
+                              local ? inventory_cell(&scope, "only", s[uuid], local, exclusive)
+                                    : caption(NULL, NULL, "—"),
+                              strcmp(s[pending], "0") ? pair_button(d, s[pending], "", unverified)
+                                                      : caption(NULL, "sub", "0"),
+                              caption(NULL, NULL, "%s", db)};
+        for (guint j = 0; j < G_N_ELEMENTS(cells); j++) {
+            gtk_grid_attach(GTK_GRID(grid), cells[j], j, i + 1, 1, 1);
         }
     }
     caption(box, "sub",
@@ -1146,9 +1205,9 @@ static void show_folder(GtkWidget *button, gpointer data)
     struct page *p = data;
     (void)button;
     struct page *file_view = show(p->desk, files, p->id, main_group);
-    if (strcmp(file_view->path, p->path)) {
+    if (strcmp(file_view->path, p->path) || g_strcmp0(file_view->folder_filter, p->folder_filter)) {
         replace(&file_view->path, p->path);
-        g_clear_pointer(&file_view->folder_filter, g_free);
+        replace(&file_view->folder_filter, p->folder_filter);
         file_view->offset = 0;
         replace(&file_view->selection, NULL);
         render(file_view);
@@ -1176,7 +1235,8 @@ void dashboard(struct page *p)
         g_object_set_data(G_OBJECT(p->header), "chart-toggle", NULL);
         g_object_set_data(G_OBJECT(p->content), "next-page", NULL);
         gboolean local = *p->id && !p->usage_scope;
-        if (!local || (p->sort_key & 16)) {
+        gboolean filtered = p->folder_filter && *p->folder_filter;
+        if (!local || filtered || (p->sort_key & 16)) {
             p->usage_mode = 0;
         }
         cc_usage_controls(p);
@@ -1190,7 +1250,7 @@ void dashboard(struct page *p)
         const char *measures[] = {"Logical bytes", "File count", "Distinct bytes", NULL};
         GtkWidget *group = put(p->header, gtk_drop_down_new_from_strings(usage_headings), NULL);
         GtkWidget *metric = put(p->header, gtk_drop_down_new_from_strings(measures), NULL);
-        gtk_widget_set_visible(group, local && !(p->sort_key & 16));
+        gtk_widget_set_visible(group, local && !filtered && !(p->sort_key & 16));
         gtk_drop_down_set_selected(GTK_DROP_DOWN(group), p->usage_mode);
         gtk_drop_down_set_selected(GTK_DROP_DOWN(metric), p->usage_measure);
         GtkWidget *apply = action(p->header, "Apply", "border", G_CALLBACK(usage_apply), p);

@@ -188,6 +188,9 @@ static void mark_toggled(GtkCheckButton *button, gpointer data)
         }
     }
     mark_state(p);
+    if (!g_object_get_data(G_OBJECT(p->box), "marking-page")) {
+        cc_usage_follow(p);
+    }
 }
 
 /* Review and apply use precisely the same byte-wise order of original paths.
@@ -1138,6 +1141,7 @@ static void mark_page(GtkWidget *button, gpointer data)
     if (!p->table || !query_ready(p)) {
         return;
     }
+    g_object_set_data(G_OBJECT(p->box), "marking-page", GINT_TO_POINTER(1));
     for (GtkWidget *item = gtk_widget_get_first_child(p->table); item;
          item = gtk_widget_get_next_sibling(item)) {
         GtkCheckButton *check = g_object_get_data(G_OBJECT(item), "mark-check");
@@ -1145,6 +1149,8 @@ static void mark_page(GtkWidget *button, gpointer data)
             gtk_check_button_set_active(check, !invert || !gtk_check_button_get_active(check));
         }
     }
+    g_object_set_data(G_OBJECT(p->box), "marking-page", NULL);
+    cc_usage_follow(p);
 }
 
 static void review_tree(GtkWidget *button, gpointer data)

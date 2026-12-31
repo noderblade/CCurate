@@ -111,7 +111,7 @@ static int source_check(struct cc_project *p, struct cc_book *book, const struct
     return cc_fail(err, "Connect a recorded original with matching, freshly verified bytes");
 }
 
-static int move_new(int src, const char *from, int dst, const char *to)
+int cc_move_new(int src, const char *from, int dst, const char *to)
 {
 #if defined(__linux__)
     return renameat2(src, from, dst, to, RENAME_NOREPLACE);
@@ -143,7 +143,7 @@ static int restore_stage(struct cc_book *book, struct cc_parent *parent, const c
 {
     if (cc_book_check(book, err) ||
         cc_verify_path(book->control, stage, entry, true, err) ||
-        move_new(book->control, stage, parent->fd, parent->leaf)) {
+        cc_move_new(book->control, stage, parent->fd, parent->leaf)) {
         return cc_fail(err, "Cannot restore safely. Keep both paths and inspect .ccurate/%s", stage);
     }
     if (cc_sync(parent->fd) || cc_sync(book->control)) {
@@ -205,7 +205,7 @@ static int manage_file(struct cc_project *p, struct cc_book *book, const char *p
     }
     if (cc_cancelled || fstat(fd, &after) || !cc_unchanged(&before, &after) ||
         !cc_under_parent(book->root, path, parent.fd) ||
-        move_new(parent.fd, parent.leaf, book->control, stage)) {
+        cc_move_new(parent.fd, parent.leaf, book->control, stage)) {
         cc_fail(err, "Cannot stage removal without overwriting an existing path");
         goto done;
     }
@@ -220,7 +220,12 @@ static int manage_file(struct cc_project *p, struct cc_book *book, const char *p
         cc_fail(err, "Review the ledger and recover .ccurate/%s without deleting it", stage);
         goto done;
     }
-    if (cc_cancelled || !cc_bound(book->root, book->path) || !staged_object(book, stage, fd) ||
+    /* Publication can be slow and has moved the operation into the event history. */
+    const struct cc_operation *retired = &book->last_event->retired;
+    if (cc_cancelled || cc_verify_path(book->control, stage, &retired->item.origins->entry,
+                                       true, err) ||
+        source_check(p, book, retired, fd, err) || cc_cancelled ||
+        !cc_bound(book->root, book->path) || !staged_object(book, stage, fd) ||
         unlinkat(book->control, stage, 0) || cc_sync(book->control)) {
         cc_fail(err, "Mapping detached. Check the recovery file .ccurate/%s", stage);
         goto done;

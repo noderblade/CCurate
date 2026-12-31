@@ -365,10 +365,33 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
                    bool view, struct cc_error *err)
 {
 #define is(name) (!strcmp(op, name))
-    if (is("init") && n == 1 && *v[0]) {
+    if (is("init") && (n == 1 || n == 3) && *v[0]) {
         if (cc_uuid(p->revision, err) || replace(&p->name, v[0], err) ||
             replace(&p->layout, "", err) || replace(&p->notes, "", err))
             return -1;
+        if (n == 3) {
+            /* The Home shortcuts choose a new project file explicitly.
+             * Reject a bad catalog or unsafe location before creating it. */
+            char *path = realpath(v[2], NULL);
+            if (!path) {
+                return cc_fail(err, "Choose an existing folder or catalog file");
+            }
+            int result;
+            if (!strcmp(v[1], "--catalog")) {
+                result = attach(p, path, NULL, err);
+                if (!result && cc_under(p->sources[0].info->root, file)) {
+                    result = cc_fail(err, "Choose a project file outside the source root");
+                }
+            } else if (!strcmp(v[1], "--source")) {
+                result = check_root(p, file, path, err);
+            } else {
+                result = cc_fail(err, "Choose --catalog FILE or --source ROOT");
+            }
+            free(path);
+            if (result) {
+                return -1;
+            }
+        }
         return cc_project_store(file, p, true, err);
     }
     if (is("init"))
@@ -611,6 +634,25 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         return rc;
     } else if ((is("impact-move") && n == 2) || (is("impact-remove") && n == 1)) {
         return cc_edit_impact(p, v[0], n == 2 ? v[1] : NULL, err);
+    } else if (is("replacement") && (n == 1 || n == 2)) {
+        struct cc_replacement proposal;
+        if (cc_plan_replace(p, v[0], n == 2 ? v[1] : NULL, NULL, &proposal, err)) {
+            return -1;
+        }
+        fprintf(cc_output(),
+                "replacement\t%s\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64
+                "\t%04o\t%" PRId64 "\t%" PRIu64 "\t%s\t",
+                proposal.token, proposal.old_size, proposal.new_size, proposal.before,
+                proposal.after, proposal.mode & 07777u, proposal.mtime, proposal.attrs,
+                proposal.hash);
+        if (proposal.duplicate) {
+            escaped(proposal.duplicate);
+        }
+        fputc('\n', cc_output());
+        return ferror(cc_output()) ? cc_fail(err, "Cannot write replacement review") : 0;
+    } else if (is("replace-current") && (n == 2 || n == 3)) {
+        struct cc_replacement proposal;
+        rc = cc_plan_replace(p, v[0], n == 3 ? v[2] : NULL, v[1], &proposal, err);
     } else if ((is("move") && n == 2) || (is("remove") && n == 1)) {
         rc = cc_plan_edit(p, v[0], n == 2 ? v[1] : NULL, err);
     } else if (is("locate") && n == 2) {
@@ -715,6 +757,21 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
     const char *op = argv[1], *path = argv[2];
     if (!strcmp(op, "verify") && argc == 3)
         return check_file(path, err);
+    if (!strcmp(op, "archive-names")) {
+        uint64_t offset = 0, limit = 100;
+        if (argc != 3 && (argc != 7 || cc_decimal(argv[5], &offset) ||
+                          cc_decimal(argv[6], &limit))) {
+            return cc_fail(err, "Use archive-names TARGET [UUID FOLDER OFFSET LIMIT]");
+        }
+        return cc_archive_names(path, argc == 3 ? "" : argv[3], argc == 3 ? "" : argv[4],
+                                offset, limit, err);
+    }
+    if (!strcmp(op, "archive-activate") && argc == 3) {
+        return cc_archive_activate(path, err);
+    }
+    if ((!strcmp(op, "archive-import") || !strcmp(op, "archive-index")) && argc == 4) {
+        return cc_archive_exchange(path, argv[3], !strcmp(op, "archive-import"), err);
+    }
     if (!strcmp(op, "archive-inspect")) {
         uint64_t offset = 0, limit = 100;
         if (argc != 3 && (argc != 5 || cc_decimal(argv[3], &offset) || cc_decimal(argv[4], &limit)))
@@ -759,7 +816,8 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
         "folder-rank",  "folder-diff",     "originals",    "live-path",    "validate",
         "report",       "source-order",    "check-folder", "hex", "review-originals",
         "notes",        "folder-nodes",    "unverified", "exclusion-impact", "job-progress", NULL};
-    bool preview = !strcmp(op, "impact-results") || !strcmp(op, "impact-move") ||
+    bool preview = !strcmp(op, "replacement") || !strcmp(op, "impact-results") ||
+                   !strcmp(op, "impact-move") ||
                    !strcmp(op, "impact-remove") ||
                    !strcmp(op, "impact-mixed") || !strcmp(op, "impact-eligible") ||
                    !strcmp(op, "preview-mixed") || !strcmp(op, "preview-eligible");

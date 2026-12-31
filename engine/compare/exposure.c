@@ -1,5 +1,6 @@
 #include "suppliers.h"
 
+#include <errno.h>
 #include <inttypes.h>
 #include <stdlib.h>
 #include <time.h>
@@ -103,21 +104,33 @@ static int remember(struct cc_source *s, const struct cc_group *group, struct ex
     return 0;
 }
 
-static void print_example(const struct example *example, const char *type)
+static void print_example(FILE *out, const struct example *example, const char *type,
+                          const char *plan, const char *archive)
 {
     const struct cc_entry *e = &example->entry;
     char sha[129];
     cc_hex(e->key.sha512, sizeof(e->key.sha512), sha);
-    fprintf(cc_output(), "example\t%s\t%s\t%" PRIu64 "\t%s\t", type, sha, e->key.size,
-            example->uuid);
+    fprintf(out, "%s\t%s\t%s\t%" PRIu64 "\t%s\t", plan ? "affected" : "example", type,
+            sha, e->key.size, example->uuid);
     for (const unsigned char *p = (const unsigned char *)e->path; *p; p++) {
         if (*p < 32 || *p >= 127 || *p == '%') {
-            fprintf(cc_output(), "%%%02X", (unsigned)*p);
+            fprintf(out, "%%%02X", (unsigned)*p);
         } else {
-            fputc(*p, cc_output());
+            fputc(*p, out);
         }
     }
-    fputc('\n', cc_output());
+    if (plan) {
+        fprintf(out, "\t%s\t%s", plan, archive);
+    }
+    fputc('\n', out);
+}
+
+static int page_value(const char *text, uint64_t *value)
+{
+    char *end;
+    errno = 0;
+    *value = strtoull(text, &end, 10);
+    return !*text || *text == '-' || *end || errno;
 }
 
 int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err)
@@ -127,6 +140,16 @@ int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err)
         target = ids[1];
         ids += 2;
         n -= 2;
+    }
+    FILE *details = cc_active_job ? cc_active_job->exposure : NULL;
+    uint64_t skip = 0, limit = UINT64_MAX;
+    if (ids && n >= 4 && !strcmp(ids[0], "--details")) {
+        if (page_value(ids[1], &skip) || page_value(ids[2], &limit)) {
+            return cc_fail(err, "Choose a valid affected group page");
+        }
+        details = cc_output();
+        n -= 3;
+        ids += 3;
     }
     if (n <= 0 || !ids || (size_t)n > p->count) {
         return cc_fail(err, "Choose one or more distinct sources to simulate losing");
@@ -213,26 +236,44 @@ int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err)
         if (accumulate(&all, 1, key.size, err) || accumulate(bucket, 1, key.size, err)) {
             goto done;
         }
-        if (affected && bucket->count <= EXAMPLES_PER_KIND &&
-            remember(&p->sources[sample.index], &sample.group, &examples[left][bucket->count - 1],
-                     err)) {
-            goto done;
+        struct cc_entry e = {.kind = CC_FILE, .verified = true, .key = key};
+        bool show = details && affected && !skip && limit;
+        if (details && affected && skip) {
+            skip--;
+        }
+        bool planned = (!left || show) && p->n && cc_covered(p, &e, 0);
+        bool archived = false;
+        if (target && (!left || show)) {
+            while (at < nkeys && cc_key_cmp(keys + at, &key) < 0) {
+                ++at;
+            }
+            archived = at < nkeys && !cc_key_cmp(keys + at, &key);
         }
         if (!left) {
-            struct cc_entry e = {.kind = CC_FILE, .verified = true, .key = key};
-            if (target) {
-                while (at < nkeys && cc_key_cmp(keys + at, &key) < 0) {
-                    ++at;
-                }
-                bool archived = at < nkeys && !cc_key_cmp(keys + at, &key);
-                if (accumulate(archived ? &saved : &exposed, 1, key.size, err)) {
-                    goto done;
-                }
-            }
-            bool planned = p->n && cc_covered(p, &e, 0);
-            if (accumulate(planned ? &covered : &outside, 1, key.size, err)) {
+            if ((target && accumulate(archived ? &saved : &exposed, 1, key.size, err)) ||
+                accumulate(planned ? &covered : &outside, 1, key.size, err)) {
                 goto done;
             }
+        }
+        if (show) {
+            struct example row = {0};
+            if (remember(&p->sources[sample.index], &sample.group, &row, err)) {
+                cc_entry_clear(&row.entry);
+                goto done;
+            }
+            print_example(details, &row, left ? "reduced" : "lost",
+                          planned ? "planned" : "outside",
+                          !target ? "unknown" : archived ? "verified" : "uncovered");
+            cc_entry_clear(&row.entry);
+            if (ferror(details)) {
+                cc_fail(err, "Cannot write affected content groups");
+                goto done;
+            }
+            limit--;
+        } else if (!details && affected && bucket->count <= EXAMPLES_PER_KIND &&
+                   remember(&p->sources[sample.index], &sample.group,
+                            &examples[left][bucket->count - 1], err)) {
+            goto done;
         }
         if (!(all.count % 1000000)) {
             cc_progress("Simulated %" PRIu64 " distinct contents", all.count);
@@ -255,7 +296,7 @@ int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err)
     }
     for (size_t i = 0; i < 2; i++) {
         for (size_t j = 0; j < EXAMPLES_PER_KIND && examples[i][j].uuid; j++) {
-            print_example(&examples[i][j], i ? "reduced" : "lost");
+            print_example(cc_output(), &examples[i][j], i ? "reduced" : "lost", NULL, NULL);
         }
     }
     rc = ferror(cc_output()) ? cc_fail(err, "Cannot write source loss report") : 0;

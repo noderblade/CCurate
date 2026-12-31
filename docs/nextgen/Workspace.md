@@ -2,6 +2,16 @@
 
 Each project starts with three groups. Sources normally open in the main group, Virtual output on the side, and Preview and the activity shortcut below. Empty groups collapse so the other views can use their space.
 
+## Start from Home
+
+Choose **File** to return Home. Use **Reopen project** for the last project or choose an existing project file. Three additional entry points work from a fresh start.
+
+- **Index a mounted source** checks the selected root and your chosen new project file before creating a workspace. Review the catalog location and exclusion tree before starting the scan.
+- **Open catalog** links a nextgen catalog in a new project file you choose. Files opens offline. To use an existing project instead, choose **Add source** there.
+- **Open archive** accepts an archive root without a project. Verify the archive database, inspect recorded outputs or choose a separate restoration folder. Opening the archive leaves the last project available from Home.
+
+The **Attention** menu in the status bar lists missing or changed catalogs, conflicting mounts, scopes awaiting a scan and unverified files. Open a row to resolve it in the source's Scan tab.
+
 ## Arrange views around your work
 
 Choose a docked tab and open **Layout**. In the **Group** section choose **Left**, **Right**, **Above** or **Below** to open an independent view of the same location. You can split any docked group again, including one you just created. The workspace supports up to 64 groups including the three built-in groups. Closing the last tab in a nested group frees its slot for reuse.
@@ -53,6 +63,8 @@ Explicit moves, drag and drop, **Split active view**, **Output left**, **Output 
 ## Recover a layout
 
 **Layout → Undo layout change** or `Ctrl+Alt+Z` restores the previous arrangement once. It covers moving or closing a tab, a completed tab drag, a split, a merge, maximizing or restoring a group, a divider drag, swapping the output, toggling Explorer, locking a group, floating or redocking a group, resetting panes and applying a named layout. **Reset panes** or `Ctrl+Alt+R` restores the default pane sizes, shows Explorer, docks floating groups and unlocks all groups. It moves all nested tabs into the main group and keeps the existing tabs in the three built-in groups.
+
+Applying a named layout keeps pinned tabs, marked batches and unfinished Add source forms. A matching destination tab takes the live view with its current filter, sort and marks. Otherwise the view stays as an extra tab.
 
 Undo keeps live tabs and their local selections. Tabs opened after the layout change stay available. When reversing a split or a named layout, a newly marked Files tab and a new source form stay open to protect pending work. Undo neither changes the copy plan nor launches a scan. Use the separate **Undo** in Virtual output for plan edits.
 

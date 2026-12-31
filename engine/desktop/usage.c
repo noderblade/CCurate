@@ -51,15 +51,24 @@ static void reset_scope(struct page *p, guint scope)
     }
 }
 
+static char *selection_publication(struct page *p)
+{
+    if (!*p->id) {
+        return search_publication(p->desk);
+    }
+    char **s = lookup(p->desk, p->id);
+    return g_strdup(s && g_strv_length(s) > publication_token ? s[publication_token] : "");
+}
+
 static void copy_scope(struct page *tab, struct page *src, gboolean follow)
 {
     gboolean marks = (src->type == files || src->type == search) && g_hash_table_size(src->marks);
-    guint mode = marks                               ? MARKED
-                 : src->type == files                ? LOCAL
-                 : src->type == compare              ? CHECKED
-                 : src->type == output               ? VIRTUAL
-                 : src->type == search && *src->path ? RESULTS
-                                                     : WHOLE;
+    guint mode = marks                  ? MARKED
+                 : src->type == files   ? LOCAL
+                 : src->type == compare ? CHECKED
+                 : src->type == output  ? VIRTUAL
+                 : src->type == search  ? RESULTS
+                                        : WHOLE;
     reset_scope(tab, mode | (follow ? FOLLOW : 0));
     if (mode == MARKED) {
         GHashTableIter iter;
@@ -71,10 +80,16 @@ static void copy_scope(struct page *tab, struct page *src, gboolean follow)
                             : g_strdup(value);
             g_hash_table_add(tab->marks, key);
         }
-        replace(&tab->publication, src->publication);
+        g_autofree char *current = selection_publication(src);
+        if (!*current || g_strcmp0(current, src->publication)) {
+            g_hash_table_remove_all(tab->marks);
+        } else {
+            tab->publication = selection_publication(tab);
+        }
     } else if (mode == LOCAL) {
         replace(&tab->selection_id, src->id);
         replace(&tab->path, src->path);
+        replace(&tab->folder_filter, src->folder_filter);
     } else if (mode == CHECKED) {
         /* Persist the explicit inclusion set, so a new source cannot silently
          * enter a comparison that the user previously pinned. */
@@ -85,7 +100,7 @@ static void copy_scope(struct page *tab, struct page *src, gboolean follow)
             }
         }
     } else if (mode == RESULTS) {
-        g_autoptr(GString) query = search_expression(src->path);
+        g_autoptr(GString) query = search_expression(*src->path ? src->path : "? distinct:yes");
         replace(&tab->folder_filter, query->str);
     } else if (mode == VIRTUAL) {
         replace(&tab->path, src->path);
@@ -165,8 +180,12 @@ static void pin(GtkWidget *button, gpointer data)
     (void)button;
     struct page *p = data;
     p->pinned = !p->pinned;
-    p->usage_scope &= ~FOLLOW;
-    gtk_button_set_label(GTK_BUTTON(button), p->pinned ? "Unpin" : "Pin");
+    if (p->usage_scope & FOLLOW) {
+        p->usage_scope &= ~FOLLOW;
+        render(p);
+    } else {
+        gtk_button_set_label(GTK_BUTTON(button), p->pinned ? "Unpin" : "Pin");
+    }
 }
 
 static void candidates(GtkWidget *button, gpointer data)
@@ -252,6 +271,9 @@ void cc_usage_open(struct page *p, const char *id, const char *path)
 
 void cc_usage_navigate(struct page *p, const char *id, const char *path)
 {
+    if (subject(p) == LOCAL && strcmp(p->path, path)) {
+        replace(&p->folder_filter, "");
+    }
     replace(&p->selection_id, id);
     replace(&p->path, path);
     cc_usage_reset(p);
@@ -313,6 +335,8 @@ static void breadcrumbs(struct page *p)
         caption(line, "gold", "%u marks including off-page items", g_hash_table_size(p->marks));
     } else if (subject(p) == CHECKED) {
         caption(line, "sub", "%u selected", g_hash_table_size(p->omit));
+    } else if (subject(p) == LOCAL && p->folder_filter && *p->folder_filter) {
+        stretch(caption(line, "mono", "Child names containing %s", p->folder_filter));
     } else if (subject(p) == RESULTS) {
         stretch(caption(line, "mono", "%s", p->folder_filter ? p->folder_filter : ""));
     }
@@ -338,13 +362,23 @@ static gboolean append_scope(struct page *p, GPtrArray *args)
     GHashTableIter iter;
     gpointer value;
     switch (subject(p)) {
+    case LOCAL:
+        if (p->folder_filter && *p->folder_filter) {
+            g_ptr_array_add(args, g_strdup(p->folder_filter));
+        }
+        break;
     case CHECKED:
         g_hash_table_iter_init(&iter, p->omit);
         while (g_hash_table_iter_next(&iter, &value, NULL)) {
             g_ptr_array_add(args, g_strdup(value));
         }
         return g_hash_table_size(p->omit) > 0;
-    case MARKED:
+    case MARKED: {
+        g_autofree char *current = selection_publication(p);
+        if (!*current || g_strcmp0(current, p->publication)) {
+            g_hash_table_remove_all(p->marks);
+            return FALSE;
+        }
         g_hash_table_iter_init(&iter, p->marks);
         while (g_hash_table_iter_next(&iter, &value, NULL)) {
             const char *key = value;
@@ -360,6 +394,7 @@ static gboolean append_scope(struct page *p, GPtrArray *args)
             }
         }
         return g_hash_table_size(p->marks) > 0;
+    }
     case RESULTS:
         if (!p->folder_filter || !*p->folder_filter) {
             return FALSE;
@@ -406,6 +441,9 @@ void cc_usage_start(struct page *p)
 
 gboolean cc_usage_key(struct page *p, guint key, GdkModifierType state)
 {
+    if (*p->id && !lookup(p->desk, p->id)) {
+        return FALSE;
+    }
     gboolean ctrl = state & GDK_CONTROL_MASK;
     if (key == GDK_KEY_Escape && p->directory_request) {
         stop_directory(p);

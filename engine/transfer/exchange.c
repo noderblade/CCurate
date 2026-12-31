@@ -1,0 +1,312 @@
+#include "internal.h"
+#include <stdio.h>
+#include <sys/file.h>
+
+#define UNCHECKED "unchecked.ccr"
+
+/* The checked, detached ledger is the portable index. Until all bytes and
+ * metadata pass the audit it has no active ledger name and cannot be reused. */
+static bool completed_only(const struct cc_book *book)
+{
+    for (size_t i = 0; i < book->count; ++i) {
+        if (book->ops[i].state != CC_COMPLETE) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static int copy_index(struct cc_book *book, int folder, const char *leaf, struct cc_error *err)
+{
+    char temp[37];
+    int stage = cc_stage(folder, temp, err);
+    if (stage < 0) {
+        return -1;
+    }
+    uint8_t bytes[65536];
+    int rc = -1;
+    for (uint64_t at = 0; at < book->end;) {
+        size_t n = book->end - at > sizeof(bytes) ? sizeof(bytes) : (size_t)(book->end - at);
+        if (cc_cancelled || pread(book->db, bytes, n, at) != (ssize_t)n ||
+            write(stage, bytes, n) != (ssize_t)n) {
+            goto done;
+        }
+        at += n;
+    }
+    if (cc_sync(stage) || cc_snapshot_check(book, err) || cc_cancelled) {
+        goto done;
+    }
+    int check = openat(folder, temp, CC_READ_FLAGS);
+    bool same = check >= 0 && cc_same_object(check, stage);
+    if (check >= 0) {
+        close(check);
+    }
+    if (same && !cc_move_new(folder, temp, folder, leaf)) {
+        *temp = 0;
+        rc = cc_sync(folder);
+    }
+done:
+    if (*temp) {
+        cc_discard(folder, temp, stage);
+    }
+    close(stage);
+    return rc ? cc_fail(err, "Cannot publish the index safely. Choose a new file and check space")
+              : 0;
+}
+
+static bool outside_sources(const struct cc_book *book, const char *dir)
+{
+    for (size_t i = 0; i < book->nsources; ++i) {
+        const char *root = book->sources[i].root;
+        size_t n = strlen(root);
+        if (n && !strncmp(dir, root, n) && (root[n - 1] == '/' || !dir[n] || dir[n] == '/')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+int cc_archive_exchange(const char *target, const char *file, bool importing, struct cc_error *err)
+{
+    struct cc_book book;
+    char *dir = NULL, *copy = NULL;
+    int root = -1, folder = -1;
+    bool created = false;
+    int rc = cc_book_snapshot(&book, importing ? file : target, err);
+    if (rc) {
+        goto done;
+    }
+    rc = -1;
+    if ((book.root < 0) != importing || !completed_only(&book)) {
+        cc_fail(err, "Choose a completed archive for export or a detached index for import");
+        goto done;
+    }
+    if (importing) {
+        dir = realpath(target, NULL);
+        root = open(target, CC_DIR_FLAGS);
+        if (root < 0 || !dir || !outside_sources(&book, dir) || cc_overlap(dir, file) ||
+            flock(root, LOCK_EX | LOCK_NB) || !cc_bound(root, target) ||
+            mkdirat(root, CC_CONTROL, 0700)) {
+            cc_fail(err, "Select a separate writable destination with no .ccurate directory");
+            goto done;
+        }
+        created = true;
+        folder = openat(root, CC_CONTROL, CC_DIR_FLAGS);
+        if (folder < 0 || cc_sync(root)) {
+            cc_fail(err, "Cannot prepare the unchecked archive");
+            goto done;
+        }
+        rc = copy_index(&book, folder, UNCHECKED, err);
+        if (!rc) {
+            fprintf(cc_output(), "Unchecked index imported. Audit before using the archive.\n");
+        }
+    } else {
+        copy = strdup(file);
+        char *leaf = copy ? strrchr(copy, '/') : NULL;
+        if (leaf) {
+            *leaf++ = 0;
+            dir = realpath(*copy ? copy : "/", NULL);
+        } else {
+            leaf = copy;
+            dir = realpath(".", NULL);
+        }
+        char *archive = realpath(target, NULL);
+        size_t n = archive ? strlen(archive) : 0;
+        bool inside = !dir || !n || (!strncmp(archive, dir, n) && (!dir[n] || dir[n] == '/'));
+        free(archive);
+        if (inside || !cc_safe_dest(leaf) || !outside_sources(&book, dir) ||
+            (folder = open(dir, CC_DIR_FLAGS)) < 0) {
+            cc_fail(err, "Choose a new file outside the archive and all recorded sources");
+            goto done;
+        }
+        rc = copy_index(&book, folder, leaf, err);
+        if (!rc) {
+            fprintf(cc_output(), "Portable archive index saved.\n");
+        }
+    }
+done:
+    if (folder >= 0) {
+        close(folder);
+    }
+    if (created && rc) {
+        unlinkat(root, CC_CONTROL, AT_REMOVEDIR);
+    }
+    if (root >= 0) {
+        close(root);
+    }
+    free(dir);
+    free(copy);
+    cc_book_close(&book);
+    return rc;
+}
+
+int cc_archive_activate(const char *target, struct cc_error *err)
+{
+    int root = open(target, CC_DIR_FLAGS);
+    int control = root < 0 ? -1 : openat(root, CC_CONTROL, CC_DIR_FLAGS);
+    char *path = cc_join(target, CC_CONTROL "/" UNCHECKED);
+    int rc = -1;
+    if (!path || control < 0 || flock(root, LOCK_EX | LOCK_NB)) {
+        cc_fail(err, "Select an available archive with an unchecked index");
+        goto done;
+    }
+    struct cc_book book;
+    if (cc_book_snapshot(&book, path, err)) {
+        cc_book_close(&book);
+        goto done;
+    }
+    if (book.root >= 0 || !completed_only(&book)) {
+        cc_fail(err, "Unchecked index contains pending operations");
+        goto release;
+    }
+    for (size_t i = 0; i < book.count; ++i) {
+        const struct cc_placement *p = &book.ops[i].item;
+        if (!(i % 100)) {
+            cc_progress("Verifying imported placement %zu of %zu\n", i + 1, book.count);
+        }
+        if (cc_cancelled || cc_verify_path(root, p->dest, &p->origins->entry, true, err)) {
+            cc_fail(err, "Unchecked file or metadata at %s. Import remains inactive", p->dest);
+            goto release;
+        }
+    }
+    int current = openat(control, UNCHECKED, CC_READ_FLAGS);
+    int dir = openat(root, CC_CONTROL, CC_DIR_FLAGS);
+    bool same = dir >= 0 && current >= 0 && cc_same_object(dir, control) &&
+                cc_same_object(current, book.db);
+    if (dir >= 0) {
+        close(dir);
+    }
+    if (current >= 0) {
+        close(current);
+    }
+    if (!same || cc_cancelled || !cc_bound(root, target) || cc_snapshot_check(&book, err) ||
+        cc_move_new(control, UNCHECKED, control, CC_LEDGER) || cc_sync(control)) {
+        cc_fail(err, "Could not activate safely. Check the destination and current ledger");
+        goto release;
+    }
+    fprintf(cc_output(), "Verified and activated %zu placements.\n", book.count);
+    rc = 0;
+release:
+    cc_book_close(&book);
+done:
+    if (control >= 0) {
+        close(control);
+    }
+    if (root >= 0) {
+        close(root);
+    }
+    free(path);
+    return rc;
+}
+
+struct name {
+    const struct cc_operation *op;
+    const struct cc_origin *origin;
+    const char *leaf;
+    size_t length;
+    bool directory;
+};
+
+static int compare_name(const void *a, const void *b)
+{
+    const struct name *x = a, *y = b;
+    size_t n = x->length < y->length ? x->length : y->length;
+    int order = memcmp(x->leaf, y->leaf, n);
+    if (order) {
+        return order;
+    }
+    return (x->length > y->length) - (x->length < y->length);
+}
+
+static void field(const char *s, size_t length)
+{
+    for (size_t i = 0; i < length; ++i) {
+        unsigned char c = s[i];
+        if (c < 32 || c >= 127 || c == '%') {
+            fprintf(cc_output(), "%%%02X", c);
+        } else {
+            fputc(c, cc_output());
+        }
+    }
+}
+
+int cc_archive_names(const char *target, const char *uuid, const char *folder,
+                     uint64_t offset, uint64_t limit, struct cc_error *err)
+{
+    if ((*folder && !cc_valid_path(folder)) || limit > 10000) {
+        return cc_fail(err, "Choose a valid original folder and up to 10000 rows");
+    }
+    char *inactive = cc_join(target, CC_CONTROL "/" UNCHECKED);
+    struct stat status;
+    bool unchecked = inactive && !lstat(inactive, &status) && S_ISREG(status.st_mode);
+    struct cc_book book;
+    int rc = cc_book_snapshot(&book, unchecked ? inactive : target, err);
+    size_t n = 0, cap = 0, length = strlen(folder);
+    struct name *names = NULL;
+    for (size_t i = 0; !rc && i < book.count; ++i) {
+        const struct cc_operation *op = book.ops + i;
+        if (cc_cancelled) {
+            rc = cc_fail(err, "Archive browsing cancelled");
+            break;
+        }
+        for (size_t j = 0; j < op->item.count; ++j) {
+            const struct cc_origin *o = op->item.origins + j;
+            const char *path = o->entry.path;
+            if (*uuid && (strcmp(uuid, o->uuid) ||
+                          (length && (strncmp(path, folder, length) || path[length] != '/')))) {
+                continue;
+            }
+            const char *leaf = *uuid ? path + length + !!length : o->uuid;
+            const char *slash = strchr(leaf, '/');
+            if (n == cap) {
+                size_t next = cap ? cap * 2 : 128;
+                struct name *more = next > cap && next <= SIZE_MAX / sizeof(*more)
+                                        ? realloc(names, next * sizeof(*more)) : NULL;
+                if (!more) {
+                    rc = cc_fail(err, "Cannot prepare archive names");
+                    break;
+                }
+                names = more;
+                cap = next;
+            }
+            names[n++] = (struct name){op, o, leaf, slash ? (size_t)(slash - leaf) : strlen(leaf),
+                                      !*uuid || slash || o->entry.kind == CC_DIR};
+        }
+    }
+    if (!rc && n) {
+        qsort(names, n, sizeof(*names), compare_name);
+    }
+    uint64_t count = 0;
+    for (size_t i = 0; !rc && i < n; ++i) {
+        const struct name *name = names + i;
+        if (i && name->directory && !compare_name(name, name - 1)) {
+            continue;
+        }
+        if (count++ < offset || count - offset > limit) {
+            continue;
+        }
+        const struct cc_operation *op = name->op;
+        const char *state = unchecked || book.root < 0 ? "unchecked" :
+                            op->state == CC_COMPLETE ? "recorded" : "pending";
+        fprintf(cc_output(), "name\t%s\t%s\t", !*uuid ? "source" : name->directory ? "dir" : "file",
+                name->origin->uuid);
+        field(name->leaf, name->length);
+        fputc('\t', cc_output());
+        field(name->origin->label, strlen(name->origin->label));
+        fputc('\t', cc_output());
+        if (!name->directory) {
+            field(op->item.dest, strlen(op->item.dest));
+        }
+        fprintf(cc_output(), "\t%s\t%" PRIu64 "\t%" PRIu64 "\n", state,
+                name->directory ? 0 : name->origin->entry.key.size, op->completed);
+    }
+    if (!rc && !cc_snapshot_check(&book, err)) {
+        fprintf(cc_output(), "page\t%" PRIu64 "\t%s\n", count, book.uuid);
+    } else {
+        rc = -1;
+    }
+    cc_book_close(&book);
+    free(inactive);
+    free(names);
+    return rc;
+}

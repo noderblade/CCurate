@@ -48,3 +48,11 @@ modification times follow the destination filesystem. A zero-origin entry
 cannot describe a file or carry a digest. It participates in job accounting,
 migration verification and audit. Provenance exports identify the output
 folder and leave source fields empty. Source restoration skips the folder.
+
+
+Operation 5 exchanges a single pending file decision with a reviewed replacement.
+Its one saved placement uses the same encoding as a restored row. Both choices
+refer to the same source, path and destination. The history contains catalog facts
+and content keys only. Replacing, undoing or redoing requires approval before
+another execution. Readers that only understand operations 1 through 4 reject
+this history.

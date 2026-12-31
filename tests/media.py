@@ -160,3 +160,53 @@ with tempfile.TemporaryDirectory() as work:
     assert 'skipped\tresized.png\tSource offline' in run('similarity', 'session', *pair)
     assert 'unavailable' in run('quality', 'session', b, 'exact.png')
     print('Manual scopes, review tokens, evidence boundaries and 1081 image pairs passed')
+
+
+def interrupt_review(project, uuid, tool, scan_priority):
+    # A long stream permits synchronization on actual output, with no sleep or
+    # dependency on decoder throughput. The scan lock is the production signal.
+    import fcntl
+    import hashlib
+    import select
+    import signal
+    proc = subprocess.Popen([binary, tool, project, uuid, ''], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE)
+    try:
+        assert select.select([proc.stdout], [], [], 25)[0], tool
+        first = proc.stdout.readline()
+        assert first.startswith(b'review\t' if tool == 'quality' else b'candidate\t'), first
+        if scan_priority:
+            name = hashlib.sha256(b'scan priority').hexdigest()
+            with (Path('/tmp') / f'ccurate-{os.geteuid()}' / name).open('a+b') as guard:
+                fcntl.flock(guard, fcntl.LOCK_SH)
+                rest, diagnostic = proc.communicate(timeout=20)
+            assert b'Scan requested' in diagnostic, diagnostic
+        else:
+            proc.send_signal(signal.SIGINT)
+            rest, diagnostic = proc.communicate(timeout=20)
+            assert b'Cancelled' in diagnostic, diagnostic
+        assert proc.returncode == 1 and b'incomplete\t' in rest, (tool, diagnostic, rest[-160:])
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+with tempfile.TemporaryDirectory() as work:
+    os.chdir(work)
+    Path('manual').mkdir()
+    samples = [png(side) for side in range(32, 96)]
+    for i in range(1200):
+        name = f'{i:05}-' + 'x' * 170 + '.jpg'
+        Path('manual', name).write_bytes(samples[i % len(samples)])
+    run('init', 'session', 'Explicit stops')
+    uid = scan('session', 'manual')
+    before = [Path(name).read_bytes() for name in ('session', 'manual.ccs')]
+    for tool in ('quality', 'similarity'):
+        interrupt_review('session', uid, tool, False)
+        interrupt_review('session', uid, tool, True)
+        # Reopening catalog state never resumes a partial run.
+        assert 'candidate' not in run('status', 'session')
+        assert run('scope', 'session', '--analysis', tool, uid, '').startswith('manual\t1200\t')
+    assert before == [Path(name).read_bytes() for name in ('session', 'manual.ccs')]
+    print('Both manual tools mark cancellation and scan interruption as incomplete')

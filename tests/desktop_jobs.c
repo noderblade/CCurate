@@ -295,6 +295,44 @@ static void check_originals(struct page *plan)
     g_assert_cmpuint(d->placements, ==, 101);
 }
 
+static void check_replacement(struct page *plan, const char *id)
+{
+    struct desk *d = plan->desk;
+    request(d, NULL, changed, "add", d->project, id, "future-000", "corrected", NULL);
+    settle();
+    g_assert_cmpuint(d->placements, ==, 102);
+    guint64 original = d->planned;
+    g_assert_true(g_file_set_contents("two/future-000", "current bytes", -1, NULL));
+    request(d, NULL, changed, "refresh", d->project, id, NULL);
+    settle();
+    click(plan, "Validate plan");
+    GtkWidget *edit = await_widget(plan, "Review originals", TRUE);
+    GtkWidget *menu = gtk_widget_get_prev_sibling(edit);
+    g_assert_true(GTK_IS_MENU_BUTTON(menu));
+    gtk_menu_button_popup(GTK_MENU_BUTTON(menu));
+    GtkWidget *popover = GTK_WIDGET(gtk_menu_button_get_popover(GTK_MENU_BUTTON(menu)));
+    GtkWidget *review = find_widget(popover, "Review current file", TRUE);
+    g_assert_nonnull(review);
+    g_signal_emit_by_name(review, "clicked");
+    GtkWidget *accept = NULL;
+    while (!(accept = find_widget(popover, "Use current file", TRUE))) {
+        pump("replacement proposal");
+    }
+    g_assert_cmpuint(d->planned, ==, original);
+    g_signal_emit_by_name(accept, "clicked");
+    settle();
+    g_assert_cmpuint(d->planned, ==, original + 5);
+    click(plan, "Undo");
+    settle();
+    g_assert_cmpuint(d->planned, ==, original);
+    click(plan, "Undo");
+    settle();
+    g_assert_cmpuint(d->placements, ==, 101);
+    g_assert_true(g_file_set_contents("two/future-000", "future-0", -1, NULL));
+    request(d, NULL, changed, "refresh", d->project, id, NULL);
+    settle();
+}
+
 static void check_virtual_edits(struct page *plan)
 {
     struct desk *d = plan->desk;
@@ -441,6 +479,11 @@ static void check_explorer(struct desk *d)
     struct page *p = current(d, d->active);
     g_assert_cmpint(p->type, ==, files);
     g_assert_cmpstr(p->path, ==, "refresh-test");
+    g_assert_true(gtk_widget_has_css_class(gtk_widget_get_parent(open), "selected"));
+    GtkWidget *owner = g_object_get_data(G_OBJECT(d->window), "view-owner");
+    g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(owner)), "B    Files"));
+    g_assert_nonnull(strstr(gtk_widget_get_tooltip_text(owner), second[uuid]));
+    g_assert_nonnull(strstr(gtk_widget_get_tooltip_text(owner), "/refresh-test"));
     settle();
     move_explorer(d);
     g_assert_true(gtk_paned_get_end_child(GTK_PANED(d->panes[0])) == d->tree_scroll);
@@ -511,6 +554,8 @@ static void check_scan_exclusion(struct desk *d)
     settle();
     await_widget(tab, "Scan required", FALSE);
     g_assert_cmpstr(lookup(d, id)[scan_timestamp], ==, "0");
+    GtkWidget *attention = g_object_get_data(G_OBJECT(d->window), "attention");
+    g_assert_true(gtk_widget_get_visible(attention));
     click(tab, "Incremental");
     settle();
     g_assert_cmpstr(lookup(d, id)[scan_timestamp], !=, "0");
@@ -526,7 +571,108 @@ static void check_scan_exclusion(struct desk *d)
     click(tab, "Retry file");
     settle();
     g_assert_cmpstr(lookup(d, id)[pending], ==, "0");
+    g_assert_false(gtk_widget_get_visible(attention));
 #endif
+}
+
+static GtkWidget *home_form(struct desk *d, const char *title, const char *submit_text,
+                            const char *subject, const char *project_path)
+{
+    GtkWidget *action_button = find_widget(d->home, title, TRUE);
+    g_assert_nonnull(action_button);
+    g_signal_emit_by_name(action_button, "clicked");
+    GtkWidget *submit_button = find_widget(d->home, submit_text, TRUE);
+    g_assert_nonnull(submit_button);
+    GtkEditable *item = g_object_get_data(G_OBJECT(submit_button), "subject");
+    gtk_editable_set_text(item, subject);
+    if (project_path) {
+        GtkEditable *name = g_object_get_data(G_OBJECT(submit_button), "name");
+        GtkEditable *location = g_object_get_data(G_OBJECT(submit_button), "file");
+        gtk_editable_set_text(name, "Quick start");
+        gtk_editable_set_text(location, project_path);
+    }
+    return submit_button;
+}
+
+static void check_home_shortcuts(struct desk *d, const char *target)
+{
+    home_clicked(NULL, d);
+    settle();
+    GtkWidget *open = home_form(d, "Open archive", "Inspect archive", target, NULL);
+    g_signal_emit_by_name(open, "clicked");
+    struct page *physical = current(d, d->active);
+    g_assert_cmpint(physical->type, ==, archive);
+    g_assert_cmpstr(d->project, ==, "");
+    g_assert_cmpstr(gtk_editable_get_text(GTK_EDITABLE(physical->entry)), ==, target);
+    click(physical, "Verify archive database");
+    await_widget(physical, "Archive database verified", FALSE);
+    close_tab(NULL, physical);
+    g_assert_true(gtk_widget_get_visible(d->home));
+
+    g_autofree char *catalog_file = g_canonicalize_filename("second.cci", NULL);
+    g_autofree char *project_path = g_canonicalize_filename("catalog-project.ccp", NULL);
+    g_autofree char *bad = g_canonicalize_filename("one/original", NULL);
+    GtkWidget *create =
+        home_form(d, "Open catalog", "Create project and open catalog", bad, project_path);
+    g_signal_emit_by_name(create, "clicked");
+    settle();
+    g_assert_false(g_file_test(project_path, G_FILE_TEST_EXISTS));
+    GtkLabel *warning = g_object_get_data(G_OBJECT(create), "status");
+    g_assert_true(*gtk_label_get_text(warning));
+    GtkEditable *item = g_object_get_data(G_OBJECT(create), "subject");
+    g_assert_cmpstr(gtk_editable_get_text(item), ==, bad);
+    gtk_editable_set_text(item, catalog_file);
+    g_signal_emit_by_name(create, "clicked");
+    settle();
+    struct page *browser = current(d, d->active);
+    g_assert_cmpint(browser->type, ==, files);
+    await_widget(browser, "alias", TRUE);
+    g_assert_cmpstr(lookup(d, browser->id)[root], ==, "");
+    home_clicked(NULL, d);
+    settle();
+
+    g_autofree char *folder = g_canonicalize_filename("two", NULL);
+    g_autofree char *scan_project = g_canonicalize_filename("scan-project.ccp", NULL);
+    GtkWidget *start = home_form(d, "Index a mounted source", "Create project and review scope",
+                                 folder, scan_project);
+    g_signal_emit_by_name(start, "clicked");
+    settle();
+    struct page *new_source = current(d, d->active);
+    g_assert_cmpint(new_source->type, ==, add_source);
+    GtkWidget *review = await_widget(new_source, "Review exclusions", TRUE);
+    GtkEditable *root_entry = g_object_get_data(G_OBJECT(review), "root");
+    g_assert_cmpstr(gtk_editable_get_text(root_entry), ==, folder);
+    g_assert_cmpuint(d->sources->len, ==, 0);
+    g_assert_false(d->busy);
+}
+
+static void check_preset_work(struct desk *d)
+{
+    char **second = g_ptr_array_index(d->sources, 1);
+    struct page *marked = show(d, files, second[uuid], main_group);
+    await_widget(marked, "anchor", TRUE);
+    g_autoptr(GKeyFile) key = capture_layout(d, FALSE);
+    g_hash_table_replace(d->layouts, g_strdup("Keep work"), g_key_file_to_data(key, NULL, NULL));
+    g_hash_table_add(marked->marks, g_strdup("refresh-test/anchor"));
+    marked->sort_key = -3;
+    struct page *form = show(d, add_source, NULL, main_group);
+    GtkWidget *review = await_widget(form, "Review exclusions", TRUE);
+    GtkEditable *root_entry = g_object_get_data(G_OBJECT(review), "root");
+    gtk_editable_set_text(root_entry, "/pending");
+    g_autoptr(GtkWidget) apply = g_object_ref_sink(gtk_button_new());
+    g_object_set_data(G_OBJECT(apply), "name", "Keep work");
+    apply_preset(apply, d);
+    g_assert_true(gtk_widget_get_root(marked->box) == GTK_ROOT(d->window));
+    g_assert_true(gtk_widget_get_root(form->box) == GTK_ROOT(d->window));
+    g_assert_cmpstr(gtk_editable_get_text(root_entry), ==, "/pending");
+    g_assert_true(g_hash_table_contains(marked->marks, "refresh-test/anchor"));
+    g_assert_cmpint(marked->sort_key, ==, -3);
+    undo_layout(d);
+    g_assert_true(gtk_widget_get_root(marked->box) == GTK_ROOT(d->window));
+    g_assert_true(g_hash_table_contains(marked->marks, "refresh-test/anchor"));
+    g_hash_table_remove_all(marked->marks);
+    g_hash_table_remove(d->layouts, "Keep work");
+    close_tab(NULL, form);
 }
 
 static void check_preferences(struct desk *d)
@@ -905,6 +1051,7 @@ static gboolean exercise(gpointer data)
 
     struct page *plan = show(d, output, NULL, side_group);
     check_originals(plan);
+    check_replacement(plan, secondary_id);
     check_virtual_edits(plan);
     click(plan, "›   Sorted");
     g_assert_cmpstr(plan->path, ==, "Sorted");
@@ -970,7 +1117,34 @@ static gboolean exercise(gpointer data)
                             "Migration incomplete or unconfirmed"));
     load_diagnostics(d);
     g_assert_nonnull(strstr(d->log->str, "All approved placements verified"));
+    struct page *loss = show(d, analysis, NULL, main_group);
+    GtkWidget *measure = await_widget(loss, "Read archived files and simulate loss", TRUE);
+    GtkEditable *bound = g_object_get_data(G_OBJECT(measure), "archive-root");
+    gtk_editable_set_text(bound, target);
+    GtkWidget *checks = g_object_get_data(G_OBJECT(measure), "checks");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(gtk_widget_get_first_child(checks)), TRUE);
+    g_signal_emit_by_name(measure, "clicked");
+    settle();
+    await_widget(loss, "AFFECTED GROUPS    /    PAGE 1", FALSE);
+    await_widget(loss, "No source left    /    In plan    /    Archive verified at check", FALSE);
+    g_autofree char *unmounted = g_strconcat(target, ".offline", NULL);
+    g_assert_cmpint(rename(target, unmounted), ==, 0);
+    click(loss, "Next");
+    await_widget(loss, "AFFECTED GROUPS    /    PAGE 2", FALSE);
+    click(loss, "Previous");
+    await_widget(loss, "AFFECTED GROUPS    /    PAGE 1", FALSE);
+    g_assert_cmpint(rename(unmounted, target), ==, 0);
     struct page *physical = show(d, archive, NULL, main_group);
+    gtk_expander_set_expanded(g_object_get_data(G_OBJECT(physical->box), "archive-index"), TRUE);
+    click(physical, "Browse original names");
+    GtkWidget *original_list = g_object_get_data(G_OBJECT(physical->box), "archive-list");
+    GtkWidget *primary;
+    while (!(primary = find_widget(original_list, "Primary", TRUE))) {
+        pump("archived source names");
+    }
+    g_signal_emit_by_name(primary, "clicked");
+    await_widget(physical, "private-000 → Sorted/result-000", FALSE);
+    gtk_expander_set_expanded(g_object_get_data(G_OBJECT(physical->box), "archive-index"), FALSE);
     click(physical, "Inspect physical archive");
     settle();
     await_widget(physical, "Verified 101", FALSE);
@@ -1052,7 +1226,9 @@ static gboolean exercise(gpointer data)
     check_unallocated_dock();
     check_explorer(d);
     check_edge_drop(d);
+    check_preset_work(d);
     check_scan_exclusion(d);
+    check_home_shortcuts(d, target);
     gtk_window_destroy(GTK_WINDOW(d->window));
     return G_SOURCE_REMOVE;
 }
@@ -1060,7 +1236,7 @@ static gboolean exercise(gpointer data)
 int main(int argc, char **argv)
 {
     g_assert_cmpint(argc, ==, 2);
-    deadline = g_get_monotonic_time() + 70 * G_TIME_SPAN_SECOND;
+    deadline = g_get_monotonic_time() + 135 * G_TIME_SPAN_SECOND;
     g_timeout_add(20, exercise, NULL);
     return desktop_entry(argc, argv);
 }

@@ -34,7 +34,8 @@ struct cc_selection {
     struct cc_fact *facts;
     uint32_t source, kind, n_facts;
 };
-enum cc_edit { CC_EDIT_NONE, CC_EDIT_DROP, CC_EDIT_RESTORE, CC_EDIT_RENAME, CC_EDIT_ORIGIN };
+enum cc_edit { CC_EDIT_NONE, CC_EDIT_DROP, CC_EDIT_RESTORE, CC_EDIT_RENAME, CC_EDIT_ORIGIN,
+               CC_EDIT_REPLACE };
 struct cc_span {
     size_t first, length;
 };
@@ -142,6 +143,15 @@ int cc_manage_archive(struct cc_project *p, const char *target, int n, char **ar
 int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err);
 int cc_donors(struct cc_project *p, struct cc_error *err);
 int cc_plan_mkdir(struct cc_project *p, const char *path, struct cc_error *err);
+struct cc_replacement {
+    const char *duplicate;
+    char token[65], hash[129];
+    uint64_t old_size, new_size, before, after, attrs;
+    uint32_t mode;
+    int64_t mtime;
+};
+int cc_plan_replace(struct cc_project *p, const char *dest, const char *target, const char *token,
+                    struct cc_replacement *review, struct cc_error *err);
 int cc_plan_edit(struct cc_project *p, const char *old, const char *new_name, struct cc_error *err);
 struct cc_target {
     const char *root, *file, *expected;

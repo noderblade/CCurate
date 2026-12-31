@@ -97,3 +97,32 @@ with tempfile.TemporaryDirectory() as work:
     run('audit', 'archive')
     run('verify-migration', 'project', 'archive')
     print('Subtree mapping, immutable origins, source guards, collision recovery and recopy passed')
+
+    # Portable metadata has no authority until a separate live audit succeeds.
+    import shutil
+    run('archive-index', 'archive', 'portable.ccr')
+    assert Path('portable.ccr').read_bytes() == ledger.read_bytes()
+    run('archive-index', 'archive', 'portable.ccr', expected=1)
+    run('archive-index', 'archive', 'drive/danger.ccr', expected=1)
+    run('archive-index', 'archive', 'archive/danger.ccr', expected=1)
+    run('archive-import', 'archive', 'portable.ccr', expected=1)
+    Path('other').mkdir()
+    run('archive-import', 'other', 'portable.ccr')
+    run('archive-import', 'other', 'portable.ccr', expected=1)
+    run('archive-verify', 'other', expected=1)
+    run('archive-activate', 'other', expected=1)
+    assert not Path('other/.ccurate/archive.ccr').exists()
+    assert rows('archive-names', 'other')[0][1:3] == ['source', uid]
+    names = rows('archive-names', 'other', uid, 'source/sub', '0', '1')
+    assert names[0][3:7] == ['two', 'drive', 'current/sub/two', 'unchecked'], names
+    shutil.copytree('archive/current', 'other/current', copy_function=shutil.copy2)
+    shutil.copy2('archive/extra', 'other/extra')
+    run('archive-activate', 'other')
+    run('audit', 'other')
+    assert rows('archive-names', 'other', uid, 'source/sub', '0', '1')[0][6] == 'recorded'
+    run('archive-activate', 'other', expected=1)
+    Path('bad.ccr').write_bytes(ledger.read_bytes()[:-1])
+    Path('empty').mkdir()
+    run('archive-import', 'empty', 'bad.ccr', expected=1)
+    assert not list(Path('empty').iterdir())
+    print('Detached index, original browsing, no overwrite and mandatory live audit passed')

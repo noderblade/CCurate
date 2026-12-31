@@ -145,7 +145,7 @@ static void apply_rules(struct cc_project *p, size_t source, const char *const *
             p->approved = false;
     for (size_t j = 0; j < p->history.count; j++) {
         struct cc_delta *d = &p->history.edits[j];
-        if (d->op != CC_EDIT_RESTORE && d->op != CC_EDIT_ORIGIN)
+        if (d->op != CC_EDIT_RESTORE && d->op != CC_EDIT_ORIGIN && d->op != CC_EDIT_REPLACE)
             continue;
         for (size_t i = 0; i < d->n; i++) {
             struct cc_selection *a = &d->saved[i];
@@ -181,7 +181,7 @@ void cc_revoke_donors(struct cc_project *p, size_t source, const char *path)
             p->approved = false;
     for (size_t i = 0; i < p->history.count; i++) {
         struct cc_delta *d = &p->history.edits[i];
-        if (d->op == CC_EDIT_RESTORE)
+        if (d->op == CC_EDIT_RESTORE || d->op == CC_EDIT_REPLACE)
             for (size_t j = 0; j < d->n; j++)
                 revoke_excluded(p, &d->saved[j], source, &path, 1);
     }

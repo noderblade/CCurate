@@ -303,7 +303,7 @@ static int registry(struct stream *s, struct cc_project *p)
                 return -1;
         for (size_t j = 0; j < p->history.count; j++) {
             struct cc_delta *d = &p->history.edits[j];
-            if (d->op != CC_EDIT_RESTORE)
+            if (d->op != CC_EDIT_RESTORE && d->op != CC_EDIT_REPLACE)
                 continue;
             for (size_t i = 0; i < d->n; i++)
                 if (mark_stamps(p, d->saved + i))
@@ -413,10 +413,13 @@ static int selection(struct stream *s, struct cc_selection *a, struct cc_project
 static int edit(struct stream *s, struct cc_project *p, struct cc_delta *d, uint64_t *rows)
 {
     uint64_t op = d->op, n = d->n, spans = d->n_spans;
-    if (number(s, &op, 1) || op < CC_EDIT_DROP || op > CC_EDIT_ORIGIN ||
+    if (number(s, &op, 1) || op < CC_EDIT_DROP || op > CC_EDIT_REPLACE ||
         number(s, &n, 8) || !n || number(s, &spans, 8) || !spans || spans > n ||
         spans > s->left / 16 || spans > SIZE_MAX / sizeof(*d->spans))
         return -1;
+    if (op == CC_EDIT_REPLACE && n != 1) {
+        return -1;
+    }
     if (op == CC_EDIT_RESTORE) {
         if (n > SIZE_MAX / sizeof(*p->items) - *rows || n > s->left / 88)
             return -1;

@@ -1,0 +1,166 @@
+#include "ui.h"
+
+static void load_names(GtkWidget *button, gpointer data);
+
+static GtkWidget *link_folder(GtkWidget *parent, const char *title, struct page *p,
+                              const char *source, const char *folder, guint64 offset)
+{
+    GtkWidget *b = action(parent, title, "link", G_CALLBACK(load_names), p);
+    g_object_set_data_full(G_OBJECT(b), "uuid", g_strdup(source), g_free);
+    g_object_set_data_full(G_OBJECT(b), "folder", g_strdup(folder), g_free);
+    g_object_set_data_full(G_OBJECT(b), "offset",
+                           g_strdup_printf("%" G_GUINT64_FORMAT, offset), g_free);
+    return b;
+}
+
+static void names_ready(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    GObject *obj = G_OBJECT(p->box);
+    GtkWidget *list = g_object_get_data(obj, "archive-list");
+    char **scope = g_object_get_data(obj, "archive-scope");
+    (void)d;
+    if (!scope) {
+        return;
+    }
+    clear_box(list);
+    if (error) {
+        caption(list, "gold", "%s", error);
+        return;
+    }
+    GtkWidget *nav = row(list, 6);
+    guint64 offset = g_ascii_strtoull(scope[3], NULL, 10);
+    if (*scope[1]) {
+        link_folder(nav, "Sources", p, "", "", 0);
+    }
+    if (*scope[2]) {
+        g_autofree char *parent = g_path_get_dirname(scope[2]);
+        link_folder(nav, "Up", p, scope[1], !strcmp(parent, ".") ? "" : parent, 0);
+        g_autofree char *folder = g_utf8_make_valid(scope[2], -1);
+        stretch(caption(nav, "strong", "%s", folder));
+    }
+    if (offset >= 100) {
+        link_folder(nav, "Previous", p, scope[1], scope[2], offset - 100);
+    }
+    for (size_t i = 0; lines[i]; ++i) {
+        g_auto(GStrv) entry = fields(lines[i], 3);
+        if (!entry) {
+            continue;
+        }
+        if (!strcmp(entry[0], "page")) {
+            guint64 total = g_ascii_strtoull(entry[1], NULL, 10);
+            caption(nav, "sub", "%s entries", entry[1]);
+            if (total > offset + 100) {
+                link_folder(nav, "Next", p, scope[1], scope[2], offset + 100);
+            }
+            caption(list, "mono", "Archive    %s", entry[2]);
+            continue;
+        }
+        if (strcmp(entry[0], "name") || g_strv_length(entry) < 9) {
+            continue;
+        }
+        GtkWidget *line = row(list, 8);
+        g_autofree char *name = g_utf8_make_valid(entry[3], -1);
+        if (!strcmp(entry[1], "source")) {
+            g_autofree char *source = g_utf8_make_valid(entry[4], -1);
+            link_folder(line, source, p, entry[2], "", 0);
+            stretch(caption(line, "mono", "%s", entry[2]));
+        } else if (!strcmp(entry[1], "dir")) {
+            g_autofree char *path = g_strconcat(scope[2], *scope[2] ? "/" : "", entry[3], NULL);
+            link_folder(line, name, p, entry[2], path, 0);
+        } else {
+            g_autofree char *path = g_utf8_make_valid(entry[5], -1);
+            g_autofree char *bytes = size_text(entry[7]);
+            GtkWidget *file = stretch(caption(line, "mono", "%s → %s", name, path));
+            gtk_label_set_selectable(GTK_LABEL(file), TRUE);
+            gtk_widget_set_tooltip_text(file, gtk_label_get_text(GTK_LABEL(file)));
+            caption(line, "sub", "%s", bytes);
+            g_autoptr(GDateTime) stamp = g_date_time_new_from_unix_local(
+                g_ascii_strtoll(entry[8], NULL, 10));
+            if (stamp && strcmp(entry[8], "0")) {
+                g_autofree char *date = g_date_time_format(stamp, "%F %T");
+                caption(line, "mono", "%s", date);
+            }
+        }
+        caption(line, !strcmp(entry[6], "recorded") ? "sub" : "gold", "%s", entry[6]);
+    }
+}
+
+static void load_names(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    const char *target = gtk_editable_get_text(GTK_EDITABLE(p->entry));
+    if (!g_path_is_absolute(target) || p->desk->busy) {
+        message(p->desk, "Wait for pending writes and select an archive or a detached index.");
+        return;
+    }
+    char *args[] = {(char *)target, g_object_get_data(G_OBJECT(button), "uuid"),
+                    g_object_get_data(G_OBJECT(button), "folder"),
+                    g_object_get_data(G_OBJECT(button), "offset"), NULL};
+    char **scope = g_strdupv(args);
+    g_object_set_data_full(G_OBJECT(p->box), "archive-scope", scope, (GDestroyNotify)g_strfreev);
+    GtkWidget *list = g_object_get_data(G_OBJECT(p->box), "archive-list");
+    clear_box(list);
+    caption(list, "sub", "Reading original names…");
+    request(p->desk, p, names_ready, "archive-names", scope[0], scope[1], scope[2], scope[3],
+            "100", NULL);
+}
+
+static void clear_names(GtkWidget *field, gpointer data)
+{
+    struct page *p = data;
+    (void)field;
+    g_object_set_data(G_OBJECT(p->box), "archive-scope", NULL);
+    clear_box(g_object_get_data(G_OBJECT(p->box), "archive-list"));
+}
+
+static void exchanged(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    (void)d;
+    clear_names(NULL, p);
+    GtkWidget *list = g_object_get_data(G_OBJECT(p->box), "archive-list");
+    caption(list, error ? "gold" : "mint", "%s", error ? error : lines[0]);
+}
+
+static void exchange(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    struct desk *d = p->desk;
+    const char *op = g_object_get_data(G_OBJECT(button), "verb");
+    const char *target = gtk_editable_get_text(GTK_EDITABLE(p->entry));
+    GtkEditable *entry = g_object_get_data(G_OBJECT(p->box), "index-file");
+    const char *file = !strcmp(op, "archive-activate") ? NULL : gtk_editable_get_text(entry);
+    if (d->busy || d->loading || !g_path_is_absolute(target) ||
+        (file && !g_path_is_absolute(file))) {
+        message(d, "Choose absolute paths and wait for pending jobs.");
+        return;
+    }
+    clear_names(NULL, p);
+    request(d, p, exchanged, op, target, file, NULL);
+}
+
+void cc_index_controls(GtkWidget *parent, struct page *p)
+{
+    GObject *obj = G_OBJECT(p->box);
+    g_object_set_data(obj, "archive-scope", NULL);
+    GtkWidget *expand = put(parent, gtk_expander_new("Original names and portable index"), NULL);
+    g_object_set_data(obj, "archive-index", expand);
+    GtkWidget *form = column(NULL, 6);
+    gtk_expander_set_child(GTK_EXPANDER(expand), form);
+    link_folder(form, "Browse original names", p, "", "", 0);
+    caption(form, "sub", "Dates show copy completion. Recorded paths can be browsed offline.");
+    GtkWidget *file = row(form, 6);
+    GtkWidget *entry = input(file, "Portable index path    /    .ccr", "");
+    g_object_set_data(obj, "index-file", entry);
+    choose(file, entry, GTK_FILE_CHOOSER_ACTION_OPEN);
+    GtkWidget *actions = row(form, 6);
+    const char *titles[] = {"Save new index", "Import unchecked", "Audit and activate"};
+    const char *verbs[] = {"archive-index", "archive-import", "archive-activate"};
+    for (unsigned i = 0; i < G_N_ELEMENTS(verbs); ++i) {
+        GtkWidget *button = action(actions, titles[i], "border", G_CALLBACK(exchange), p);
+        g_object_set_data(G_OBJECT(button), "verb", (gpointer)verbs[i]);
+    }
+    caption(form, "sub", "Import requires a destination without an archive. Activation rereads "
+                         "the recorded files and checks metadata.");
+    g_object_set_data(obj, "archive-list", column(form, 4));
+    g_signal_connect(p->entry, "changed", G_CALLBACK(clear_names), p);
+}

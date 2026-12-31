@@ -83,21 +83,79 @@ static const char *value(GtkWidget *widget, const char *name)
     return gtk_editable_get_text(g_object_get_data(G_OBJECT(widget), name));
 }
 
+static void form_error(GtkWidget *button, GtkWidget *field, const char *text)
+{
+    GtkWidget *status = g_object_get_data(G_OBJECT(button), "status");
+    gtk_label_set_text(GTK_LABEL(status), text);
+    gtk_widget_grab_focus(field);
+}
+
 static void open_project(GtkWidget *button, gpointer data)
 {
     struct desk *d = data;
-    const char *file = value(button, "file");
-    GtkEditable *entry = g_object_get_data(G_OBJECT(button), "name");
-    if (!*file || (entry && !*gtk_editable_get_text(entry))) {
-        message(d, "Choose a project file and enter its name");
+    if (d->busy || d->loading) {
+        message(d, "Wait for the current operation to finish.");
         return;
     }
+    const char *mode = g_object_get_data(G_OBJECT(button), "mode");
+    GtkWidget *item = g_object_get_data(G_OBJECT(button), "subject");
+    const char *path = item ? gtk_editable_get_text(GTK_EDITABLE(item)) : NULL;
+    if (item && (!g_path_is_absolute(path) ||
+                 !g_file_test(path, !strcmp(mode, "--catalog") ? G_FILE_TEST_IS_REGULAR
+                                                               : G_FILE_TEST_IS_DIR))) {
+        form_error(button, item,
+                   !strcmp(mode, "--catalog") ? "Choose an existing catalog file."
+                                              : "Choose a mounted directory.");
+        return;
+    }
+    if (mode && !strcmp(mode, "--archive")) {
+        reset_tabs(d);
+        g_ptr_array_set_size(d->sources, 0);
+        g_hash_table_remove_all(d->stats);
+        clear_box(d->tree);
+        d->approved = d->unavailable = d->restoring = FALSE;
+        d->placements = d->planned = 0;
+        replace(&d->project, "");
+        replace(&d->name, "Archive");
+        replace(&d->target, path);
+        gtk_label_set_text(GTK_LABEL(d->project_title), "Archive");
+        gtk_widget_set_visible(d->home, FALSE);
+        gtk_widget_set_visible(d->tree_scroll, FALSE);
+        gtk_widget_set_visible(g_object_get_data(G_OBJECT(d->window), "rail"), FALSE);
+        gtk_widget_set_visible(d->destination_hint, FALSE);
+        show(d, archive, NULL, main_group);
+        gtk_widget_set_visible(d->workspace, TRUE);
+        message(d, "Standalone archive. Choose File to return Home.");
+        return;
+    }
+    GtkWidget *location_field = g_object_get_data(G_OBJECT(button), "file");
+    const char *file = value(button, "file");
+    GtkEditable *entry = g_object_get_data(G_OBJECT(button), "name");
+    if (!g_path_is_absolute(file)) {
+        form_error(button, location_field, "Choose an absolute path for the project file.");
+        return;
+    }
+    if (entry && !*gtk_editable_get_text(entry)) {
+        form_error(button, GTK_WIDGET(entry), "Enter a project name.");
+        return;
+    }
+    if (entry && g_file_test(file, G_FILE_TEST_EXISTS)) {
+        form_error(button, location_field,
+                   "Choose a new file. Use Open project for an existing one.");
+        return;
+    }
+    if (!entry && !g_file_test(file, G_FILE_TEST_IS_REGULAR)) {
+        form_error(button, location_field, "Choose an existing project file.");
+        return;
+    }
+    gtk_widget_set_sensitive(d->home, FALSE);
     if (entry) {
-        if (d->busy)
-            return;
         reset_tabs(d);
         replace(&d->project, file);
-        request(d, NULL, changed, "init", file, gtk_editable_get_text(entry), NULL);
+        if (mode) {
+            g_object_set_data_full(G_OBJECT(d->home), mode, g_strdup(path), g_free);
+        }
+        request(d, NULL, changed, "init", file, gtk_editable_get_text(entry), mode, path, NULL);
     } else {
         load_project(d, file);
     }
@@ -106,34 +164,72 @@ static void open_project(GtkWidget *button, gpointer data)
 static void show_form(GtkWidget *button, gpointer data)
 {
     struct desk *d = data;
-    gboolean create = g_object_get_data(G_OBJECT(button), "create") != NULL;
+    const char *mode = g_object_get_data(G_OBJECT(button), "mode");
+    gboolean standalone = mode && !strcmp(mode, "--archive");
+    gboolean create = !standalone && (mode || g_object_get_data(G_OBJECT(button), "create"));
     GtkWidget *form = g_object_get_data(G_OBJECT(d->home), "form");
     clear_box(form);
-    caption(form, "title", "%s project", create ? "New" : "Open");
-    GtkWidget *name = NULL;
+    GtkWidget *name = NULL, *file = NULL, *subject = NULL;
+    const char *title = create ? "New project" : "Open project";
+    const char *submit_text = create ? "Create project" : "Open project";
+    if (standalone) {
+        title = "Open archive";
+        submit_text = "Inspect archive";
+    } else if (mode && !strcmp(mode, "--catalog")) {
+        title = "Open catalog";
+        submit_text = "Create project and open catalog";
+    } else if (mode) {
+        title = "Index a mounted source";
+        submit_text = "Create project and review scope";
+    }
+    caption(form, "title", "%s", title);
+    if (mode) {
+        gboolean is_catalog = !strcmp(mode, "--catalog");
+        subject = location(form,
+                           standalone   ? "ARCHIVE ROOT"
+                           : is_catalog ? "CATALOG FILE"
+                                        : "MOUNTED ROOT",
+                           NULL,
+                           is_catalog ? GTK_FILE_CHOOSER_ACTION_OPEN
+                                      : GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
+        caption(form, "sub", "%s",
+                standalone   ? "Open independently of any project."
+                : is_catalog ? "Link this catalog offline in a new project."
+                             : "Review exclusions before starting the scan.");
+    }
     if (create) {
         caption(form, "small", "PROJECT NAME");
         name = input(form, "Home archive", NULL);
     }
-    GtkWidget *file =
-        location(form, "PROJECT FILE", NULL,
-                 create ? GTK_FILE_CHOOSER_ACTION_SAVE : GTK_FILE_CHOOSER_ACTION_OPEN);
-    GtkWidget *run = action(form, create ? "Create project" : "Open project", "primary",
-                            G_CALLBACK(open_project), d);
+    if (!standalone) {
+        file = location(form, create ? "NEW PROJECT FILE" : "PROJECT FILE", NULL,
+                        create ? GTK_FILE_CHOOSER_ACTION_SAVE : GTK_FILE_CHOOSER_ACTION_OPEN);
+    }
+    GtkWidget *run = action(form, submit_text, "primary", G_CALLBACK(open_project), d);
+    GtkWidget *status = caption(form, "gold", "%s", "");
+    gtk_label_set_wrap(GTK_LABEL(status), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(status), 50);
+    gtk_label_set_ellipsize(GTK_LABEL(status), PANGO_ELLIPSIZE_NONE);
+    g_object_set_data(G_OBJECT(d->home), "form-status", status);
+    g_object_set_data(G_OBJECT(run), "status", status);
     g_object_set_data(G_OBJECT(run), "file", file);
     g_object_set_data(G_OBJECT(run), "name", name);
-    gtk_widget_grab_focus(name ? name : file);
+    g_object_set_data(G_OBJECT(run), "mode", (gpointer)mode);
+    g_object_set_data(G_OBJECT(run), "subject", subject);
+    gtk_widget_grab_focus(subject ? subject : name ? name : file);
 }
 
 static void resume(GtkWidget *button, gpointer data)
 {
-    struct desk *d = data;
-    (void)button;
-    load_project(d, d->project);
+    load_project(data, g_object_get_data(G_OBJECT(button), "recent"));
 }
 
 void home_screen(struct desk *d)
 {
+    g_object_set_data(G_OBJECT(d->home), "form-status", NULL);
+    gtk_widget_set_sensitive(d->home, TRUE);
+    gtk_widget_set_visible(g_object_get_data(G_OBJECT(d->window), "view-owner"), FALSE);
+    gtk_widget_set_visible(g_object_get_data(G_OBJECT(d->window), "attention"), FALSE);
     gtk_widget_set_visible(d->home, TRUE);
     gtk_widget_set_visible(d->workspace, FALSE);
     gtk_widget_set_visible(g_object_get_data(G_OBJECT(d->window), "tools"), FALSE);
@@ -152,10 +248,24 @@ void home_screen(struct desk *d)
     caption(left, "sub", "        Name the collection and choose where to save your work.");
     action(left, "▱    Open project", "link", G_CALLBACK(show_form), d);
     caption(left, "sub", "        Restore its tabs, decisions and pending work.");
+    g_autofree char *last = NULL;
     if (*d->project) {
-        action(left, "↪    Reopen project", "link", G_CALLBACK(resume), d);
-        GtkWidget *recent = caption(left, "sub", "        %s", d->project);
+        last = g_strdup(d->project);
+    } else {
+        g_file_get_contents(d->recent, &last, NULL, NULL);
+    }
+    if (last && *last) {
+        GtkWidget *reopen = action(left, "↪    Reopen project", "link", G_CALLBACK(resume), d);
+        GtkWidget *recent = caption(left, "sub", "        %s", last);
         gtk_label_set_max_width_chars(GTK_LABEL(recent), 44);
+        g_object_set_data_full(G_OBJECT(reopen), "recent", g_steal_pointer(&last), g_free);
+    }
+    put(left, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
+    const char *titles[] = {"Index a mounted source", "Open catalog", "Open archive"};
+    const char *modes[] = {"--source", "--catalog", "--archive"};
+    for (guint i = 0; i < G_N_ELEMENTS(titles); ++i) {
+        GtkWidget *quick = action(left, titles[i], "link", G_CALLBACK(show_form), d);
+        g_object_set_data(G_OBJECT(quick), "mode", (gpointer)modes[i]);
     }
     put(columns, gtk_separator_new(GTK_ORIENTATION_VERTICAL), NULL);
     GtkWidget *right = column(columns, 15);
@@ -1036,8 +1146,11 @@ void edit_source(struct page *p)
     }
     caption(p->header, "strong", "  Sources    /    Add source");
     caption(box, "title", "Index a mounted folder");
-    GtkWidget *folder = location(box, "MOUNTED ROOT", NULL, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
-    GtkWidget *name = input(box, "Readable name", NULL);
+    const char *initial = g_object_get_data(G_OBJECT(d->home), "--source");
+    GtkWidget *folder =
+        location(box, "MOUNTED ROOT", initial, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
+    g_autofree char *initial_name = initial ? g_path_get_basename(initial) : NULL;
+    GtkWidget *name = input(box, "Readable name", initial_name);
     GtkWidget *comment = input(box, "Comment", NULL);
     g_autofree char *id = g_uuid_string_random();
     g_autofree char *filename = g_strconcat(id, ".cci", NULL);

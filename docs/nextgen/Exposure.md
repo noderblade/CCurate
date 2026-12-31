@@ -31,6 +31,17 @@ The tab-separated rows below give a content count followed by bytes.
 
 The **unverified** row counts unresolved files on removed and remaining sources, respectively. Their contents are unknown. Up to 32 **example** rows per affected category identify an original occurrence on a removed disk. Columns give the category, full SHA-512, byte length, source UUID and percent-escaped relative path. The limit affects examples only.
 
+## Inspect every affected group
+
+In **Analysis**, select the sources to lose and run the simulation. The result names the selected sources. Each group shows whether any source remains, whether the plan represents it and what the optional archive check found. Select the representative path to inspect known locations. **Previous** and **Next** read a private temporary report in pages of 100. They work after disconnecting the archive. Rerun the simulation for fresh evidence. Temporary storage grows with the number and path lengths of affected groups.
+
+~~~sh
+ccurate exposure PROJECT --details 0 100 UUID_A UUID_B
+ccurate exposure PROJECT --verify TARGET --details 0 100 UUID_A UUID_B
+~~~
+
+The optional `--details OFFSET LIMIT` replaces the examples with a page from the combined lost and reduced groups in content-key order. The first page starts at zero. Each `affected` row carries the category, SHA-512, length, representative source UUID and path, plan status (`planned` or `outside`) and archive status (`unknown`, `verified` or `uncovered`). The totals still cover the whole simulation. Every CLI invocation with `--verify` reads the archive again. For a single pass covering every row, use `--details 0 18446744073709551615` and redirect the result to a private report file outside the sources and target. Check the exit status before using any rows.
+
 ## Suggesting donors
 
 The **planned** count divides into **available** through some currently bound source, **offline** with indexed alternatives but none online, and **unavailable** with no indexed match. **Sole** and **replaceable** split the matched portion into groups with one and multiple known suppliers. A binding indicates a candidate for a read. Execution verifies the actual bytes separately.

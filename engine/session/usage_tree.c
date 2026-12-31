@@ -51,7 +51,7 @@ struct tree {
     struct cc_group_map *map;
     uint32_t *seen, sequence;
     uint64_t scanned, before, bound;
-    const char *after, *dir;
+    const char *after, *dir, *filter;
     unsigned depth, level;
     int id, focus;
     enum order order;
@@ -309,7 +309,11 @@ static int scan_folder(struct tree *t, const char *dir)
         if (rc) {
             break;
         }
-        if (t->eligible && cc_rejected(t->p, t->id, e.path)) {
+        /* A Files filter matches direct child names. A matching directory
+         * contributes its entire subtree, regardless of descendant names. */
+        const char *base = t->filter && n == 1 ? strrchr(e.path, '/') : NULL;
+        if ((t->filter && n == 1 && !strstr(base ? base + 1 : e.path, t->filter)) ||
+            (t->eligible && cc_rejected(t->p, t->id, e.path))) {
             cc_entry_clear(&e);
             continue;
         }
@@ -541,6 +545,11 @@ static int choose(struct tree *t, int n, char **args, bool *include)
         int rc = cc_search_collect(q, false, false, false, hits, t, t->err);
         cc_search_close(q);
         return rc;
+    }
+    if (t->scope == SOURCE && t->focus >= 0 && n == 1) {
+        t->filter = args[0];
+        include[t->focus] = true;
+        return 0;
     }
     if (!n && (t->scope == PROJECT || (t->scope == SOURCE && t->focus >= 0))) {
         for (size_t i = 0; i < t->p->count; ++i) {

@@ -101,8 +101,35 @@ with tempfile.TemporaryDirectory() as work:
     assert totals(loss)["verified-lost"] == (1, 3)
     assert totals(loss)["lost-after-verified"] == (1, 5)
     assert [r for r in loss if r[0] == "archive"][0][-1] == "0"
+    detail = rows("exposure", "p", "--verify", "out", "--details", "0", "100", source)
+    facts = {r[5]: r[6:] for r in detail if r[0] == "affected"}
+    assert facts == {"kept": ["outside", "verified"], "lost": ["outside", "uncovered"]}, facts
     Path("out/renamed").write_bytes(b"bad")
     run("exposure", "p", "--verify", "out", source, expected=1)
     assert ["archive", "unknown"] in rows("exposure", "p", source)
     assert Path("p").read_bytes() == snapshot
     print("Verified archive protection, independent plan edits and tamper rejection passed")
+
+with tempfile.TemporaryDirectory() as work:
+    os.chdir(work)
+    Path("A").mkdir()
+    Path("B").mkdir()
+    for i in range(132):
+        Path(f"A/name%{i}").write_text(f"value {i}")
+        if i % 3 == 0:
+            Path(f"B/other{i}").write_text(f"value {i}")
+    run("init", "p", "Loss report")
+    a, b = [scan("p", name) for name in "AB"]
+    run("add", "p", a, "name%17", "saved")
+    before = Path("p").read_bytes()
+    first = rows("exposure", "p", "--details", "0", "100", a)
+    second = rows("exposure", "p", "--details", "100", "100", a)
+    groups = [row for row in first + second if row[0] == "affected"]
+    assert len(groups) == len({row[2] for row in groups}) == 132
+    assert sum(row[1] == "reduced" for row in groups) == 44
+    assert [row[5] for row in groups if row[6] == "planned"] == ["name%2517"]
+    assert all(row[7] == "unknown" for row in groups)
+    run("exposure", "p", "--details", "-1", "3", a, expected=1)
+    run("exposure", "p", "--details", "0", "x", a, expected=1)
+    assert Path("p").read_bytes() == before
+    print("Every affected key available across source-loss pages without project edits")

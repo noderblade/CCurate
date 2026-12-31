@@ -97,6 +97,7 @@ struct cc_job {
     struct cc_review *target;
     const char *review_token; /* CLI cross-process review, empty until supplied */
     FILE *output;
+    FILE *exposure; /* optional private stream of every affected content key */
     const char *expected;
     atomic_int *cancel;
     cc_progress_fn progress;

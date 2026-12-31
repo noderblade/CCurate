@@ -109,6 +109,13 @@ with tempfile.TemporaryDirectory() as temp:
     assert [r[4] for r in items if r[1] == '1'] == ['target/sub', 'target/photos']
     assert [a, 'one/item.jpg'] in [r[10:] for r in items]
     assert tree('source', a, 'one')[0][:9] == totals({k: v for k, v in marked.items() if k[0] == a})
+    for folder, fragment in (('', 'one'), ('one', 'look'), ('one', 'item:'), ('one', 'absent')):
+        selected = {k: v for k, v in paths.items() if k[0] == a and
+                    (not folder or k[1].startswith(folder + '/')) and
+                    fragment in k[1][len(folder) + bool(folder):].split('/')[0]}
+        result, nodes, _ = tree('source', a, folder, fragment)
+        assert result[:9] == totals(selected)
+        check_nodes(nodes, selected)
     for order in ('bytes', 'files', 'name', 'distinct', 'repeats'):
         cursor, rows = '-', []
         for offset in range(0, 96, 32):

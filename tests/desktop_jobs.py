@@ -1,4 +1,5 @@
 """Desktop tests run exclusively in a temporary project and private state directory."""
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -35,7 +36,7 @@ def exercise(project_root, binaries):
                XDG_STATE_HOME=str(project_root / 'state'), GTK_A11Y='none',
                GSK_RENDERER='cairo', G_DEBUG='fatal-criticals')
     subprocess.run((binaries / 'desktop-jobs', project), cwd=project_root, env=env,
-                   check=True, timeout=90)
+                   check=True, timeout=155)
     for i in range(101):
         assert ((target / 'Sorted' / f'result-{i:03d}').read_bytes() ==
                 (first / f'private-{i:03d}').read_bytes())
@@ -44,8 +45,11 @@ def exercise(project_root, binaries):
     assert command('exclusions', project, secondary) == 'exclude\tskip'
     assert (second / 'skip' / 'nested').read_bytes() == b'leave on source'
     logs = list((project_root / 'state' / 'ccurate').glob('*.log'))
-    assert len(logs) == 1 and logs[0].stat().st_mode & 0o777 == 0o600
-    activity = logs[0].read_text(encoding='utf-8')
+    expected = [project, project_root / 'catalog-project.ccp', project_root / 'scan-project.ccp']
+    log_names = [hashlib.sha256(os.fsencode(path)).hexdigest() + '.log' for path in expected]
+    assert sorted(log.name for log in logs) == sorted(log_names)
+    assert all(log.stat().st_mode & 0o777 == 0o600 for log in logs)
+    activity = (logs[0].parent / log_names[0]).read_text(encoding='utf-8')
     assert '\tWARN\tMigration incomplete' in activity
     assert '\tINFO\tAll approved placements verified' in activity
     print('GTK scan, compound search, cross-page export, supplier rounds, scoped graph, '

@@ -30,6 +30,35 @@ static void list_branch(GtkWidget *button, gpointer data);
 static GtkWidget *add_branch(struct desk *d, GtkWidget *parent, const char *id, const char *path,
                              const char *token);
 
+/* Keep the exact path on the matching branch while its child query runs.
+ * A late result cannot paint an old folder from a different source. */
+void cc_focus_folders(GtkWidget *children, const char *path)
+{
+    for (GtkWidget *w = gtk_widget_get_first_child(children); w;
+         w = gtk_widget_get_next_sibling(w)) {
+        struct page *branch = g_object_get_data(G_OBJECT(w), "folder-branch");
+        if (!branch) {
+            continue;
+        }
+        size_t len = strlen(branch->path);
+        gboolean parent =
+            path &&
+            (!len || (g_str_has_prefix(path, branch->path) && (!path[len] || path[len] == '/')));
+        if (!parent && !g_object_get_data(G_OBJECT(branch->content), "focused-folder")) {
+            continue;
+        }
+        GtkWidget *name = gtk_expander_get_label_widget(GTK_EXPANDER(w));
+        if (parent && !path[len]) {
+            gtk_widget_add_css_class(name, "selected");
+        } else {
+            gtk_widget_remove_css_class(name, "selected");
+        }
+        g_object_set_data_full(G_OBJECT(branch->content), "focused-folder",
+                               parent ? g_strdup(path) : NULL, g_free);
+        cc_focus_folders(branch->content, parent ? path : NULL);
+    }
+}
+
 static void loaded(struct desk *d, struct page *p, char **lines, const char *error)
 {
     clear_box(p->content);
@@ -64,6 +93,7 @@ static void loaded(struct desk *d, struct page *p, char **lines, const char *err
         gtk_widget_set_tooltip_text(open, display);
         g_object_set_data_full(G_OBJECT(open), "folder-path", g_strdup(entry[1]), g_free);
     }
+    cc_focus_folders(p->content, g_object_get_data(G_OBJECT(p->content), "focused-folder"));
     if (!count && !more) {
         caption(p->content, "sub", p->offset ? "No more folders" : "No subfolders");
     }

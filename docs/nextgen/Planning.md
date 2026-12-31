@@ -1,0 +1,83 @@
+# Planning a virtual output
+
+The project saves the draft. You can work from the linked catalogs with the original drives disconnected. Editing the plan leaves the sources and the physical destination unchanged.
+
+## Place a selection
+
+1. Open **Virtual output** and use **Pin here** to choose where new selections go. A batch that is already marked keeps its previous destination.
+2. In Files or Find, select a row or mark several paths. Review the output name. **F5** places a simple selection directly. For a marked batch, review the additions and explicitly confirm. Check the marks outside the visible page.
+3. For identical verified content, open **Review choices**. Keep the existing location, reveal the placement, inspect its [preferred original](Preferred.md), or explicitly move that one placement. Moving it leaves the other proposed additions pending. Two repeated names in the same batch share the first proposed output.
+4. For competing names, compare both requests. Change the proposed relative path or untick a request. **Check destinations** runs the full check again before allowing additions. A request for a directory applies to its tree.
+5. Focus a row in the output and use **F6** to review moving or renaming it. **F7** creates an explicit virtual folder, including an empty one. **Remove from plan** drops the selected placement and descendants. Review the affected folders and confirm the edit.
+
+Undo and redo operate on the draft. A mixed batch is one edit. Empty files keep individual placements. A new virtual folder has no source or recorded original. Copying creates it with local ownership and mode `0700` where supported.
+
+## Check the numbers
+
+A directory with 60 GiB of distinct content may add only 40 GiB when the draft already represents 20 GiB. Logical bytes count every selected eligible occurrence. Distinct bytes count each selected nonempty content key once. Overlap counts keys already represented anywhere in the plan. A move can change two folder totals while leaving the total planned bytes unchanged.
+
+The read-only commands below take source UUID, source-relative path and output-relative destination triples. Supply real values for the uppercase placeholders. Offsets start at zero.
+
+~~~sh
+ccurate impact-mixed PROJECT UUID_A folder Photos UUID_B notes.txt Notes/notes.txt
+ccurate preview-mixed PROJECT 0 100 UUID_A folder Photos UUID_B notes.txt Notes/notes.txt
+ccurate impact-eligible PROJECT UUID_A folder Photos
+~~~
+
+| Row | Fields after the row name |
+| --- | --- |
+| `impact` | Added placements, additional payload bytes, repeats, total bytes after the edit |
+| `skipped` | Number of omissions. A rejected subtree counts once |
+| `summary` | Logical bytes, distinct bytes, empty files, directories, overlap bytes |
+| `repeat` | Source, original path, proposed destination, existing destination, `planned` or `batch` |
+| `omitted` | Source, original path, proposed destination, reason |
+| `conflict` | Two sets of status, source, original path and destination. The command fails |
+
+The impact commands show up to 100 repeat and omission rows. Use `preview-mixed` or `preview-eligible` to page through those rows. The eligible variants omit rejected, unverified, special and incomplete-metadata entries. Review omissions before choosing that policy. CLI paths in reports use percent escapes for control bytes, non-ASCII bytes and literal percent signs. Pass the original paths to edit commands.
+
+The following commands edit the project except for the impact and tree queries. Run only the edits you intend.
+
+~~~sh
+ccurate add-mixed PROJECT UUID_A folder Photos UUID_B notes.txt Notes/notes.txt
+ccurate mkdir PROJECT Archive/Empty
+ccurate impact-move PROJECT Photos Archive/Photos
+ccurate move PROJECT Photos Archive/Photos
+ccurate plan-tree PROJECT Archive 0 100 Archive/Photos
+ccurate impact-remove PROJECT Archive/Empty
+ccurate remove PROJECT Archive/Empty
+ccurate undo PROJECT
+ccurate redo PROJECT
+~~~
+
+## Validate and approve
+
+**Validate plan** checks the catalogs and the selected decisions. It reports dependencies, alternate suppliers, empty entries, stored metadata and files without a bound reader. Up to 100 blocking entries appear with their paths. Resolve issues and validate again. **Approve this plan** freezes the current decision. A changed project or catalog requires a fresh review.
+
+~~~sh
+ccurate validate PROJECT
+ccurate approve PROJECT
+ccurate preflight PROJECT TARGET
+~~~
+
+Preflight reads the target. It reports file reuse, payload bytes, allocation rounding, estimated ledger growth and available space. Actual filesystem metadata costs can vary. Resolve conflicting names and permissions before continuing. A new preflight supersedes an earlier check. Only start copying after confirming the intended target. See [Destination archive](Archive.md) for copy and recovery commands.
+
+## When source bytes change
+
+An eligible original with the approved content can supply the bytes. If the chosen path has changed and no approved equivalent remains, open **Changed file** in Placements or the validation results. Review the new size, hash, metadata, deduplication effect and resulting total. **Use current file** changes one draft row. **Omit from plan** removes it. Both choices require a new approval.
+
+~~~sh
+ccurate replacement PROJECT DEST BOUND_TARGET
+ccurate replace-current PROJECT DEST TOKEN BOUND_TARGET
+~~~
+
+The first command returns a review token as the second field. Use it only after inspecting the proposal. Leave off the last argument before a project has bound an archive. Once bound, reconnect the correct archive. An existing ledger entry, an occupied destination or a changed review token prevents replacement. If the content is already represented elsewhere, review removing the obsolete placement. This workflow never saves an earlier payload as a separate version.
+
+## Read the last job state
+
+| Command | Evidence |
+| --- | --- |
+| `ccurate job-progress PROJECT` | Last local copy record with timestamp, revision status, copied, reused and directory counts |
+| `ccurate job-status PROJECT TARGET` | Connected archive ledger compared with the approved plan, including unfinished work and potential suppliers |
+| `ccurate verify-migration PROJECT TARGET` | Live check of the approved result, recorded operations and physical files |
+
+**Offline progress** reads a private local record under `$XDG_STATE_HOME/ccurate/jobs` or `$HOME/.local/state/ccurate/jobs`. Its lookup depends on the project location and it checks the archive UUID. Moving the project or changing machines can make the record unavailable. An interruption can leave an older count or a last state of `copying`. An earlier revision is labeled separately. The record can never authorize a write, skip verification or establish that a file is still present. Reconnect and inspect the queue before resuming.

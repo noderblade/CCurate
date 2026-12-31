@@ -65,6 +65,14 @@ def workflow():
         run('verify', s + '.ccs')
     run('attach', 'session', 'A.ccs', expected=1)
     assert run('exclusions', 'session', a) == 'exclude\tprivate'
+    run('init', 'A/invalid', 'Bad location', '--source', 'A', expected=1)
+    run('init', 'A/invalid', 'Bad location', '--catalog', 'A.ccs', expected=1)
+    run('init', 'invalid', 'Bad catalog', '--catalog', 'A/second', expected=1)
+    assert not Path('A/invalid').exists() and not Path('invalid').exists()
+    run('init', 'for-scan', 'Prepare a scan', '--source', 'A')
+    assert len(rows('status', 'for-scan')) == 1
+    assert run('init', 'for-catalog', 'Existing catalog', '--catalog', 'A.ccs') == a
+    assert rows('status', 'for-catalog')[1][1:4] == [a, 'A', '']
     assert len(rows('search', 'session', 'private', '0', '50')) == 1
     assert ['usage', 'photos', '8', '1'] in rows('usage', 'session', a, '')
     assert len(rows('locations', 'session', a, 'photos/a')) == 4

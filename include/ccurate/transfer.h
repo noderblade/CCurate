@@ -61,6 +61,7 @@ int cc_execute_tracked(const char *target, const struct cc_placement *items, siz
                        const char *expected, int target_fd,
                        int (*bind)(const char *uuid, void *ctx, struct cc_error *err),
                        cc_checkpoint_fn record, void *ctx, struct cc_error *err);
+int cc_unrecorded(const char *target, const char *archive, const char *dest, struct cc_error *err);
 int cc_archive_verify(const char *target, bool audit, struct cc_error *err);
 /* Inventory the live archive against the ledger without a project. A matching
  * untracked file is evidence only. Return 2 for discrepancies, -1 on error. */
@@ -108,6 +109,11 @@ int cc_restore_scope(const char *target, const char *uuid, const char *subtree, 
                      bool execute, struct cc_error *err);
 
 /* Read-only: 0 existing archive, 1 new target (empty uuid), -1 unsafe. */
+int cc_archive_exchange(const char *target, const char *file, bool importing,
+                        struct cc_error *err);
+int cc_archive_activate(const char *target, struct cc_error *err);
+int cc_archive_names(const char *target, const char *uuid, const char *folder,
+                     uint64_t offset, uint64_t limit, struct cc_error *err);
 int cc_archive_identity(const char *target, char uuid[37], struct cc_error *err);
 
 #endif

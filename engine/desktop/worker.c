@@ -19,7 +19,7 @@ struct operation {
     GSubprocess *helper;
     atomic_int cancelled;
     char *report;
-    FILE *inventory;
+    FILE *inventory, *exposure;
     char snapshot[65];
     struct cc_review *target;
     struct cc_directory_cache *directory;
@@ -75,7 +75,8 @@ static gboolean owns_job(const struct page *p, const struct operation *op)
     if (p->type == integrity)
         return !strcmp(verb, "audit-run") || !strcmp(verb, "audit-plan");
     if (p->type == archive)
-        return !strcmp(verb, "archive-manage") || !strcmp(verb, "restore") || !strcmp(verb, "audit") ||
+        return !strcmp(verb, "archive-index") || !strcmp(verb, "archive-import") ||
+               !strcmp(verb, "archive-activate") || !strcmp(verb, "archive-manage") || !strcmp(verb, "restore") || !strcmp(verb, "audit") ||
                !strcmp(verb, "archive-inspect") || !strcmp(verb, "compare-archive");
     if (p->type != scan)
         return FALSE;
@@ -106,6 +107,9 @@ void sync_job(struct page *p)
 {
     struct desk *d = p->desk;
     struct operation *op = d->writer;
+    if (p->type == analysis) {
+        cc_manual_busy(p, d->busy != 0);
+    }
     if (!p->stop || !p->job_label)
         return;
     gboolean own = owns_job(p, op);
@@ -281,6 +285,10 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
         if (p && !op->error && !strcmp(op->args[1], "preflight"))
             g_object_set_data_full(widget, "checked-target", g_steal_pointer(&op->target),
                                    release_review);
+        if (p && current && op->exposure && !op->error) {
+            g_object_set_data_full(widget, "exposure", g_steal_pointer(&op->exposure),
+                                   release_inventory);
+        }
         if (p && current && op->inventory)
             g_object_set_data_full(G_OBJECT(p->box), "inventory", g_steal_pointer(&op->inventory),
                                    release_inventory);
@@ -293,6 +301,8 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
     g_free(op->progress);
     if (op->inventory)
         fclose(op->inventory);
+    if (op->exposure)
+        fclose(op->exposure);
     g_free(op->report);
     g_free(op->text);
     g_free(op->error);
@@ -308,11 +318,18 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
     if (op->helper) {
         g_autoptr(GError) error = NULL;
         g_autofree char *diagnostic = NULL;
-        if (!g_subprocess_communicate_utf8(op->helper, NULL, NULL, &op->text, &diagnostic, &error))
+        if (!g_subprocess_communicate_utf8(op->helper, NULL, NULL,
+                                          op->inventory ? NULL : &op->text, &diagnostic, &error))
             op->error = g_strdup(error->message);
         else if (!g_subprocess_get_successful(op->helper))
             op->error =
                 g_strdup(diagnostic && *diagnostic ? diagnostic : "Analysis could not finish");
+        if (op->inventory && fseek(op->inventory, 0, SEEK_SET)) {
+            g_clear_pointer(&op->inventory, release_inventory);
+            if (!op->error) {
+                op->error = g_strdup("Cannot rewind analysis findings");
+            }
+        }
     } else {
 #ifdef G_OS_UNIX
         struct cc_error err = {0};
@@ -336,8 +353,15 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
             }
         } else
             out = open_memstream(&buffer, &length);
+        if (out && !strcmp(op->args[1], "exposure") && !(op->exposure = tmpfile())) {
+            fclose(out);
+            out = NULL;
+            free(buffer);
+            buffer = NULL;
+        }
         if (out) {
-            struct cc_job job = {.target = op->target,
+            struct cc_job job = {.exposure = op->exposure,
+                                 .target = op->target,
                                  .project_cache = &project_cache,
                                  .directory = op->directory,
                                  .output = out,
@@ -356,6 +380,9 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
             int rc = cc_run(&job, g_strv_length(op->args), op->args, &err);
             if (job.comparisons)
                 g_mutex_unlock(&compare_lock);
+            if (op->exposure && !rc && (fflush(op->exposure) || fseeko(op->exposure, 0, SEEK_SET))) {
+                rc = cc_fail(&err, "Cannot finish the source loss report");
+            }
             if (stage && !rc && (fflush(out) || fsync(fileno(out))))
                 rc = cc_fail(&err, "Cannot synchronize the report");
             if (inventory && (rc == 0 || rc == 2) && !fflush(out) && !fseeko(out, 0, SEEK_SET))
@@ -394,7 +421,8 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
     bool manual = !strcmp(argv[1], "quality") || !strcmp(argv[1], "similarity");
     gboolean loss = !strcmp(argv[1], "exposure");
     gboolean mutation = done == changed || manual || loss ||
-                        !strcmp(argv[1], "archive-manage") || !strcmp(argv[1], "audit-run") ||
+                        !strcmp(argv[1], "archive-index") || !strcmp(argv[1], "archive-import") ||
+                        !strcmp(argv[1], "archive-activate") || !strcmp(argv[1], "archive-manage") || !strcmp(argv[1], "audit-run") ||
                         !strcmp(argv[1], "set-notes") ||
                         !strcmp(argv[1], "audit-plan") || !strcmp(argv[1], "restore") ||
                         !strcmp(argv[1], "layout-save") || !strcmp(argv[1], "verify-migration") ||
@@ -405,13 +433,43 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         return;
     }
     GSubprocess *helper = NULL;
+    FILE *findings = NULL;
     if (manual) {
         g_autofree char *dir = g_path_get_dirname(d->cli);
         g_autofree char *path = g_build_filename(dir, "ccurate-media", NULL);
         g_autoptr(GError) failure = NULL;
-        helper = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE,
-                                  &failure, path, argv[1], argv[2], argv[3], argv[4], NULL);
+        g_autoptr(GPtrArray) command = g_ptr_array_new();
+        g_ptr_array_add(command, path);
+        for (size_t i = 1; argv[i]; ++i) {
+            g_ptr_array_add(command, (gpointer)argv[i]);
+        }
+        g_ptr_array_add(command, NULL);
+        /* Keep the native desktop's complete review in a private anonymous
+         * stream. Pagination never launches a second analysis. */
+        GSubprocessFlags flags = G_SUBPROCESS_FLAGS_STDERR_PIPE;
+#ifdef G_OS_UNIX
+        findings = tmpfile();
+        int stream_fd = findings ? dup(fileno(findings)) : -1;
+        if (stream_fd < 0) {
+            if (findings) {
+                fclose(findings);
+            }
+            done(d, p, NULL, "Cannot create a private review stream");
+            return;
+        }
+#else
+        flags |= G_SUBPROCESS_FLAGS_STDOUT_PIPE;
+#endif
+        g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(flags);
+#ifdef G_OS_UNIX
+        g_subprocess_launcher_take_stdout_fd(launcher, stream_fd);
+#endif
+        helper = g_subprocess_launcher_spawnv(launcher, (const gchar *const *)command->pdata,
+                                              &failure);
         if (!helper) {
+            if (findings) {
+                fclose(findings);
+            }
             message(d, failure->message);
             done(d, p, NULL, failure->message);
             return;
@@ -420,6 +478,7 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
     struct operation *op = g_new0(struct operation, 1);
     op->origin = p ? p->type : view_count;
     op->helper = helper;
+    op->inventory = findings;
     op->desk = d;
     if (!strcmp(argv[1], "preflight")) {
         op->target = g_new0(struct cc_review, 1);
@@ -452,7 +511,8 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         !strcmp(argv[1], "members") || !strcmp(argv[1], "coverage") ||
         !strcmp(argv[1], "folder-rank") || !strcmp(argv[1], "folder-diff") ||
         !strcmp(argv[1], "usage") || !strcmp(argv[1], "usage-groups") ||
-        !strcmp(argv[1], "review-originals") || !strcmp(argv[1], "originals"))
+        !strcmp(argv[1], "review-originals") || !strcmp(argv[1], "scope") ||
+        !strcmp(argv[1], "originals") || !strcmp(argv[1], "replacement"))
         g_strlcpy(op->snapshot, d->snapshot, sizeof(op->snapshot));
     op->generation = d->generation;
     op->done = done;

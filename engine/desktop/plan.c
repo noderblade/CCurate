@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "replacement.h"
 
 static void verify_result(struct desk *d, struct page *p, char **lines, const char *error)
 {
@@ -376,6 +377,7 @@ static void show_validation(struct page *p, GtkWidget *box, char **lines)
             caption(box, "mono", "%s / %s    →    /%s", s ? s[label] : entry[2], entry[3], entry[1]);
             GtkWidget *actions = row(box, 6);
             output_actions(actions, p, entry[1], NULL);
+            replacement_menu(actions, p, entry[1]);
             if (!strcmp(entry[5], "file")) {
                 GtkWidget *b = action(actions, "Review originals", "border", G_CALLBACK(inspect_originals), p);
                 g_object_set_data_full(G_OBJECT(b), "dest", g_strdup(entry[1]), g_free);
@@ -481,55 +483,21 @@ static void restore_check(GtkWidget *button, gpointer data)
             NULL);
 }
 
-static void analyze_confirmed(GtkWidget *button, gpointer data)
+static void loss_result(struct desk *d, struct page *p, char **lines, const char *error)
 {
-    struct page *p = data;
-    const char *scope = g_object_get_data(G_OBJECT(button), "scope");
-    const char *id = g_object_get_data(G_OBJECT(button), "uuid");
-    const char *op = g_object_get_data(G_OBJECT(button), "verb");
-    if (strcmp(scope, gtk_editable_get_text(GTK_EDITABLE(p->entry)))) {
-        message(p->desk, "Scope changed. Review it again before starting.");
-        return;
-    }
-    request(p->desk, p, report, op, p->desk->project, id, scope, NULL);
-}
-
-static void scope_ready(struct desk *d, struct page *p, char **lines, const char *error)
-{
+    report(d, p, lines, error);
     if (error) {
-        report(d, p, lines, error);
         return;
     }
     GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
-    clear_box(box);
-    g_auto(GStrv) result = fields(lines[0], 5);
-    if (!result)
-        return;
-    const char *scope = g_object_get_data(G_OBJECT(p->box), "scope");
-    const char *id = g_object_get_data(G_OBJECT(p->box), "uuid");
-    const char *op = g_object_get_data(G_OBJECT(p->box), "verb");
-    char **s = lookup(d, id);
-    if (!s)
-        return;
-    g_autofree char *bytes = size_text(result[2]);
-    caption(box, "strong", "%s    /    %s    /    %s files    /    %s", s[label],
-            *scope ? scope : "Entire source", result[1], bytes);
-    caption(box, "sub", "%s unverified files. %s", result[3],
-            atoi(result[4]) ? "Live file reads required."
-                            : "Source offline. File contents unavailable.");
-    bool images = !strcmp(op, "similarity");
-    caption(box, "sub", "%s",
-            images ? "Compare thumbnails, first video frames and PDF covers. Unsupported inputs "
-                     "are skipped."
-                   : "Check timestamps and file signatures against names. Unavailable inputs are "
-                     "reported.");
-    if (!atoi(result[1]) || (images && !atoi(result[4])))
-        return;
-    GtkWidget *start = action(box, images ? "Run similarity" : "Run metadata quality", "primary",
-                              G_CALLBACK(analyze_confirmed), p);
-    g_object_set_data_full(G_OBJECT(start), "uuid", g_strdup(id), g_free);
-    g_object_set_data_full(G_OBJECT(start), "scope", g_strdup(scope), g_free);
-    g_object_set_data_full(G_OBJECT(start), "verb", g_strdup(op), g_free);
+    char **ids = g_object_get_data(G_OBJECT(p->box), "loss-scope");
+    g_autoptr(GString) names = g_string_new("Simulated loss    /    ");
+    for (guint i = 0; ids && ids[i]; ++i) {
+        char **s = lookup(d, ids[i]);
+        g_string_append_printf(names, "%s%s", i ? ", " : "", s ? s[label] : ids[i]);
+    }
+    caption(box, "strong", "%s", names->str);
+    cc_loss_groups(p, box, lines);
 }
 
 static void simulate(GtkWidget *button, gpointer data)
@@ -563,7 +531,13 @@ static void simulate(GtkWidget *button, gpointer data)
         }
     }
     g_ptr_array_add(args, NULL);
-    submit(d, p, report, (const char **)args->pdata);
+    if (d->busy || d->loading) {
+        message(d, "Wait for pending operations before simulating loss.");
+        return;
+    }
+    g_object_set_data_full(G_OBJECT(p->box), "loss-scope", g_strdupv((char **)args->pdata + start),
+                           (GDestroyNotify)g_strfreev);
+    submit(d, p, loss_result, (const char **)args->pdata);
 }
 
 static void run(GtkWidget *button, gpointer data)
@@ -575,14 +549,7 @@ static void run(GtkWidget *button, gpointer data)
         message(d, "Wait until the current operation finishes");
         return;
     }
-    if (p->type == analysis) {
-        const char *id = g_object_get_data(G_OBJECT(button), "source");
-        const char *scope = gtk_editable_get_text(GTK_EDITABLE(p->entry));
-        g_object_set_data_full(G_OBJECT(p->box), "uuid", g_strdup(id), g_free);
-        g_object_set_data_full(G_OBJECT(p->box), "scope", g_strdup(scope), g_free);
-        g_object_set_data_full(G_OBJECT(p->box), "verb", g_strdup(cmd), g_free);
-        request(d, p, scope_ready, "scope", d->project, id, scope, NULL);
-    } else if (p->type == archive) {
+    if (p->type == archive) {
         const char *path = gtk_editable_get_text(GTK_EDITABLE(p->entry));
         const char *scope =
             gtk_editable_get_text(g_object_get_data(G_OBJECT(p->box), "audit-scope"));
@@ -660,9 +627,10 @@ static void plan_rows(struct desk *d, struct page *p, char **lines, const char *
                 caption(facts, "mint", "Source available    /    %s", entry[10]);
             else if (!strcmp(state, "offline"))
                 caption(facts, "gold", "Offline    /    Connect %s", entry[10]);
-            else if (!strcmp(state, "review"))
+            else if (!strcmp(state, "review")) {
                 caption(facts, "gold", "No approved source matches. Review this item.");
-            else if (!strcmp(state, "missing"))
+                replacement_menu(group, p, entry[1]);
+            } else if (!strcmp(state, "missing"))
                 caption(facts, "gold", "Locate missing catalog");
             else
                 caption(facts, "sub", "Approved folder");
@@ -800,18 +768,7 @@ void transfer(struct page *p)
     g_autofree char *bytes = g_format_size_full(d->planned, G_FORMAT_SIZE_IEC_UNITS);
     if (p->type == analysis) {
         caption(p->header, "strong", "Analysis    /    Manual only");
-        caption(box, "title", "Review indexed files");
-        caption(box, "sub", "Choose a source and run one check. Results never merge files.");
-        p->entry = input(box, "Optional relative folder", "");
-        for (guint i = 0; i < d->sources->len; i++) {
-            char **s = g_ptr_array_index(d->sources, i);
-            GtkWidget *line = row(box, 8);
-            stretch(caption(line, "strong", "%s", s[label]));
-            GtkWidget *similar = command(line, p, "Review similarity scope", "similarity");
-            GtkWidget *quality = command(line, p, "Review metadata scope", "quality");
-            g_object_set_data_full(G_OBJECT(similar), "source", g_strdup(s[uuid]), g_free);
-            g_object_set_data_full(G_OBJECT(quality), "source", g_strdup(s[uuid]), g_free);
-        }
+        cc_manual_review(p, box);
         job_controls(p);
         caption(box, "small", "SIMULATE SOURCE LOSS    /    READ ONLY");
         GtkWidget *checks = column(box, 4);
@@ -872,6 +829,7 @@ void transfer(struct page *p)
         p->entry = input(line, "Archive root", d->target);
         choose(line, p->entry, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
         inventory_button(box, p);
+        cc_index_controls(box, p);
         if (d->project && *d->project) {
             archive_comparison(box, p);
             cc_archive_management(box, p);
