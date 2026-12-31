@@ -88,6 +88,7 @@ check: cli $(OUT)/root-test $(OUT)/volume-test $(OUT)/catalog-test $(OUT)/transf
 	$(OUT)/session-test
 	python3 tests/system.py $(OUT)/ccurate
 	python3 tests/directory.py $(OUT)/ccurate
+	python3 tests/usage_groups.py $(OUT)/ccurate
 	python3 tests/exposure.py $(OUT)/ccurate
 	python3 tests/overlap.py $(OUT)/ccurate
 .PHONY: check-media
@@ -99,6 +100,10 @@ check-fault: cli
 	python3 tests/migration.py $(OUT)/ccurate
 	python3 tests/compare_archive.py $(OUT)/ccurate
 	python3 tests/decisions.py $(OUT)/ccurate
+	python3 tests/folders.py $(OUT)/ccurate
+	python3 tests/audit_schedule.py $(OUT)/ccurate
+	python3 tests/preferred.py $(OUT)/ccurate
+	python3 tests/interruption.py $(OUT)/ccurate
 check-gui: all
 	GSK_RENDERER=cairo GTK_A11Y=none $(OUT)/ccurate-gui --smoke
 bench: $(OUT)/catalog-scale

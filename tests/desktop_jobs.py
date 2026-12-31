@@ -48,8 +48,10 @@ def exercise(project_root, binaries):
     activity = logs[0].read_text(encoding='utf-8')
     assert '\tWARN\tMigration incomplete' in activity
     assert '\tINFO\tAll approved placements verified' in activity
-    print('GTK scan, scoped graph, virtual tree, job isolation, validation, waiting, paging, '
-          'resume, migration check and offline archive comparison passed.')
+    print('GTK scan, scoped graph, grouped usage, folder comparison, decisions, originals, '
+          'virtual tree, '
+          'job isolation, validation, waiting, paging, resume, migration check, audit schedule '
+          'and offline archive comparison passed.')
 
 
 if __name__ == '__main__':

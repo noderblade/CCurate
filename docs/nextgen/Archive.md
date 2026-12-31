@@ -110,16 +110,42 @@ Both original names reappear under **NEW_ROOT/Camera/2016**. To select a single 
 
 The complete ledger is still validated. Only selected payloads are read. A scoped audit can succeed while an unrelated file has changed. Only a full audit covers all recorded outputs.
 
+## Opting into recurring integrity checks
+
+Create a local schedule file outside the archive and all source trees. One schedule covers an archive UUID and an optional destination subtree. Use separate files for independent scopes. Choose an interval from 1 through 36,500 days. Configuring a schedule reads the checked ledger and leaves all new items due. It never initiates a payload read.
+
+~~~sh
+ccurate audit-plan monthly.checks TARGET 30
+ccurate audit-plan photos.checks TARGET 7 Photos
+ccurate audit-status monthly.checks 0 100
+ccurate audit-run monthly.checks TARGET due
+ccurate audit-run photos.checks TARGET all
+~~~
+
+Use **Archive integrity** or invoke the CLI to start a run explicitly. No daemon is installed. There is no automatic check during scans, reconnects or startup. An external scheduler can invoke the same command if desired. Integrity checks never start the optional media analyses.
+
+- `audit-status STATE [OFFSET LIMIT]` reads only the local file. It works offline and defaults to the first 100 rows. A zero limit shows totals only. The first tab-separated row contains `schedule`, archive UUID, interval in days, scope, total items, due, failed, skipped and verified counts. A blank scope covers all recorded outputs.
+- Each `check` row contains the percent-escaped destination, outcome, last successful check, last attempt, next deadline and logical bytes. Times use Unix seconds. Zero means no timestamp or an immediately retryable check. A verified status is the last recorded observation within the interval. Use `all` to check for changes before the deadline.
+- `audit-run STATE TARGET [due|all]` defaults to due items and retries failed and skipped checks. A full run checks every item in scope. Each completed ledger operation requires a stable read with matching file bytes and selected metadata. An unfinished operation is skipped. A discrepancy marks the item failed and retains the prior success timestamp. Checks never repair or remove files.
+- Rerun `audit-plan` with the same scope to change the interval without losing results. The ledger can grow. New in-scope operations join on the next configuration or run. The state file checks the archive UUID and previous chain digest before adopting a longer ledger. It cannot infer missing placements outside the ledger. Use `verify-migration` to test a complete approved plan.
+- Exit 0 indicates a successful command. Exit 2 after a run indicates failed or skipped checks and updated local results. Exit 1 indicates an incomplete operation such as an unavailable archive, invalid state, cancellation or output failure. A disconnected archive leaves earlier deadlines in place.
+
+The local `CCAUDIT1` file contains a checksummed snapshot with the last result and most recent success per output. It does not contain a full event log. Updates use a synchronized temporary file and atomic publication. Archive evidence, source catalogs and project decisions remain unchanged.
+
 ## Tested scope and limitations
 
-The Linux integration suite in **tests/next_transfer.c** exercises missing and changed donors, selected metadata, empty entries, collision refusal, locking, target replacement, project binding failure, corruption detection, separately verified payloads, report escaping, scoped audits, original subtree and single-file restore without source files, waiting and cancelled directory trees, paged status by supplier, plan-to-archive discrepancies, and recovery on either side of final hard-link publication. These tests use disposable directories. They do not simulate actual power loss or every storage failure.
+The Linux integration suite in **tests/next_transfer.c** exercises missing and changed donors, selected metadata, empty entries, collision refusal, locking, target replacement, project binding failure, corruption detection, separately verified payloads, report escaping, scoped audits, original subtree and single-file restore without source files, waiting and cancelled directory trees, paged status by supplier, plan-to-archive discrepancies, and recovery on either side of final hard-link publication. These tests use disposable directories.
+
+On Linux, `make check-fault` also runs `tests/interruption.py`. The test links the production objects into a separate temporary executable with two linker wrappers. One terminates only the test process with SIGKILL immediately after its output hard link succeeds. The other injects ENOSPC during final directory permissions. A separate child uses the unmodified CLI with a kernel file-size limit that interrupts staging. For each case the test checks the pending ledger, resumes, verifies every placement, checks for leftover staging links and restores the original file and its user attribute. The linked-output cases must resume without the original disk or a second publication.
+
+A reported failure while finalizing metadata can leave an unfinished directory. When the same marked directory is still pinned, CCurate attempts to reestablish its private mode and synchronize its ownership marker for a retry. If access or storage conditions prevent this, it stops for manual review. These process and syscall tests do not simulate a physical power cut, a controller cache loss or every storage failure.
 
 - The target must support hard links, advisory locking and synchronization of regular files and directories. Unsupported operations stop the job. A torn ledger write, unrecognized staging file, uncertain ownership or interrupted directory metadata operation can require manual review. There is no automatic repair. Do not remove control files or edit the archive during execution.
 - The plan keeps the POSIX mode, original numeric owners, timestamps and captured extended attributes per occurrence. Mode and modification time are checked on files and explicit directories. Linux requests no-atime reads where permitted. Later reads can still change access time. Birth and status-change times remain evidence. Unsupported ACLs, privileged bits and foreign numeric Linux ownership require review. The macOS scanner requests local ownership for the destination while retaining the original numbers. The export fields `owner_policy` and `metadata_partial` describe each original. A partial metadata read can still supply verified bytes for an independent, complete metadata choice.
 - Linux applies supported `user.*` attributes. DOS attributes, SELinux labels and Apple annotations on Linux are retained for inspection. Standard Samba `user.DosStream.` and `user.DosStreamExt.` aliases are skipped during collection. A server using private attribute conventions may expose opaque values. CCurate does not enumerate Windows alternate streams. Colons in ordinary names are preserved. A source may need a fresh scan after a metadata error.
 - Changes to an already finalized directory can alter its timestamp and cause a later metadata check to fail. Space estimates exclude allocation rounding, ledger growth and concurrent changes. Destination inventory, operations and decoded origin lists still occupy memory. See the format and scale test below.
 - Native macOS has POSIX traversal, selected extended-attribute support and regular-file full synchronization. Use case-sensitive storage for distinct letter cases. Windows transfer and restore are unavailable. Linux checks stay enabled.
-- Archive relocation, guarded removal, recurring audits and report import remain outside this implementation. Checksums detect damaged bytes. They do not authenticate an archive.
+- Archive relocation, guarded removal and report import remain outside this implementation. Checksums detect damaged bytes. They do not authenticate an archive.
 
 ## Operation format and large alias sets
 

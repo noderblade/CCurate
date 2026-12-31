@@ -390,7 +390,7 @@ static int selection(struct stream *s, struct cc_selection *a, struct cc_project
 static int edit(struct stream *s, struct cc_project *p, struct cc_delta *d, uint64_t *rows)
 {
     uint64_t op = d->op, n = d->n, spans = d->n_spans;
-    if (number(s, &op, 1) || op < CC_EDIT_DROP || op > CC_EDIT_RENAME ||
+    if (number(s, &op, 1) || op < CC_EDIT_DROP || op > CC_EDIT_ORIGIN ||
         number(s, &n, 8) || !n || number(s, &spans, 8) || !spans || spans > n ||
         spans > s->left / 16 || spans > SIZE_MAX / sizeof(*d->spans))
         return -1;
@@ -428,6 +428,18 @@ static int edit(struct stream *s, struct cc_project *p, struct cc_delta *d, uint
         if (field(s, &d->from) || !cc_valid_path(d->from) || field(s, &d->to) ||
             !cc_valid_path(d->to))
             return -1;
+    } else if (op == CC_EDIT_ORIGIN) {
+        if (n != 1)
+            return -1;
+        if (!s->writing)
+            d->saved = calloc(1, sizeof(*d->saved));
+        if (!d->saved)
+            return -1;
+        uint64_t id = d->saved->source;
+        if (number(s, &id, 2) || id >= p->count || field(s, &d->saved->path) ||
+            !cc_valid_path(d->saved->path))
+            return -1;
+        d->saved->source = id;
     } else {
         if (!s->writing) {
             d->saved = calloc(n, sizeof(*d->saved));

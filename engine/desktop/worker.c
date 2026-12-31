@@ -71,6 +71,8 @@ static gboolean owns_job(const struct page *p, const struct operation *op)
         return op->helper != NULL;
     if (p->type == jobs)
         return !strcmp(verb, "execute");
+    if (p->type == integrity)
+        return !strcmp(verb, "audit-run") || !strcmp(verb, "audit-plan");
     if (p->type == archive)
         return !strcmp(verb, "restore") || !strcmp(verb, "audit") ||
                !strcmp(verb, "compare-archive");
@@ -202,7 +204,7 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
     (void)g_task_propagate_boolean(G_TASK(result), NULL);
     if (p && p->directory_request == op) {
         p->directory_request = NULL;
-        if (p->serial == op->serial && d->generation == op->generation)
+        if (op->directory && p->serial == op->serial && d->generation == op->generation)
             g_object_set_data_full(widget, "directory-cache", g_steal_pointer(&op->directory),
                                    release_directory);
     }
@@ -324,7 +326,8 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
                    FILE *report)
 {
     bool manual = !strcmp(argv[1], "quality") || !strcmp(argv[1], "similarity");
-    gboolean mutation = done == changed || manual || !strcmp(argv[1], "restore") ||
+    gboolean mutation = done == changed || manual || !strcmp(argv[1], "audit-run") ||
+                        !strcmp(argv[1], "audit-plan") || !strcmp(argv[1], "restore") ||
                         !strcmp(argv[1], "layout-save") || !strcmp(argv[1], "verify-migration") ||
                         !strcmp(argv[1], "audit") || !strcmp(argv[1], "compare-archive");
     if (mutation && d->busy) {
@@ -372,7 +375,9 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         !strcmp(argv[1], "live-path") || !strcmp(argv[1], "compare-archive") ||
         !strcmp(argv[1], "plan-tree") || !strcmp(argv[1], "labels") ||
         !strcmp(argv[1], "decisions") || !strcmp(argv[1], "members") ||
-        !strcmp(argv[1], "coverage") || !strcmp(argv[1], "groups"))
+        !strcmp(argv[1], "coverage") || !strcmp(argv[1], "groups") ||
+        !strcmp(argv[1], "folder-rank") || !strcmp(argv[1], "folder-diff") ||
+        !strcmp(argv[1], "usage-groups") || !strcmp(argv[1], "originals"))
         g_strlcpy(op->snapshot, d->snapshot, sizeof(op->snapshot));
     op->generation = d->generation;
     op->done = done;
@@ -389,6 +394,9 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         op->directory = g_object_steal_data(G_OBJECT(p->box), "directory-cache");
         if (!op->directory)
             op->directory = g_new0(struct cc_directory_cache, 1);
+    } else if (p && (!strcmp(argv[1], "usage-groups") || !strcmp(argv[1], "usage")))
+        stop_directory(p);
+    if (p && (op->directory || !strcmp(argv[1], "usage-groups") || !strcmp(argv[1], "usage"))) {
         p->directory_request = op;
         op->timer = g_timeout_add(200, progress_tick, op);
     }

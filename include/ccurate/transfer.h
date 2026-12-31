@@ -64,6 +64,10 @@ int cc_migration_status(const char *target, const struct cc_placement *items, si
 /* Scope is a nonempty relative archive destination path. A file selects
  * one placement, a directory also selects descendants at component boundaries. */
 int cc_audit_scope(const char *target, const char *subtree, struct cc_error *err);
+/* Hold the local state lock exclusively for configuration or an explicit run.
+ * A NULL target reads local status. Positive days configures the schedule. */
+int cc_schedule(const char *file, const char *target, uint64_t days, const char *scope, bool all,
+                uint64_t offset, uint64_t limit, struct cc_error *err);
 int cc_archive_export(const char *target, FILE *out, struct cc_error *err);
 /* One row per known occurrence. Accepted formats are jsonl, csv and html. */
 int cc_archive_report(const char *target, FILE *out, const char *format, struct cc_error *err);

@@ -714,6 +714,7 @@ void transfer(struct page *p)
         GtkWidget *limit = input(box, "Optional archive-relative path for payload audit", NULL);
         g_object_set_data(G_OBJECT(p->box), "audit-scope", limit);
         command(box, p, "Audit recorded outputs", "audit");
+        action(box, "Schedule verification", "border", G_CALLBACK(open_schedule), p);
         caption(box, "sub", "Audit covers only recorded operations within the selected scope.");
         g_object_set_data(G_OBJECT(p->box), "report", column(box, 6));
         g_signal_connect(p->entry, "changed", G_CALLBACK(root_edited), p);
@@ -815,12 +816,16 @@ void hotkeys(struct page *p)
             "Ctrl+Shift+S    Reverse folder order      *    Incomplete metadata");
     caption(p->content, "sub",
             "F3    Preview      Ctrl+Enter or double click    Open with default app");
+    caption(p->content, "sub",
+            "Ctrl+P    Toggle reviewed      F8    Reject in project      Shift+F8    Restore "
+            "eligibility");
     caption(p->content, "sub", "Double click a column divider to fit the visible values.");
     GtkWidget *box = column(p->content, 4);
     link_view(box, d, overview, NULL, "Overview    /    Ctrl+B", NULL);
     link_view(box, d, search, NULL, "Find files    /    Ctrl+K", NULL);
     link_view(box, d, add_source, NULL, "Add source or attach catalog", NULL);
     link_view(box, d, compare, NULL, "Compare sources", NULL);
+    link_view(box, d, curation, NULL, "Project decisions, tags and collections", NULL);
     link_view(box, d, output, NULL, "Virtual output    /    F5 adds the selection", NULL);
     link_view(box, d, jobs, NULL, "Copy jobs and activity    /    Ctrl+L", NULL);
     link_view(box, d, analysis, NULL, "Similarity and metadata quality", NULL);

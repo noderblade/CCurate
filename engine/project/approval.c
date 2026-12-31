@@ -140,7 +140,7 @@ static void apply_rules(struct cc_project *p, size_t source, const char *const *
             p->approved = false;
     for (size_t j = 0; j < p->history.count; j++) {
         struct cc_delta *d = &p->history.edits[j];
-        if (d->op != CC_EDIT_RESTORE)
+        if (d->op != CC_EDIT_RESTORE && d->op != CC_EDIT_ORIGIN)
             continue;
         for (size_t i = 0; i < d->n; i++) {
             struct cc_selection *a = &d->saved[i];

@@ -21,7 +21,8 @@ struct plot {
     double max, total;
     char *text;
     struct desk *desk;
-    GPtrArray *ids;
+    GPtrArray *ids, *targets;
+    cairo_rectangle_t *bounds;
 };
 
 static const double colors[][3] = {{.45, .85, .73}, {1, .79, .43},   {.55, .75, 1},
@@ -34,6 +35,8 @@ static void free_plot(gpointer data)
     g_ptr_array_unref(plot->labels);
     g_free(plot->text);
     g_ptr_array_unref(plot->ids);
+    g_clear_pointer(&plot->targets, g_ptr_array_unref);
+    g_free(plot->bounds);
     g_free(plot);
 }
 
@@ -58,6 +61,8 @@ static void draw_blocks(cairo_t *cr, struct plot *plot, guint start, guint end, 
     if (start >= end || total <= 0 || w < 1 || h < 1)
         return;
     if (end - start == 1) {
+        if (plot->bounds)
+            plot->bounds[start] = (cairo_rectangle_t){x, y, w, h};
         const double *c = colors[start % G_N_ELEMENTS(colors)];
         cairo_set_source_rgb(cr, c[0], c[1], c[2]);
         cairo_rectangle(cr, x, y, w - 1, h - 1);
@@ -101,6 +106,8 @@ static void draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data)
     guint n = plot->labels->len;
     (void)area;
     if (plot->treemap) {
+        if (plot->bounds)
+            memset(plot->bounds, 0, n * sizeof(*plot->bounds));
         draw_blocks(cr, plot, 0, n, 0, 0, w, h, plot->total);
         return;
     }
@@ -491,36 +498,212 @@ static void toggle_chart(GtkWidget *button, gpointer data)
 {
     struct plot *plot = data;
     plot->treemap = !plot->treemap;
+    struct page *p = g_object_get_data(G_OBJECT(button), "usage-page");
+    p->usage_treemap = plot->treemap;
     gtk_button_set_label(GTK_BUTTON(button), plot->treemap ? "Rings" : "Treemap");
     GtkWidget *area = g_object_get_data(G_OBJECT(button), "area");
     gtk_widget_queue_draw(area);
 }
 
+static void usage_hit(GtkGestureClick *gesture, int count, double x, double y, gpointer data)
+{
+    (void)gesture;
+    struct plot *plot = data;
+    if (count != 1 || !plot->targets || plot->total <= 0)
+        return;
+    double w = gtk_widget_get_width(plot->canvas), h = gtk_widget_get_height(plot->canvas);
+    double r = .39 * MIN(w, h);
+    double dx = x - w / 2., dy = y - h / 2.;
+    if (!plot->treemap && fabs(hypot(dx, dy) - r) > r / 7)
+        return;
+    double angle = atan2(dy, dx) + G_PI / 2;
+    if (angle < 0)
+        angle += 2 * G_PI;
+    double point = angle * plot->total / (2 * G_PI);
+    for (guint i = 0; i < plot->targets->len; ++i) {
+        struct edge e = g_array_index(plot->edges, struct edge, i);
+        const cairo_rectangle_t *box = plot->bounds + i;
+        point -= e.bytes;
+        if (plot->treemap ? (x >= box->x && x < box->x + box->width && y >= box->y &&
+                             y < box->y + box->height)
+                          : point < 0) {
+            g_signal_emit_by_name(g_ptr_array_index(plot->targets, i), "clicked");
+            return;
+        }
+    }
+}
+
+static void cancel_usage(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    stop_directory(p);
+    gtk_widget_set_sensitive(button, FALSE);
+    gtk_button_set_label(GTK_BUTTON(button), "Stopping…");
+}
+
+static const char *usage_modes[] = {NULL,   "extension", "year",  "created",
+                                    "size", "copies",    "status"};
+static const char *usage_headings[] = {"Direct children",       "Extension", "Modified year (UTC)",
+                                       "Created year (UTC)",    "Size band", "Known sources",
+                                       "Verification and plan", NULL};
+
+static void usage_apply(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    p->usage_mode = gtk_drop_down_get_selected(g_object_get_data(G_OBJECT(button), "mode"));
+    p->usage_measure = gtk_drop_down_get_selected(g_object_get_data(G_OBJECT(button), "measure"));
+    if (!p->usage_mode && p->usage_measure == 2) {
+        p->usage_measure = 0;
+        message(p->desk, "Choose a grouping to measure distinct content.");
+    }
+    p->offset = 0;
+    replace(&p->selection, "");
+    render(p);
+}
+
+static void usage_scope(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    replace(&p->selection, g_object_get_data(G_OBJECT(button), "bucket"));
+    p->offset = 0;
+    render(p);
+}
+
+static void usage_page(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    if (g_object_get_data(G_OBJECT(button), "next"))
+        p->offset += 60;
+    else
+        p->offset -= MIN(p->offset, 60);
+    render(p);
+}
+
+static void usage_pager(struct page *p, GtkWidget *nav, gboolean next)
+{
+    if (p->offset)
+        action(nav, "Previous", "border", G_CALLBACK(usage_page), p);
+    if (next) {
+        GtkWidget *button = action(nav, "Next", "border", G_CALLBACK(usage_page), p);
+        g_object_set_data(G_OBJECT(button), "next", GINT_TO_POINTER(1));
+    }
+}
+
+static void usage_match(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    replace(&p->desk->selected, g_object_get_data(G_OBJECT(button), "path"));
+    replace(&p->desk->selected_id, p->id);
+    show(p->desk, preview, NULL, lower_group);
+}
+
+static void usage_detail(struct page *p, char **lines)
+{
+    GtkWidget *nav = row(p->content, 10);
+    action(nav, "Back to groups", "border", G_CALLBACK(usage_scope), p);
+    stretch(caption(nav, "strong", "%s    /    Page %" G_GUINT64_FORMAT, p->selection,
+                    1 + p->offset / 60));
+    guint rows = 0;
+    for (char **item = lines; *item; item++) {
+        g_auto(GStrv) entry = fields(*item, 4);
+        if (!entry || strcmp(entry[0], "match"))
+            continue;
+        if (++rows > 60)
+            break;
+        GtkWidget *line = row(p->content, 8);
+        GtkWidget *open = stretch(action(line, entry[2], "link", G_CALLBACK(usage_match), p));
+        g_object_set_data_full(G_OBJECT(open), "path", g_strdup(entry[2]), g_free);
+        g_autofree char *size = size_text(entry[3]);
+        caption(line, "mono", "%s", size);
+    }
+    usage_pager(p, nav, rows > 60);
+    if (!rows)
+        caption(p->content, "sub", "No files in this group on the current page.");
+}
+
 static void usage_rows(struct page *p, char **lines)
 {
-    GtkWidget *area = card(p->content, "Disk Usage    /    Direct children");
+    gboolean grouped = p->usage_mode != 0;
+    if (grouped && p->selection && *p->selection) {
+        usage_detail(p, lines);
+        return;
+    }
+    GtkWidget *area = card(p->content, usage_headings[p->usage_mode]);
+    if (grouped) {
+        g_auto(GStrv) totals = lines[0] ? fields(lines[0], 6) : NULL;
+        if (!totals || strcmp(totals[0], "totals")) {
+            caption(area, "gold", "Missing usage totals");
+            return;
+        }
+        g_autofree char *logical_bytes = size_text(totals[1]);
+        g_autofree char *unique = size_text(totals[3]);
+        guint64 n = g_ascii_strtoull(totals[4], NULL, 10);
+        GtkWidget *nav = row(area, 8);
+        stretch(caption(nav, "strong", "%s files    /    %s logical    /    %s verified distinct",
+                        totals[2], logical_bytes, unique));
+        usage_pager(p, nav, p->offset < n && n - p->offset > 60);
+        if (n > 60)
+            caption(area, "gold",
+                    "Chart for page %" G_GUINT64_FORMAT " only    /    %s groups in total",
+                    p->offset / 60 + 1, totals[4]);
+        if (strcmp(totals[5], "0"))
+            caption(area, "gold", "%s unverified files excluded from distinct bytes.", totals[5]);
+        if (p->usage_measure == 2)
+            caption(area, "sub",
+                    "Groups may overlap. The overall total counts identical bytes once.");
+        if (p->usage_mode == 1)
+            caption(
+                area, "sub",
+                "Based on the last extension. File contents were not used to identify formats.");
+        if (p->usage_mode == 5)
+            caption(area, "sub",
+                    "Known verified copies in all catalogs. An unverified file may add another "
+                    "source.");
+    }
     GtkWidget *line = row(area, 20);
     GtkWidget *canvas = stretch(column(line, 12));
     struct plot *plot = chart(canvas, FALSE, "");
+    plot->treemap = p->usage_treemap;
+    if (grouped) {
+        plot->targets = g_ptr_array_new_with_free_func(g_object_unref);
+        GtkGesture *press = gtk_gesture_click_new();
+        g_signal_connect(press, "pressed", G_CALLBACK(usage_hit), plot);
+        gtk_widget_add_controller(plot->canvas, GTK_EVENT_CONTROLLER(press));
+    }
     GtkWidget *drawing = gtk_widget_get_first_child(canvas);
     gtk_widget_set_size_request(drawing, 285, 285);
-    GtkWidget *toggle = action(canvas, "Treemap", "border", G_CALLBACK(toggle_chart), plot);
+    GtkWidget *toggle = action(canvas, plot->treemap ? "Rings" : "Treemap", "border",
+                               G_CALLBACK(toggle_chart), plot);
     g_object_set_data(G_OBJECT(toggle), "area", drawing);
-    GtkWidget *rows = stretch(column(line, 10));
+    g_object_set_data(G_OBJECT(toggle), "usage-page", p);
+    GtkWidget *rows = stretch(column(line, 8));
     for (char **item = lines; *item; item++) {
-        g_auto(GStrv) entry = fields(*item, 4);
-        if (!entry || strcmp(entry[0], "usage"))
+        g_auto(GStrv) entry = fields(*item, grouped ? 5 : 4);
+        if (!entry || strcmp(entry[0], grouped ? "bucket" : "usage"))
             continue;
-        guint64 bytes = g_ascii_strtoull(entry[2], NULL, 10);
-        edge(plot, 0, 0, bytes);
-        g_autofree char *filename = g_path_get_basename(entry[1]);
-        g_ptr_array_add(plot->labels, g_utf8_make_valid(filename, -1));
-        g_autofree char *name = g_strdup_printf("%s   ·   %s files", filename, entry[3]);
-        measure(rows, name, bytes, "link");
+        guint64 weight = g_ascii_strtoull(entry[2 + p->usage_measure], NULL, 10);
+        edge(plot, 0, 0, weight);
+        g_autofree char *name = grouped ? g_strdup(entry[1]) : g_path_get_basename(entry[1]);
+        g_ptr_array_add(plot->labels, g_utf8_make_valid(name, -1));
+        GtkWidget *item_row = row(rows, 10);
+        if (grouped) {
+            GtkWidget *open = stretch(action(item_row, name, "link", G_CALLBACK(usage_scope), p));
+            g_object_set_data_full(G_OBJECT(open), "bucket", g_strdup(entry[1]), g_free);
+            g_ptr_array_add(plot->targets, g_object_ref(open));
+        } else
+            stretch(caption(item_row, "sub", "%s", name));
+        caption(item_row, "mono", "%s files", entry[3]);
+        g_autofree char *value = size_text(entry[p->usage_measure == 2 ? 4 : 2]);
+        caption(item_row, "link", "%s", value);
     }
     g_free(plot->text);
-    plot->text = g_format_size_full((guint64)plot->total, G_FORMAT_SIZE_IEC_UNITS);
-    caption(canvas, "strong", "%s total", plot->text);
+    if (grouped)
+        plot->bounds = g_new0(cairo_rectangle_t, plot->labels->len);
+    plot->text = p->usage_measure == 1
+                     ? g_strdup_printf("%.0f files", plot->total)
+                     : g_format_size_full((guint64)plot->total, G_FORMAT_SIZE_IEC_UNITS);
+    caption(canvas, "strong", "%s    /    %s", plot->text,
+            grouped ? "Sum of visible groups" : "Total");
 }
 
 struct capacity_inputs {
@@ -843,7 +1026,30 @@ void dashboard(struct page *p)
         char **s = lookup(d, p->id);
         stretch(caption(p->header, "strong", "%s    /    %s", s[label], p->path));
         action(p->header, "Files", "link", G_CALLBACK(show_folder), p);
-        request(d, p, overview_rows, "usage", d->project, p->id, p->path, "60", NULL);
+        if (p->usage_mode >= G_N_ELEMENTS(usage_modes))
+            p->usage_mode = 0;
+        if (p->usage_measure > (p->usage_mode ? 2u : 1u))
+            p->usage_measure = 0;
+        const char *measures[] = {"Logical bytes", "File count", "Distinct bytes", NULL};
+        GtkWidget *group = put(p->header, gtk_drop_down_new_from_strings(usage_headings), NULL);
+        GtkWidget *metric = put(p->header, gtk_drop_down_new_from_strings(measures), NULL);
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(group), p->usage_mode);
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(metric), p->usage_measure);
+        GtkWidget *apply = action(p->header, "Apply", "border", G_CALLBACK(usage_apply), p);
+        g_object_set_data(G_OBJECT(apply), "mode", group);
+        g_object_set_data(G_OBJECT(apply), "measure", metric);
+        GtkWidget *loading = row(p->content, 8);
+        GtkWidget *progress = stretch(caption(loading, "sub", "Measuring catalog…"));
+        g_object_set_data(G_OBJECT(p->header), "directory-progress", progress);
+        action(loading, "Cancel", "border", G_CALLBACK(cancel_usage), p);
+        if (!p->usage_mode)
+            request(d, p, overview_rows, "usage", d->project, p->id, p->path, "60", NULL);
+        else {
+            const char *bucket = p->selection && *p->selection ? p->selection : NULL;
+            g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
+            request(d, p, overview_rows, "usage-groups", d->project, p->id, p->path,
+                    usage_modes[p->usage_mode], offset, bucket ? "61" : "60", bucket, NULL);
+        }
     } else if (p->type == compare) {
         GtkWidget *checks = column(NULL, 3);
         GtkWidget *selector = gtk_menu_button_new();

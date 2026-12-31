@@ -20,6 +20,9 @@ enum view {
     commands,
     archive,
     curation,
+    integrity,
+    folder_compare,
+    originals,
     view_count
 };
 enum field {
@@ -60,10 +63,12 @@ static inline const char *review_root(char **source)
 struct desk {
     GtkWidget *window, *body, *status, *project_title, *activity, *tree;
     GtkWidget *books[group_count], *panes[group_count], *workspace, *home;
+    GtkWidget *docks[group_count], *floating[group_count];
+    int float_width[group_count], float_height[group_count];
     GtkCssProvider *style;
     char *cli, *project, *name, *dest, *selected, *selected_id, *recent, *target;
     GPtrArray *sources;
-    GHashTable *stats, *expanded, *layouts;
+    GHashTable *stats, *expanded, *layouts, *searches;
     char *pending_name, *pending_layout;
     struct operation *writer;
     char *new_id, *progress, *log_path;
@@ -76,7 +81,8 @@ struct desk {
     guint64 planned, placements;
     unsigned generation, revision, busy, loading;
     int active;
-    gboolean approved, closing, light, restoring, reversed, unavailable;
+    guint palette, family, scale;
+    gboolean approved, closing, compact, restoring, reversed, unavailable;
 };
 
 enum { file_column_count = 8 };
@@ -100,6 +106,8 @@ struct page {
     GtkWidget *stop, *job_label, *activity_text, *log_filter;
     guint stop_token;
     gboolean show_created, output_details;
+    guint usage_mode, usage_measure;
+    gboolean usage_treemap;
 };
 
 void stop_directory(struct page *p);
@@ -128,6 +136,14 @@ void diagnostic(struct desk *desk, const char *level, const char *text);
 void load_diagnostics(struct desk *desk);
 void display_log(struct page *p);
 void theme(struct desk *desk);
+void saved_searches(struct page *p, GtkWidget *parent, GtkWidget *entry);
+void store_searches(struct desk *d, GKeyFile *key);
+void restore_searches(struct desk *d, GKeyFile *key);
+void appearance_button(GtkWidget *parent, struct desk *d);
+char *appearance_css(struct desk *d);
+void restore_appearance(struct desk *d, GKeyFile *key);
+void save_appearance(const struct desk *d, GKeyFile *key);
+void zoom(struct desk *d, int amount);
 void request(struct desk *desk, struct page *page, response_fn done, const char *verb,
              const char *file, ...) G_GNUC_NULL_TERMINATED;
 void submit(struct desk *desk, struct page *page, response_fn done, const char **argv);
@@ -152,6 +168,12 @@ void history(struct page *page, gboolean forward);
 void dashboard(struct page *page);
 void edit_source(struct page *page);
 void transfer(struct page *page);
+void originals_page(struct page *p);
+void inspect_originals(GtkWidget *button, gpointer data);
+void integrity_page(struct page *p);
+void open_schedule(GtkWidget *button, gpointer data);
+void folder_comparison(struct page *p);
+void rank_folder(GtkWidget *button, gpointer data);
 void decisions_page(struct page *p);
 void inspect_decisions(GtkWidget *button, gpointer data);
 void review_action(struct page *p, const char *verb, const char *state);

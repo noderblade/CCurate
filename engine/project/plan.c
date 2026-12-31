@@ -461,6 +461,57 @@ static int restore_rows(struct cc_project *p, struct cc_delta *d, struct cc_erro
     return 0;
 }
 
+const struct cc_selection *cc_destination(const struct cc_project *p, const char *dest)
+{
+    size_t lo = 0, hi = p->n;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        const struct cc_selection *a = p->by_destination[mid];
+        int cmp = cc_path_order(dest, a->dest);
+        if (!cmp)
+            return a;
+        if (cmp < 0)
+            hi = mid;
+        else
+            lo = mid + 1;
+    }
+    return NULL;
+}
+
+/* A saved preference is only an address. Recheck it even for undo and
+ * redo, as another project may have published a new catalog meanwhile. */
+static int switch_origin(struct cc_project *p, struct cc_delta *d, struct cc_error *err)
+{
+    struct cc_selection *a = p->items + d->spans[0].first, *other = d->saved;
+    if (p->missing || a->kind != CC_FILE || !a->key.size)
+        return cc_fail(err, "Choose a nonempty planned file with all catalogs available");
+    if (p->archive[0] && a->n_facts)
+        return cc_fail(err, "Cannot replace frozen metadata after binding the archive");
+    if (a->source == other->source && !strcmp(a->path, other->path))
+        return cc_fail(err, "This origin is already selected");
+    if (cc_rejected(p, other->source, other->path))
+        return cc_fail(err, "Restore the rejected origin before selecting it");
+    struct cc_entry e = {0};
+    int rc = cc_lookup(p->sources[other->source].catalog, other->path, &e, err);
+    bool match = !rc && e.kind == CC_FILE && e.verified && !cc_key_cmp(&a->key, &e.key) &&
+                 !(e.meta_flags & CC_META_PARTIAL);
+    cc_entry_clear(&e);
+    if (!match)
+        return rc < 0 ? -1 : cc_fail(err, "Choose a verified match with complete metadata");
+    cc_drop_facts(a);
+    struct cc_selection previous = {.source = a->source, .path = a->path};
+    a->source = other->source;
+    a->path = other->path;
+    *other = previous;
+    const struct cc_info *info = p->sources[previous.source].info;
+    for (size_t i = 0; i < info->n_exclude; i++)
+        if (cc_under(info->exclude[i], previous.path)) {
+            cc_forget(p);
+            break;
+        }
+    return 0;
+}
+
 static int apply_delta(struct cc_project *p, struct cc_delta *d, struct cc_error *err)
 {
     int rc;
@@ -474,11 +525,32 @@ static int apply_delta(struct cc_project *p, struct cc_delta *d, struct cc_error
     case CC_EDIT_RESTORE:
         rc = restore_rows(p, d, err);
         break;
+    case CC_EDIT_ORIGIN:
+        rc = switch_origin(p, d, err);
+        break;
     default:
         return cc_fail(err, "Unknown plan edit");
     }
     p->approved = false;
     return rc ? rc : cc_plan_check(p, err);
+}
+
+int cc_prefer(struct cc_project *p, const char *dest, const char *uuid, const char *path,
+              struct cc_error *err)
+{
+    const struct cc_selection *a = cc_destination(p, dest);
+    int source = cc_source_id(p, uuid);
+    if (p->image || !a || source < 0 || !cc_valid_path(path))
+        return cc_fail(err, "Choose a planned file and a valid origin");
+    struct cc_delta *d = remember(p, CC_EDIT_ORIGIN, 1, 1, err);
+    if (!d)
+        return -1;
+    d->spans[0] = (struct cc_span){a - p->items, 1};
+    d->saved = calloc(1, sizeof(*d->saved));
+    if (!d->saved || !(d->saved->path = strdup(path)))
+        return cc_fail(err, "Cannot allocate origin edit");
+    d->saved->source = source;
+    return apply_delta(p, d, err);
 }
 
 int cc_plan_edit(struct cc_project *p, const char *old, const char *new_name, struct cc_error *err)

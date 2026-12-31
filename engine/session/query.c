@@ -393,6 +393,13 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
         return cc_capacity(p, n, args, err);
     if (!strcmp(op, "compare"))
         return cc_compare(p, n, args, err);
+    if (!strcmp(op, "originals") && n == 4)
+        return cc_originals(p, args, err);
+    if ((!strcmp(op, "folder-rank") && n == 4) || (!strcmp(op, "folder-diff") && n == 6)) {
+        if (cc_decimal(args[n - 2], &offset) || cc_decimal(args[n - 1], &limit))
+            goto bad;
+        return cc_folders(p, n == 6, args, offset, limit, err);
+    }
     if (!strcmp(op, "groups") && n >= 4) {
         if (cc_decimal(args[2], &offset) || cc_decimal(args[3], &limit))
             goto bad;
@@ -543,6 +550,12 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
         if (n == 3 && cc_decimal(args[2], &limit))
             goto bad;
         return usage(c, first, count, limit, err);
+    }
+    if (!strcmp(op, "usage-groups") && (n == 3 || n == 5 || n == 6)) {
+        if (n >= 5 && (cc_decimal(args[3], &offset) || cc_decimal(args[4], &limit)))
+            goto bad;
+        return cc_usage_groups(p, id, args[1], args[2], offset, limit, n == 6 ? args[5] : NULL,
+                               err);
     }
     if (!strcmp(op, "list") && (n == 2 || n == 4)) {
         if (n == 4 && (cc_decimal(args[2], &offset) || cc_decimal(args[3], &limit)))

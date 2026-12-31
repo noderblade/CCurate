@@ -32,7 +32,7 @@ struct cc_selection {
     struct cc_fact *facts;
     uint32_t source, kind, n_facts;
 };
-enum cc_edit { CC_EDIT_NONE, CC_EDIT_DROP, CC_EDIT_RESTORE, CC_EDIT_RENAME };
+enum cc_edit { CC_EDIT_NONE, CC_EDIT_DROP, CC_EDIT_RESTORE, CC_EDIT_RENAME, CC_EDIT_ORIGIN };
 struct cc_span {
     size_t first, length;
 };
@@ -101,6 +101,9 @@ void cc_approval_exclude(struct cc_project *p, size_t source, const char *path);
 int cc_approved_donor(const struct cc_project *p, const struct cc_selection *a, uint32_t index,
                       struct cc_error *err);
 int cc_plan_swap(struct cc_project *p, bool redo, struct cc_error *err);
+const struct cc_selection *cc_destination(const struct cc_project *p, const char *dest);
+int cc_prefer(struct cc_project *p, const char *dest, const char *uuid, const char *path,
+              struct cc_error *err);
 int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err);
 int cc_donors(struct cc_project *p, struct cc_error *err);
 int cc_plan_edit(struct cc_project *p, const char *old, const char *new_name, struct cc_error *err);

@@ -162,6 +162,10 @@ static void tree_rows(struct desk *d, struct page *p, char **lines, const char *
         }
         g_autofree char *size = size_text(entry[3]);
         caption(line, "mono", "%s", size);
+        if (!folder && strcmp(entry[3], "0")) {
+            GtkWidget *btn = action(line, "Originals", "link", G_CALLBACK(inspect_originals), p);
+            g_object_set_data_full(G_OBJECT(btn), "dest", g_strdup(entry[2]), g_free);
+        }
         output_actions(line, p, entry[2], entry[4]);
     }
 }

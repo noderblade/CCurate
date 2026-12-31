@@ -41,6 +41,19 @@ On Windows, the [UCRT64 catalog reader](engine/windows/README.md) can inspect an
 5. Validate the plan, inspect the result and approve the reviewed revision. Up to 32 reversible plan edits survive a restart. In **Copy jobs**, select an existing dedicated target directory, check it and explicitly start copying. **Release target** closes the checked directory if you decide to unmount it before copying. If a source is absent, reconnect it or bind a verified equivalent and resume. Copying never removes source files.
 6. Inspect remaining work and supplier counts in **Copy jobs**. Run **Verify migration** against the saved plan. A ledger audit alone cannot prove all planned files arrived. Use **Archive** to verify the provenance database, audit the copied files, export a report or restore original paths to another location. See [archive operation and recovery](docs/nextgen/Archive.md).
 
+## Workspace and offline decisions
+
+The project file now uses [CCPROJ revision 3](engine/project/FORMAT.md). Start a new project for this development revision. Attach existing CCC2 source catalogs to the new project. Keep the previous project file separately if it contains work you need. There is no conversion path for older drafts.
+
+- Use **Layout** to split views and move the side or lower group to a separate window. Closing that window docks its tabs again. **Ctrl+Shift+M** moves the main tab into a floating side group or toggles the current secondary group. Saved arrangements retain window sizes. The desktop compositor controls placement.
+- **Appearance** controls the color palette, typeface, text scale and row density. Use **Ctrl+plus**, **Ctrl+minus** and **Ctrl+0** for text zoom and reset. In Files, **Ctrl+G** opens the source-relative path entry. **Find → Saved** keeps literal searches in the project.
+- **Files → Compare folders** ranks candidate folders on other sources by shared bytes. Inspect same-name conflicts, renamed matches, metadata changes, missing items and extras in a separate tab. See [folder comparisons](docs/nextgen/Folders.md).
+- **Disk Usage** groups paths by extension, creation or modification year, size band, verified source count or status. Compare logical bytes, distinct bytes and path counts. A digest represented in several buckets counts once inside each bucket. Use the independent overall total for the whole scope.
+- Open **Decisions** on a selected item. **Ctrl+P** toggles review, **F8** rejects a path or subtree in this project and **Shift+F8** restores eligibility. A rejection leaves the source and its catalog intact. Content labels follow all verified aliases. Path labels identify a specific location.
+- Use **Project decisions** to choose a goal, calculate distinct-content coverage and reopen labeled items. Planned, intentionally omitted, reviewed and still unreviewed content are separate. Unverified paths and exclusion rules use different units. Only a migration check can confirm the result on a destination.
+- In **Virtual output**, open **Originals** on a nonempty file. Rank aliases by source, metadata presence, name or path. Changing the selected metadata requires a separate confirmation. This leaves the output path intact and requires a fresh approval. Read [preferred originals](docs/nextgen/Preferred.md) before changing an approved plan.
+- **Archive → Compare archive** accepts an archive root or detached ledger. The comparison checks recorded evidence. **Integrity** stores a local schedule and per-file check results. **Run due** checks overdue, skipped and failed items when explicitly invoked. No service starts in the background.
+
 ## Working in Files
 
 Click a header to sort the entire current folder, including rows on other pages. Click again or press **Ctrl+Shift+S** to reverse the direction. Folders stay first. Press **/** to focus the case-sensitive name filter, **Enter** to apply and **Esc** in the field to clear it. **Ctrl+T** switches between modification and creation time. Unknown creation times sort last. Use **Alt+Left** and **Alt+Right** for folder history. A long sort can be cancelled inside the tab. **Ctrl+R** reloads it.
@@ -78,6 +91,9 @@ b=$("$cc" scan "$p" "$HOME/b.cci" /mnt/b "Studio" "")
 "$cc" impact "$p" "$a" Photos/beach.jpg Family/2016.jpg
 "$cc" add "$p" "$a" Photos/beach.jpg Family/2016.jpg
 "$cc" plan "$p"
+"$cc" plan-tree "$p" "" 0 100
+"$cc" originals "$p" Family/2016.jpg metadata 0 100
+"$cc" coverage "$p"
 "$cc" donors "$p"
 "$cc" validate "$p"
 "$cc" approve "$p"

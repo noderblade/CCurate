@@ -305,7 +305,19 @@ void theme(struct desk *d)
         ".cc progressbar progress {background:@mint;} .cc progressbar trough {background:@line;}"
         ".cc expander title {padding:6px 2px;} .cc .welcome {padding:55px;}"
         ".cc .welcome button {font-size:18px;padding:8px 0;}";
-    g_autofree char *css = g_strconcat(d->light ? light : dark, style, NULL);
+    const char *tango =
+        "@define-color bg #2e3436; @define-color surf #373e40; @define-color line #687174;"
+        "@define-color fg #eeeeec; @define-color sub #c8d0d2; @define-color panel #252a2c;"
+        "@define-color tab #212526; @define-color blue #a5c5ee; @define-color mint #8ae234;"
+        "@define-color gold #fce94f; @define-color hover #3f4e62;";
+    const char *contrast =
+        "@define-color bg #000; @define-color surf #111; @define-color line #ccc;"
+        "@define-color fg #fff; @define-color sub #eee; @define-color panel #000;"
+        "@define-color tab #121212; @define-color blue #79dfff; @define-color mint #72ffa1;"
+        "@define-color gold #ffe344; @define-color hover #36365a;";
+    const char *palettes[] = {dark, light, tango, contrast};
+    g_autofree char *overrides = appearance_css(d);
+    g_autofree char *css = g_strconcat(palettes[d->palette], style, overrides, NULL);
 #if GTK_CHECK_VERSION(4, 12, 0)
     gtk_css_provider_load_from_string(d->style, css);
 #else

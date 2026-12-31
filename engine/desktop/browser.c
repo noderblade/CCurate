@@ -325,6 +325,29 @@ static void navigate(GtkWidget *button, gpointer data)
     render(p);
 }
 
+static void jump_to_folder(GtkWidget *field, gpointer data)
+{
+    struct page *p = data;
+    const char *path = gtk_editable_get_text(GTK_EDITABLE(field));
+    if (*path == '/')
+        path++;
+    g_object_set_data_full(G_OBJECT(field), "path", g_strdup(path), g_free);
+    navigate(field, p);
+}
+
+static void open_location(GtkWidget *menu, gpointer data)
+{
+    struct page *p = data;
+    GtkWidget *box = column(NULL, 8);
+    caption(box, "small", "FOLDER IN THIS SOURCE    /    ENTER TO OPEN");
+    GtkWidget *entry = input(box, "Folder relative to the source root",
+                             g_utf8_validate(p->path, -1, NULL) ? p->path : "");
+    gtk_widget_set_size_request(box, 300, -1);
+    g_signal_connect(entry, "activate", G_CALLBACK(jump_to_folder), p);
+    gtk_popover_set_child(GTK_POPOVER(menu), box);
+    gtk_widget_grab_focus(entry);
+}
+
 static void launched(GObject *source, GAsyncResult *result, gpointer data)
 {
     (void)source;
@@ -1223,9 +1246,16 @@ void browse(struct page *p)
         g_object_set_data(G_OBJECT(bar), "restore-scroll", NULL);
         g_autofree char *location = display_path(p->path);
         stretch(caption(bar, "strong", "%s    /    %s", s[label], location));
+        GtkWidget *location_button = put(bar, gtk_menu_button_new(), NULL);
+        gtk_menu_button_set_label(GTK_MENU_BUTTON(location_button), "Path");
+        GtkWidget *popover = gtk_popover_new();
+        g_signal_connect(popover, "show", G_CALLBACK(open_location), p);
+        gtk_menu_button_set_popover(GTK_MENU_BUTTON(location_button), popover);
+        g_object_set_data(G_OBJECT(p->header), "location", location_button);
         folder_search(p);
         g_object_set_data(G_OBJECT(bar), "pager", row(bar, 5));
         action(bar, "Usage", "link", G_CALLBACK(show_usage), p);
+        action(bar, "Compare folders", "link", G_CALLBACK(rank_folder), p);
         link_view(bar, d, scan, p->id, "Scan", "link");
         GtkWidget *loading = row(p->content, 8);
         GtkWidget *progress = stretch(caption(loading, "sub", "Loading folder…"));
@@ -1293,6 +1323,7 @@ void browse(struct page *p)
     } else {
         GtkWidget *query = input(bar, "Search all catalogs, then press Enter", p->path);
         g_signal_connect(query, "activate", G_CALLBACK(find), p);
+        saved_searches(p, bar, query);
         gtk_widget_grab_focus(query);
         if (*p->path)
             request(d, p, listing, "search", d->project, p->path, offset, "100", NULL);

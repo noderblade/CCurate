@@ -381,12 +381,25 @@ static int finish_directory(struct cc_book *book, const struct new_directory *d,
     struct stat s;
     if (fd < 0 || cc_book_check(book, err) || fstat(fd, &s) || !S_ISDIR(s.st_mode) ||
         s.st_dev != d->device || s.st_ino != d->inode ||
-        (d->marked && directory_mark(fd, op->stage, remove_mark)) ||
-        cc_metadata(fd, &p->origins->entry, true, err) || cc_sync(fd)) {
+        (d->marked && directory_mark(fd, op->stage, remove_mark))) {
         if (fd >= 0) {
             close(fd);
         }
         return cc_fail(err, "Cannot confirm directory or selected metadata: %s", p->dest);
+    }
+    if (cc_metadata(fd, &p->origins->entry, true, err) || cc_sync(fd)) {
+        /* For example, ENOSPC can interrupt final attributes after removal
+         * of the private marker. Only reclaim the exact directory we pinned
+         * above. If the marker cannot be made durable, fail closed. */
+        int named = cc_open_input(book->root, p->dest);
+        bool retry = d->marked && named >= 0 && cc_same_object(fd, named) &&
+                     !cc_book_check(book, err) && !fchmod(fd, 0700) &&
+                     !directory_mark(fd, op->stage, create_mark) && !cc_sync(fd);
+        if (named >= 0)
+            close(named);
+        close(fd);
+        return cc_fail(err, "Directory metadata incomplete for %s. %s", p->dest,
+                       retry ? "Check storage and resume" : "Manual review required");
     }
     int current = cc_open_input(book->root, p->dest);
     bool stable = current >= 0 && cc_same_object(fd, current);

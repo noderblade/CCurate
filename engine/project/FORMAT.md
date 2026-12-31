@@ -26,6 +26,8 @@ Two bytes store depth and cursor with a maximum combined depth of 32. The file w
 
 Each delta stores a one-byte operation and two 64-bit counts for rows and spans. Each span is a zero-based 64-bit first position and a positive 64-bit length. Spans are ordered, disjoint, coalesced and cover exactly the stated row count. Adding a contiguous folder tree needs one span for its inverse. A rename stores two path prefixes. A restore stores the removed placements, including their retained facts. A new edit discards redo. Removing a source or purging a directly referenced saved path clears dependent history. Reapplying an edit never restores approval automatically.
 
+Operation 4 changes the preferred original. Its single span selects one planned row. The payload is a 16-bit source registry index and one relative path. Applying the change exchanges this address with the selected address, leaves length, SHA-512 and destination intact and discards the placement's frozen facts. Undo and redo must recheck the alias against the current catalog. A saved address never serves as evidence of identical content. Existing revision 3 projects remain readable. Earlier readers will reject histories containing this operation.
+
 ## Reader lifetime
 
 Desktop queries can share a single immutable validated revision. A fresh file open compares transient identity, size, modification and change timestamps and the stored digest against the retained image. A miss requires a full decode. Explicit verification, writers, validation and impact previews use private full reads. The current plan and coverage index are shared among readers. Saved undo rows are discarded after checking the cached image.

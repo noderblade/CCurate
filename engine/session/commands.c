@@ -340,7 +340,9 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         err->message[0] = 0;
     }
     int rc = 0;
-    if (is("set-goal") || is("review") || is("reject") || is("tag") || is("collection"))
+    if (is("prefer") && n == 3)
+        rc = cc_prefer(p, v[0], v[1], v[2], err);
+    else if (is("set-goal") || is("review") || is("reject") || is("tag") || is("collection"))
         rc = cc_decide(p, op, n, v, err);
     else if ((is("scan") && n >= 4) || (is("attach") && n == 1)) {
         char *path = cc_canonical(v[0]);
@@ -510,6 +512,29 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
 #undef is
 }
 
+static int schedule(const char *file, const char *op, int n, char **v, struct cc_error *err)
+{
+    uint64_t offset = 0, limit = 100, days = 0;
+    const char *scope = NULL;
+    bool status = !strcmp(op, "audit-status"), all = false;
+    if (status) {
+        if (n && (n != 2 || cc_decimal(v[0], &offset) || cc_decimal(v[1], &limit)))
+            return cc_fail(err, "Use audit-status STATE [OFFSET LIMIT]");
+    } else if (!strcmp(op, "audit-plan")) {
+        if ((n != 2 && n != 3) || cc_decimal(v[1], &days) || !days || days > 36500)
+            return cc_fail(err, "Use audit-plan STATE TARGET DAYS [SUBTREE] with 1 to 36500 days");
+        if (n == 3)
+            scope = v[2];
+    } else {
+        if ((n != 1 && n != 2) || (n == 2 && strcmp(v[1], "all") && strcmp(v[1], "due")))
+            return cc_fail(err, "Use audit-run STATE TARGET [due|all]");
+        all = n == 2 && !strcmp(v[1], "all");
+    }
+    if (hold(file, !status, err) < 0)
+        return -1;
+    return cc_schedule(file, status ? NULL : v[0], days, scope, all, offset, limit, err);
+}
+
 static int dispatch(int argc, char **argv, struct cc_error *err)
 {
     if (argc < 3)
@@ -536,13 +561,23 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
     char *file = cc_canonical(path);
     if (!file)
         return cc_fail(err, "Invalid project location");
+    if (!strcmp(op, "audit-plan") || !strcmp(op, "audit-status") || !strcmp(op, "audit-run")) {
+        struct stat st;
+        int rc = !lstat(path, &st) && S_ISLNK(st.st_mode)
+                     ? cc_fail(err, "Choose an audit state file directly")
+                     : schedule(file, op, argc - 3, argv + 3, err);
+        free(file);
+        return rc;
+    }
     struct cc_project p = {0};
-    const char *reads[] = {"goal", "coverage", "decisions", "members", "labels",
-                           "status",     "capacity",     "list",      "directory", "compare",
-                           "plan",       "compare-archive", "plan-tree", "plan-details", "usage",     "search",    "locations",
-                           "scope",      "impact",       "donors",    "exposure",  "layout-load",
-                           "exclusions", "content",      "pair",      "single",    "quality",
-                           "similarity", "groups",       "live-path", "validate",  NULL};
+    const char *reads[] = {
+        "goal",         "coverage",        "decisions",   "members",      "labels",
+        "status",       "capacity",        "list",        "directory",    "compare",
+        "plan",         "compare-archive", "plan-tree",   "plan-details", "usage",
+        "usage-groups", "search",          "locations",   "scope",        "impact",
+        "donors",       "exposure",        "layout-load", "exclusions",   "content",
+        "pair",         "single",          "quality",     "similarity",   "groups",
+        "folder-rank",  "folder-diff",     "originals",   "live-path",    "validate", NULL};
     bool writer = true;
     for (size_t i = 0; reads[i]; i++)
         if (!strcmp(op, reads[i]))
