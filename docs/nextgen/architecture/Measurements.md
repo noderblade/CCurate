@@ -95,4 +95,4 @@ The binary control is a codec stress input and includes bytes invalid as filenam
 
 ## 4 · What remains to prove
 
-The [historical run](../Scale.md#historical-baseline) reported 11.243 GiB for 17M paths with 1,000 distinct digests. The same group count alone does not establish identical metadata or indexes. Do not quote a speedup or compression factor against it. Repeat that distribution, the all-distinct case, partial overlap and real files through each candidate. Require byte-for-byte recovery of recorded facts. See [Acceptance](Acceptance.md) for gates.
+The [historical run](../Scale.md#historical-baseline) reported 11.243 GiB for 17M paths with 1,000 distinct digests. The same group count alone does not establish identical metadata or indexes. Do not quote a speedup or compression factor against it. Repeat that distribution, the all-distinct case, partial overlap and real files through each candidate. Require byte-for-byte recovery of recorded facts. See [Acceptance](Acceptance.md) for required behavior and non-blocking targets.

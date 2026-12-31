@@ -1,4 +1,4 @@
-# Conditions for accepting the architecture
+# Functional acceptance and performance targets
 
 This document maps the approved [101 product requirements](../Requirements.md), [27 continuity checks](../Continuity.md) and [10 scale requirements](../Scale.md) to evidence. These are proposed checks for later execution. No result is marked as a pass. GAP-15 remains outside scope. One project has one current plan.
 
@@ -19,7 +19,7 @@ This document maps the approved [101 product requirements](../Requirements.md), 
 | PLN-07 through PLN-11 | Approval and preflight | Resolve conflicts, estimate capacity, approve offline and inspect an unindexed destination. Block unreadable or duplicate scope. Only Start copy authorizes writes. |
 | RUN-01 through RUN-05 | Job engine | Interrupt, reconnect, switch verified donor, recheck after target loss, exercise low space and never overwrite unrelated files. |
 | RUN-06 through RUN-09 | Archive, recovery and scan | Restore from the archive alone. Reconcile a moved file. A missing required metadata outcome blocks complete status. Verified B may meet A's unchanged approval. |
-| SYS-01 through SYS-06 | Distribution, compatibility and storage | Pass platform matrix, inspect dependency closure and preserve exact names. Convert a legacy session read-only. Verify no SQLite in any new data path. |
+| SYS-01 through SYS-06 | Distribution, format isolation and storage | Pass the platform matrix, inspect linked and packaged dependencies and preserve exact names. Build without SQLite. Reject unsupported formats without reading prior state or offering conversion. |
 | UX-01 through UX-05 | Shell and query scopes | Home, return, independent layout and plan changes, distinct search modes, clear context and immediately visible locations. |
 | UX-06 through UX-10 | Commands, rendering and accessibility | Complete the action map without a mouse. Check hover, focus, invalid input, contrast, clipping, zoom and every retained theme. |
 | UX-11 through UX-13 | Job activity, archive and CLI | Reopen actionable failures, isolate guarded physical actions and verify identical GUI and CLI outcomes on stale approvals. |
@@ -34,7 +34,7 @@ This document maps the approved [101 product requirements](../Requirements.md), 
 | GAP-19 through GAP-20 | Archive comparison and dependencies | Distinguish aliases from missing bytes and unchecked outputs. Count required and replacement suppliers after disconnection. |
 | GAP-21 through GAP-22 | Integrity and reports | A due audit stays due offline. Export a full filtered result beyond one page and independently reconcile totals. Neither operation starts an advisory tool. |
 
-**Retained behavior.** KEEP-01 through KEEP-08 belong to the desktop and command tests. KEEP-09 through KEEP-15 belong to observation and exact analysis. KEEP-16 through KEEP-22 belong to execution, management, CLI and recovery. KEEP-23 through KEEP-27 define the approved replacements. Run the entire [action map](../Actions.md) and [usability trials](../Usability.md), including hidden tabs, preview failure and physical removal. Preserve the existing [legacy behavior checklist](../Continuity.md) as the test oracle.
+**Retained behavior.** KEEP-01 through KEEP-08 belong to the desktop and command tests. KEEP-09 through KEEP-15 belong to observation and exact analysis. KEEP-16 through KEEP-22 belong to execution, management, CLI and recovery. KEEP-23 through KEEP-27 define the approved replacements. Run the entire [action map](../Actions.md) and [usability trials](../Usability.md), including hidden tabs, preview failure and physical removal. Preserve the existing [retained behavior checklist](../Continuity.md) as the test oracle.
 
 ## What must be demonstrated after approval
 
@@ -42,7 +42,9 @@ This document maps the approved [101 product requirements](../Requirements.md), 
 
 Use the same inputs and required facts for the aligned candidate, the packed alternative and a compact LMDB baseline. Include required indexes, descriptors, durable overlays and cache dependencies. Test a split key and mapped local reads separately. Publish both weighted averages and per-workload tails. Report a candidate as unavailable when a required guarantee fails.
 
-| Gate | Trial |
+**Timing and footprint numbers are non-blocking targets.** Report measured deviations. A failed safety invariant, missing operation or silently incomplete answer remains a functional failure.
+
+| Area | Trial |
 |---|---|
 | NFR-01, NFR-04 and NFR-05 · footprint | One and ten 17M-path sources. Start with distinct data, 32-byte names and one directory per 100 files. Aim at 160 B/path, investigate over 192. Report actual attributes separately and in total. Record rebuild peak disk, memory, approval, provenance and caches. |
 | NFR-02 · opening | Cold prepared catalogs on Linux, eight CPU cores, 32 GiB RAM and local NVMe. Aim at 1 s for one and 3 s for ten, with drives detached. Record first active and all visible views separately. |
@@ -66,13 +68,13 @@ Run native builds and tests for Linux Wayland and X11, Windows and macOS. Qualif
 | macOS | Packaging, native drag, VoiceOver, Unicode name equivalence, resource forks, attributes and durable publication are unproved. | Require actual builds and fixtures. Retain original spellings. Block collisions pending mapping and present unsupported metadata decisions. |
 | Network and removable storage | Binding drift, interrupted reads, uncertain locks, replacement and flush guarantees | Index accessible mounted roots. Revalidate uncertain writes or stop them. Explain a local working-copy option when the catalog location cannot publish safely. |
 
-Run the [recovery matrix](Recovery.md) with a fault before and after each flush, lock transfer, rename, checkpoint, exclusion, compaction, archive acknowledgement and migration step. Include deliberately malformed catalogs, cut files, mismatched versions, damaged roots and hostile names. Run parsers with sanitizers, fuzzers and bounded allocation. Block integrity checks detect damage. They do not authenticate an untrusted author.
+Run the [recovery matrix](Recovery.md) with a fault before and after each flush, lock transfer, rename, checkpoint, exclusion, compaction, archive acknowledgement and clean-start check. Include deliberately malformed catalogs, cut files, mismatched versions, damaged roots and hostile names. Run parsers with sanitizers, fuzzers and bounded allocation. Block integrity checks detect damage. They do not authenticate an untrusted author.
 
 ### Decisions that must come back
 
 - A proposed toolkit cannot reproduce the actual interaction or appearance, or its packaging cost is disproportionate.
 - An operating system or storage location cannot represent required file content, names or metadata, or cannot establish the required write guarantee.
-- The storage design needs an additional mandatory library, materially higher budgets or weaker current-state behavior.
+- The storage design needs an additional mandatory library or weaker current-state behavior. A numerical performance miss alone requires a report, without a new approval gate.
 - A different technology would meet the same acceptance tests with materially lower risk. Present the evidence and dependency delta before switching.
 
 Return the affected workflow, representative data, observed consequence and costed alternatives to the owner. Never turn a platform gap into an implicit Linux limitation.

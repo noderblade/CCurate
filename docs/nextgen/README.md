@@ -1,10 +1,12 @@
 # CCurate · A project for every collection
 
-**UX 03 approved** · [Architecture proposal 01](architecture/README.md) · [Open the updated screens](CCurate-Nextgen-UX-03.pdf) · [Requirements](Requirements.md#8-decisions-across-the-collection) · [Actions](Actions.md) · [Trials](Usability.md)
+**UX 03 approved** · [Architecture decisions and C design](architecture/README.md) · [Open the updated screens](CCurate-Nextgen-UX-03.pdf) · [Requirements](Requirements.md#8-decisions-across-the-collection) · [Actions](Actions.md) · [Trials](Usability.md)
 
 A project brings together independent catalogs, a single virtual output, your decisions and the arrangement of your views. Before you select a destination, find out how much different content exists, how much is already in the plan and which files depend on a particular source.
 
 [![Project overview with distinct file count, total size, pending reads and offline capacity estimate](images/ux03-project.png)](CCurate-Nextgen-UX-03.pdf)
+
+**Scope update.** Nextgen starts with new catalogs and projects. Disregard any earlier-session entry points in historical walkthroughs. There is no compatibility mode. Numerical performance targets guide optimization and do not block release.
 
 **Reading the PDF.** Pages 1–28 show the new experience. Page 27 is a clickable screen index. Pages 29–60 reproduce the approved [UX 02 walkthrough](CCurate-Nextgen-UX.pdf) as a reference. Its original page numbers are preserved in that section. Use **Return to UX 03 screen index** at the bottom of any reference page. A new screen takes precedence where it expands an older example. The drawings link related examples. No file operation is performed. Individual scenes illustrate different stages of the same project and are not a live session.
 
@@ -191,4 +193,4 @@ The archive records what actually happened. The file on page 25 was selected on 
 
 Linux defines the functional baseline. Windows and macOS builds are required. Bring platform gaps back for an explicit decision before narrowing any behavior. The [platform review](Requirements.md#platform-issues-to-bring-back-to-the-owner) records known Windows gaps and unverified macOS parity.
 
-UX 03 and its retained workspace are approved. [Architecture proposal 01](architecture/README.md) awaits owner review. Implementation remains on hold.
+UX 03 and architecture A–E are approved with the later decisions recorded in [the architecture overview](architecture/README.md). [The C design](architecture/Code.md) is under review before implementation.

@@ -24,9 +24,9 @@ The priority is fast browsing and comparison of compact, portable catalogs. Buil
 
 **NFR-10 — Optional work.** Measure Similarity and Metadata quality separately from normal indexing, browsing, archive comparisons and integrity checks. Each requires explicit user initiation for a stated scope. Neither may run during a scan, start automatically, resume by itself or trigger the other. Retain normal metadata collection and full checksums in the ordinary scan baseline. Approximate matches and quality findings cannot alter exact counts, source facts or physical placement.
 
-## Proposed budgets for discussion
+## Non-blocking engineering targets
 
-These proposals still need measurement and approval. The proposed reference machine runs Linux on eight CPU cores with 32 GiB of RAM and a local NVMe SSD. All source drives are disconnected during browsing tests.
+Record and investigate misses. A performance or footprint miss alone never blocks release. Completeness, responsive cancellation as a capability, correct evidence, platform scope, bounded memory and recovery remain required. Do not truncate results or skip checks to meet a target. The proposed reference machine runs Linux on eight CPU cores with 32 GiB of RAM and a local NVMe SSD. All source drives are disconnected during browsing tests.
 
 For one current record per path, names averaging 32 bytes, one directory per 100 files and no extended attributes, aim for 160 bytes per file and review results above 192. That range corresponds to 2.53–3.04 GiB for 17 million files and 25.33–30.40 GiB for ten catalogs. Test with distinct contents first.
 

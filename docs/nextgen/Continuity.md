@@ -1,6 +1,6 @@
 # CCurate Nextgen · Continuity of user-facing behavior · UX 03
 
-This appendix records what users of [CCurate at bee5084](https://github.com/noderblade/CCurate/tree/bee50845f3f2f652d89e62382eb362ad714d96de) must still be able to do. Each row is an acceptance criterion. The project workspace and current-only source catalogs supersede the corresponding legacy interactions. The [action map](Actions.md) records each command, including retired ones. Linux sets the functional baseline. Document any Windows or macOS gap for user review before accepting a reduced capability on that platform.
+This appendix records what users of [CCurate at bee5084](https://github.com/noderblade/CCurate/tree/bee50845f3f2f652d89e62382eb362ad714d96de) must still be able to do. Each row is an acceptance criterion. Retain the specified workflows in the new application. Earlier program files, commands specific to those formats and compatibility helpers are excluded. The [action map](Actions.md) records each command, including retired ones. Linux sets the functional baseline. Document any Windows or macOS gap for user review before accepting a reduced capability on that platform.
 
 ## Browse, inspect and decide
 
@@ -43,7 +43,7 @@ This appendix records what users of [CCurate at bee5084](https://github.com/node
 
 | ID | Replacement |
 |---|---|
-| KEEP-23 | Replace the mandatory source–destination pair with a named project containing the offline plan and references to portable source catalogs. No physical target is required until Compile. Only Start copy authorizes the initial destination writes. Retire SQLite as the source index and replace engine-specific status counters. |
+| KEEP-23 | Replace the mandatory source–destination pair with a named project containing the offline plan and references to portable source catalogs. No physical target is required until Compile. Only Start copy authorizes the initial destination writes. Remove SQLite from the entire nextgen product and replace engine-specific status counters. Only nextgen formats can be opened or imported. |
 | KEEP-24 | Retire filesystem-specific identity, inode and device numbers as persistent matching criteria. A mount path change alone never changes a file decision. A catalog identity must remain distinguishable from the current mount location. |
 | KEEP-25 | In planning, `F5` adds from the active source or results view to the named pinned output folder. `Ctrl+F5` includes the complete eligible tree, `F6` moves or renames within the output and `F7` creates a virtual folder. These actions change only the plan. Dragging, splitting or focusing another tab never retargets the operation. |
 | KEEP-26 | Distinguish scan exclusions, rejection, removal from a plan and physical removal. Exclusion purges indexed entries and retains the rule. Show affected plans and flag unresolved references. Preserve already executed provenance. |

@@ -4,7 +4,7 @@ This is a review of the proposed project workspace. The 89 entries in the [origi
 
 ## Working in a project
 
-First launch opens **Home**. Create a named project, open an existing one or inspect an archive. Opening an earlier CCurate session starts with a read-only review. Later launches restore the last project and its layout. Home remains available on demand. A missing catalog offers **Locate** and **Continue without it**. A pending transfer opens paused.
+First launch opens **Home**. Create a named project, open an existing one or inspect an archive. The open and import actions accept only nextgen formats. Earlier CCurate sessions have no entry point. Later launches restore the last project and its layout. Home remains available on demand. A missing catalog offers **Locate** and **Continue without it**. A pending transfer opens paused.
 
 **Project Explorer** shows the project name, its sources, All Content, Collections, comparisons, virtual output, jobs and any physical archive. Expand a source to see its scan status, local repetition, overlap with other sources and remaining decisions. Open **Files**, **Scan**, **Details** or **Disk Usage** from that source. The virtual output has its own files and usage views before a physical target exists.
 
@@ -103,7 +103,7 @@ A stable change found during a scan or live copy check replaces the source entry
 | ACT-05 | New destination directory | `F7` | Virtual output → New folder creates a virtual folder inline. Archive → Manage files → New folder explicitly creates a real one. Keep invalid text editable. |
 | ACT-06 | Reject source entry | `F8` | Files → Reject. Apply to the chosen occurrences or subtree in this project. Keep the catalog entries and source files. |
 | ACT-07 | Restore rejected entry | `Shift+F8` | Files → Restore. Return rejected occurrences to eligibility without automatically adding them to the plan. |
-| ACT-08 | Save session and exit | `F10` | Project → Save and exit. Preserve the active project, views, preferences and resumable work. Explain any unfinished job before closing. |
+| ACT-08 | Save project and exit | `F10` | Project → Save and exit. Preserve the active project, views, preferences and resumable work. Explain any unfinished job before closing. |
 | ACT-09 | Remove destination copy | `Ctrl+Delete` | Archive → Manage files → Remove verified copy. One indexed file only. Show linked paths, default to Cancel and require fresh verification of both the target and an accessible matching source. |
 
 ## Scan, verify and export
@@ -243,7 +243,7 @@ A stable change found during a scan or live copy check replaces the source entry
 | AUX-11 | Appearance → Font | Type to filter, `Ctrl+U` clears the query and `F5` refreshes installed fonts while this picker is active. Arrows preview faces. Double-click or Apply confirms. Cancel preserves the previous choice. |
 | AUX-12 | Menus and dialogs | Tab and Shift+Tab move focus. Arrow keys navigate choices. Enter activates the focused control. Escape cancels. In physical removal, Cancel starts focused, Left and Right change the choice and Space activates it. Keep buttons visible while long messages scroll. |
 | AUX-13 | Jobs and Recovery | Select a waiting source once for all affected files. Offer Locate, Retry, Work on available files and Pause. On restart show finished, uncertain and pending work separately. A disconnected target suspends writes until rechecked. |
-| AUX-14 | Archive → Open or rebuild | Open the tree of recorded original paths with sources disconnected. Import a portable index only into an empty archive. Display imported outputs as unchecked until audit. Show failed verification and missing mappings alongside their original paths. |
+| AUX-14 | Archive → Open or rebuild | Open the tree of recorded original paths with sources disconnected. Import a nextgen portable index only into an empty nextgen archive. Display imported outputs as unchecked until audit. Show failed verification and missing mappings alongside their original paths. |
 
 ## Baseline references
 
