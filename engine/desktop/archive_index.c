@@ -32,6 +32,62 @@ static void choose_restore(GtkWidget *button, gpointer data)
     message(p->desk, "Choose a separate restore folder, then check the selected paths.");
 }
 
+static void open_copy(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    cc_preview_archive(data, TRUE);
+}
+
+static void file_ready(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    GObject *obj = G_OBJECT(p->box);
+    GtkWidget *area = g_object_get_data(obj, "archive-preview");
+    clear_box(area);
+    g_object_set_data(obj, "archive-verified", NULL);
+    const char *path = g_object_get_data(obj, "archive-file");
+    if (error || !path || !lines[0] || !*lines[0]) {
+        caption(area, "gold", "%s", error ? error : "Choose the recorded file again.");
+        return;
+    }
+    gboolean external = g_object_get_data(obj, "archive-open") != NULL;
+    g_autofree char *display = cc_display_path(path);
+    GtkWidget *bar = row(area, 6);
+    stretch(caption(bar, "strong", "Verified archived copy    /    %s", display));
+    GtkWidget *open = action(bar, "Open archived copy    Ctrl+Enter", "border",
+                             G_CALLBACK(open_copy), p);
+    g_object_set_data(obj, "archive-verified", open);
+    caption(area, "gold", "Opening in another application may change the archived file.");
+    g_object_set_data(obj, "preview-panel", column(area, 4));
+    cc_decode_file(d, p, lines, external);
+}
+
+void cc_preview_archive(struct page *p, gboolean open_external)
+{
+    GObject *obj = G_OBJECT(p->box);
+    const char *path = g_object_get_data(obj, "archive-file");
+    const char *identity = g_object_get_data(obj, "archive-uuid");
+    const char *target = gtk_editable_get_text(GTK_EDITABLE(p->entry));
+    GtkWidget *area = g_object_get_data(obj, "archive-preview");
+    if (!path || !identity || p->desk->busy || !g_path_is_absolute(target)) {
+        message(p->desk, "Wait for the current job and select a recorded archive file.");
+        return;
+    }
+    g_object_set_data(obj, "archive-verified", NULL);
+    clear_box(area);
+    caption(area, "sub", "Verifying archived content and metadata…");
+    g_object_set_data(obj, "archive-open", GINT_TO_POINTER(open_external));
+    request(p->desk, p, file_ready, "archive-file", target, identity, path, NULL);
+}
+
+static void preview_copy(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    const char *path = g_object_get_data(G_OBJECT(button), "physical-path");
+    g_object_set_data_full(G_OBJECT(p->box), "archive-file", g_strdup(path), g_free);
+    p->media_position = 0;
+    cc_preview_archive(p, FALSE);
+}
+
 static void names_ready(struct desk *d, struct page *p, char **lines, const char *error)
 {
     GObject *obj = G_OBJECT(p->box);
@@ -54,7 +110,7 @@ static void names_ready(struct desk *d, struct page *p, char **lines, const char
     if (*scope[2]) {
         g_autofree char *parent = g_path_get_dirname(scope[2]);
         link_folder(nav, "Up", p, scope[1], !strcmp(parent, ".") ? "" : parent, 0);
-        g_autofree char *folder = g_utf8_make_valid(scope[2], -1);
+        g_autofree char *folder = cc_display_path(scope[2]);
         stretch(caption(nav, "strong", "%s", folder));
     }
     if (offset >= 100) {
@@ -71,6 +127,7 @@ static void names_ready(struct desk *d, struct page *p, char **lines, const char
             if (total > offset + 100) {
                 link_folder(nav, "Next", p, scope[1], scope[2], offset + 100);
             }
+            g_object_set_data_full(obj, "archive-uuid", g_strdup(entry[2]), g_free);
             caption(list, "mono", "Archive    %s", entry[2]);
             continue;
         }
@@ -78,21 +135,27 @@ static void names_ready(struct desk *d, struct page *p, char **lines, const char
             continue;
         }
         GtkWidget *line = row(list, 8);
-        g_autofree char *name = g_utf8_make_valid(entry[3], -1);
+        g_autofree char *name = cc_display_path(entry[3]);
         if (!strcmp(entry[1], "source")) {
-            g_autofree char *source = g_utf8_make_valid(entry[4], -1);
+            g_autofree char *source = cc_display_path(entry[4]);
             link_folder(line, source, p, entry[2], "", 0);
             stretch(caption(line, "mono", "%s", entry[2]));
         } else if (!strcmp(entry[1], "dir")) {
             g_autofree char *path = g_strconcat(scope[2], *scope[2] ? "/" : "", entry[3], NULL);
             link_folder(line, name, p, entry[2], path, 0);
         } else {
-            g_autofree char *path = g_utf8_make_valid(entry[5], -1);
+            g_autofree char *path = cc_display_path(entry[5]);
             g_autofree char *bytes = size_text(entry[7]);
             GtkWidget *file = stretch(caption(line, "mono", "%s → %s", name, path));
             gtk_label_set_selectable(GTK_LABEL(file), TRUE);
             gtk_widget_set_tooltip_text(file, gtk_label_get_text(GTK_LABEL(file)));
             caption(line, "sub", "%s", bytes);
+            if (!strcmp(entry[6], "recorded")) {
+                GtkWidget *preview_btn = action(line, "Preview copy", "link",
+                                                G_CALLBACK(preview_copy), p);
+                g_object_set_data_full(G_OBJECT(preview_btn), "physical-path",
+                                       g_strdup(entry[5]), g_free);
+            }
             g_autoptr(GDateTime) stamp = g_date_time_new_from_unix_local(
                 g_ascii_strtoll(entry[8], NULL, 10));
             if (stamp && strcmp(entry[8], "0")) {
@@ -121,6 +184,11 @@ static void load_names(GtkWidget *button, gpointer data)
         message(p->desk, "Wait for pending writes and select an archive or a detached index.");
         return;
     }
+    GObject *obj = G_OBJECT(p->box);
+    g_object_set_data(obj, "archive-verified", NULL);
+    g_object_set_data(obj, "archive-file", NULL);
+    clear_box(g_object_get_data(obj, "archive-preview"));
+    stop_directory(p);
     char *args[] = {(char *)target, g_object_get_data(G_OBJECT(button), "uuid"),
                     g_object_get_data(G_OBJECT(button), "folder"),
                     g_object_get_data(G_OBJECT(button), "offset"), NULL};
@@ -138,6 +206,9 @@ static void clear_names(GtkWidget *field, gpointer data)
     struct page *p = data;
     (void)field;
     g_object_set_data(G_OBJECT(p->box), "archive-scope", NULL);
+    g_object_set_data(G_OBJECT(p->box), "archive-verified", NULL);
+    g_object_set_data(G_OBJECT(p->box), "archive-file", NULL);
+    clear_box(g_object_get_data(G_OBJECT(p->box), "archive-preview"));
     clear_box(g_object_get_data(G_OBJECT(p->box), "archive-list"));
 }
 
@@ -179,7 +250,8 @@ void cc_index_controls(GtkWidget *parent, struct page *p)
     g_object_set_data(obj, "archive-index", expand);
     GtkWidget *form = column(NULL, 6);
     gtk_expander_set_child(GTK_EXPANDER(expand), form);
-    link_folder(form, "Browse original names", p, "", "", 0);
+    GtkWidget *browse = link_folder(form, "Browse original names    Ctrl+H", p, "", "", 0);
+    g_object_set_data(obj, "archive-browse", browse);
     caption(form, "sub", "Dates show copy completion. Recorded paths can be browsed offline.");
     GtkWidget *file = row(form, 6);
     GtkWidget *entry = input(file, "Portable index path    /    .ccr", "");
@@ -195,6 +267,19 @@ void cc_index_controls(GtkWidget *parent, struct page *p)
     }
     caption(form, "sub", "Import requires a destination without an archive. Activation rereads "
                          "the recorded files and checks metadata.");
+    g_object_set_data(obj, "archive-verified", NULL);
+    g_object_set_data(obj, "archive-file", NULL);
+    g_object_set_data(obj, "archive-preview", column(form, 4));
     g_object_set_data(obj, "archive-list", column(form, 4));
     g_signal_connect(p->entry, "changed", G_CALLBACK(clear_names), p);
+}
+
+void cc_archive_history(struct page *p)
+{
+    if (!p || p->type != archive) {
+        return;
+    }
+    GObject *obj = G_OBJECT(p->box);
+    gtk_expander_set_expanded(g_object_get_data(obj, "archive-index"), TRUE);
+    g_signal_emit_by_name(g_object_get_data(obj, "archive-browse"), "clicked");
 }

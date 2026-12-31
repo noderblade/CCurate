@@ -124,10 +124,20 @@ static int row_fields(struct cc_project *p, int id, struct cc_entry *e, bool det
     char hash[129] = "";
     const char *names[] = {"unknown", "file", "dir", "link", "special"};
     uint64_t paths = e->verified, sources = e->verified;
+    struct cc_row_sources row = {0};
+    bool labels = details && cc_active_job && cc_active_job->visible_sources;
     if (e->verified) {
         cc_hex(e->key.sha512, 64, hash);
-        if (e->key.size && cc_matches(p, &e->key, NULL, &paths, &sources, err))
-            return -1;
+        if (e->key.size) {
+            if (cc_matching_sources(p, &e->key, &paths, &sources, labels ? &row : NULL, err)) {
+                return -1;
+            }
+        } else {
+            row.index[row.count++] = (uint32_t)id;
+        }
+    }
+    if (labels) {
+        cc_active_job->visible_sources(cc_active_job->context, &row);
     }
     fprintf(cc_output(), "row\t%s\t", names[e->kind]);
     escaped(e->path);

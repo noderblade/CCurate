@@ -90,6 +90,13 @@ struct cc_project_cache {
     bool loading;
 };
 void cc_project_cache_clear(struct cc_project_cache *cache);
+/* Ephemeral project ordinals for one visible row. The count shown by the
+ * listing remains authoritative when more than twelve sources match. */
+#define CC_ROW_SOURCES 12
+struct cc_row_sources {
+    uint32_t index[CC_ROW_SOURCES];
+    size_t count;
+};
 struct cc_job {
     struct cc_project_cache *project_cache;
     struct cc_directory_cache *directory;
@@ -102,6 +109,7 @@ struct cc_job {
     atomic_int *cancel;
     cc_progress_fn progress;
     void *context;
+    void (*visible_sources)(void *context, const struct cc_row_sources *row);
 };
 extern _Thread_local struct cc_job *cc_active_job;
 int cc_run(struct cc_job *job, int argc, char **argv, struct cc_error *err);

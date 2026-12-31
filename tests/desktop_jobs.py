@@ -1,4 +1,5 @@
 """Desktop tests run exclusively in a temporary project and private state directory."""
+import base64
 import hashlib
 import os
 from pathlib import Path
@@ -59,6 +60,53 @@ def exercise(project_root, binaries):
           'and offline archive comparison passed.')
 
 
+def workspace_case(folder, binaries):
+    project = folder / 'large.ccp'
+    engine = binaries / 'ccurate'
+
+    def run(*args):
+        return subprocess.check_output((engine, *args), cwd=folder, text=True, timeout=30).strip()
+
+    run('init', project, 'Ten offline sources')
+    ids = []
+    for i in range(10):
+        source = folder / f'source-{i}'
+        source.mkdir()
+        (source / 'shared').write_bytes(b'the same')
+        (source / 'private').write_bytes(bytes([i]))
+        uid = run('scan', project, folder / f'{i}.cci', source, f'Volume {i}', '')
+        ids.append(uid)
+        run('unbind', project, uid)
+        source.rename(folder / f'detached-{i}')
+    run('add', project, ids[0], 'shared', 'Selected/shared')
+    run('approve', project)
+    before = run('plan', project), run('compare', project)
+    layout = ['[ui]', 'groups=3', 'active=0', 'dest=Selected', 'window-width=1520',
+              'window-height=900', '[group0]', 'tabs=23', 'active=0', 'pos=270']
+    for i, uid in enumerate(ids):
+        layout += [f'[tab0.{i}]', 'view=1', f'id={uid}', 'path=',
+                   f'[tab0.{10 + i}]', 'view=2', f'id={uid}', 'path=',
+                   f'usage-depth={1 + i % 5}', f'treemap={str(bool(i % 2)).lower()}']
+    for offset in (0, 1):
+        layout += [f'[tab0.{20 + offset}]', 'view=5', 'id=', 'path=']
+        layout += [f'{uid}=true' for uid in ids[2 + offset:]]
+    encode = lambda s: base64.b64encode(s.encode()).decode()
+    layout += ['[tab0.22]', 'view=3', f'id={ids[0]}', 'path=',
+               '[group1]', 'pos=830', 'tabs=1', 'active=0', '[tab1.0]', 'view=4',
+               'tab-pin=true', 'id=', 'path=', '[group2]', 'pos=540', 'tabs=1',
+               'active=0', '[tab2.0]', 'view=6', 'id=', 'pinned=true',
+               'path=' + encode(ids[0]), 'selection=' + encode('shared')]
+    run('layout-save', project, encode('\n'.join(layout) + '\n'))
+    env = dict(os.environ, XDG_CONFIG_HOME=str(folder / 'config'),
+               XDG_STATE_HOME=str(folder / 'state'), GTK_A11Y='none', CC_TEST_MANY_TABS='1',
+               GSK_RENDERER='cairo', G_DEBUG='fatal-criticals')
+    subprocess.run((binaries / 'desktop-jobs', project), cwd=folder, env=env, check=True, timeout=60)
+    assert before == (run('plan', project), run('compare', project))
+
+
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='ccurate-gtk-') as tmp:
         exercise(Path(tmp), Path(sys.argv[1]).resolve())
+
+    with tempfile.TemporaryDirectory(prefix='ccurate-views-') as tmp:
+        workspace_case(Path(tmp), Path(sys.argv[1]).resolve())

@@ -175,6 +175,31 @@ static void check_search(struct cc_directory_cache *cache, char *order, char *of
     free(result);
 }
 
+static void capture_sources(void *data, const struct cc_row_sources *row)
+{
+    *(struct cc_row_sources *)data = *row;
+}
+
+static void check_visible_sources(char *a, char *b)
+{
+    check(!run("directory", "p", a, "files", "name", "a", "0", "1"));
+    char *plain = strdup(output);
+    check(plain);
+    struct cc_row_sources row = {0};
+    job.visible_sources = capture_sources;
+    job.context = &row;
+    check(!run("directory", "p", a, "files", "name", "a", "0", "1"));
+    check(!strcmp(output, plain));
+    free(plain);
+    check(row.count == 2 && row.index[0] == 0 && row.index[1] == 1);
+    check(!run("groups", "p", "sources", "1", "0", "1", "--order", "natural", b));
+    check(row.count == 1 && row.index[0] == 1);
+    check(!run("directory", "p", a, "files", "name", "empty", "0", "1"));
+    check(row.count == 1 && row.index[0] == 0);
+    job.visible_sources = NULL;
+    job.context = NULL;
+}
+
 static void test_directory_cache(void)
 {
     struct cc_directory_cache cache = {0};
@@ -189,6 +214,7 @@ static void test_directory_cache(void)
     check(!run("init", "p", "Directory pages"));
     scan(a, "a.cci", "a");
     scan(b, "b.cci", "b");
+    check_visible_sources(a, b);
 
     check_directory(&cache, a, "files", "name", "", "0", false);
     check_directory(&cache, a, "files", "-name", "", "0", true);

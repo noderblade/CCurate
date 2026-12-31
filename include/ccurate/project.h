@@ -201,5 +201,7 @@ int cc_combinations(struct cc_project *p, int n, char **ids, uint64_t offset, ui
 int cc_compare(struct cc_project *p, int n, char **ids, struct cc_error *err);
 int cc_matches(struct cc_project *p, const struct cc_key *key, struct cc_placement *item,
                uint64_t *paths, uint64_t *sources, struct cc_error *err);
+int cc_matching_sources(struct cc_project *p, const struct cc_key *key, uint64_t *paths,
+                        uint64_t *sources, struct cc_row_sources *row, struct cc_error *err);
 void cc_drop_placement(struct cc_placement *item);
 #endif

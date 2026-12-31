@@ -24,6 +24,9 @@ static void completed_edit(struct desk *d, struct page *p, char **lines, const c
     g_object_set_data(G_OBJECT(p->box), "inventory", NULL);
     g_object_set_data(G_OBJECT(p->box), "archive-scope", NULL);
     clear_box(g_object_get_data(G_OBJECT(p->box), "archive-list"));
+    g_object_set_data(G_OBJECT(p->box), "archive-verified", NULL);
+    g_object_set_data(G_OBJECT(p->box), "archive-file", NULL);
+    clear_box(g_object_get_data(G_OBJECT(p->box), "archive-preview"));
     clear_box(g_object_get_data(G_OBJECT(p->box), "report"));
     caption(review, "mint", "Operation completed. Inspect the archive for current mappings.");
 }
@@ -89,8 +92,8 @@ static void reviewed(struct desk *d, struct page *p, char **lines, const char *e
         for (size_t i = 1; lines[i]; ++i) {
             g_auto(GStrv) entry = fields(lines[i], 4);
             if (entry && !strcmp(entry[0], "link")) {
-                g_autofree char *path = g_utf8_make_valid(entry[2], -1);
-                g_autofree char *target = g_utf8_make_valid(entry[3], -1);
+                g_autofree char *path = cc_display_path(entry[2]);
+                g_autofree char *target = cc_display_path(entry[3]);
                 g_string_append_printf(links, "%s    %s → %s\n", entry[1], path, target);
             }
         }
@@ -196,6 +199,12 @@ gboolean cc_archive_key(struct page *p, guint key, GdkModifierType state)
     }
     GObject *obj = G_OBJECT(p->box);
     gboolean ctrl = (state & GDK_CONTROL_MASK) != 0;
+    if (ctrl && (key == GDK_KEY_Return || key == GDK_KEY_KP_Enter) &&
+        gtk_expander_get_expanded(g_object_get_data(obj, "archive-index")) &&
+        g_object_get_data(obj, "archive-verified")) {
+        cc_preview_archive(p, TRUE);
+        return TRUE;
+    }
     const char *name = ctrl && key == GDK_KEY_e ? "inspect-action" :
                        ctrl && key == GDK_KEY_a ? "audit-action" : NULL;
     if (p->desk->project && *p->desk->project &&

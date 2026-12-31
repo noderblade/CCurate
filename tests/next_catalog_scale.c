@@ -8,6 +8,8 @@
  * The optional second argument runs the production merge over independent
  * handles of one file. It measures full overlap. Set CC_BENCH_USAGE=1 for
  * exact usage totals, chart payloads and an isolated last-row selection.
+ * Set CC_BENCH_WALK=1 too for a byte-for-byte comparison with a filtered
+ * traversal over the same publications (the fixture has no rejections).
  */
 #include "../engine/catalog/private.h"
 #include "../engine/session/directory.h"
@@ -291,7 +293,8 @@ static void note_progress(void *context, const char *message)
  * if requested, for its exact union over all open replica handles. */
 static int usage_queries(struct cc_project *p, struct cc_error *err)
 {
-    for (unsigned mode = 0; mode < 3; ++mode) {
+    unsigned start_mode = getenv("CC_BENCH_ROOT") ? 2 : 0;
+    for (unsigned mode = start_mode; mode < 4; ++mode) {
         bool combined = mode != 0, selection = mode == 2;
         if (mode == 1 && p->count == 1) {
             continue;
@@ -304,7 +307,7 @@ static int usage_queries(struct cc_project *p, struct cc_error *err)
         if (!job.output) {
             return cc_fail(err, "Cannot buffer usage benchmark");
         }
-        char *args[27] = {"5", "bytes", "all", "-",
+        char *args[27] = {mode == 3 ? "1" : "5", "bytes", "all", "-",
                           selection ? "selection" : combined ? "project" : "source",
                           combined ? "-" : p->sources[0].uuid, ""};
         int n_args = 7;
@@ -335,12 +338,35 @@ static int usage_queries(struct cc_project *p, struct cc_error *err)
                     distinct != unit || repeats != (copies - 1) * unit || (!selection && !reports))) {
             rc = cc_fail(err, "Usage totals differ from the synthetic inventory");
         }
+        if (!rc) {
+            printf("usage %s depth=%s catalogs=%" PRIu64 " rows=%" PRIu64 " result=%zuB %.6fs\n",
+                   args[4], args[0], copies, files, length, elapsed);
+        }
+        if (!rc && !selection && getenv("CC_BENCH_WALK")) {
+            char *walk = NULL;
+            size_t bytes_read = 0;
+            job.output = open_memstream(&walk, &bytes_read);
+            if (!job.output) {
+                free(data);
+                return cc_fail(err, "Cannot buffer reference traversal");
+            }
+            cc_active_job = &job;
+            args[2] = "eligible";
+            start = now();
+            rc = cc_usage_tree(p, n_args, args, err);
+            if (fclose(job.output) || (!rc && (bytes_read != length || memcmp(data, walk, length)))) {
+                rc = cc_fail(err, "Usage tree differs from full traversal");
+            }
+            cc_active_job = NULL;
+            if (!rc) {
+                printf("usage walk %s depth=%s identical %.6fs\n", args[4], args[0], now() - start);
+            }
+            free(walk);
+        }
         free(data);
         if (rc) {
             return -1;
         }
-        printf("usage %s depth=5 catalogs=%" PRIu64 " rows=%" PRIu64 " result=%zuB %.6fs\n",
-               args[4], copies, files, length, elapsed);
     }
     return 0;
 }

@@ -20,6 +20,7 @@ struct operation {
     atomic_int cancelled;
     char *report;
     FILE *inventory, *exposure;
+    GArray *source_rows;
     char snapshot[65];
     struct cc_review *target;
     struct cc_directory_cache *directory;
@@ -163,6 +164,15 @@ void stop_directory(struct page *p)
 }
 
 #ifdef G_OS_UNIX
+static void record_sources(void *data, const struct cc_row_sources *row)
+{
+    struct operation *op = data;
+    if (!op->source_rows) {
+        op->source_rows = g_array_new(FALSE, FALSE, sizeof(*row));
+    }
+    g_array_append_vals(op->source_rows, row, 1);
+}
+
 static void record_progress(void *data, const char *line)
 {
     struct operation *op = data;
@@ -296,8 +306,13 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
         if (p && current && op->inventory)
             g_object_set_data_full(G_OBJECT(p->box), "inventory", g_steal_pointer(&op->inventory),
                                    release_inventory);
+        if (p && current && !op->error && op->source_rows) {
+            g_object_set_data_full(widget, "source-rows", g_steal_pointer(&op->source_rows),
+                                   (GDestroyNotify)g_array_unref);
+        }
         op->done(d, current ? p : NULL, lines, op->error);
     }
+    g_clear_pointer(&op->source_rows, g_array_unref);
     release_review(op->target);
     g_weak_ref_clear(&op->page);
     g_clear_object(&op->helper);
@@ -373,6 +388,9 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                                  .progress = record_progress,
                                  .context = op,
                                  .cancel = &op->cancelled};
+            if (op->directory || op->origin == preview || op->origin == file_details) {
+                job.visible_sources = record_sources;
+            }
             /* A restored workspace can open three views of the same data.
              * Serialize only aggregate work, never GUI or file navigation. */
             static GMutex compare_lock;
@@ -424,6 +442,7 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
 {
     bool manual = !strcmp(argv[1], "quality") || !strcmp(argv[1], "similarity");
     gboolean loss = !strcmp(argv[1], "exposure");
+    gboolean archive_read = !strcmp(argv[1], "archive-file") || !strcmp(argv[1], "archive-names");
     gboolean mutation = done == changed || manual || loss ||
                         !strcmp(argv[1], "archive-index") || !strcmp(argv[1], "archive-import") ||
                         !strcmp(argv[1], "archive-activate") || !strcmp(argv[1], "archive-manage") ||
@@ -540,9 +559,9 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         op->directory = g_object_steal_data(G_OBJECT(p->box), "directory-cache");
         if (!op->directory)
             op->directory = g_new0(struct cc_directory_cache, 1);
-    } else if (p && (!strcmp(argv[1], "usage-groups") || !strcmp(argv[1], "usage")))
+    } else if (p && (archive_read || !strcmp(argv[1], "usage-groups") || !strcmp(argv[1], "usage")))
         stop_directory(p);
-    if (p && (op->directory || !strcmp(argv[1], "impact-results") ||
+    if (p && (op->directory || archive_read || !strcmp(argv[1], "impact-results") ||
               !strcmp(argv[1], "usage-groups") || !strcmp(argv[1], "usage"))) {
         p->directory_request = op;
         op->timer = g_timeout_add(200, progress_tick, op);

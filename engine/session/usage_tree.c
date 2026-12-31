@@ -191,6 +191,37 @@ static int hits(void *ctx, size_t source, const struct cc_entry *row, uint64_t p
     return 0;
 }
 
+static int retain_file(struct tree *t, const struct cc_entry *e, const struct cc_selection *origin)
+{
+    uint64_t size = e->key.size;
+    bool content = e->verified && size;
+    struct node leaf = {.id = origin ? "" : t->p->sources[t->id].uuid,
+                        .path = e->path,
+                        .origin = origin,
+                        .total = {.bytes = size,
+                                  .files = 1,
+                                  .distinct = content ? size : 0,
+                                  .groups = content,
+                                  .pending = !e->verified,
+                                  .unverified = e->verified ? 0 : size,
+                                  .empty = e->verified && !size}};
+    /* Copy the name only if the row survives the bounded ranking. */
+    int rc = retain(t, &leaf);
+    if (!rc && !leaf.path) {
+        struct node *v = t->line + t->level;
+        for (size_t i = 0; i < v->kept; i++) {
+            if (v->children[i].path == e->path) {
+                v->children[i].path = strdup(e->path);
+                if (!v->children[i].path) {
+                    return cc_fail(t->err, "Cannot retain a file name");
+                }
+                break;
+            }
+        }
+    }
+    return rc;
+}
+
 /* Depth-first traversal numbers visible branches monotonically. If the last
  * appearance predates the branch, this is its first occurrence there. One
  * four-byte array covers every depth, and is released at each source change. */
@@ -241,31 +272,7 @@ static int account(struct tree *t, const struct cc_entry *e, const struct cc_sel
     if (t->level >= t->depth) {
         return 0;
     }
-    struct node leaf = {.id = origin ? "" : t->p->sources[t->id].uuid,
-                        .path = e->path,
-                        .origin = origin,
-                        .total = {.bytes = size,
-                                  .files = 1,
-                                  .distinct = content ? size : 0,
-                                  .groups = content,
-                                  .pending = !e->verified,
-                                  .unverified = e->verified ? 0 : size,
-                                  .empty = e->verified && !size}};
-    /* Copy the name only if the row survives the bounded ranking. */
-    int rc = retain(t, &leaf);
-    if (!rc && !leaf.path) {
-        struct node *v = t->line + t->level;
-        for (size_t i = 0; i < v->kept; i++) {
-            if (v->children[i].path == e->path) {
-                v->children[i].path = strdup(e->path);
-                if (!v->children[i].path) {
-                    return cc_fail(t->err, "Cannot retain a file name");
-                }
-                break;
-            }
-        }
-    }
-    return rc;
+    return retain_file(t, e, origin);
 }
 
 struct frame {
@@ -273,7 +280,7 @@ struct frame {
     bool visible;
 };
 
-static int scan_folder(struct tree *t, const char *dir)
+static int scan_folder(struct tree *t, const char *dir, bool ranked_only)
 {
     struct cc_source *s = t->p->sources + t->id;
     size_t cap = 32, n = 1;
@@ -317,8 +324,13 @@ static int scan_folder(struct tree *t, const char *dir)
             cc_entry_clear(&e);
             continue;
         }
+        if (ranked_only && (e.kind == CC_DIR || (e.kind == CC_FILE && !e.verified))) {
+            cc_entry_clear(&e);
+            rc = cc_fail(t->err, "Rows disagree with the source inventory");
+            break;
+        }
         if (e.kind == CC_FILE) {
-            rc = account(t, &e, NULL);
+            rc = ranked_only ? retain_file(t, &e, NULL) : account(t, &e, NULL);
         } else if (e.kind == CC_DIR) {
             if (n == cap) {
                 struct frame *next = cap <= SIZE_MAX / 2 / sizeof(*next)
@@ -369,7 +381,7 @@ static int scan_selection(struct tree *t)
             if (t->eligible && cc_rejected(t->p, t->id, t->dir)) {
                 return 0;
             }
-            return scan_folder(t, t->dir);
+            return scan_folder(t, t->dir, false);
         }
         if ((*t->dir && !cc_under(t->dir, mark->path)) ||
             (t->eligible && cc_rejected(t->p, t->id, mark->path))) {
@@ -402,7 +414,7 @@ static int scan_selection(struct tree *t)
             }
             pos = len + 1;
         }
-        int rc = e.kind == CC_DIR    ? scan_folder(t, e.path)
+        int rc = e.kind == CC_DIR    ? scan_folder(t, e.path, false)
                  : e.kind == CC_FILE ? account(t, &e, NULL)
                                      : 0;
         cc_entry_clear(&e);
@@ -621,9 +633,42 @@ static int plan_probes(struct tree *t, uint64_t *covered)
         if (found < 0) {
             return -1;
         }
-        if (!found && (t->map->marked[g.index / 8] & (1u << (g.index % 8)))) {
+        if (!found && (!t->map->marked || (t->map->marked[g.index / 8] & (1u << (g.index % 8))))) {
             *covered += item->key.size;
         }
+    }
+    return 0;
+}
+
+/* A whole, verified publication already contains exact source totals. Only
+ * leaf ranking needs row metadata in a flat catalog. A source at the depth
+ * boundary needs no row reads, even when it contains folders. Pending
+ * counts alone cannot determine pending bytes, so those sources still walk. */
+static int from_manifest(struct tree *t, const struct cc_info *info)
+{
+    struct amount total = {.bytes = info->logical_bytes,
+                           .files = info->files,
+                           .distinct = info->unique_bytes,
+                           .groups = info->groups,
+                           .empty = info->empty};
+    t->line[t->level].total = total;
+    if (t->combined) {
+        struct amount *a = &t->line[0].total;
+        if (UINT64_MAX - a->bytes < total.bytes) {
+            return cc_fail(t->err, "Logical bytes exceed 64-bit totals");
+        }
+        a->bytes += total.bytes;
+        a->files += total.files;
+        a->empty += total.empty;
+    }
+    if (t->level == t->depth) {
+        return 0;
+    }
+    if (scan_folder(t, "", true)) {
+        return -1;
+    }
+    if (t->line[t->level].count != info->files) {
+        return cc_fail(t->err, "File count disagrees with the source inventory");
     }
     return 0;
 }
@@ -646,6 +691,8 @@ static int measure(struct tree *t, int n, char **args, uint64_t *covered)
         cc_fail(t->err, "Folder outside selected sources");
         goto done;
     }
+    bool whole = !t->eligible && !t->filter && !*t->dir &&
+                 (t->scope == SOURCE || t->scope == SOURCES || t->scope == PROJECT);
     for (size_t i = 0; i < t->p->count; ++i) {
         if (!include[i] || (t->focus >= 0 && i != (size_t)t->focus)) {
             continue;
@@ -665,7 +712,18 @@ static int measure(struct tree *t, int n, char **args, uint64_t *covered)
         if (t->combined && enter(t, s->uuid, "", 0)) {
             goto done;
         }
-        if (t->combined || t->p->n) {
+        if (whole && !s->info->unverified && (t->level == t->depth || !s->info->dirs)) {
+            if (cc_cancelled) {
+                cc_fail(t->err, "Disk usage cancelled");
+                goto done;
+            }
+            cc_progress("Disk usage    /    source %d", count);
+            if (from_manifest(t, s->info) || (t->combined && leave(t))) {
+                goto done;
+            }
+            continue;
+        }
+        if (!whole && (t->combined || t->p->n)) {
             t->map->marked = calloc(1 + s->info->groups / 8, 1);
             if (!t->map->marked) {
                 cc_fail(t->err, "Cannot allocate scope membership");
@@ -677,7 +735,7 @@ static int measure(struct tree *t, int n, char **args, uint64_t *covered)
             cc_fail(t->err, "Cannot allocate source group positions");
             goto done;
         }
-        if ((t->scope == SELECTION ? scan_selection(t) : scan_folder(t, t->dir)) ||
+        if ((t->scope == SELECTION ? scan_selection(t) : scan_folder(t, t->dir, false)) ||
             (t->combined && leave(t))) {
             goto done;
         }
@@ -685,16 +743,24 @@ static int measure(struct tree *t, int n, char **args, uint64_t *covered)
         t->seen = NULL;
     }
     if (count && (t->combined || t->p->n)) {
-        if (!t->combined && t->p->n < t->n_groups && t->p->n <= 8192) {
+        if (whole && count == 1 && t->p->n <= 8192) {
+            const struct cc_info *info = t->p->sources[t->id].info;
+            t->line[0].total.distinct = info->unique_bytes;
+            t->line[0].total.groups = info->groups;
             rc = plan_probes(t, covered);
             goto done;
         }
-        if (t->n_groups <= SPARSE_LIMIT) {
+        if (!whole && !t->combined && t->p->n < t->n_groups && t->p->n <= 8192) {
+            rc = plan_probes(t, covered);
+            goto done;
+        }
+        if (!whole && t->n_groups <= SPARSE_LIMIT) {
             rc = sparse_union(t, covered);
             goto done;
         }
         struct cc_totals totals;
-        if (cc_scope_maps(t->p, count, ids, maps, &totals, t->err)) {
+        if (whole ? cc_scope_totals(t->p, count, ids, &totals, t->err)
+                  : cc_scope_maps(t->p, count, ids, maps, &totals, t->err)) {
             goto done;
         }
         t->line[0].total.distinct = totals.bytes;

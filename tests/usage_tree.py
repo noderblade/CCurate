@@ -73,7 +73,10 @@ with tempfile.TemporaryDirectory() as temp:
     before = Path('p').read_bytes()
 
     for depth in range(1, 6):
-        result, nodes, _ = tree('project', depth=depth)
+        # No rejections yet. The eligible walk is an independent traversal.
+        output = tree('project', depth=depth)
+        assert output == tree('project', eligible=True, depth=depth)
+        result, nodes, _ = output
         assert result[:9] == totals(paths)
         assert max(int(row[1]) for row in nodes) == depth
         check_nodes(nodes, paths)
@@ -131,6 +134,8 @@ with tempfile.TemporaryDirectory() as temp:
     eligible = {k: v for k, v in paths.items() if k != (a, 'two/also')}
     assert tree('project', eligible=True)[0][:9] == totals(eligible)
     assert tree('project')[0][:9] == totals(paths)
+    assert tree('project', depth=1, eligible=True)[0][:9] == totals(eligible)
+    assert tree('project', depth=1)[0][:9] == totals(paths)
     Path('b.cci').rename('missing')
     run('usage', 'p', '--tree', '3', 'bytes', 'all', '-', 'project', '-', '', expected=1)
     assert tree('sources', '-', '', c, a)[0][:9] == totals(pair)
@@ -142,6 +147,35 @@ with tempfile.TemporaryDirectory() as temp:
         fcntl.flock(lock, fcntl.LOCK_EX)
         d, = run('scan', 'p', 'd.cci', 'd', 'locked', '')
         assert tree('source', d)[0][:9] == [6, 1, 0, 0, 6, 1, 0, 0, 0]
+    # A flat catalog exercises ranked leaves without group lookups. Keep
+    # duplicates, zeroes, links and plan coverage from a different source.
+    Path('flat').mkdir()
+    flat = {f'name-{i:03d}': (b'one', b'', b'two', b'deep', bytes([i]))[i % 5]
+            for i in range(71)}
+    for path, body in flat.items():
+        Path('flat', path).write_bytes(body)
+    Path('flat/link').symlink_to('name-000')
+    f, = run('scan', 'p', 'f.cci', 'flat', 'Flat', '')
+    Path('flat').rename('flat-offline')
+    flat_rows = {(f, k): v for k, v in flat.items()}
+    for order in ('bytes', 'files', 'name', 'distinct', 'repeats'):
+        cursor = '-'
+        while cursor:
+            output = tree('source', f, order=order, after=cursor)
+            assert output == tree('source', f, order=order, after=cursor, eligible=True)
+            result, nodes, cursor = output
+            check_nodes(nodes, flat_rows)
+            assert result[:9] == totals(flat_rows)
+    for ids in ((f,), (b, f), (f, d), (b, d, f)):
+        selected = {k: v for k, v in (paths | flat_rows).items() if k[0] in ids}
+        expected = totals(selected)
+        if d in ids:
+            for index, value in ((0, 6), (1, 1), (4, 6), (5, 1)):
+                expected[index] += value
+        for depth in (1, 2, 5):
+            output = tree('sources', '-', '', *ids, depth=depth)
+            assert output == tree('sources', '-', '', *ids, depth=depth, eligible=True)
+            assert output[0][:9] == expected
     for depth in ('0', '6'):
         run('usage', 'p', '--tree', depth, 'bytes', 'all', '-', 'source', a, '', expected=1)
     # Raw non-UTF-8 paths, tabs, line breaks, percent escapes and colons in every

@@ -64,6 +64,15 @@ The ten-source oracle in `tests/overlap.py` groups raw file bytes independently 
 
 A packaged Linux trial used ten sequential mounted-folder simulations on tmpfs with 50,000 eight-byte files in each of ten independent catalogs. All 45 pair totals agreed with the fixture. The offline result contained 350,000 distinct contents. Five fresh CLI runs had a median of 136.5 ms. All catalogs together used 46,825,472 bytes. Repeated source reconnections copied 21 placements with 50 recorded origins. This exercises real file enumeration and hashing, but does not measure storage-device throughput. A separate Linux trial killed a copying process just after linking a 96 MiB file and before ledger completion. Audit reported the unsettled operation. Restart, full audit and independent restoration of the bytes, a user attribute and mode 0640 succeeded. This is a process crash test, not a power-loss test.
 
+## Desktop and archive checks added after 23d9e64
+
+- The isolated 25-tab launch uses ten separate offline catalogs, ten Files views, ten usage scopes, two comparison selections, a Scan tab, a pinned output and a pinned preview. It checks deferred reads, activates a hidden folder and chart, moves and splits tabs, then compares the plan and all source totals independently. The fixture has two files per source. It exercises view lifetime and scope isolation. A local run reached the active folder and the visible groups in 489 ms. This result cannot predict a 170-million-path launch.
+- A native GTK contrast check covers all ten palettes, two row densities and eight zoom settings from 50% to 400% in steps of 50 percentage points. The measured minima on GTK 4.18 under Cairo were 4.77 to 1 for sampled text and 3.11 to 1 for controls. Custom plot labels, hardware displays and complete assistive technology coverage still need inspection.
+- The archive fixtures exercise an external folder move, a physical subtree and file rename, untracked children, stale tokens, missing or changed originals, interrupted staging, recovery collisions, recopy, independent restore and rejection of an inactive imported index. The checked-folder fixture exercises interrupted creation and a new confirmation. All paths are under disposable test roots.
+- The manual tool tests compare interrupted and resumed output against uninterrupted runs, exercise 1,081 candidate pairs and reject changed scopes. The desktop never resumes either analysis automatically.
+
+A shared Linux run of [the root-level benchmark](CatalogMeasurements.md) took 46.95 s to compute exact project usage from ten handles to a single 17-million-entry catalog. Ten explicitly marked paths took 2.48 ms. A deeper chart on this input can take minutes. Verify representative, independent catalogs and mounted storage before setting performance expectations.
+
 ## Native platform review
 
 | Host | Current evidence | Remaining decision or verification |

@@ -230,6 +230,41 @@ static void field(const char *s, size_t length)
     }
 }
 
+/* Browsing detached evidence never grants access to a physical path.
+ * Only a completed placement in this exact archive can be handed to the
+ * decoder or to an external application after a successful live read. */
+int cc_archive_file(const char *target, const char *identity, const char *path, struct cc_error *err)
+{
+    struct cc_book book;
+    int rc = cc_book_open(&book, target, false, err);
+    if (rc || book.db < 0 || strcmp(identity, book.uuid) || !cc_safe_dest(path)) {
+        cc_book_close(&book);
+        return cc_fail(err, "Select a file from the active, connected archive");
+    }
+    const struct cc_entry *record = NULL;
+    for (size_t i = 0; i < book.count && !cc_cancelled; ++i) {
+        const struct cc_operation *op = book.ops + i;
+        if (op->state == CC_COMPLETE && !strcmp(op->item.dest, path)) {
+            record = &op->item.origins->entry;
+            break;
+        }
+    }
+    char *dir = realpath(target, NULL);
+    char *full = dir ? cc_join(dir, path) : NULL;
+    if (!full || !record || record->kind != CC_FILE ||
+        cc_verify_path(book.root, path, record, true, err) ||
+        cc_cancelled || !cc_bound(book.root, dir) || cc_book_check(&book, err)) {
+        rc = cc_fail(err, "Missing, changed or unverified archive file. Inspect its mapping again");
+    } else {
+        field(full, strlen(full));
+        fputc('\n', cc_output());
+    }
+    free(full);
+    free(dir);
+    cc_book_close(&book);
+    return rc;
+}
+
 int cc_archive_names(const char *target, const char *uuid, const char *folder,
                      uint64_t offset, uint64_t limit, struct cc_error *err)
 {

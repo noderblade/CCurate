@@ -167,7 +167,7 @@ int main(void)
     unsigned failed = 0;
     for (d.palette = 0; d.palette < 10; ++d.palette) {
         struct measurements m = {.palette = d.palette, .text = 21, .controls = 21};
-        for (d.scale = 100; d.scale <= 200; d.scale += 100) {
+        for (d.scale = 50; d.scale <= 400; d.scale += 50) {
             m.scale = d.scale;
             for (int compact = 0; compact < 2; ++compact) {
                 d.compact = compact;

@@ -32,6 +32,7 @@ struct build {
     bool reverse, search, partial;
     char **ids;
     struct cc_catalog **scope;
+    uint32_t *slots;
     int n;
     uint32_t *ranks;
     size_t capacity, used, allocated;
@@ -514,6 +515,12 @@ static int add_scope(struct build *b, const char *op, int n, char **args, struct
         if ((size_t)b->n > p->count)
             return cc_fail(err, "Invalid source scope");
         b->scope = calloc(b->n, sizeof(*b->scope));
+        if (cc_active_job && cc_active_job->visible_sources) {
+            b->slots = calloc(b->n, sizeof(*b->slots));
+            if (!b->slots) {
+                return cc_fail(err, "Cannot allocate the visible source list");
+            }
+        }
         if (!b->scope)
             return cc_fail(err, "Cannot allocate source scope");
         for (int i = 0; i < b->n; ++i) {
@@ -521,6 +528,9 @@ static int add_scope(struct build *b, const char *op, int n, char **args, struct
             if (id < 0 || !p->sources[id].catalog)
                 return cc_fail(err, "Catalog missing from result scope");
             b->scope[i] = p->sources[id].catalog;
+            if (b->slots) {
+                b->slots[i] = (uint32_t)id;
+            }
         }
     } else if (!strcmp(op, "pair") || !strcmp(op, "single")) {
         b->partial = p->missing;
@@ -584,10 +594,13 @@ static int emit(const struct build *b, const struct result *r, struct cc_error *
     if (rc)
         return rc < 0 ? rc : cc_fail(err, "Invalid cached result");
     uint64_t occurrences = e.verified, disks = e.verified;
+    struct cc_row_sources row = {0};
+    bool labels = cc_active_job && cc_active_job->visible_sources;
     if (e.verified && e.key.size) {
         occurrences = disks = 0;
         if (!b->scope) {
-            if (cc_matches(b->p, &e.key, NULL, &occurrences, &disks, err)) {
+            if (cc_matching_sources(b->p, &e.key, &occurrences, &disks, labels ? &row : NULL,
+                                    err)) {
                 cc_entry_clear(&e);
                 return -1;
             }
@@ -600,6 +613,9 @@ static int emit(const struct build *b, const struct result *r, struct cc_error *
                     return -1;
                 }
                 if (!absent) {
+                    if (b->slots && row.count < CC_ROW_SOURCES) {
+                        row.index[row.count++] = b->slots[i];
+                    }
                     occurrences += g.count;
                     ++disks;
                 }
@@ -609,6 +625,11 @@ static int emit(const struct build *b, const struct result *r, struct cc_error *
             cc_entry_clear(&e);
             return cc_fail(err, "No matching catalog in result scope");
         }
+    } else if (e.verified) {
+        row.index[row.count++] = r->id;
+    }
+    if (labels) {
+        cc_active_job->visible_sources(cc_active_job->context, &row);
     }
     fprintf(cc_output(), "match\t%s\t", s->uuid);
     escaped(e.path);
@@ -695,6 +716,7 @@ done:
         free(b.ids);
     free(b.names);
     free(b.scope);
+    free(b.slots);
     free(b.strings);
     free(b.items);
     free(b.ranks);

@@ -89,6 +89,9 @@ static void switch_tab(GtkNotebook *book, GtkWidget *child, guint pos, gpointer 
     (void)pos;
     d->active = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(book), "group"));
     if (p) {
+        if (g_object_get_data(G_OBJECT(child), "deferred-view")) {
+            render(p);
+        }
         p->visit_order = ++d->last_visit;
         highlight_source(d, p);
     }
@@ -852,6 +855,7 @@ GtkWidget *link_view(GtkWidget *parent, struct desk *d, enum view type, const ch
 
 void render(struct page *p)
 {
+    g_object_set_data(G_OBJECT(p->box), "deferred-view", NULL);
     struct desk *d = p->desk;
     stop_directory(p);
     p->stop = p->job_label = p->activity_text = p->log_filter = NULL;
@@ -1167,7 +1171,9 @@ static void status_done(struct desk *d, struct page *p, char **lines, const char
                 gtk_label_set_text(GTK_LABEL(title_w), title_text);
                 gtk_widget_set_tooltip_text(title_w, title_text);
             }
-            if (tab->type != add_source || d->new_id)
+            if ((tab->type != add_source || d->new_id) &&
+                (!g_object_get_data(G_OBJECT(w), "deferred-view") ||
+                 g_hash_table_size(tab->marks)))
                 render(tab);
         }
     }
@@ -1395,7 +1401,8 @@ static gboolean scroll_after_load(GtkWidget *widget, GdkFrameClock *clock, gpoin
 {
     (void)clock;
     struct page *p = data;
-    if (p->directory_request || !gtk_widget_get_width(widget)) {
+    if (p->directory_request || g_object_get_data(G_OBJECT(p->box), "deferred-view") ||
+        !gtk_widget_get_width(widget)) {
         return G_SOURCE_CONTINUE;
     }
     GtkScrolledWindow *scroller = GTK_SCROLLED_WINDOW(widget);
@@ -2059,10 +2066,20 @@ static void apply_snapshot(struct desk *d, GKeyFile *key, gboolean preset)
                     replace(&d->selected, p->selection);
                 }
             }
-            render(p);
+            /* Restoring ten charts must not schedule ten full catalog walks.
+             * Their saved scopes are ready to inspect, even before first use. */
+            if (type == usage || type == compare || type == overview || type == files) {
+                g_object_set_data(G_OBJECT(p->box), "deferred-view", GINT_TO_POINTER(1));
+            } else {
+                render(p);
+            }
         }
         gtk_notebook_set_current_page(GTK_NOTEBOOK(d->books[i]),
                                       g_key_file_get_integer(key, group, "active", NULL));
+        struct page *visible = current(d, i);
+        if (visible && g_object_get_data(G_OBJECT(visible->box), "deferred-view")) {
+            render(visible);
+        }
         if (i && gtk_notebook_get_n_pages(GTK_NOTEBOOK(d->books[i])) &&
             g_key_file_get_boolean(key, group, "floating", NULL)) {
             d->float_width[i] = g_key_file_get_integer(key, group, "width", NULL);
@@ -2567,6 +2584,12 @@ static void apply_preset(GtkWidget *button, gpointer data)
 
 static void pin_clicked(GtkWidget *button, gpointer data);
 
+static void submit_layout_name(GtkEntry *entry, gpointer data)
+{
+    (void)entry;
+    g_signal_emit_by_name(data, "clicked");
+}
+
 static void layout_menu(GtkWidget *popover, gpointer data)
 {
     struct desk *d = data;
@@ -2592,7 +2615,9 @@ static void layout_menu(GtkWidget *popover, gpointer data)
     GtkWidget *entry = input(line, "New layout name", NULL);
     GtkWidget *save = action(line, "Save as", "primary", G_CALLBACK(save_as), d);
     g_object_set_data(G_OBJECT(save), "entry", entry);
-    g_signal_connect_swapped(entry, "activate", G_CALLBACK(gtk_widget_activate), save);
+    g_object_set_data(G_OBJECT(popover), "layout-name", entry);
+    gtk_widget_set_tooltip_text(entry, "Save a named layout    Ctrl+Alt+N");
+    g_signal_connect_object(entry, "activate", G_CALLBACK(submit_layout_name), save, 0);
     g_autoptr(GList) names_sorted =
         g_list_sort(g_hash_table_get_keys(d->layouts), (GCompareFunc)g_strcmp0);
     if (names_sorted) {
@@ -2782,7 +2807,7 @@ static void context_help(GtkWidget *popover, gpointer data)
         caption(box, "sub",
                 "Ctrl+R    Incremental source scan   ·   Ctrl+Shift+R    Rehash source");
     }
-    caption(box, "small", "WORKSPACE");
+    caption(box, "small", "WORKSPACE    /    Ctrl+Alt+N   Save a named layout");
     caption(box, "sub", "Ctrl+Tab    Recent tab   ·   Ctrl+Alt+P    Pin tab   ·   Ctrl+W    Close");
     caption(box, "sub", "Ctrl+Alt+Arrow    Split   ·   Ctrl+Alt+Z    Undo layout change");
     caption(box, "sub",
@@ -2887,6 +2912,16 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
     if (*d->project && (state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SHIFT_MASK)) ==
                            (GDK_CONTROL_MASK | GDK_ALT_MASK)) {
         switch (gdk_keyval_to_lower(key)) {
+        case GDK_KEY_n: {
+            GtkMenuButton *menu = g_object_get_data(G_OBJECT(d->window), "layout-button");
+            gtk_menu_button_popup(menu);
+            GtkPopover *popup = gtk_menu_button_get_popover(menu);
+            GtkWidget *entry = g_object_get_data(G_OBJECT(popup), "layout-name");
+            if (entry) {
+                gtk_widget_grab_focus(entry);
+            }
+            return TRUE;
+        }
         case GDK_KEY_e:
             move_explorer(d);
             return TRUE;
@@ -2973,8 +3008,21 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
             return TRUE;
         }
     }
-    if (!editing && p && p->type == archive && cc_archive_key(p, key, state)) {
+    if (!editing && p && key == GDK_KEY_h && (state & GDK_CONTROL_MASK) &&
+        !(state & (GDK_SHIFT_MASK | GDK_ALT_MASK))) {
+        cc_archive_history(p->type == archive ? p : show(d, archive, NULL, main_group));
         return TRUE;
+    }
+    if (p && p->type == archive) {
+        gboolean physical = (key == GDK_KEY_F6 || key == GDK_KEY_F7) &&
+                            !(state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_ALT_MASK));
+        if ((!editing || physical) && cc_archive_key(p, key, state)) {
+            return TRUE;
+        }
+        if (physical) {
+            message(d, "Open Manage files in the bound archive to review physical changes.");
+            return TRUE;
+        }
     }
     if (!editing && p && key == GDK_KEY_Tab &&
         !(state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_ALT_MASK))) {
@@ -3180,6 +3228,8 @@ static void activate(GtkApplication *app, gpointer data)
     link_view(tools, d, commands, NULL, "Actions   F2", NULL);
     GtkWidget *layout = put(tools, gtk_menu_button_new(), NULL);
     gtk_menu_button_set_label(GTK_MENU_BUTTON(layout), "Layout");
+    g_object_set_data(G_OBJECT(win), "layout-button", layout);
+    gtk_widget_set_tooltip_text(layout, "Manage groups and layouts    /    Ctrl+Alt+N to save as");
     GtkWidget *popover = gtk_popover_new();
     g_signal_connect(popover, "show", G_CALLBACK(layout_menu), d);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(layout), popover);

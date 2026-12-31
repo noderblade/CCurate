@@ -225,6 +225,19 @@ void cc_usage_controls(struct page *p)
     }
     if (p->usage_depth < 1 || p->usage_depth > 5) {
         p->usage_depth = 3;
+        /* Open large project charts at the source boundary. Only an explicit
+         * drill-down or a saved deeper view should rank millions of leaves. */
+        if (!*p->id && (subject(p) == WHOLE || subject(p) == CHECKED)) {
+            guint64 files_in_project = 0;
+            for (guint i = 0; i < p->desk->sources->len; ++i) {
+                char **source = g_ptr_array_index(p->desk->sources, i);
+                files_in_project += g_ascii_strtoull(source[n_files], NULL, 10);
+                if (files_in_project >= 1000000) {
+                    p->usage_depth = 1;
+                    break;
+                }
+            }
+        }
     }
     if ((guint)(p->sort_key & ORDER_MASK) >= G_N_ELEMENTS(orders)) {
         p->sort_key = 0;

@@ -1000,8 +1000,9 @@ void cc_drop_placement(struct cc_placement *item)
     *item = (struct cc_placement){0};
 }
 
-int cc_matches(struct cc_project *p, const struct cc_key *key, struct cc_placement *item,
-               uint64_t *paths, uint64_t *sources, struct cc_error *err)
+static int matching_origins(struct cc_project *p, const struct cc_key *key,
+                            struct cc_placement *item, uint64_t *paths, uint64_t *sources,
+                            struct cc_row_sources *labels, struct cc_error *err)
 {
     *paths = *sources = 0;
     for (size_t i = 0; i < p->count; i++) {
@@ -1014,6 +1015,9 @@ int cc_matches(struct cc_project *p, const struct cc_key *key, struct cc_placeme
             return -1;
         if (rc)
             continue;
+        if (labels && labels->count < CC_ROW_SOURCES) {
+            labels->index[labels->count++] = (uint32_t)i;
+        }
         (*sources)++;
         *paths += g.count;
         if (!item)
@@ -1041,6 +1045,21 @@ int cc_matches(struct cc_project *p, const struct cc_key *key, struct cc_placeme
         }
     }
     return 0;
+}
+
+int cc_matches(struct cc_project *p, const struct cc_key *key, struct cc_placement *item,
+               uint64_t *paths, uint64_t *sources, struct cc_error *err)
+{
+    return matching_origins(p, key, item, paths, sources, NULL, err);
+}
+
+int cc_matching_sources(struct cc_project *p, const struct cc_key *key, uint64_t *paths,
+                        uint64_t *sources, struct cc_row_sources *labels, struct cc_error *err)
+{
+    if (labels) {
+        labels->count = 0;
+    }
+    return matching_origins(p, key, NULL, paths, sources, labels, err);
 }
 
 static int resolve(struct cc_project *p, struct cc_selection *a, struct cc_placement *item,

@@ -129,6 +129,11 @@ with tempfile.TemporaryDirectory() as work:
     run('verify-migration', 'project', 'archive')
     print('Guarded physical file and tree moves, conflicts and parent metadata passed')
 
+    assert run('archive-file', 'archive', identity, single).strip() == str(file.resolve())
+    run('archive-file', 'archive', uid, single, expected=1)
+    run('archive-file', 'archive', identity, '../drive/extra', expected=1)
+    run('archive-file', 'archive', identity, 'current', expected=1)
+    run('archive-file', 'archive', identity, 'current/sub/new', expected=1)
     # Portable metadata has no authority until a separate live audit succeeds.
     import shutil
     run('archive-index', 'archive', 'portable.ccr')

@@ -115,6 +115,7 @@ int cc_restore_scope(const char *target, const char *uuid, const char *subtree, 
 int cc_archive_exchange(const char *target, const char *file, bool importing,
                         struct cc_error *err);
 int cc_archive_activate(const char *target, struct cc_error *err);
+int cc_archive_file(const char *target, const char *identity, const char *path, struct cc_error *err);
 int cc_archive_names(const char *target, const char *uuid, const char *folder,
                      uint64_t offset, uint64_t limit, struct cc_error *err);
 int cc_archive_identity(const char *target, char uuid[37], struct cc_error *err);

@@ -314,7 +314,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
         if (!min || (listing && !limit))
             break;
         if (cc_active_job && cc_active_job->progress &&
-            ((filter && filter->visit) || (totals && context)) && !(++examined & 65535))
+            ((filter && filter->visit) || totals) && !(++examined & 65535))
             cc_progress("Comparing content    /    %" PRIu64 " distinct groups", examined);
         struct cc_group first = {0};
         struct cc_key key = *min;

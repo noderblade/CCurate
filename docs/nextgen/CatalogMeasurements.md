@@ -230,3 +230,25 @@ CC_BENCH_DIRECTORY=1 CC_BENCH_RESULTS=1 out/catalog-scale 17000000
 | Distinct content, path before the ordered-range optimization | 85.915 s | 7.572 ms |
 
 The file occupied 1,565,618,176 bytes (92.10 per entry). The generator supplies no embedded attributes and leaves format flags at zero. It does not model a mixed media collection. Open took 202.6 ms, integrity verification 78.22 s and construction 233.27 s. Over 100,000 warm hits the digest lookup median was 6.82 µs and p95 was 30.72 µs. Over 100,000 misses differing in the last byte the median was 6.35 µs and p95 was 9.06 µs. These are engineering measurements under variable load, with no pass or fail threshold.
+
+## Disk Usage, 31 December 2026
+
+The synthetic generator supplies a flat catalog with one distinct content key per path. Ten handles to one file model complete overlap. The 170 million input groups are repetitions of 17 million keys. This setup cannot measure independent disk throughput, an all-distinct collection or the latency of GTK drawing. Other builds and tests shared the CPU. The timings are single observations.
+
+~~~sh
+make out/catalog-scale
+CC_BENCH_USAGE=1 CC_BENCH_ROOT=1 out/catalog-scale 17000000 10
+CC_BENCH_USAGE=1 CC_BENCH_WALK=1 out/catalog-scale 20000 10
+~~~
+
+| Operation | Measured result |
+| --- | ---: |
+| Synthetic catalog | 1,565,618,176 bytes, 92.10 per row |
+| Build, open and full verification | 97.23 s, 22.1 ms, 44.30 s |
+| Full-overlap aggregate, then repeat using the same handles | 43.97 s, 0.011 ms |
+| Ten marked last-row paths, depth five | 2.482 ms |
+| All ten source totals, depth one | 46.954 s |
+
+The depth-one path uses manifest totals for complete sources and still merges full digests to calculate the project union. Incomplete sources take the detailed traversal path to account for pending bytes. Fully verified flat catalogs can rank deeper leaves from row metadata. The 20,000-row run compared the complete serialized responses with the unoptimized traversal. At depth one both responses used 663 bytes and agreed byte for byte. Timings were 29.4 ms with the manifest and 161.8 ms by traversal. The depth-five results also agreed and took about 180 ms on both paths.
+
+Before the manifest change, a full depth-five query over 17 million rows took 45.35 s on one handle and 370.51 s on ten. It ranked individual filenames as well as sources. The different depths do different work. There is no measured depth-five speedup at that scale. Omit `CC_BENCH_ROOT` to include the expensive deep chart queries.

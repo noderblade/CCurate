@@ -53,11 +53,12 @@ def exercise_layouts(engine, project):
     for count, name in enumerate(["Files", "Overview"], start=1):
         if count == 2:
             key("ctrl+b")
-        click(420, 26)
-        click(327, 184)
-        command("xdotool", "type", name)
-        click(642, 183)
+        # Focus the live field even while the menu is being laid out.
+        key("ctrl+alt+n")
+        command("xdotool", "type", "--delay", "60", name)
+        key("Return")
         wait_for(lambda: workspace(engine, project)["ui"].getint("presets") == count)
+        assert workspace(engine, project)[f"preset{count - 1}"]["name"] == name
     click(420, 26)
     click(584, 226)
     key("ctrl+alt+s")
@@ -197,9 +198,16 @@ def exercise_folder(engine, project):
     key("Return")
     key("ctrl+t")
     key("ctrl+shift+s")
+    # Wait for the worker to replace the original three rows and GTK to lay
+    # out the filtered row before addressing its checkbox by screen position.
+    time.sleep(0.65)
     click(360, 237)
     key("ctrl+alt+s")
-    wait_for(lambda: workspace(engine, project)["tab0.1"].get("filter") == "story")
+    def saved_story():
+        tab = workspace(engine, project)["tab0.1"]
+        return tab.get("filter") == "story" and tab.get("marks")
+
+    wait_for(saved_story)
     tab = workspace(engine, project)["tab0.1"]
     assert tab.getboolean("created") and tab.getint("sort") == -1, dict(tab)
     assert base64.b64decode(tab["marks"]) == b"story.txt\0", dict(tab)

@@ -119,6 +119,7 @@ static const char help[] =
     "ccurate job-status PROJECT TARGET [OFFSET LIMIT]\n"
     "ccurate verify-migration PROJECT TARGET\n"
     "ccurate verify PROJECT_OR_CATALOG\n"
+    "ccurate archive-file TARGET ARCHIVE_UUID RELATIVE_PATH\n"
     "ccurate archive-names TARGET [UUID FOLDER OFFSET LIMIT]\n"
     "ccurate archive-index TARGET NEW_FILE\n"
     "ccurate archive-import TARGET DETACHED_INDEX\n"

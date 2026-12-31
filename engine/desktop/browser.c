@@ -1,23 +1,11 @@
+#include "ccurate/base.h"
 #include "ui.h"
 
 #define visible_count 100
 
-/* Keep original path bytes for all engine calls, including names with controls. */
 static char *display_path(const char *path)
 {
-    GString *text = g_string_new(NULL);
-    for (const char *cursor = path; *cursor;) {
-        gunichar c = g_utf8_get_char_validated(cursor, -1);
-        if (c == (gunichar)-1 || c == (gunichar)-2 || c < 32 || c == 127) {
-            g_string_append_printf(text, "\\x%02X", (unsigned char)*cursor++);
-        } else {
-            if (c == '\\')
-                g_string_append_c(text, '\\');
-            g_string_append_unichar(text, c);
-            cursor = g_utf8_next_char(cursor);
-        }
-    }
-    return g_string_free(text, FALSE);
+    return cc_display_path(path);
 }
 
 static const char *folder_filter(const struct page *p)
@@ -406,6 +394,10 @@ static void restore_visit(struct page *p, const struct folder_visit *visit)
     p->offset = visit->offset;
     p->sort_key = visit->sort_key;
     p->show_created = visit->show_created;
+    struct scroll_target *target = g_new0(struct scroll_target, 1);
+    target->wait = TRUE;
+    target->y = visit->scroll;
+    g_object_set_data_full(G_OBJECT(p->box), "visit-scroll", target, g_free);
 }
 
 void history(struct page *p, gboolean forward)
@@ -418,10 +410,6 @@ void history(struct page *p, gboolean forward)
     g_autofree struct folder_visit *visit = g_ptr_array_steal_index(from, from->len - 1);
     restore_visit(p, visit);
     render(p);
-    struct scroll_target *target = g_new0(struct scroll_target, 1);
-    target->wait = TRUE;
-    target->y = visit->scroll;
-    g_object_set_data_full(G_OBJECT(p->header), "restore-scroll", target, g_free);
 }
 
 static void step(GtkWidget *button, gpointer data)
@@ -1253,7 +1241,7 @@ void cc_review_synced(struct desk *d)
     g_autoptr(GObject) box = g_weak_ref_get(&pos->tab);
     struct page *p = box ? g_object_get_data(box, "page") : NULL;
     char **s = p ? lookup(d, p->id) : NULL;
-    if (!s || g_strv_length(s) <= publication_token ||
+    if (!s || !gtk_widget_get_root(p->box) || g_strv_length(s) <= publication_token ||
         g_strcmp0(s[publication_token], pos->publication) || g_hash_table_size(p->marks)) {
         g_object_set_data(G_OBJECT(d->window), "advance-position", NULL);
         return;
@@ -1447,6 +1435,48 @@ gboolean browser_key(struct page *p, guint key, GdkModifierType state)
     return TRUE;
 }
 
+/* Source ordinals belong only to this page of this catalog snapshot. Never
+ * turn a badge into a persistent source identifier or a transfer input. */
+static void source_labels(struct page *p, GtkWidget *cell, guint index, const char *total,
+                          gboolean partial)
+{
+    GArray *list = g_object_get_data(G_OBJECT(p->box), "source-rows");
+    guint64 expected = g_ascii_strtoull(total, NULL, 10);
+    if (!expected || !list || index >= list->len) {
+        return;
+    }
+    const struct cc_row_sources *slots = &g_array_index(list, struct cc_row_sources, index);
+    if (slots->count != MIN(expected, CC_ROW_SOURCES)) {
+        return;
+    }
+    g_autoptr(GString) text = g_string_new(gtk_label_get_text(GTK_LABEL(cell)));
+    g_autoptr(GString) tip = g_string_new(partial ? "Available sources" : "Matching sources");
+    guint limit = p->type == files || p->type == search ? 3 : CC_ROW_SOURCES;
+    for (guint i = 0; i < slots->count; ++i) {
+        guint slot = slots->index[i];
+        if (slot >= p->desk->sources->len) {
+            return;
+        }
+        char **s = g_ptr_array_index(p->desk->sources, slot);
+        g_autofree char *code =
+            slot < 26 ? g_strdup_printf("%c", 'A' + slot) : g_strdup_printf("%u", slot + 1);
+        if (i < limit) {
+            g_string_append_printf(text, "%s%s", i ? " " : "   ", code);
+        }
+        g_autofree char *name = display_path(s[label]);
+        const char *status = binding_conflict(s) ? "Check mount" : *s[root] ? "Online" : "Offline";
+        g_string_append_printf(tip, "\n%s    %s    /    %s", code, name, status);
+    }
+    if (expected > limit) {
+        g_string_append(text, "…");
+    }
+    if (expected > slots->count) {
+        g_string_append(tip, "\nMore sources in the paged Details view");
+    }
+    gtk_label_set_text(GTK_LABEL(cell), text->str);
+    gtk_widget_set_tooltip_text(cell, tip->str);
+}
+
 static void listing(struct desk *d, struct page *p, char **lines, const char *error)
 {
     g_object_set_data(G_OBJECT(p->header), "directory-progress", NULL);
@@ -1577,6 +1607,9 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
             item->cells[4] = caption(line_box, partial ? "gold" : "link", "%s%s",
                                      partial && valid && !folder ? "≥ " : "",
                                      valid && !folder ? entry[idx + 1] : "—");
+            if (valid && !folder) {
+                source_labels(p, item->cells[4], n - 1, entry[idx + 1], partial);
+            }
             gboolean planned = atoi(entry[idx + 2]);
             item->cells[5] = caption(line_box, planned ? "mint" : "sub", "%s",
                                      planned           ? "Planned"
@@ -1657,11 +1690,16 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
         focus_result(p, advance - 1);
     }
     if (p->type == files) {
-        if (!n)
-            caption(list, "sub",
-                    *folder_filter(p)
-                        ? "No names match in this folder. Clear the filter to see all entries."
-                        : "This folder is empty.");
+        if (!n) {
+            gboolean eligible = g_object_get_data(G_OBJECT(p->box), "pending-only") != NULL;
+            const char *reason =
+                eligible ? "No matching eligible entries outside the plan. Press Ctrl+F to include "
+                           "all statuses."
+                : *folder_filter(p)
+                    ? "No names match in this folder. Clear the filter to see all entries."
+                    : "This folder is empty.";
+            caption(list, "sub", "%s", reason);
+        }
         folder_pager(p, matches, total);
         mark_state(p);
         struct scroll_target *target = g_object_steal_data(G_OBJECT(p->header), "restore-scroll");
@@ -1679,6 +1717,10 @@ static void media_step(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
     p->media_position = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "target"));
+    if (p->type == archive) {
+        cc_preview_archive(p, FALSE);
+        return;
+    }
     render(p);
 }
 
@@ -1812,6 +1854,15 @@ static void load_preview(struct desk *d, struct page *p, char **lines, const cha
     g_subprocess_communicate_async(child, NULL, NULL, preview_ready, ref);
 }
 
+void cc_decode_file(struct desk *d, struct page *p, char **lines, gboolean open_external)
+{
+    if (open_external) {
+        open_live(d, p, lines, NULL);
+    } else {
+        load_preview(d, p, lines, NULL);
+    }
+}
+
 void toggle_hex_view(struct page *p)
 {
     p->hex_view = !p->hex_view;
@@ -1923,12 +1974,15 @@ static void catalog_details(struct page *p, GtkWidget *paths, char **file, char 
     g_autofree char *modified = date_text(file[8], FALSE, FALSE);
     if (partial)
         caption(paths, "gold", "Missing catalogs. Locations are a lower bound.");
-    if (keyed)
+    if (keyed) {
         caption(paths, "strong", "%s    ·    %s    ·    %s paths on %s sources    ·    %s",
                 observed[1], size, file[5], file[6], planned ? "Planned" : "Outside plan");
-    else
+        GtkWidget *badges = caption(paths, "link", "Sources");
+        source_labels(p, badges, 0, file[6], partial);
+    } else {
         caption(paths, "strong", "%s    ·    %s    ·    %s", file[1], size,
                 verified ? "Empty file" : "No verified content");
+    }
     GtkWidget *details = put(paths, gtk_expander_new(NULL), NULL);
     g_autofree char *summary =
         g_strdup_printf("Indexed metadata    /    %s    ·    Modified %s", file[10], modified);
@@ -2134,7 +2188,8 @@ void browse(struct page *p)
             g_object_set_data_full(G_OBJECT(up), "path",
                                    g_strdup(!strcmp(parent, ".") ? "" : parent), g_free);
         }
-        g_object_set_data(G_OBJECT(bar), "restore-scroll", NULL);
+        g_object_set_data_full(G_OBJECT(bar), "restore-scroll",
+                               g_object_steal_data(G_OBJECT(p->box), "visit-scroll"), g_free);
         g_autofree char *location = display_path(p->path);
         stretch(caption(bar, "strong", "%s    /    %s", s[label], location));
         GtkWidget *location_button = put(bar, gtk_menu_button_new(), NULL);

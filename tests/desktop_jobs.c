@@ -864,6 +864,11 @@ static void check_search(struct desk *d)
     await_widget(p, "alias", TRUE);
     g_assert_null(find_widget(p->content, "private-", TRUE));
     GtkWidget *hit = await_widget(p, "original", TRUE);
+    GtkWidget *badges = find_widget(p->content, "2   A B", FALSE);
+    g_assert_nonnull(badges);
+    const char *names = gtk_widget_get_tooltip_text(badges);
+    g_assert_nonnull(strstr(names, "A    Primary    /    Offline"));
+    g_assert_nonnull(strstr(names, "B    Secondary    /    Online"));
     guint serial = p->serial;
     gboolean shown = FALSE;
     g_autoptr(GObject) tooltip = g_object_new(GTK_TYPE_TOOLTIP, NULL);
@@ -896,6 +901,7 @@ static void check_search(struct desk *d)
     g_assert_cmpint(detail->type, ==, file_details);
     await_widget(detail, "KNOWN LOCATIONS", FALSE);
     g_assert_cmpstr(detail->selection, ==, "alias");
+    g_assert_nonnull(find_widget(detail->content, "Sources   A B", FALSE));
     close_tab(NULL, detail);
     close_tab(NULL, inspector);
     g_autoptr(GString) escaped = search_expression("?? A\"\\B");
@@ -909,6 +915,7 @@ static void check_advance(struct desk *d, const char *id)
     replace(&source->folder_filter, "future-");
     render(source);
     click(source, "future-099");
+    g_assert_nonnull(find_widget(source->content, "1   B", FALSE));
     GtkCheckButton *advance = g_object_get_data(G_OBJECT(source->actions), "advance");
     g_assert_false(gtk_check_button_get_active(advance));
     gtk_check_button_set_active(advance, TRUE);
@@ -923,6 +930,12 @@ static void check_advance(struct desk *d, const char *id)
     g_assert_cmpstr(source->selection, ==, "future-099");
     g_assert_cmpuint(d->placements, ==, 101);
 
+    GtkAdjustment *scroll_y =
+        gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(source->scroller));
+    while (gtk_adjustment_get_upper(scroll_y) - gtk_adjustment_get_page_size(scroll_y) < 300) {
+        pump("review folder allocation");
+    }
+    gtk_adjustment_set_value(scroll_y, 220);
     gtk_editable_set_text(GTK_EDITABLE(source->entry), "future-099");
     add_selected(source);
     while (d->placements == 101) {
@@ -944,6 +957,9 @@ static void check_advance(struct desk *d, const char *id)
     g_assert_cmpstr(source->selection, ==, "future-099");
     g_assert_cmpstr(source->path, ==, "");
     g_assert_cmpstr(source->folder_filter, ==, "future-");
+    while (gtk_adjustment_get_value(scroll_y) != 220) {
+        pump("review scroll after undo");
+    }
     g_assert_cmpuint(source->offset, ==, 0);
     g_assert_cmpuint(d->placements, ==, 101);
     g_assert_true(browser_key(source, GDK_KEY_f, GDK_CONTROL_MASK));
@@ -958,6 +974,9 @@ static void check_advance(struct desk *d, const char *id)
     settle();
     await_widget(source, "future-000", TRUE);
     g_assert_cmpstr(source->selection, ==, "future-000");
+    replace(&source->folder_filter, "missing-entry");
+    render(source);
+    await_widget(source, "No matching eligible entries", FALSE);
     g_assert_cmpuint(d->placements, ==, 101);
     close_tab(NULL, source);
     struct page *inspector = current(d, lower_group);
@@ -1079,6 +1098,73 @@ static void check_pinned_previews(struct desk *d)
     show(d, overview, NULL, main_group);
 }
 
+static gint64 started;
+
+static struct page *restored_tab(struct desk *d, int group, int pos)
+{
+    GtkWidget *w = gtk_notebook_get_nth_page(GTK_NOTEBOOK(d->books[group]), pos);
+    g_assert_nonnull(w);
+    return g_object_get_data(G_OBJECT(w), "page");
+}
+
+static void large_workspace(struct desk *d)
+{
+    g_assert_cmpuint(d->sources->len, ==, 10);
+    g_assert_cmpuint(d->placements, ==, 1);
+    g_assert_true(d->approved);
+    g_assert_true(current(d, side_group)->tab_pinned);
+    g_assert_cmpstr(d->dest, ==, "Selected");
+    g_assert_cmpint(current(d, main_group)->type, ==, files);
+    while (!current(d, main_group)->table) {
+        pump("active folder");
+    }
+    gint64 active = g_get_monotonic_time();
+    await_widget(current(d, lower_group), "KNOWN LOCATIONS", FALSE);
+    await_widget(current(d, side_group), "›   Selected", TRUE);
+    gint64 visible = g_get_monotonic_time();
+    for (int i = 0; i < 10; ++i) {
+        struct page *chart = restored_tab(d, main_group, i + 10);
+        struct page *browser = restored_tab(d, main_group, i);
+        g_assert_cmpint(chart->type, ==, usage);
+        g_assert_cmpint(browser->type, ==, files);
+        g_assert_cmpstr(chart->id, ==, browser->id);
+        if (i) {
+            g_assert_nonnull(g_object_get_data(G_OBJECT(browser->box), "deferred-view"));
+            g_assert_null(browser->directory_request);
+        }
+        g_assert_cmpuint(chart->usage_depth, ==, (guint)(i % 5 + 1));
+        g_assert_true(chart->usage_treemap == (i % 2));
+        g_assert_nonnull(g_object_get_data(G_OBJECT(chart->box), "deferred-view"));
+        g_assert_null(chart->directory_request);
+    }
+    struct page *first = restored_tab(d, main_group, 20);
+    struct page *second = restored_tab(d, main_group, 21);
+    g_assert_cmpuint(g_hash_table_size(first->omit), ==, 8);
+    g_assert_cmpuint(g_hash_table_size(second->omit), ==, 7);
+    GtkNotebook *book = GTK_NOTEBOOK(d->books[main_group]);
+    gtk_notebook_set_current_page(book, 9);
+    while (!current(d, main_group)->table) {
+        pump("deferred folder");
+    }
+    gtk_notebook_set_current_page(book, 15);
+    struct page *focused = current(d, main_group);
+    g_assert_null(g_object_get_data(G_OBJECT(focused->box), "deferred-view"));
+    while (focused->directory_request) {
+        pump("requested chart");
+    }
+    g_assert_nonnull(g_object_get_data(G_OBJECT(restored_tab(d, main_group, 14)->box),
+                                      "deferred-view"));
+    gtk_notebook_reorder_child(book, focused->box, 1);
+    gtk_notebook_set_current_page(book, 0);
+    split_view(d, split_right);
+    g_assert_cmpuint(d->sources->len, ==, 10);
+    g_assert_true(d->approved);
+    g_assert_cmpuint(d->placements, ==, 1);
+    g_print("25-tab offline restart, active folder %.1f ms, visible groups %.1f ms. "
+            "Hidden charts deferred. Reorder and split preserved approval.\n",
+            (active - started) / 1000., (visible - started) / 1000.);
+}
+
 static gboolean exercise(gpointer data)
 {
     (void)data;
@@ -1092,6 +1178,11 @@ static gboolean exercise(gpointer data)
     struct page *first = g_object_get_data(G_OBJECT(w), "page");
     struct desk *d = desktop = first->desk;
     settle();
+    if (g_getenv("CC_TEST_MANY_TABS")) {
+        large_workspace(d);
+        gtk_window_destroy(GTK_WINDOW(d->window));
+        return G_SOURCE_REMOVE;
+    }
     g_assert_cmpuint(d->sources->len, ==, 1);
     check_project_notes(d);
     g_assert_false(d->approved);
@@ -1224,8 +1315,7 @@ static gboolean exercise(gpointer data)
     await_widget(loss, "AFFECTED GROUPS    /    PAGE 1", FALSE);
     g_assert_cmpint(rename(unmounted, target), ==, 0);
     struct page *physical = show(d, archive, NULL, main_group);
-    gtk_expander_set_expanded(g_object_get_data(G_OBJECT(physical->box), "archive-index"), TRUE);
-    click(physical, "Browse original names");
+    cc_archive_history(physical);
     GtkWidget *original_list = g_object_get_data(G_OBJECT(physical->box), "archive-list");
     GtkWidget *primary;
     while (!(primary = find_widget(original_list, "Primary", TRUE))) {
@@ -1233,6 +1323,8 @@ static gboolean exercise(gpointer data)
     }
     g_signal_emit_by_name(primary, "clicked");
     await_widget(physical, "private-000 → Sorted/result-000", FALSE);
+    click(physical, "Preview copy");
+    await_widget(physical, "Verified archived copy    /    Sorted/result-000", FALSE);
     click(physical, "Select for restore");
     GtkEditable *subtree = g_object_get_data(G_OBJECT(physical->box), "subtree");
     g_assert_cmpstr(gtk_editable_get_text(subtree), ==, "private-000");
@@ -1346,7 +1438,8 @@ static gboolean exercise(gpointer data)
 int main(int argc, char **argv)
 {
     g_assert_cmpint(argc, ==, 2);
-    deadline = g_get_monotonic_time() + 135 * G_TIME_SPAN_SECOND;
+    started = g_get_monotonic_time();
+    deadline = started + 135 * G_TIME_SPAN_SECOND;
     g_timeout_add(20, exercise, NULL);
     return desktop_entry(argc, argv);
 }

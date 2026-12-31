@@ -36,6 +36,7 @@ For example, split a source folder to the right, navigate to a different directo
 | Sort the current Files view or reverse its order | `Ctrl+S` or `Ctrl+Shift+S` |
 | Reset file or search column widths | `Ctrl+Alt+X` |
 | Save the current workspace in any view | `Ctrl+Alt+S` |
+| Save a named layout | `Ctrl+Alt+N`, enter a name, then `Enter` |
 | Edit project notes or switch projects | `Ctrl+O` |
 | Open keyboard help and the status legend | `F1` |
 | Save and exit | `F10` |
@@ -78,7 +79,13 @@ Undo keeps live tabs and their local selections. Tabs opened after the layout ch
 
 The one-step undo is local to this open workspace. A project status reload, switching projects, returning Home or exiting clears it. Named layout saves and deletions, ordinary tab selection, text edits, window resizing and independent appearance settings are outside this command. Window placement remains under the desktop window manager.
 
+## Navigate large projects
+
+Reopening a saved workspace restores the state of inactive Files, Overview, Disk Usage and Compare tabs without issuing their initial folder and chart queries. Selecting one starts its query against the current catalog publications. A new combined chart opens at one level in projects with at least one million files. Open a source or increase the depth to rank the folders below it. A saved depth wins over this initial setting.
+
 ## Inspect copies without losing the selection
+
+The **Sources** column in Files and Find shows the count and up to three Explorer labels. Hover over the count for the first twelve source names and connection states. Details lists the remaining paths in pages. The labels follow the current project order and carry no identity outside it.
 
 In **Files** and **Find**, hover over a repeated file name to see a sample of up to six paths across available project catalogs. This lookup runs on demand and reads the catalogs only. It leaves the selection, destination and current tab alone. The total shown in the tooltip is project-wide, even when the row belongs to a comparison of selected sources.
 
@@ -90,3 +97,7 @@ Expand **Indexed metadata** to copy the recorded digest or inspect the original 
 ccurate locations PROJECT UUID RELATIVE_PATH 0 100 --details
 ccurate hex PROJECT UUID RELATIVE_PATH 4096
 ```
+
+Use **Ctrl+H** outside an editor for original names in the executed archive. Choose **Preview copy** on a recorded file. The application checks the connected archive UUID, recorded path, live bytes and selected metadata before starting the media helper. **Ctrl+Enter** on a verified preview rechecks the file before handing it to the default application. An external program may edit the file. Detached indexes and unchecked imports are for inspection only.
+
+Use **Manage files** for physical changes to the archive bound to the current project. **F6** reviews a physical move, **F7** reviews creating one directory and **Ctrl+Delete** reviews removing a single eligible file. Confirmation is separate and begins on Cancel. Read [Archive recovery](Archive.md) before testing physical changes.

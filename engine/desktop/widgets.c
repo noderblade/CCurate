@@ -422,3 +422,21 @@ void theme(struct desk *d)
     gtk_css_provider_load_from_data(d->style, css, -1);
 #endif
 }
+
+/* Keep original path bytes for all engine calls, including names with controls. */
+char *cc_display_path(const char *path)
+{
+    GString *text = g_string_new(NULL);
+    for (const char *cursor = path; *cursor;) {
+        gunichar c = g_utf8_get_char_validated(cursor, -1);
+        if (c == (gunichar)-1 || c == (gunichar)-2 || c < 32 || c == 127) {
+            g_string_append_printf(text, "\\x%02X", (unsigned char)*cursor++);
+        } else {
+            if (c == '\\')
+                g_string_append_c(text, '\\');
+            g_string_append_unichar(text, c);
+            cursor = g_utf8_next_char(cursor);
+        }
+    }
+    return g_string_free(text, FALSE);
+}

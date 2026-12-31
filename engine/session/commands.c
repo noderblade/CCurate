@@ -756,6 +756,9 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
     const char *op = argv[1], *path = argv[2];
     if (!strcmp(op, "verify") && argc == 3)
         return check_file(path, err);
+    if (!strcmp(op, "archive-file") && argc == 5) {
+        return cc_archive_file(path, argv[3], argv[4], err);
+    }
     if (!strcmp(op, "archive-names")) {
         uint64_t offset = 0, limit = 100;
         if (argc != 3 && (argc != 7 || cc_decimal(argv[5], &offset) ||
