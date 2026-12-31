@@ -156,3 +156,36 @@ with tempfile.TemporaryDirectory() as work:
     Path('E.ccs').rename('absent')
     run('capacity', 'p', expected=1)
     print('Capacity bounds include unverified lengths and exclude known repeats')
+
+with tempfile.TemporaryDirectory() as work:
+    os.chdir(work)
+    run('init', 'p', 'Sequential sources')
+    Path('result').mkdir()
+    for drive in ('A', 'B'):
+        Path('mount').mkdir()
+        Path('mount/name').write_text(drive)
+        identity = run('scan', 'p', drive + '.cci', 'mount', drive, '')
+        if drive == 'A':
+            a = identity
+            os.rename('mount', 'disconnected')
+        else:
+            b = identity
+    def bound():
+        return [s[1] for s in rows('status', 'p')[1:] if s[3]]
+    assert bound() == [b]
+    before = Path('A.cci').read_bytes()
+    run('refresh', 'p', a, expected=1)
+    run('add', 'p', a, 'name', 'original')
+    run('approve', 'p')
+    run('execute', 'p', 'result', expected=2)
+    assert Path('A.cci').read_bytes() == before
+    assert not Path('result/original').exists()
+    os.rename('mount', 'disconnected-b')
+    os.rename('disconnected', 'mount')
+    run('bind', 'p', a, 'mount')
+    assert bound() == [a]
+    run('execute', 'p', 'result')
+    assert Path('result/original').read_bytes() == b'A'
+    run('audit', 'result')
+    assert rows('compare', 'p')[0] == ['total', '2', '2']
+    print('One live source per reused mount path with independent offline catalogs passed')

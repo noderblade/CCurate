@@ -40,6 +40,22 @@ static int replace(char **field, const char *value, struct cc_error *err)
     return 0;
 }
 
+/* A removable mount path can be reused by many catalogs over time. Within
+ * the project only its last explicit owner can present it as a live root.
+ * The original path in each independent catalog remains untouched. */
+static void claim_binding(struct cc_project *p, const struct cc_source *owner)
+{
+    if (!*owner->binding)
+        return;
+    for (size_t i = 0; i < p->count; i++) {
+        struct cc_source *s = p->sources + i;
+        if (s != owner && !strcmp(owner->binding, s->binding)) {
+            s->binding[0] = 0;
+            s->online = false;
+        }
+    }
+}
+
 static int attach(struct cc_project *p, const char *path, bool scanned, struct cc_error *err)
 {
     struct cc_catalog *catalog = NULL;
@@ -67,6 +83,7 @@ static int attach(struct cc_project *p, const char *path, bool scanned, struct c
                             .info = info};
     if (!s->file || !s->uuid || !s->token || !s->binding || !s->label)
         return cc_fail(err, "Out of memory");
+    claim_binding(p, s);
     p->approved = false;
     fprintf(cc_output(), "%s\n", info->uuid);
     return 0;
@@ -318,6 +335,8 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
             rc = check_root(p, file, root, err);
             if (!rc)
                 rc = replace(&s->binding, root, err);
+            if (!rc)
+                claim_binding(p, s);
             free(root);
         } else if (!s->catalog)
             return cc_fail(err, "Locate missing catalog first");

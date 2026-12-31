@@ -40,6 +40,38 @@ static void issue(struct run *r, const char *path, const char *reason)
         putchar('\n');
     }
 }
+/* Native content-type identifiers and raw-byte guessing differ across
+ * platforms. Recognize unambiguous file signatures before asking GIO.
+ * Do not infer the document type of a container from ZIP magic alone. */
+static const char *signature(const uint8_t *bytes, size_t n)
+{
+    if (n >= 8 && !memcmp(bytes, "\211PNG\r\n\032\n", 8))
+        return "image/png";
+    if (n >= 3 && !memcmp(bytes, "\377\330\377", 3))
+        return "image/jpeg";
+    if (n >= 6 && (!memcmp(bytes, "GIF87a", 6) || !memcmp(bytes, "GIF89a", 6)))
+        return "image/gif";
+    if (n >= 12 && !memcmp(bytes, "RIFF", 4) && !memcmp(bytes + 8, "WEBP", 4))
+        return "image/webp";
+    if (n >= 5 && !memcmp(bytes, "%PDF-", 5))
+        return "application/pdf";
+    return NULL;
+}
+static const char *extension_type(const char *path)
+{
+    static const struct {
+        const char *suffix, *mime;
+    } types[] = {{".png", "image/png"},      {".jpg", "image/jpeg"}, {".jpeg", "image/jpeg"},
+                 {".jpe", "image/jpeg"},     {".gif", "image/gif"},  {".webp", "image/webp"},
+                 {".pdf", "application/pdf"}};
+    const char *suffix = strrchr(path, '.');
+    if (suffix)
+        for (size_t i = 0; i < G_N_ELEMENTS(types); i++)
+            if (!g_ascii_strcasecmp(suffix, types[i].suffix))
+                return types[i].mime;
+    return NULL;
+}
+
 static void quality(struct run *r, struct cc_entry *e, const char *file)
 {
     if (e->mtime_ns <= 0 || e->mtime_ns / 1000000000 > (int64_t)time(NULL) + 86400)
@@ -60,17 +92,31 @@ static void quality(struct run *r, struct cc_entry *e, const char *file)
         issue(r, e->path, "No readable signature");
         return;
     }
-    gboolean uncertain = FALSE;
-    g_autofree char *type = g_content_type_guess(NULL, bytes, n, &uncertain);
-    if (!type || uncertain || g_content_type_is_unknown(type)) {
-        issue(r, e->path, "Signature inconclusive");
-        return;
+    const char *actual = signature(bytes, (size_t)n);
+    const char *expected = extension_type(e->path);
+    g_autofree char *type = NULL, *name = NULL, *type_mime = NULL, *name_mime = NULL;
+    if (!actual) {
+        gboolean uncertain = FALSE;
+        type = g_content_type_guess(NULL, bytes, (gsize)n, &uncertain);
+        if (!type || uncertain || g_content_type_is_unknown(type)) {
+            issue(r, e->path, "Signature inconclusive");
+            return;
+        }
+        type_mime = g_content_type_get_mime_type(type);
+        actual = type_mime ? type_mime : type;
     }
-    g_autofree char *name = g_content_type_guess(e->path, NULL, 0, NULL);
-    if (!name || g_content_type_is_unknown(name) ||
-        (!g_content_type_is_a(type, name) && !g_content_type_is_a(name, type))) {
+    if (!expected) {
+        name = g_content_type_guess(e->path, NULL, 0, NULL);
+        if (name && !g_content_type_is_unknown(name)) {
+            if (type && (g_content_type_is_a(type, name) || g_content_type_is_a(name, type)))
+                return;
+            name_mime = g_content_type_get_mime_type(name);
+            expected = name_mime ? name_mime : name;
+        }
+    }
+    if (!expected || strcmp(actual, expected)) {
         g_autofree char *reason = g_strdup_printf("File name suggests %s, signature suggests %s",
-                                                  name ? name : "unknown", type);
+                                                  expected ? expected : "unknown", actual);
         issue(r, e->path, reason);
     }
 }

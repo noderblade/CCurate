@@ -35,7 +35,10 @@ with tempfile.TemporaryDirectory() as work:
     a = scan('session', 'A')
     before = [Path(name).read_bytes() for name in ('session', 'A.ccs')]
     assert 'candidate' in run('similarity', 'session', a, '')
-    assert 'image/png' in run('quality', 'session', a, '')
+    findings = run('quality', 'session', a, '').splitlines()
+    mismatch = 'review\tsmall.jpg\tFile name suggests image/jpeg, signature suggests image/png'
+    assert mismatch in findings, findings
+    assert not any(line.startswith('review\ta.png\t') for line in findings), findings
     assert 'candidate' not in run('similarity', 'session', a, 'a.png')
     assert before == [Path(name).read_bytes() for name in ('session', 'A.ccs')]
     print('PNG, ZIP, text, manual-only image comparison and extension diagnostics passed')

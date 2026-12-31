@@ -61,6 +61,8 @@ After reviewing the destination, run these steps separately.
 
 Use `ccurate --help` for additional operations. Commands report success with exit code 0, failure with 1 and a waiting transfer with 2. Listing commands use tab-separated fields. Names use percent escapes for control bytes, non-ASCII bytes and the percent sign. Decode once to recover the original bytes. Archive reports have their own documented encodings.
 
+If multiple drives use the same mount path in one project, scanning or explicitly binding one of them releases that exact path from other sources. Their catalogs, original root paths and plan entries remain available offline. Use **Bind root** after swapping a drive. A populated path alone cannot establish physical identity.
+
 A source UUID belongs to a catalog. Neither its local mount path nor a device number identifies it. Source files are read through ordinary OS calls. A pair of verified nonempty files matches by full SHA-512 and byte count. One approved location receives the content, including when another occurrence supplies the bytes. Zero-length files and empty folders remain separate.
 
 ### Capacity and uncertainty

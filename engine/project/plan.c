@@ -29,6 +29,13 @@ int cc_open_sources(struct cc_project *p, struct cc_error *err)
             p->stale = true;
         struct stat st;
         s->online = *s->binding && !lstat(s->binding, &st) && S_ISDIR(st.st_mode);
+        /* Ambiguous saved bindings need a fresh explicit selection. */
+        if (s->online)
+            for (size_t j = 0; j < i; j++)
+                if (!strcmp(p->sources[j].binding, s->binding)) {
+                    p->sources[j].online = false;
+                    s->online = false;
+                }
     }
     if (p->missing || p->stale)
         p->approved = false;
