@@ -22,6 +22,9 @@ int cc_catalog_describe(const char *file, const char *label, const char *note,
 int cc_include(const char *file, const char *rel, struct cc_error *err);
 int cc_exclude(const char *file, const char *rel, struct cc_error *err);
 int cc_catalog_open(const char *file, struct cc_catalog **out, struct cc_error *err);
+/* Interactive views validate the manifest first and check routing pages
+ * on demand. Verification always opens a fresh, complete set of routes. */
+int cc_catalog_browse(const char *file, struct cc_catalog **out, struct cc_error *err);
 void cc_catalog_close(struct cc_catalog *c);
 const struct cc_info *cc_catalog_info(struct cc_catalog *c);
 int cc_catalog_verify(struct cc_catalog *c, struct cc_error *err);

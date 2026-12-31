@@ -1,4 +1,5 @@
 #include "directory.h"
+#include "selection.h"
 #include "ccurate/manual.h"
 #include "ccurate/embedded.h"
 #include "internal.h"
@@ -553,6 +554,8 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
     if (!strcmp(op, "usage") && n && !strcmp(args[0], "--tree")) {
         return cc_usage_tree(p, n - 1, args + 1, err);
     }
+    if (!strcmp(op, "scope") && n >= 2 && !strcmp(args[0], "--mark"))
+        return cc_result_selection(p, n - 1, args + 1, NULL, err);
     if (!strcmp(op, "scope") && n >= 2 && !strcmp(args[0], "--statistics")) {
         return cc_statistics(p, n - 1, args + 1, err);
     }

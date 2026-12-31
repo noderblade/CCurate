@@ -196,6 +196,16 @@ static int compare_name(const char *name, const char *target, size_t len)
     return cmp ? cmp : (n > len) - (n < len);
 }
 
+/* A one-page view usually probes one path on one volume and a digest
+ * on each volume. Keep the ordinary dense tables for repeated lookups.
+ * Every page still passes the publication, index and checksum checks. */
+static int prepare_lookup(struct cc_catalog *c, struct cc_error *err)
+{
+    if (!c->names && ++c->probes >= 64)
+        return cc_load_routes(c, err);
+    return 0;
+}
+
 /* Only compare frame starts strictly inside this sibling range. The
  * preceding frame may start in a different directory. For tied prefixes,
  * fetch the actual boundary name before discarding either half. */
@@ -205,12 +215,18 @@ static int name_frame(struct cc_catalog *c, const char *path, size_t len, uint32
     if (*lo == *hi) {
         return 0;
     }
+    if (prepare_lookup(c, err))
+        return -1;
     uint8_t prefix[CC_PREFIX];
     cc_prefix(prefix, path, len);
     uint32_t left = *lo / CC_FRAME + 1, right = (uint32_t)cc_div_up(*hi, CC_FRAME);
     while (left < right) {
         uint32_t mid = left + (right - left) / 2;
-        int cmp = memcmp(c->names + mid * CC_PREFIX, prefix, CC_PREFIX);
+        const uint8_t *entry = c->names ? c->names + mid * CC_PREFIX
+                                        : cc_page_read(c, CC_DATA, mid, err);
+        if (!entry)
+            return -1;
+        int cmp = memcmp(c->names ? entry : entry + 48, prefix, CC_PREFIX);
         if (!cmp && len >= CC_PREFIX) {
             uint32_t parent;
             struct cc_entry boundary;
@@ -405,6 +421,11 @@ int cc_occurrence(struct cc_catalog *c, const struct cc_group *g, uint64_t nth, 
     return 0;
 }
 
+static const uint8_t *fence(struct cc_catalog *c, uint64_t index, struct cc_error *err)
+{
+    return c->fences ? c->fences + 8 * index : cc_page_read(c, CC_FENCE, index, err);
+}
+
 /* Fences route only. Starting one page before the first matching prefix
  * covers runs of equal prefixes straddling a page boundary. */
 int cc_find(struct cc_catalog *c, const struct cc_key *key, struct cc_group *out,
@@ -413,9 +434,14 @@ int cc_find(struct cc_catalog *c, const struct cc_key *key, struct cc_group *out
     uint64_t pages = c->disk.section[CC_FENCE].count;
     uint64_t lo = 0, hi = pages;
     memset(out, 0, sizeof(*out));
+    if (prepare_lookup(c, err))
+        return -1;
     while (lo < hi) {
         uint64_t mid = (lo + hi) / 2;
-        if (memcmp(c->fences + 8 * mid, key->sha512, 8) < 0) {
+        const uint8_t *boundary = fence(c, mid, err);
+        if (!boundary)
+            return -1;
+        if (memcmp(boundary, key->sha512, 8) < 0) {
             lo = mid + 1;
         } else {
             hi = mid;
@@ -425,7 +451,10 @@ int cc_find(struct cc_catalog *c, const struct cc_key *key, struct cc_group *out
     hi = pages;
     while (lo < hi) {
         uint64_t mid = (lo + hi) / 2;
-        if (memcmp(c->fences + 8 * mid, key->sha512, 8) <= 0) {
+        const uint8_t *boundary = fence(c, mid, err);
+        if (!boundary)
+            return -1;
+        if (memcmp(boundary, key->sha512, 8) <= 0) {
             lo = mid + 1;
         } else {
             hi = mid;

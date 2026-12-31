@@ -83,6 +83,29 @@ with tempfile.TemporaryDirectory() as temp:
     assert run('search', 'clone', expression, '0', '1')
     run('impact-results', 'clone', '? kind:dir', 'Found', expected=1)
     run('add-results', 'clone', expression, '../outside', expected=1)
+    # The UI never needs an unbounded table of names. A frozen large
+    # selection runs the same predicate again against the unchanged plan.
+    marks = run('scope', 'p', '--mark', 'search', expression).splitlines()
+    assert len(marks) == 513 and marks[-1] == 'whole'
+    assert run('scope', 'p', '--mark', 'directory', a, '', 'file409', 'all').splitlines() == [
+        f'mark\t{a}\tfile409{i}.bin' for i in range(10)]
+    assert run('scope', 'p', '--mark', 'directory', b, '', 'other', 'eligible') == ''
+    pair = run('scope', 'p', '--mark', 'pair', b, a).splitlines()
+    assert len(pair) == 5 and all(v.startswith(f'mark\t{b}\t') for v in pair)
+    assert pair == run('scope', 'p', '--mark', 'groups', 'sources', '2', b, a).splitlines()
+    assert run('impact-results', 'p', '--from', 'Found', 'pair', b, a).splitlines()[0].split()[1:4] == [
+        '4', '16', '1']
+    assert run('impact-results', 'p', '--from', '', 'directory', a, '', 'file', 'eligible'
+               ).splitlines()[0].split()[1:4] == ['4101', '16400', '0']
+    assert run('impact-results', 'p', '--from', 'Found', 'search', expression).splitlines()[0].split()[1:4] == [
+        '4100', '16400', '4']
+    assert Path('p').read_bytes() == before
+    run('add-results', 'clone', '--from', 'Folder', 'directory', a, '', 'file409', 'all')
+    plan = run('plan', 'clone')
+    assert 'Folder/file4090.bin' in plan and 'Folder/file4099.bin' in plan and 'file4089' not in plan
+    run('undo', 'clone')
+    run('add-results', 'clone', '--from', 'Folder', 'pair', a, a, expected=1)
+    run('add-results', 'clone', '--from', 'Folder', 'directory', a, '', '', 'bad', expected=1)
     run('report', 'p', 'jsonl', '--mixed', a, 'twin', a, 'twin', expected=1)
     mixed = run('report', 'p', 'jsonl', '--mixed', a, 'twin', b, 'other')
     totals = json.loads(mixed.splitlines()[-1])

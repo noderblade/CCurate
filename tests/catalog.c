@@ -212,7 +212,9 @@ static void test_name_boundaries(void)
         }
     }
     check(!cc_scan("source.ccs", "disk", NULL, NULL, NULL, 0, true, &problem));
-    struct cc_catalog *c = catalog();
+    struct cc_catalog *c = NULL;
+    check(!cc_catalog_browse("source.ccs", &c, &problem));
+    check(!cc_catalog_verify(c, &problem));
     for (unsigned d = 0; d < 5; ++d) {
         uint64_t first, count;
         snprintf(path, sizeof(path), "disk/group-%u", d);
@@ -226,6 +228,8 @@ static void test_name_boundaries(void)
                 break;
             }
             check(!rc && e.row == first + i && !strcmp(path + 5, e.path));
+            struct cc_group g;
+            check(!cc_find(c, &e.key, &g, &problem) && g.count == 1);
             cc_entry_clear(&e);
             check(!unlink(path));
         }

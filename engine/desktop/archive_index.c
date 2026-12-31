@@ -1,4 +1,4 @@
-#include "ui.h"
+#include "confirmation.h"
 
 static void load_names(GtkWidget *button, gpointer data);
 
@@ -11,6 +11,11 @@ static GtkWidget *link_folder(GtkWidget *parent, const char *title, struct page 
     g_object_set_data_full(G_OBJECT(b), "offset",
                            g_strdup_printf("%" G_GUINT64_FORMAT, offset), g_free);
     return b;
+}
+
+static void choose_physical(GtkWidget *button, gpointer data)
+{
+    cc_select_archive_item(data, g_object_get_data(G_OBJECT(button), "physical-path"), NULL);
 }
 
 static void choose_restore(GtkWidget *button, gpointer data)
@@ -207,6 +212,11 @@ static void names_ready(struct desk *d, struct page *p, char **lines, const char
                                                 G_CALLBACK(preview_copy), p);
                 g_object_set_data_full(G_OBJECT(preview_btn), "physical-path",
                                        g_strdup(entry[5]), g_free);
+            }
+            if (d->project && *d->project && !strcmp(entry[6], "recorded") && *entry[5]) {
+                GtkWidget *pick = action(line, "Select in Manage files", "link",
+                                         G_CALLBACK(choose_physical), p);
+                g_object_set_data_full(G_OBJECT(pick), "physical-path", g_strdup(entry[5]), g_free);
             }
             g_autoptr(GDateTime) stamp = g_date_time_new_from_unix_local(
                 g_ascii_strtoll(entry[8], NULL, 10));

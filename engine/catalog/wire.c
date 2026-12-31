@@ -172,31 +172,44 @@ static int read_manifest(struct cc_catalog *c, struct cc_error *err)
     if (p != end || !*m->root) {
         return cc_fail(err, "Invalid root or extra manifest data");
     }
-    uint64_t frames = d->section[CC_DATA].count;
-    c->names = malloc(frames * CC_PREFIX + 1);
-    if (!c->names) {
-        return cc_fail(err, "Cannot allocate name routing table");
+    return 0;
+}
+
+/* Publish both tables together, including on a late upgrade from paged
+ * browsing. On any failure the handle remains safe to close or retry. */
+int cc_load_routes(struct cc_catalog *c, struct cc_error *err)
+{
+    uint64_t frames = c->disk.section[CC_DATA].count;
+    uint64_t n = c->disk.section[CC_FENCE].count;
+    uint8_t *names = malloc(frames * CC_PREFIX + 1);
+    uint8_t *fences = malloc(n * 8 + 1);
+    if (!names || !fences) {
+        cc_fail(err, "Cannot allocate catalog routing tables");
+        goto failed;
     }
     for (uint64_t i = 0; i < frames; ++i) {
         const uint8_t *descriptor = cc_page_read(c, CC_DATA, i, err);
-        if (!descriptor) {
-            return -1;
-        }
-        memcpy(c->names + i * CC_PREFIX, descriptor + 48, CC_PREFIX);
+        if (!descriptor)
+            goto failed;
+        memcpy(names + i * CC_PREFIX, descriptor + 48, CC_PREFIX);
     }
-    uint64_t n = d->section[CC_FENCE].count;
-    c->fences = malloc(n * 8 + 1);
-    if (!c->fences) {
-        return cc_fail(err, "Out of memory allocating digest fences");
-    }
-    for (uint64_t i = 0; i < n; i++) {
+    for (uint64_t i = 0; i < n; ++i) {
         const uint8_t *f = cc_page_read(c, CC_FENCE, i, err);
-        if (!f || (i && memcmp(f, c->fences + 8 * (i - 1), 8) < 0)) {
-            return cc_fail(err, "Missing or unordered digest fence");
+        if (!f)
+            goto failed;
+        if (i && memcmp(f, fences + 8 * (i - 1), 8) < 0) {
+            cc_fail(err, "Unordered digest fence");
+            goto failed;
         }
-        memcpy(c->fences + i * 8, f, 8);
+        memcpy(fences + i * 8, f, 8);
     }
+    c->names = names;
+    c->fences = fences;
     return 0;
+failed:
+    free(names);
+    free(fences);
+    return -1;
 }
 
 void cc_catalog_close(struct cc_catalog *c)
@@ -221,7 +234,7 @@ const struct cc_info *cc_catalog_info(struct cc_catalog *c)
     return &c->info;
 }
 
-int cc_catalog_open(const char *file, struct cc_catalog **out, struct cc_error *err)
+int cc_catalog_browse(const char *file, struct cc_catalog **out, struct cc_error *err)
 {
     *out = NULL;
     struct cc_catalog *c = calloc(1, sizeof(*c));
@@ -246,6 +259,18 @@ int cc_catalog_open(const char *file, struct cc_catalog **out, struct cc_error *
         return -1;
     }
     *out = c;
+    return 0;
+}
+
+int cc_catalog_open(const char *file, struct cc_catalog **out, struct cc_error *err)
+{
+    if (cc_catalog_browse(file, out, err))
+        return -1;
+    if (cc_load_routes(*out, err)) {
+        cc_catalog_close(*out);
+        *out = NULL;
+        return -1;
+    }
     return 0;
 }
 
@@ -301,6 +326,8 @@ int cc_catalog_verify(struct cc_catalog *c, struct cc_error *err)
     memset(v->cached, 0xff, sizeof(v->cached));
     v->frame_index = v->parent_id = CC_ROW_NONE;
     int rc = read_manifest(v, err);
+    if (!rc)
+        rc = cc_load_routes(v, err);
     if (!rc) {
         if (strcmp(v->info.token, c->info.token) || strcmp(v->info.uuid, c->info.uuid)) {
             rc = cc_fail(err, "Pinned catalog changed");

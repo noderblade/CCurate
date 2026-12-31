@@ -8,6 +8,7 @@ void cc_reader_field(const char *name, const char *value);
 int cc_reader_path(char *path, struct cc_error *err);
 int cc_reader_decimal(const char *text, uint64_t *value);
 struct cc_project;
+FILE *cc_open_project_image(const char *file, struct cc_project *p, struct cc_error *err);
 int cc_draft_image(struct cc_project *p, FILE *file, struct cc_error *err);
 int cc_new_draft(bool preview, int n, char **args, struct cc_error *err);
 struct cc_book;

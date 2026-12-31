@@ -317,7 +317,11 @@ def exercise_scale(root, bin_dir):
             size = dict(line.split("=", 1) for line in geometry.splitlines())
             assert int(size["WIDTH"]) <= width and int(size["HEIGHT"]) <= height, size
             key("F1")
+            wait_for(lambda: "Keyboard help" in command("xdotool", "getwindowname", win))
+            key("End")
+            key("Home")
             key("Escape")
+            wait_for(lambda: command("xdotool", "getwindowname", win) == "CCurate")
             key("ctrl+0")
             key("F10")
             assert proc.wait(timeout=10) == 0

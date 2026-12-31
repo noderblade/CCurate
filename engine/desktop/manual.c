@@ -1,4 +1,5 @@
 #include "manual_pause.h"
+#include "marks.h"
 #include "ui.h"
 #include <glib/gstdio.h>
 #ifdef G_OS_UNIX
@@ -449,9 +450,12 @@ static gboolean open_marks(struct desk *d, GPtrArray *pairs)
         for (int j = 0; j < gtk_notebook_get_n_pages(book); ++j) {
             GtkWidget *w = gtk_notebook_get_nth_page(book, j);
             struct page *p = g_object_get_data(G_OBJECT(w), "page");
-            if (!p || (p->type != files && p->type != search) || !g_hash_table_size(p->marks)) {
+            if (!p || (p->type != files && p->type != search))
                 continue;
-            }
+            if (cc_whole_marks(p) || (cc_hidden_marks(p) && !cc_include_hidden(p)))
+                return FALSE;
+            if (!g_hash_table_size(p->marks))
+                continue;
             if (p->type == search && !multi) {
                 multi = search_publication(d);
             }
@@ -495,7 +499,8 @@ static GPtrArray *selection(struct manual *m)
     if (gtk_check_button_get_active(GTK_CHECK_BUTTON(m->marked))) {
         if (!open_marks(m->p->desk, pairs)) {
             g_ptr_array_set_size(pairs, 0);
-            message(m->p->desk, "Catalogs changed. Review the marked paths again.");
+            message(m->p->desk, "Check catalog changes, clear whole scopes and explicitly include "
+                                "hidden marks first.");
         }
         return pairs;
     }

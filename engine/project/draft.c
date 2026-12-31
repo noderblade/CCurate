@@ -1,4 +1,5 @@
 #include "portable.h"
+#include "results.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -177,13 +178,23 @@ struct cc_delta *cc_remember_edit(struct cc_project *p, enum cc_edit op, size_t 
  * span. A failure at any point abandons the private copy before publication. */
 /* A query is evaluated in full against the unchanged plan before the
  * first placement. Only ordinal pairs survive the selection pass. */
-static int add_results(struct cc_project *p, struct cc_batch *batch, struct cc_error *err)
+static int add_results(struct cc_project *p, struct cc_batch *batch, struct cc_result_source *source,
+                       struct cc_error *err)
 {
     size_t last = SIZE_MAX;
     char *base = NULL;
     int rc = 0;
     for (size_t i = 0; i < batch->count && !rc; ++i) {
-        size_t id = batch->results[i].source;
+        struct cc_result_row ref;
+        if (source && source->spill) {
+            if (fread(&ref, sizeof(ref), 1, source->spill) != 1) {
+                rc = cc_fail(err, "Cannot read the selected result stream");
+                break;
+            }
+        } else {
+            ref = batch->results[i];
+        }
+        size_t id = ref.source;
         if (id >= p->count || !p->sources[id].catalog || cc_cancelled) {
             rc = cc_fail(err, "Cancelled or unavailable catalog");
             break;
@@ -191,16 +202,21 @@ static int add_results(struct cc_project *p, struct cc_batch *batch, struct cc_e
         struct cc_source *s = &p->sources[id];
         if (id != last) {
             free(base);
-            base = cc_join(batch->folder, s->uuid);
+            base = source && source->directory ? strdup(batch->folder)
+                                                : cc_join(batch->folder, s->uuid);
             last = id;
         }
         struct cc_entry e = {0};
-        if (!base || cc_row(s->catalog, batch->results[i].row, &e, err)) {
+        if (!base || cc_row(s->catalog, ref.row, &e, err)) {
             rc = cc_fail(err, "Cannot read the matching source row");
             break;
         }
-        char *dest = cc_join(base, e.path);
-        if (!dest || !cc_valid_path(dest) || cc_under(".ccurate", dest) || e.kind != CC_FILE) {
+        bool directory = source && source->directory;
+        const char *leaf = directory ? strrchr(e.path, '/') : NULL;
+        char *dest = cc_join(base, leaf ? leaf + 1 : e.path);
+        if (directory && dest) {
+            rc = add_path(p, batch, id, e.path, dest, err);
+        } else if (!dest || !cc_valid_path(dest) || cc_under(".ccurate", dest) || e.kind != CC_FILE) {
             rc = cc_fail(err, "Invalid placement in the matching files");
         } else {
             rc = append_item(p, batch, id, &e, dest, err);
@@ -216,7 +232,7 @@ static int add_results(struct cc_project *p, struct cc_batch *batch, struct cc_e
 }
 
 static int batch_edit(struct cc_project *p, struct cc_batch *batch, size_t source, bool mixed,
-                      int n, char **args, struct cc_error *err)
+                      int n, char **args, struct cc_result_source *rows, struct cc_error *err)
 {
     int width = mixed ? 3 : 2;
     if (p->image || (batch->folder ? (!mixed || n || !batch->count) : n < width || n % width)) {
@@ -236,7 +252,7 @@ static int batch_edit(struct cc_project *p, struct cc_batch *batch, size_t sourc
             return cc_fail(err, "Cannot allocate choice page");
         }
     }
-    if (batch->folder && add_results(p, batch, err)) {
+    if (batch->folder && add_results(p, batch, rows, err)) {
         return -1;
     }
     for (int i = 0; i < n; i += width) {
@@ -285,10 +301,18 @@ static int batch_edit(struct cc_project *p, struct cc_batch *batch, size_t sourc
     return 0;
 }
 
+int cc_plan_results(struct cc_project *p, struct cc_batch *batch, struct cc_result_source *source,
+                    struct cc_error *err)
+{
+    if (source->spill && (fflush(source->spill) || fseek(source->spill, 0, SEEK_SET)))
+        return cc_fail(err, "Cannot finish the selected result stream");
+    return batch_edit(p, batch, 0, true, 0, NULL, source, err);
+}
+
 int cc_plan_mixed(struct cc_project *p, struct cc_batch *batch, int n, char **args,
                   struct cc_error *err)
 {
-    return batch_edit(p, batch, 0, true, n, args, err);
+    return batch_edit(p, batch, 0, true, n, args, NULL, err);
 }
 
 int cc_plan_mkdir(struct cc_project *p, const char *path, struct cc_error *err)
@@ -314,5 +338,5 @@ int cc_plan_batch(struct cc_project *p, size_t source, int n, char **pairs, bool
                   struct cc_error *err)
 {
     struct cc_batch batch = {.preview = preview};
-    return batch_edit(p, &batch, source, false, n, pairs, err);
+    return batch_edit(p, &batch, source, false, n, pairs, NULL, err);
 }

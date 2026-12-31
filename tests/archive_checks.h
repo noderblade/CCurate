@@ -152,6 +152,35 @@ static void check_location_proposal(struct page *queue, const char *source_root,
 #endif
 }
 
+static void press_choice(GtkWidget *cancel, guint key, GdkModifierType modifiers)
+{
+    gpointer keys = g_object_get_data(G_OBJECT(cancel), "review-keys");
+    g_assert_nonnull(keys);
+    gboolean handled = FALSE;
+    g_signal_emit_by_name(keys, "key-pressed", key, 0, modifiers, &handled);
+    g_assert_true(handled);
+}
+
+static void check_removal_choices(GtkWidget *guard)
+{
+    GtkWidget *cancel = find_widget(guard, "Cancel", TRUE);
+    GtkWidget *remove_btn = find_widget(guard, "Remove physical copy", TRUE);
+    g_assert_nonnull(cancel);
+    g_assert_nonnull(remove_btn);
+    GtkRoot *window = gtk_widget_get_root(cancel);
+    g_assert_true(gtk_root_get_focus(window) == cancel);
+    press_choice(cancel, GDK_KEY_Right, 0);
+    g_assert_true(gtk_root_get_focus(window) == remove_btn);
+    press_choice(cancel, GDK_KEY_Left, 0);
+    g_assert_true(gtk_root_get_focus(window) == cancel);
+    press_choice(cancel, GDK_KEY_Tab, 0);
+    g_assert_true(gtk_root_get_focus(window) == remove_btn);
+    press_choice(cancel, GDK_KEY_ISO_Left_Tab, GDK_SHIFT_MASK);
+    g_assert_true(gtk_root_get_focus(window) == cancel);
+    press_choice(cancel, GDK_KEY_space, 0);
+    g_assert_null(find_widget(guard, "Remove physical copy", TRUE));
+}
+
 static void check_restore(struct page *physical, const char *target_path)
 {
     GObject *page_box = G_OBJECT(physical->box);
@@ -189,7 +218,10 @@ static void check_restore(struct page *physical, const char *target_path)
     g_assert_cmpint(remove(leaf), ==, 0);
     click(physical, "Check restore");
     await_widget(physical, "Restore preview    /    Files 1", FALSE);
-    click(physical, "Cancel restore");
+    GtkWidget *cancel = await_widget(physical, "Cancel restore", TRUE);
+    g_assert_true(gtk_root_get_focus(gtk_widget_get_root(cancel)) == cancel);
+    press_choice(cancel, GDK_KEY_Right, 0);
+    press_choice(cancel, GDK_KEY_Escape, 0);
     g_assert_null(g_object_get_data(page_box, "checked-target"));
     click(physical, "Check restore");
     await_widget(physical, "Write original paths", TRUE);

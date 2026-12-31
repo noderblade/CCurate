@@ -251,6 +251,10 @@ Import requires a separate target with no existing `.ccurate` directory. CCurate
 
 Open the project's bound archive. Start with **Inspect physical archive**. These operations apply to physical storage. Editing the virtual plan is a separate action. Keep the target and the sources quiescent throughout the operation.
 
+From **Original names**, choose **Select in Manage files** beside a recorded file. This selects the current physical location even when several original names share it. A name with control bytes or invalid UTF-8 is shown escaped and held separately. Choose **Clear selection** to type another path. Selection alone never starts a review or a write.
+
+Focus a command in **Manage files** and press **Ctrl+Delete** to review removal. Text entry fields retain their editing keys. In a review, Cancel starts focused and the affected paths scroll above the buttons. **Left**, **Right**, **Tab** and **Shift+Tab** move between the choices. **Space** or **Enter** activates the focused choice and **Esc** cancels. Editing the paths or closing the management section discards the review. Target and restore checks also focus the non-writing choice first.
+
 ~~~sh
 ccurate archive-folder PROJECT TARGET RELATIVE_PATH
 ccurate archive-folder PROJECT TARGET RELATIVE_PATH TOKEN
@@ -260,14 +264,15 @@ ccurate archive-manage PROJECT TARGET review-move FROM TO --links
 ccurate archive-manage PROJECT TARGET accept-move FROM TO TOKEN
 ccurate archive-manage PROJECT TARGET review-remove PATH --links
 ccurate archive-manage PROJECT TARGET remove PATH TOKEN
-ccurate archive-manage PROJECT TARGET recover PATH
+ccurate archive-manage PROJECT TARGET review-recover PATH --links
+ccurate archive-manage PROJECT TARGET recover PATH TOKEN
 ~~~
 
 - **New folder.** Enter the new relative path under **Manage files**. Press **F7** to review creating one real folder with mode `0700` under an existing parent. Confirm separately. An interrupted creation can be reviewed again if the archive has a matching ownership marker. An ambiguous existing path blocks creation.
 - **Physical move.** Use **F6** in the expanded management panel for an indexed file or folder containing verified nonempty content. Both parents must exist. Untracked descendants, unfinished transfers, unsafe links and name collisions block the operation. The review shows affected original names. Confirmation checks the subtree again and uses an exclusive rename within the archive. If interrupted after changing the path, inspect both paths and reconcile the external move before doing more work.
 - **Externally moved path.** Supply the missing recorded path and the existing new path, both relative to the archive. Review checks the entire recorded subtree at the new location and requires nonempty content evidence. Acceptance rechecks the proposal and records the change. It never moves the physical files. Update the virtual plan separately if intended.
 - **Physical removal.** Review one completed, nonempty regular file with one hard link. A connected, eligible recorded original must independently pass a fresh read. The confirmation token is returned in the second field of the review. The GTK confirmation starts on Cancel. Confirming repeats the checks, moves the file into a private recovery location, publishes the mapping change and checks the staged file and original again before unlinking. An unchanged approved plan can later place the file again.
-- **Interrupted removal.** Preserve any `.ccurate/recover-<archive UUID>-<serial>` file. Inspect the ledger and use **Recover** with the exact previous relative path. Recovery checks the bytes and refuses overwrite. If the mapping was already retired, the restored file is untracked. Inspect and reconcile it before continuing. Never discard the recovery file merely because the old mapping disappeared.
+- **Interrupted removal.** Preserve any `.ccurate/recover-<archive UUID>-<serial>` file. Inspect the ledger and use **Review staged recovery without overwrite** with the exact previous relative path. Confirm with **Recover staged file**. Both steps check the staged bytes, metadata, link count, parent identity and absence of an existing name. Recovery never continues a deletion. A CLI recovery with no token remains available and performs all current checks without binding to a prior review. If the mapping was already retired, the restored file is untracked. Inspect and reconcile it before continuing. Never discard the recovery file merely because the old mapping disappeared.
 
 Mapping events preserve the original executed destination. JSONL includes the execution evidence, retired placements and mapping changes. The new record kind is 4. A previous reader that does not understand it will reject the ledger. Publishing a change needs room for a second ledger image. Recheck affected audit scopes after maintenance.
 

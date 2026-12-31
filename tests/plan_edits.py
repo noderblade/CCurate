@@ -291,6 +291,10 @@ def checkpoints():
     # Neither the target nor all source catalogs are needed to identify the remaining file.
     state_header, remaining = rows('job-progress', 'p', '0', '100')
     assert state_header == history
+    totals = ['states', '3', '7', '1', '5', '0', '0', '0', '0']
+    assert rows('job-progress', 'p', '--states') == [history, totals]
+    assert rows('job-progress', 'p', '0', '100', '--states') == [history, totals, remaining]
+    assert rows('job-progress', 'p', '1', '100', '--states') == [history, totals]
     assert remaining == ['unfinished', 'later', '5', 'Waiting for a verified source', b]
     assert rows('job-progress', 'p', '1', '100') == [history]
     assert rows('job-progress', 'p', '0', '0') == [history]
@@ -308,10 +312,13 @@ def checkpoints():
     run('bind', 'p', b, 'B')
     previous, = rows('job-progress', 'p', '0', '100')
     assert previous[3] == 'older-revision'
+    assert rows('job-progress', 'p', '--states') == [previous]
     run('execute', 'p', 'out')
     history, = rows('job-progress', 'p')
     assert history[3:] == ['same-revision', 'recorded', '4', '12', '2', '8', '1', '4', '1'], history
     assert rows("job-progress", "p", "0", "100") == [history]
+    assert rows('job-progress', 'p', '--states') == [
+        history, ['states', '4', '12', '0', '0', '0', '0', '0', '0']]
     original = item.read_bytes()
     item.write_bytes(original[:10])
     run('job-progress', 'p', expected=1)

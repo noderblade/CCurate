@@ -42,7 +42,9 @@ source UUID. File numbers are used only for checks on live handles.
 A 64-byte descriptor records absolute frame offset, 32-bit decoded and
 stored lengths, the stored bytes' SHA-256, and the first 16 bytes of the
 first basename in the frame, padded with zeroes. Equal lengths indicate raw
-bytes. Load these prefixes into a small routing table when opening. Binary
+bytes. Ordinary opens load these prefixes into a routing table. Interactive
+folder, source and location views can read just the checked pages along
+the lookup path, then build the tables after repeated probes. Both paths
 search only frame starts strictly inside a directory's direct child range.
 An equal 16-byte prefix requires comparison of the full boundary name.
 Always compare the actual name in the selected frame before returning a row.
@@ -106,7 +108,9 @@ contribute. The high two reference bits select the following encoding.
 | 2 | Posting offset | Count and ascending row IDs |
 | 3 | Posting offset | Length low word, high word, count and ascending row IDs |
 
-The first eight digest bytes on each page form an in-memory routing fence.
+The first eight digest bytes on each page form a routing fence. Short
+interactive requests check fence pages on demand. Full verification
+always reloads both complete routing tables from the pinned file.
 A search includes neighboring pages for equal prefixes and checks all
 64 digest bytes and the complete length. Matching digests with conflicting
 lengths invalidate the operation. Directory references are pairs of 32-bit

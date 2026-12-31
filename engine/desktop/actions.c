@@ -218,7 +218,7 @@ static void run_action(GtkListBox *box, GtkListBoxRow *line, gpointer data)
                               : !strcmp(name, "themes") ? "palette"
                                                         : "font");
     } else if (!strcmp(name, "help") || !strcmp(name, "legend")) {
-        gtk_menu_button_popup(GTK_MENU_BUTTON(d->help_button));
+        g_signal_emit_by_name(d->help_button, "clicked");
     } else if (!strcmp(name, "explorer")) {
         cc_toggle_explorer(d);
     } else if (!strcmp(name, "layout") || !strcmp(name, "sort")) {

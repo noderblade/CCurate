@@ -80,6 +80,22 @@ The desktop can reuse one complete order across pages while the query, order, sc
 
 For a synthetic benchmark, build with `make out/catalog-scale`, then run `CC_BENCH_RESULTS=1 out/catalog-scale 17000000`. It times the first 100 rows and a cached middle page against a flat, single-source catalog. These timings exclude disk enumeration, GTK drawing and multi-source merging.
 
+## Mark a page or the entire result
+
+Clicking a path changes focus. **Ctrl+click** and **Space** toggle an individual mark. **Insert** toggles the focused row and advances. Use **Selection → Mark page** for the current page or **Mark all matching results** for the complete applied filter. Clear any previous selection first.
+
+The review strip counts marks, hidden marks and current matches. Individual marks stay with their tab when the filter, order or page changes. After navigation choose **Include hidden** to recover off-page marks for an action or **Keep visible only** to discard them. Statistics and Disk Usage follow the visible subset until you include hidden marks. Marked reports, plan edits, bulk review and manual analysis require an explicit choice when some marks are hidden.
+
+Up to 512 matching paths and 4 MiB of raw path names are editable as individual marks. Larger selections keep only the current result scope and project snapshot. They survive paging and sorting. Applying a different query, folder, eligibility filter or project revision clears that whole selection. Clear the selection before editing individual marks. A whole scope is temporary and is never serialized as millions of paths.
+
+**F5** shows the effect before a whole-scope edit. Large Files selections include the matching immediate children and their subtrees under the selected output folder. Large Find selections place matching regular files under separate source UUIDs. Comparison lists choose the same original paths as their displayed representatives. Review skipped entries and duplicate counts before confirming. The engine evaluates the entire predicate before the first placement. After 65,536 results it uses a private temporary stream of catalog and row numbers.
+
+~~~sh
+ccurate scope PROJECT --mark directory UUID Photos .raw all
+ccurate impact-results PROJECT --from Incoming directory UUID Photos .raw eligible
+ccurate impact-results PROJECT --from Incoming groups sources 2 UUID_A UUID_B
+~~~
+
 ## Filter aliases before selecting one per content group
 
 Add `distinct:yes` to a compound query to retain a single representative of each matching, verified, nonempty content group. The path conditions run before choosing the representative. A matching alias remains visible even when the first known path does not match. Bare All Content uses this view. A normal search can also include empty files and unresolved rows.

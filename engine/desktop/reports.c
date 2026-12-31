@@ -1,5 +1,6 @@
 #include "ui.h"
 #include "usage.h"
+#include "marks.h"
 
 static const char *usage_measure(const struct page *p)
 {
@@ -114,6 +115,8 @@ static void save_report(GtkWidget *button, gpointer data)
     g_ptr_array_add(args, g_object_get_data(G_OBJECT(button), "format"));
     g_autoptr(GPtrArray) ids = g_ptr_array_new_with_free_func(g_free);
     gboolean marked = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "marked"));
+    if ((marked || p->type == files) && !cc_marks_ready(p))
+        return;
     if (p->type == usage) {
         if (!append_usage(p, args)) {
             message(d, "Apply the chart changes and review the report scope first.");

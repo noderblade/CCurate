@@ -80,6 +80,9 @@ def check_project(reader, directory):
         shutil.copyfile(directory / "offline.ccp", project)
         pristine = project.read_bytes()
         info = dict(run(reader, "project-info", project))
+        run(reader, "new-draft", Path(work) / "blocked.ccp", "Blocked", "--from", project,
+            info["publication"], fail=True)
+        assert not (Path(work) / "blocked.ccp").exists() and project.read_bytes() == pristine
         assert info["label"] == "Read-only fixture" and info["state"] == "approved", info
         assert info["sources"] == "2" and info["placements"] == "305", info
         assert info["additional_originals"] == "2" and info["decisions"] == "2"
@@ -356,6 +359,10 @@ def check_native_scan(reader):
             "--place", "alias", "b")
         summary = dict(run(reader, "project-info", draft))
         assert summary["sources"] == "2" and summary["placements"] == "1", summary
+        run(reader, "new-draft", Path(work) / "replaced.ccp", "Changed", "--from", draft,
+            summary["publication"], "--catalog", updated, new["publication"], "--catalog",
+            second, dict(run(reader, "info", second))["publication"], fail=True)
+        assert not (Path(work) / "replaced.ccp").exists()
         print("Native scan, refresh, rehash, busy file retry and no-replace publication passed.")
 
 
@@ -388,14 +395,82 @@ def check_draft(reader, catalog, token, encoded):
         run(reader, "project-show", draft, encoded)
         run(reader, "project-show", draft, "Other", fail=True)
         run(reader, "project-show", draft, "Selected/first")
+        continued = Path(work) / "continued.ccp"
+        base = [continued, "Continued", "--from", draft, summary["publication"]]
+        run(reader, "new-draft", *base, fail=True)
+        run(reader, "new-draft", *base[:-1], "replaced", *attached[2:], fail=True)
+        run(reader, "new-draft", *base, "--move", "Selected/first", "Images/photo-299",
+            *attached[2:], fail=True)
+        assert not continued.exists()
+        changes = [*base, "--move", "Images", "Photos", "--remove", "Selected/zero",
+                   *attached[2:], "--place", "alias.bin", "other"]
+        run(reader, "preview-draft", *changes)
+        assert not continued.exists()
+        run(reader, "new-draft", *changes)
+        assert data == draft.read_bytes()
+        next_summary = dict(run(reader, "project-info", continued))
+        assert next_summary["placements"] == "304" and next_summary["empty"] == "0"
+        assert next_summary["state"] == "draft" and next_summary["sources"] == "1"
+        assert next_summary["revision"] != summary["revision"]
+        run(reader, "project-show", continued, "Photos/photo-299")
+        run(reader, "project-show", continued, "Images/photo-299", fail=True)
+        run(reader, "project-show", continued, "Selected/zero", fail=True)
+        run(reader, "project-show", continued, "other")
         run(reader, "new-draft", Path(work) / "empty.ccp", "Empty")
         assert dict(run(reader, "project-info", Path(work) / "empty.ccp"))["sources"] == "0"
+        folders = Path(work) / "folders.ccp"
+        arrangement = [folders, "Folders", "--notes", "Line one\nLine two", "--folder", "One/Two"]
+        assert ["result", "0", "1", "0", "0", "0"] in run(reader, "preview-draft", *arrangement)
+        run(reader, "new-draft", *arrangement)
+        extra = dict(run(reader, "project-info", folders))
+        assert extra["explicit_directories"] == "1"
+        assert unquote_to_bytes(extra["notes"]) == b"Line one\nLine two"
+        assert dict(run(reader, "project-show", folders, "One/Two"))["creation"] == "Virtual folder"
     print("New checked drafts, explicit attachment, folder placement and duplicate review passed.")
+
+
+def check_draft_facts(reader, cli):
+    """Continue a formerly approved draft, then undo both edits on the native engine."""
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work) / "source"
+        root.mkdir()
+        original_file = root / "file"
+        original_file.write_bytes(b"approved bytes")
+        original_file.chmod(0o640)
+        catalog = Path(work) / "source.cci"
+        project = Path(work) / "draft.ccp"
+        run(cli, "init", project, "Draft")
+        uid = run(cli, "scan", project, catalog, root, "Disk", "Comment")[0][0]
+        run(cli, "set-notes", project, "notes")
+        run(cli, "tag", project, uid, "file", "content", "label", "on")
+        run(cli, "add", project, uid, "file", "Before")
+        run(cli, "approve", project)
+        run(cli, "move", project, "Before", "After")
+        original_image = project.read_bytes()
+        source = dict(run(reader, "info", catalog))
+        header = dict(run(reader, "project-info", project))
+        before = dict(run(reader, "project-show", project, "After"))
+        assert header["state"] == "draft" and before["mode"] == "0640", before
+        continued = Path(work) / "continued.ccp"
+        run(reader, "new-draft", continued, "Version", "--from", project, header["publication"],
+            "--move", "After", "Next", "--catalog", catalog, source["publication"])
+        assert project.read_bytes() == original_image
+        after = dict(run(reader, "project-show", continued, "Next"))
+        assert after == dict(before, destination="Next"), after
+        assert dict(run(reader, "project-info", continued))["notes"] == "notes"
+        assert run(reader, "project-decisions", project) == run(reader, "project-decisions", continued)
+        run(cli, "undo", continued)
+        assert dict(run(reader, "project-show", continued, "After")) == before
+        run(cli, "undo", continued)
+        assert dict(run(reader, "project-show", continued, "Before")) == dict(before, destination="Before")
+    print("Approved metadata, notes, labels and cross-application undo history passed.")
 
 
 def check(reader, directory):
     if os.name == "nt":
         check_native_scan(reader)
+    elif reader.with_name("ccurate").is_file():
+        check_draft_facts(reader, reader.with_name("ccurate"))
     check_project(reader, directory)
     check_archive(reader, directory)
     check_payloads(reader, directory)

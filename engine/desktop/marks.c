@@ -1,0 +1,196 @@
+#include "marks.h"
+
+static GStrv capture(const struct page *p)
+{
+    GPtrArray *args = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(args, g_strdup(p->desk->snapshot));
+    if (p->type == files) {
+        g_ptr_array_add(args, g_strdup("directory"));
+        g_ptr_array_add(args, g_strdup(p->id));
+        g_ptr_array_add(args, g_strdup(p->path));
+        g_ptr_array_add(args, g_strdup(p->folder_filter ? p->folder_filter : ""));
+        gboolean eligible = g_object_get_data(G_OBJECT(p->box), "pending-only") != NULL;
+        g_ptr_array_add(args, g_strdup(eligible ? "eligible" : "all"));
+    } else if (*p->id && g_str_has_prefix(p->path, "@groups:")) {
+        g_auto(GStrv) parts = g_strsplit(p->path, ":", -1);
+        g_ptr_array_add(args, g_strdup("groups"));
+        for (guint i = 1; parts[i]; ++i)
+            g_ptr_array_add(args, g_strdup(parts[i]));
+    } else if (*p->id) {
+        g_ptr_array_add(args, g_strdup(*p->path ? "pair" : "single"));
+        g_ptr_array_add(args, g_strdup(p->id));
+        if (*p->path)
+            g_ptr_array_add(args, g_strdup(p->path));
+    } else if (*p->path) {
+        g_ptr_array_add(args, g_strdup("search"));
+        g_ptr_array_add(args, g_string_free(search_expression(p->path), FALSE));
+    } else if (p->desk->unavailable) {
+        g_ptr_array_add(args, g_strdup("groups"));
+        g_ptr_array_add(args, g_strdup("min-sources"));
+        g_ptr_array_add(args, g_strdup("1"));
+        for (guint i = 0; i < p->desk->sources->len; ++i) {
+            char **s = g_ptr_array_index(p->desk->sources, i);
+            if (g_strcmp0(s[field_count], "missing"))
+                g_ptr_array_add(args, g_strdup(s[uuid]));
+        }
+    } else {
+        g_ptr_array_add(args, g_strdup("content"));
+    }
+    g_ptr_array_add(args, NULL);
+    return (GStrv)g_ptr_array_free(args, FALSE);
+}
+
+void cc_marks_reset(struct page *p)
+{
+    g_object_set_data(G_OBJECT(p->box), "whole-match", NULL);
+    g_object_set_data(G_OBJECT(p->box), "selecting-all", NULL);
+    g_object_set_data(G_OBJECT(p->review), "hidden-ok", NULL);
+}
+
+char **cc_whole_marks(struct page *p)
+{
+    return g_object_get_data(G_OBJECT(p->box), "whole-match");
+}
+
+static gboolean same_scope(const struct page *p, char **scope)
+{
+    if (!scope)
+        return FALSE;
+    g_auto(GStrv) current = capture(p);
+    for (guint i = 0;; ++i) {
+        if (g_strcmp0(current[i], scope[i]))
+            return FALSE;
+        if (!scope[i])
+            return TRUE;
+    }
+}
+
+void cc_marks_validate(struct page *p)
+{
+    if (cc_whole_marks(p) && !same_scope(p, cc_whole_marks(p))) {
+        cc_marks_reset(p);
+        message(p->desk, "Whole selection cleared because the applied scope or project changed.");
+    }
+    g_object_set_data(G_OBJECT(p->box), "selecting-all", NULL);
+    gpointer recover = g_object_steal_data(G_OBJECT(p->box), "recover-all");
+    g_object_set_data(G_OBJECT(p->review), "hidden-ok", recover);
+}
+
+/* No path from a late or incomplete response enters the tab's selection.
+ * Check the same snapshot used for the count and keep the prior page live. */
+static void ready(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    g_auto(GStrv) scope = g_object_steal_data(G_OBJECT(p->box), "selecting-all");
+    guint64 *count = g_object_get_data(G_OBJECT(p->box), "result-count");
+    p->impact_pending = FALSE;
+    g_object_set_data(G_OBJECT(p->header), "directory-progress", NULL);
+    gtk_widget_set_visible(p->review, FALSE);
+    if (error || !count || !p->table || !same_scope(p, scope) || g_hash_table_size(p->marks)) {
+        message(d, error ? error : "Scope changed. Review the current results.");
+        return;
+    }
+    g_autoptr(GHashTable) marked = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    for (char **it = lines; it && *it; ++it) {
+        if (!strcmp(*it, "whole")) {
+            g_object_set_data_full(G_OBJECT(p->box), "whole-match", g_steal_pointer(&scope),
+                                   (GDestroyNotify)g_strfreev);
+            render(p);
+            return;
+        }
+        g_auto(GStrv) row = fields(*it, 3);
+        if (!row || strcmp(row[0], "mark"))
+            continue;
+        char *key = p->type == files ? g_strdup(row[2]) : g_strconcat(row[1], ":", row[2], NULL);
+        g_hash_table_add(marked, key);
+    }
+    if (g_hash_table_size(marked) != *count) {
+        message(d, "Results changed. Apply the filter and check the new count.");
+        return;
+    }
+    g_hash_table_unref(p->marks);
+    p->marks = g_steal_pointer(&marked);
+    replace(&p->batch_dest, d->dest);
+    g_object_set_data(G_OBJECT(p->box), "recover-all", GINT_TO_POINTER(1));
+    render(p);
+}
+
+void cc_mark_matches(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    GtkWidget *menu = gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER);
+    if (menu)
+        gtk_popover_popdown(GTK_POPOVER(menu));
+    guint64 *count = g_object_get_data(G_OBJECT(p->box), "result-count");
+    if (p->desk->busy || p->desk->loading || p->impact_pending || !p->table || !count || !*count ||
+        g_object_get_data(G_OBJECT(p->review), "all-files") || g_hash_table_size(p->marks) ||
+        cc_whole_marks(p)) {
+        message(p->desk, "Apply a nonempty result and clear prior marks first.");
+        return;
+    }
+    for (GtkWidget *w = gtk_widget_get_first_child(p->header); w;
+         w = gtk_widget_get_next_sibling(w)) {
+        if (!GTK_IS_ENTRY(w))
+            continue;
+        const char *applied = p->type == search ? p->path : p->folder_filter;
+        if (strcmp(gtk_editable_get_text(GTK_EDITABLE(w)), applied ? applied : "")) {
+            message(p->desk, "Press Enter to apply the filter before marking all matches.");
+            return;
+        }
+    }
+    GStrv scope = capture(p);
+    /* Large scopes remain constant-size even on the first and last pages of
+     * an index with millions of paths. No full result scan on this action. */
+    if (*count > 512) {
+        g_object_set_data_full(G_OBJECT(p->box), "whole-match", scope, (GDestroyNotify)g_strfreev);
+        render(p);
+        return;
+    }
+    g_object_set_data_full(G_OBJECT(p->box), "selecting-all", scope, (GDestroyNotify)g_strfreev);
+    p->impact_pending = TRUE;
+    p->impact_valid = FALSE;
+    gtk_widget_set_visible(p->review, TRUE);
+    gtk_label_set_text(GTK_LABEL(p->summary), "Marking matches across all pages…");
+    g_object_set_data(G_OBJECT(p->header), "directory-progress", p->summary);
+    g_autoptr(GPtrArray) args = g_ptr_array_new();
+    g_ptr_array_add(args, p->desk->cli);
+    g_ptr_array_add(args, "scope");
+    g_ptr_array_add(args, p->desk->project);
+    g_ptr_array_add(args, "--mark");
+    for (guint i = 1; scope[i]; ++i)
+        g_ptr_array_add(args, scope[i]);
+    g_ptr_array_add(args, NULL);
+    submit(p->desk, p, ready, (const char **)args->pdata);
+}
+
+gboolean cc_include_hidden(const struct page *p)
+{
+    return g_object_get_data(G_OBJECT(p->review), "hidden-ok") != NULL;
+}
+
+gboolean cc_marks_ready(struct page *p)
+{
+    if (cc_whole_marks(p)) {
+        message(p->desk, "Whole selection active. Use F5 to review it or clear to edit paths.");
+        return FALSE;
+    }
+    if (cc_hidden_marks(p) && !cc_include_hidden(p)) {
+        message(p->desk, "Choose Include hidden or Keep visible only in this tab first.");
+        return FALSE;
+    }
+    return TRUE;
+}
+
+GHashTable *cc_visible_marks(struct page *p)
+{
+    if (cc_include_hidden(p))
+        return g_hash_table_ref(p->marks);
+    GHashTable *visible = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    GtkWidget *first = p->table ? gtk_widget_get_first_child(p->table) : NULL;
+    for (GtkWidget *w = first; w; w = gtk_widget_get_next_sibling(w)) {
+        GtkWidget *check = g_object_get_data(G_OBJECT(w), "mark-check");
+        const char *key = check ? g_object_get_data(G_OBJECT(check), "path") : NULL;
+        if (key && g_hash_table_contains(p->marks, key))
+            g_hash_table_add(visible, g_strdup(key));
+    }
+    return visible;
+}

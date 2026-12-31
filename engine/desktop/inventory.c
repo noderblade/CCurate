@@ -1,4 +1,4 @@
-#include "ui.h"
+#include "confirmation.h"
 
 #ifdef G_OS_UNIX
 #include <stdio.h>
@@ -7,14 +7,8 @@
 /* A page change must never trigger another physical read of the volume. */
 static void use_candidate(GtkWidget *button, gpointer data)
 {
-    struct page *p = data;
-    GObject *obj = G_OBJECT(p->box);
-    gtk_expander_set_expanded(g_object_get_data(obj, "manage"), TRUE);
-    gtk_editable_set_text(g_object_get_data(obj, "recorded"),
-                          g_object_get_data(G_OBJECT(button), "from"));
-    gtk_editable_set_text(g_object_get_data(obj, "actual"),
-                          g_object_get_data(G_OBJECT(button), "to"));
-    gtk_widget_grab_focus(g_object_get_data(obj, "actual"));
+    cc_select_archive_item(data, g_object_get_data(G_OBJECT(button), "from"),
+                           g_object_get_data(G_OBJECT(button), "to"));
 }
 
 static void inventory_page(GtkWidget *button, gpointer data)
@@ -51,14 +45,15 @@ static void inventory_page(GtkWidget *button, gpointer data)
             goto fail;
         GtkWidget *item = row(rows, 10);
         caption(item, "gold", "%s", f[1]);
-        stretch(caption(item, "mono", "%s", f[2]));
+        g_autofree char *shown = cc_display_path(f[2]);
+        stretch(caption(item, "mono", "%s", shown));
         g_autofree char *bytes = size_text(f[4]);
         caption(item, "mono", "%s", bytes);
         if (*f[3]) {
-            g_autofree char *recorded = g_utf8_make_valid(f[3], -1);
+            g_autofree char *recorded = cc_display_path(f[3]);
             caption(rows, "sub", "Matching recorded destination    /    %s", recorded);
-            if (p->desk->project && *p->desk->project && g_utf8_validate(f[2], -1, NULL) &&
-                g_utf8_validate(f[3], -1, NULL)) {
+            if (p->desk->project && *p->desk->project && !strcmp(f[1], "candidate") &&
+                g_utf8_validate(f[2], -1, NULL) && !strpbrk(f[2], "\r\n\t")) {
                 GtkWidget *choose_move = action(item, "Review mapping", "link",
                                                 G_CALLBACK(use_candidate), p);
                 g_object_set_data_full(G_OBJECT(choose_move), "from", g_strdup(f[3]), g_free);

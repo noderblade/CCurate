@@ -50,6 +50,7 @@ struct cc_catalog {
     char *strings;
     const char **rules;
     uint8_t *fences, *names;
+    unsigned probes;
     uint8_t *frame;
     uint32_t frame_index, frame_size;
     char *parent;
@@ -152,6 +153,7 @@ int cc_verify_body(struct cc_catalog *c, struct cc_error *err);
 int cc_read_at(int fd, void *data, size_t n, uint64_t off, struct cc_error *err);
 int cc_page_write(FILE *fp, uint8_t *data, unsigned type, uint64_t index, const uint8_t tag[16],
                   struct cc_error *err);
+int cc_load_routes(struct cc_catalog *c, struct cc_error *err);
 const uint8_t *cc_page_read(struct cc_catalog *c, unsigned type, uint64_t row,
                             struct cc_error *err);
 int cc_frame_read(struct cc_catalog *c, uint32_t row, struct cc_error *err);

@@ -14,6 +14,7 @@ int cc_index_item(struct cc_project *p, size_t i, struct cc_error *err);
 int cc_reindex(struct cc_project *p, struct cc_error *err);
 int cc_check_plan(struct cc_project *p, struct cc_batch *batch, struct cc_error *err);
 void cc_release_delta(struct cc_delta *d);
+int cc_apply_delta(struct cc_project *p, struct cc_delta *d, struct cc_error *err);
 struct cc_delta *cc_remember_edit(struct cc_project *p, enum cc_edit op, size_t n,
                                   size_t spans, struct cc_error *err);
 size_t cc_decision_position(const struct cc_project *p, const struct cc_decision *key);

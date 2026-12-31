@@ -28,7 +28,7 @@ The Windows command accepts the same scope choices.
 
 Use exact relative names with forward slashes. The source and catalog directory must support stable handle identity and directory observations. The writer refuses existing destinations, builds a private sibling, checks the complete catalog and publishes the verified handle without replacement. Failed or cancelled listings cannot replace an existing catalog. Keep sufficient free space on the catalog volume for the temporary index runs. A filesystem unable to support these operations requires another location.
 
-The scanner checks the primary stream with SHA-512 under a read handle that excludes writers and deletion. It records Windows file attributes, available timestamps at 100 ns precision, projected Linux modes, local destination ownership and bounded embedded fields. Numeric POSIX owners are unavailable. Windows ACLs and alternate streams are excluded. Reparse points and devices are recorded as special entries without following them. A locked or unreadable file stays unverified and shows its last cause in Details. Reconnect or close writers, then refresh to retry these observations. Native in-place updates, individual retries, editing already saved projects and transfer writes are unavailable.
+The scanner checks the primary stream with SHA-512 under a read handle that excludes writers and deletion. It records Windows file attributes, available timestamps at 100 ns precision, projected Linux modes, local destination ownership and bounded embedded fields. Numeric POSIX owners are unavailable. Windows ACLs and alternate streams are excluded. Reparse points and devices are recorded as special entries without following them. A locked or unreadable file stays unverified and shows its last cause in Details. Reconnect or close writers, then refresh to retry these observations. Native in-place updates, individual file retries, in-place project edits and transfer writes are unavailable.
 
 ## Refresh a Windows catalog
 
@@ -60,7 +60,9 @@ The response includes the path, observed bytes and separate content, attribute a
 
 Open **New project and virtual output**. Choose a title and an unused absolute .ccp path outside all source folders. Use **Attach open catalog** to include the catalog you are inspecting. To select a file or a complete folder, click its name and choose **Add to new draft** in Recorded details. This also attaches its catalog. Open another catalog to continue selecting across sources. The draft keeps each explicit publication and its selections as you browse.
 
-Edit the destination beside each selection. These are virtual paths with forward slashes and the reader's percent escapes. Use **Remove choice** or **Detach from draft** to undo selections before saving. Neither operation changes files on disk. **Review draft** validates the catalogs, rejects conflicting names and reports the planned size and repeated placements. One nonempty payload appears only once. The first selection keeps its name and metadata preference. Empty files remain individual. **Create draft** verifies the newly encoded project before publishing it without replacement, then opens it for inspection.
+Use **Add virtual folder** to retain an empty output folder. Enter project notes if needed. A blank notes field keeps the existing notes when continuing a draft. The CLI accepts <code>--notes TEXT</code> and repeated <code>--folder PATH</code> before the catalog groups. A quoted empty notes argument clears existing notes.
+
+Edit the destination beside each selection. These are virtual paths with forward slashes and the reader's percent escapes. Use **Remove choice** or **Detach from draft** to undo selections before saving. Neither operation changes files on disk. **Review draft** validates the catalogs, rejects conflicting names and reports planned files, folders, empty files, total bytes, omissions and repeated placements. One nonempty payload appears only once. The first selection keeps its name and metadata preference. Empty files remain individual. **Create draft** verifies the newly encoded project before publishing it without replacement, then opens it for inspection.
 
 The CLI supports the same operation. Use the publication shown by <code>info</code> in place of TOKEN. Repeat the catalog group to add sources, or omit all groups for an empty project.
 
@@ -70,7 +72,22 @@ The CLI supports the same operation. Use the publication shown by <code>info</co
 .\out\ccurate-reader.exe new-draft C:\Plans\trip.ccp "Trips" --catalog C:\Catalogs\photos.cci TOKEN --place Family Photos/Family
 ~~~
 
-Both commands verify only the explicitly chosen catalogs. Neither opens original files or reconnects a stored binding. The application rejects unverified files and special objects in a placement. Limit very large selections to complete folders where possible, because Windows limits the length of a command line. The draft records portable catalog paths such as <code>/C:/Catalogs/photos.cci</code> with empty source bindings. On Linux, use **Locate catalog** for each source and explicitly bind the live roots before approval and copying. The Linux workspace can undo the selection as one edit. Windows can inspect a saved project but cannot approve, modify or execute it.
+Both commands verify only the explicitly chosen catalogs. Neither opens original files or reconnects a stored binding. The application rejects unverified files and special objects in a placement. Limit very large selections to complete folders where possible, because Windows limits the length of a command line. The draft records portable catalog paths such as <code>/C:/Catalogs/photos.cci</code> with empty source bindings. On Linux, use **Locate catalog** for each source and explicitly bind the live roots before approval and copying. The Linux workspace can undo the selection as one edit. Windows can continue an unapproved draft as a separate version. Approval and execution remain unavailable on Windows.
+
+### Continue a draft
+
+Choose **Open project**, then **Continue open draft**. Select **Use this catalog path** for each source you want to confirm under **Source contributions**. Review the displayed paths before doing this, especially on network shares. If a link is missing or has moved, use **Open catalog** and **Attach open catalog** for that publication instead. All saved sources require explicit confirmation. No catalog path is opened merely by loading a project.
+
+Select a placement under **Virtual output**. Queue **Move in new draft** with a relative output path, or choose **Omit from new draft**. These edits also cover descendants of a selected folder. **Undo choice** removes one proposed change before saving. To add files, open a confirmed or additional catalog and select **Add to new draft**. Enter a new project filename and use **Review draft**, then **Create draft**. The original project stays untouched. The new revision keeps the existing notes, layout, decisions, undo history, bindings and stored metadata. New edits follow the same undo and redo rules as on Linux.
+
+For example, use the publication from <code>project-info</code> as BASE and the confirmed catalog publication as TOKEN. State virtual changes before the catalog groups.
+
+~~~powershell
+.\out\ccurate-reader.exe preview-draft C:\Plans\next.ccp "Trips" --from C:\Plans\trip.ccp BASE --move Photos/Family Family --catalog C:\Catalogs\photos.cci TOKEN
+.\out\ccurate-reader.exe new-draft C:\Plans\next.ccp "Trips" --from C:\Plans\trip.ccp BASE --move Photos/Family Family --catalog C:\Catalogs\photos.cci TOKEN
+~~~
+
+Use <code>--remove DESTINATION</code> to omit a placement from the new version. A different project publication or catalog token prevents the edit. Review a replacement catalog in the main workspace first. Approved projects and projects with a bound archive remain read-only in this view.
 
 ## Browse in GTK
 

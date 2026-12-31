@@ -2,6 +2,7 @@
  * pointers into a project or evidence authorizing a transfer. */
 #include "internal.h"
 #include "search.h"
+#include "selection.h"
 
 #include <inttypes.h>
 #include <stdlib.h>
@@ -552,6 +553,25 @@ static int add_scope(struct build *b, const char *op, int n, char **args, struct
         }
     }
     return 0;
+}
+
+/* The same source order determines both the displayed representative and
+ * the path selected by a whole-result action. No sort vector is necessary. */
+int cc_match_groups(struct cc_project *p, int n, char **args, cc_group_fn visit, void *ctx,
+                    struct cc_error *err)
+{
+    if (n >= 3 && !strcmp(args[0], "groups"))
+        return cc_visit_groups(p, n - 3, args + 3, args[1], args[2], visit, ctx, err);
+    if (n == 1 && !strcmp(args[0], "content"))
+        return cc_visit_groups(p, 0, NULL, NULL, NULL, visit, ctx, err);
+    if (!((n == 3 && !strcmp(args[0], "pair")) || (n == 2 && !strcmp(args[0], "single"))))
+        return cc_fail(err, "Invalid selected result scope");
+    struct build b = {.p = p};
+    int rc = add_scope(&b, args[0], n + 2, args + 1, err);
+    if (!rc)
+        rc = cc_visit_groups(p, b.n, b.ids, args[0], NULL, visit, ctx, err);
+    free(b.ids);
+    return rc;
 }
 
 static int collect(struct build *b, const char *op, char **args, struct cc_error *err)

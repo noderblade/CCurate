@@ -334,17 +334,16 @@ static int project_query(const struct cc_project *p, const char *token, const ch
     return 0;
 }
 
-int cc_read_project(const char *file, const char *publication, const char *op, int n,
-                    char **args, struct cc_error *err)
+FILE *cc_open_project_image(const char *file, struct cc_project *p, struct cc_error *err)
 {
     uint64_t length = 0;
 #ifdef _WIN32
     int fd = cc_windows_open(file, err);
     if (fd < 0)
-        return -1;
+        return NULL;
     if (cc_windows_size(fd, &length, err)) {
         close(fd);
-        return -1;
+        return NULL;
     }
 #else
     int fd = open(file, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
@@ -353,18 +352,30 @@ int cc_read_project(const char *file, const char *publication, const char *op, i
         flock(fd, LOCK_SH | LOCK_NB)) {
         if (fd >= 0)
             close(fd);
-        return cc_fail(err, "Choose an available regular project file");
+        cc_fail(err, "Choose an available regular project file");
+        return NULL;
     }
     length = (uint64_t)st.st_size;
 #endif
     FILE *stream = fdopen(fd, "rb");
     if (!stream) {
         close(fd);
-        return cc_fail(err, "Cannot open project for reading");
+        cc_fail(err, "Cannot open project for reading");
+        return NULL;
     }
+    if (cc_project_decode(stream, length, p, err)) {
+        fclose(stream);
+        return NULL;
+    }
+    return stream;
+}
+
+int cc_read_project(const char *file, const char *publication, const char *op, int n,
+                    char **args, struct cc_error *err)
+{
     struct cc_project p = {0};
-    int rc = cc_project_decode(stream, length, &p, err);
-    fclose(stream);
+    FILE *stream = cc_open_project_image(file, &p, err);
+    int rc = stream ? fclose(stream) : -1;
     if (!rc) {
         char token[65];
         cc_hex(p.prior, 32, token);

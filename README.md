@@ -44,7 +44,7 @@ export LDFLAGS="-L$(brew --prefix openssl@3)/lib -L$(brew --prefix zstd)/lib"
 gmake all
 ~~~
 
-On Windows, the [UCRT64 application](engine/windows/README.md) scans a reviewed folder into a new catalog and reads closed projects, catalogs and portable archive ledgers. GTK shows planned placements, original names, recorded suppliers, mapping history and decisions without opening any original or destination path. The reader CLI can check a selected local file against its catalog entry. Keep both executables together. Project writes, archive execution, live audits and restoration remain unavailable on Windows.
+On Windows, the [UCRT64 application](engine/windows/README.md) scans or refreshes a source into a new catalog, lists paths needing attention, and reads projects and portable archive ledgers. Build a virtual output from selected catalogs or continue an existing draft in a separate project file. The original project stays untouched. Review the proposed paths and totals before saving. Opening a project, catalog or archive never opens its recorded source paths. An explicit check can compare local bytes with an entry or with the archive ledger. Keep both executables together. Physical migration, archive edits and restoration require the full engine.
 
 ## First project
 

@@ -1,11 +1,103 @@
-#include "ui.h"
+#include "confirmation.h"
+
+/* A review owns only its two choices. Do not steal navigation keys from the
+ * selectable text or activate a choice from another tab or an earlier review. */
+static gboolean choice_key(GtkEventControllerKey *keys, guint key, guint code,
+                           GdkModifierType modifiers, gpointer data)
+{
+    (void)code;
+    (void)data;
+    GtkWidget *scope = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(keys));
+    GtkRoot *window = scope ? gtk_widget_get_root(scope) : NULL;
+    if (!window || (modifiers & (GDK_CONTROL_MASK | GDK_ALT_MASK)))
+        return FALSE;
+    GtkWidget *focus = gtk_root_get_focus(window);
+    GtkWidget *cancel = g_object_get_data(G_OBJECT(keys), "cancel");
+    GtkWidget *apply = g_object_get_data(G_OBJECT(keys), "apply");
+    if (!focus || !gtk_widget_is_ancestor(focus, scope))
+        return FALSE;
+    if (key == GDK_KEY_Escape)
+        focus = cancel;
+    else if (focus != cancel && focus != apply)
+        return FALSE;
+    else if (key == GDK_KEY_Left || key == GDK_KEY_KP_Left ||
+             (focus == apply && (key == GDK_KEY_ISO_Left_Tab ||
+                                (key == GDK_KEY_Tab && (modifiers & GDK_SHIFT_MASK)))))
+        return gtk_widget_grab_focus(cancel);
+    else if (key == GDK_KEY_Right || key == GDK_KEY_KP_Right ||
+             (focus == cancel && key == GDK_KEY_Tab && !(modifiers & GDK_SHIFT_MASK)))
+        return gtk_widget_grab_focus(apply);
+    else if ((modifiers & GDK_SHIFT_MASK) ||
+             (key != GDK_KEY_space && key != GDK_KEY_Return && key != GDK_KEY_KP_Enter))
+        return FALSE;
+    if (gtk_widget_is_sensitive(focus))
+        g_signal_emit_by_name(focus, "clicked");
+    return TRUE;
+}
+
+void cc_review_choices(GtkWidget *scope, GtkWidget *cancel, GtkWidget *apply)
+{
+    GtkEventController *keys = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+    g_object_set_data(G_OBJECT(keys), "cancel", cancel);
+    g_object_set_data(G_OBJECT(keys), "apply", apply);
+    g_object_set_data(G_OBJECT(cancel), "review-keys", keys);
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(choice_key), NULL);
+    gtk_widget_add_controller(scope, keys);
+    gtk_widget_set_focusable(cancel, TRUE);
+    gtk_widget_set_focusable(apply, TRUE);
+    gtk_widget_grab_focus(cancel);
+}
 
 static void reset_review(GtkWidget *field, gpointer data)
 {
     struct page *p = data;
     (void)field;
+    g_object_set_data(G_OBJECT(p->box), "maintenance-action", NULL);
     g_object_set_data(G_OBJECT(p->box), "maintenance", NULL);
     clear_box(g_object_get_data(G_OBJECT(p->box), "maintenance-review"));
+}
+
+static void collapse_review(GtkExpander *expander, GParamSpec *spec, gpointer data)
+{
+    (void)spec;
+    if (!gtk_expander_get_expanded(expander))
+        reset_review(NULL, data);
+}
+
+static void clear_item(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct page *p = data;
+    GObject *obj = G_OBJECT(p->box);
+    GtkEditable *from = g_object_get_data(obj, "recorded");
+    g_object_set_data(G_OBJECT(from), "raw-destination", NULL);
+    gtk_editable_set_editable(from, TRUE);
+    gtk_editable_set_text(from, "");
+    gtk_editable_set_text(g_object_get_data(obj, "actual"), "");
+    reset_review(NULL, p);
+}
+
+void cc_select_archive_item(struct page *p, const char *path, const char *candidate)
+{
+    GObject *obj = G_OBJECT(p->box);
+    GtkExpander *manage = g_object_get_data(obj, "manage");
+    if (!manage || !path || !*path || p->desk->busy || p->desk->loading)
+        return;
+    clear_item(NULL, p);
+    gtk_expander_set_expanded(manage, TRUE);
+    GtkEditable *from = g_object_get_data(obj, "recorded");
+    gboolean raw = !g_utf8_validate(path, -1, NULL) || strpbrk(path, "\r\n\t");
+    g_autofree char *escaped = raw ? g_uri_escape_string(path, "/", FALSE) : NULL;
+    gtk_editable_set_text(from, raw ? escaped : path);
+    gtk_editable_set_editable(from, !raw);
+    if (raw)
+        g_object_set_data_full(G_OBJECT(from), "raw-destination", g_strdup(path), g_free);
+    if (candidate)
+        gtk_editable_set_text(g_object_get_data(obj, "actual"), candidate);
+    gtk_widget_grab_focus(g_object_get_data(obj, candidate ? "actual" : "relocate-action"));
+    message(p->desk, raw ? "Escaped recorded path selected. Clear selection to type another path."
+                         : "Review the selected archive item before making any change.");
 }
 
 static void completed_edit(struct desk *d, struct page *p, char **lines, const char *error)
@@ -36,12 +128,15 @@ static void apply_change(GtkWidget *button, gpointer data)
     struct page *p = data;
     struct desk *d = p->desk;
     char **args = g_object_get_data(G_OBJECT(p->box), "maintenance");
-    if (!args || d->busy || d->loading || !gtk_expander_get_expanded(
+    if (!args || d->busy || d->loading || !gtk_widget_is_sensitive(button) ||
+        button != g_object_get_data(G_OBJECT(p->box), "maintenance-action") ||
+        g_strcmp0(g_object_get_data(G_OBJECT(button), "snapshot"), d->snapshot) ||
+        !gtk_expander_get_expanded(
             g_object_get_data(G_OBJECT(p->box), "manage"))) {
         message(d, "Review this file in Manage files before confirming.");
         return;
     }
-    gtk_widget_set_sensitive(button, FALSE);
+    gtk_widget_set_sensitive(gtk_widget_get_parent(button), FALSE);
     submit(d, p, completed_edit, (const char **)args);
 }
 
@@ -49,7 +144,7 @@ static void reviewed(struct desk *d, struct page *p, char **lines, const char *e
 {
     GObject *obj = G_OBJECT(p->box);
     char **pending_args = g_object_get_data(obj, "maintenance");
-    if (!pending_args) {
+    if (!pending_args || !gtk_expander_get_expanded(g_object_get_data(obj, "manage"))) {
         return;
     }
     GtkWidget *review = g_object_get_data(obj, "maintenance-review");
@@ -62,28 +157,44 @@ static void reviewed(struct desk *d, struct page *p, char **lines, const char *e
     }
     gboolean folder = !strcmp(pending_args[1], "archive-folder");
     gboolean removal = !folder && !strcmp(pending_args[4], "remove");
+    gboolean recovery = !folder && !strcmp(pending_args[4], "recover");
     gboolean move = !folder && !strcmp(pending_args[4], "relocate");
     gsize n = g_strv_length(pending_args);
     char **args = g_renew(char *, g_object_steal_data(obj, "maintenance"), n + 2);
     args[n] = g_strdup(result[1]);
     args[n + 1] = NULL;
     g_object_set_data_full(obj, "maintenance", args, (GDestroyNotify)g_strfreev);
-    caption(review, "strong", "%s    /    %s", args[3], result[3]);
+    GtkWidget *panel = column(review, 8);
+    GtkWidget *frame = put(panel, gtk_scrolled_window_new(), NULL);
+    gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(frame), 92);
+    gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(frame), 240);
+    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(frame), TRUE);
+    GtkWidget *body = column(NULL, 6);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(frame), body);
+    g_autofree char *from = cc_display_path(folder ? args[4] : args[5]);
+    caption(body, "strong", "%s    /    %s", args[3], result[3]);
     const char *confirm;
     if (folder) {
-        caption(review, "gold", "Create or finish this physical archive folder?    %s", args[4]);
+        caption(body, "gold", "Create or finish this physical archive folder?    %s", from);
         confirm = "Create physical folder";
     } else if (removal) {
-        caption(review, "gold", "Permanently remove this physical file?    %s", args[5]);
-        caption(review, "sub", "A live original matched. Both copies will be checked again.");
+        caption(body, "gold", "Permanently remove this physical file?    %s", from);
+        caption(body, "sub", "A live original matched. Both copies will be checked again.");
         confirm = "Remove physical copy";
+    } else if (recovery) {
+        caption(body, "strong", "Recover the staged file at its original path?    %s", from);
+        caption(body, "sub", "Existing files are never replaced. Recovery does not resume removal.");
+        if (lines[1] && !strcmp(lines[1], "recovery\tuntracked"))
+            caption(body, "gold", "The mapping was retired. The recovered file will be untracked.");
+        confirm = "Recover staged file";
     } else {
-        caption(review, "strong", "%s mappings    %s → %s", result[2], args[5], args[6]);
+        g_autofree char *to = cc_display_path(args[6]);
+        caption(body, "strong", "%s mappings    %s → %s", result[2], from, to);
         if (move) {
-            caption(review, "gold", "Move the physical item and update its recorded paths?");
+            caption(body, "gold", "Move the physical item and update its recorded paths?");
             confirm = "Move physical item";
         } else {
-            caption(review, "sub", "Only the recorded path changes. The transfer history stays intact.");
+            caption(body, "sub", "Only the recorded path changes. The transfer history stays intact.");
             confirm = "Update mappings";
         }
     }
@@ -97,20 +208,26 @@ static void reviewed(struct desk *d, struct page *p, char **lines, const char *e
                 g_string_append_printf(links, "%s    %s → %s\n", entry[1], path, target);
             }
         }
-        caption(review, "small", "AFFECTED ORIGINALS    /    SOURCE AND ARCHIVE PATH");
-        GtkWidget *scroll = put(review, gtk_scrolled_window_new(), NULL);
-        gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), 92);
-        GtkWidget *text = gtk_label_new(links->str);
-        gtk_label_set_selectable(GTK_LABEL(text), TRUE);
-        gtk_label_set_xalign(GTK_LABEL(text), 0);
-        gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), text);
+        if (links->len) {
+            caption(body, "small", "AFFECTED ORIGINALS    /    SOURCE AND ARCHIVE PATH");
+            caption(body, "mono", "%s", links->str);
+        }
     }
-    GtkWidget *buttons = row(review, 8);
+    for (GtkWidget *child = gtk_widget_get_first_child(body); child;
+         child = gtk_widget_get_next_sibling(child)) {
+        gtk_label_set_selectable(GTK_LABEL(child), TRUE);
+        gtk_label_set_ellipsize(GTK_LABEL(child), PANGO_ELLIPSIZE_NONE);
+        gtk_label_set_wrap(GTK_LABEL(child), TRUE);
+        gtk_label_set_wrap_mode(GTK_LABEL(child), PANGO_WRAP_WORD_CHAR);
+        gtk_label_set_max_width_chars(GTK_LABEL(child), 65);
+    }
+    caption(panel, "sub", "Left and Right choose    ·    Space or Enter activates    ·    Esc cancels");
+    GtkWidget *buttons = row(panel, 8);
     GtkWidget *cancel = action(buttons, "Cancel", "primary", G_CALLBACK(reset_review), p);
-    action(buttons, confirm, "border", G_CALLBACK(apply_change), p);
-    gtk_widget_set_focusable(cancel, TRUE);
-    gtk_widget_grab_focus(cancel);
-    (void)d;
+    GtkWidget *apply = action(buttons, confirm, "border", G_CALLBACK(apply_change), p);
+    g_object_set_data_full(G_OBJECT(apply), "snapshot", g_strdup(d->snapshot), g_free);
+    g_object_set_data(obj, "maintenance-action", apply);
+    cc_review_choices(panel, cancel, apply);
 }
 
 static void request_edit(GtkWidget *button, gpointer data)
@@ -119,7 +236,9 @@ static void request_edit(GtkWidget *button, gpointer data)
     struct desk *d = p->desk;
     GObject *obj = G_OBJECT(p->box);
     const char *root_path = gtk_editable_get_text(GTK_EDITABLE(p->entry));
-    const char *from = gtk_editable_get_text(g_object_get_data(obj, "recorded"));
+    GtkEditable *recorded = g_object_get_data(obj, "recorded");
+    const char *raw = g_object_get_data(G_OBJECT(recorded), "raw-destination");
+    const char *from = raw ? raw : gtk_editable_get_text(recorded);
     const char *to = gtk_editable_get_text(g_object_get_data(obj, "actual"));
     const char *op = g_object_get_data(G_OBJECT(button), "verb");
     gboolean folder = !strcmp(op, "archive-folder");
@@ -135,11 +254,8 @@ static void request_edit(GtkWidget *button, gpointer data)
         caption(review, "gold", "Choose the archive root and enter the required relative paths.");
         return;
     }
-    if (!strcmp(op, "recover")) {
-        request(d, p, completed_edit, "archive-manage", d->project, root_path, op, from, NULL);
-        return;
-    }
-    const char *effect = relocate ? "relocate" : moving ? "accept-move" : "remove";
+    const char *effect = relocate ? "relocate" : moving ? "accept-move" :
+                         !strcmp(op, "review-recover") ? "recover" : "remove";
     const char *pending_args[] = {d->cli, folder ? "archive-folder" : "archive-manage", d->project,
                                   root_path, folder ? to : effect, folder ? NULL : from,
                                   moving ? to : NULL, NULL};
@@ -163,7 +279,9 @@ void cc_archive_management(GtkWidget *parent, struct page *p)
     GtkWidget *form = column(NULL, 6);
     gtk_expander_set_child(GTK_EXPANDER(expand), form);
     caption(form, "sub", "Ctrl+E finds moved files. Ctrl+A audits recorded outputs.");
-    GtkWidget *from = input(form, "Recorded relative path", "");
+    GtkWidget *selection = row(form, 6);
+    GtkWidget *from = input(selection, "Recorded relative path", "");
+    action(selection, "Clear selection", "link", G_CALLBACK(clear_item), p);
     GtkWidget *to = input(form, "New relative path or current path after a move", "");
     g_object_set_data(obj, "recorded", from);
     g_object_set_data(obj, "actual", to);
@@ -182,13 +300,14 @@ void cc_archive_management(GtkWidget *parent, struct page *p)
                                    G_CALLBACK(request_edit), p);
     g_object_set_data(G_OBJECT(remove_btn), "verb", "review-remove");
     g_object_set_data(obj, "remove-action", remove_btn);
-    GtkWidget *recover = action(form, "Recover staged file without overwrite", "border",
+    GtkWidget *recover = action(form, "Review staged recovery without overwrite", "border",
                                 G_CALLBACK(request_edit), p);
-    g_object_set_data(G_OBJECT(recover), "verb", "recover");
+    g_object_set_data(G_OBJECT(recover), "verb", "review-recover");
     g_object_set_data(obj, "maintenance-review", column(form, 6));
     g_signal_connect(from, "changed", G_CALLBACK(reset_review), p);
     g_signal_connect(to, "changed", G_CALLBACK(reset_review), p);
-    g_signal_connect(p->entry, "changed", G_CALLBACK(reset_review), p);
+    g_signal_connect(p->entry, "changed", G_CALLBACK(clear_item), p);
+    g_signal_connect(expand, "notify::expanded", G_CALLBACK(collapse_review), p);
 }
 
 gboolean cc_archive_key(struct page *p, guint key, GdkModifierType state)
@@ -210,6 +329,12 @@ gboolean cc_archive_key(struct page *p, guint key, GdkModifierType state)
     if (p->desk->project && *p->desk->project &&
         gtk_expander_get_expanded(g_object_get_data(obj, "manage"))) {
         if (ctrl && key == GDK_KEY_Delete) {
+            GtkWidget *manage = g_object_get_data(obj, "manage");
+            GtkRoot *window = gtk_widget_get_root(manage);
+            GtkWidget *focus = window ? gtk_root_get_focus(window) : NULL;
+            if (!focus || !gtk_widget_is_ancestor(focus, manage) ||
+                g_object_get_data(obj, "maintenance"))
+                return FALSE;
             name = "remove-action";
         } else if (!ctrl && key == GDK_KEY_F6) {
             name = "relocate-action";

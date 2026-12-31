@@ -1,4 +1,4 @@
-#include "ui.h"
+#include "confirmation.h"
 #include "replacement.h"
 
 static void verify_result(struct desk *d, struct page *p, char **lines, const char *error)
@@ -522,6 +522,11 @@ static void restore_now(GtkWidget *button, gpointer data)
         message(d, "Choose a restore folder separate from every project source.");
         return;
     }
+    if (d->busy || d->loading) {
+        message(d, "Wait for the current operation before restoring.");
+        return;
+    }
+    gtk_widget_set_sensitive(gtk_widget_get_parent(button), FALSE);
     request(d, p, changed, "restore", from, id, to, *subtree ? subtree : NULL, NULL);
 }
 
@@ -581,12 +586,13 @@ static void restore_ready(struct desk *d, struct page *p, char **lines, const ch
     caption(box, "gold", "Restore %s / %s to %s?", id, *subtree ? display : "all recorded paths",
             to);
     GtkWidget *bar = row(box, 6);
-    action(bar, "Cancel restore", "border", G_CALLBACK(release_restore), p);
+    GtkWidget *cancel = action(bar, "Cancel restore", "border", G_CALLBACK(release_restore), p);
     GtkWidget *button = action(bar, "Write original paths", "primary", G_CALLBACK(restore_now), p);
     g_object_set_data_full(G_OBJECT(button), "subtree", g_strdup(subtree), g_free);
     g_object_set_data_full(G_OBJECT(button), "archive", g_strdup(from), g_free);
     g_object_set_data_full(G_OBJECT(button), "source", g_strdup(id), g_free);
     g_object_set_data_full(G_OBJECT(button), "to", g_strdup(to), g_free);
+    cc_review_choices(bar, cancel, button);
 }
 
 static void restore_check(GtkWidget *button, gpointer data)
@@ -826,7 +832,7 @@ static void execute(GtkWidget *button, gpointer data)
         message(d, "Check the selected target again before starting");
         return;
     }
-    gtk_widget_set_sensitive(button, FALSE);
+    gtk_widget_set_sensitive(gtk_widget_get_parent(button), FALSE);
     replace(&d->target, path);
     request(d, p, changed, "execute", d->project, path, NULL);
 }
@@ -894,10 +900,12 @@ static void checked(struct desk *d, struct page *p, char **lines, const char *er
         caption(box, "strong", "Write the approved plan to %s?", path);
         caption(box, "sub", "The checked folder stays open. Release it before unmounting.");
         GtkWidget *buttons = row(box, 6);
+        GtkWidget *release =
+            action(buttons, "Release target", "border", G_CALLBACK(cancel_review), p);
         GtkWidget *start =
             action(buttons, "Start or resume copy", "primary", G_CALLBACK(execute), p);
         g_object_set_data_full(G_OBJECT(start), "checked-path", g_strdup(path), g_free);
-        action(buttons, "Release target", "border", G_CALLBACK(cancel_review), p);
+        cc_review_choices(buttons, release, start);
     }
 }
 

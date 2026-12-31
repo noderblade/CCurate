@@ -1,0 +1,156 @@
+/* Evaluate a whole-result selection without constructing a sorted path list.
+ * The UI either receives a bounded, editable set of marks or a whole scope.
+ * Only an explicit plan review or confirmation stores ordinal pairs. */
+#include "selection.h"
+#include "../project/results.h"
+#include "internal.h"
+#include "search.h"
+#include <stdlib.h>
+#include <string.h>
+
+struct selected {
+    struct cc_project *p;
+    struct cc_batch *batch;
+    struct cc_result_source source;
+    size_t marks, bytes;
+    bool whole;
+};
+
+static int remember(struct selected *s, size_t id, uint64_t row, const char *path,
+                    struct cc_error *err)
+{
+    struct cc_batch *batch = s->batch;
+    if (!batch) {
+        size_t bytes = strlen(path);
+        if (s->marks == 512 || bytes > 4 * 1024 * 1024 - s->bytes) {
+            s->whole = true;
+            return -1;
+        }
+        ++s->marks;
+        s->bytes += bytes;
+        fprintf(cc_output(), "mark\t%s\t", s->p->sources[id].uuid);
+        escaped(path);
+        fputc('\n', cc_output());
+        return ferror(cc_output()) ? cc_fail(err, "Cannot list selected paths") : 0;
+    }
+    if (batch->count == SIZE_MAX)
+        return cc_fail(err, "Too many results for this process");
+    if (batch->count == 65536) {
+        s->source.spill = tmpfile();
+        if (!s->source.spill || fwrite(batch->results, sizeof(*batch->results), batch->count,
+                                       s->source.spill) != batch->count)
+            return cc_fail(err, "Cannot stage the matching rows. Check temporary space");
+        free(batch->results);
+        batch->results = NULL;
+    }
+    struct cc_result_row ref = {id, row};
+    if (s->source.spill) {
+        if (fwrite(&ref, sizeof(ref), 1, s->source.spill) != 1)
+            return cc_fail(err, "Cannot stage the matching rows. Check temporary space");
+    } else {
+        if (batch->count == batch->capacity) {
+            size_t cap = batch->capacity ? 2 * batch->capacity : 256;
+            struct cc_result_row *rows = realloc(batch->results, cap * sizeof(*rows));
+            if (!rows)
+                return cc_fail(err, "Cannot allocate the file selection");
+            batch->results = rows;
+            batch->capacity = cap;
+        }
+        batch->results[batch->count] = ref;
+    }
+    ++batch->count;
+    return 0;
+}
+
+static int file(void *data, size_t id, const struct cc_entry *row, uint64_t paths, size_t sources,
+                bool covered, struct cc_error *err)
+{
+    (void)paths;
+    (void)sources;
+    (void)covered;
+    struct selected *s = data;
+    if (s->batch && row->kind != CC_FILE)
+        return 0;
+    return remember(s, id, row->row, row->path, err);
+}
+
+static int group(void *data, size_t id, const struct cc_group *g, uint64_t paths, size_t sources,
+                 struct cc_error *err)
+{
+    (void)paths;
+    (void)sources;
+    struct selected *s = data;
+    struct cc_catalog *catalog = s->p->sources[id].catalog;
+    uint64_t row;
+    if (cc_occurrence(catalog, g, 0, &row, err))
+        return -1;
+    if (s->batch)
+        return remember(s, id, row, NULL, err);
+    struct cc_entry e;
+    if (cc_row(catalog, row, &e, err))
+        return -1;
+    int rc = e.verified && !cc_key_cmp(&g->key, &e.key)
+                 ? remember(s, id, row, e.path, err)
+                 : cc_fail(err, "Invalid selected representative");
+    cc_entry_clear(&e);
+    return rc;
+}
+
+static int directory(struct selected *s, char **args, struct cc_error *err)
+{
+    int id = cc_source_id(s->p, args[1]);
+    bool eligible = !strcmp(args[4], "eligible");
+    if (id < 0 || !s->p->sources[id].catalog || (!eligible && strcmp(args[4], "all")))
+        return cc_fail(err, "Choose an available folder and eligibility filter");
+    struct cc_catalog *catalog = s->p->sources[id].catalog;
+    uint64_t first, count;
+    if (cc_children(catalog, args[2], &first, &count, err))
+        return cc_fail(err, "Cannot read the selected folder");
+    s->source.directory = true;
+    for (uint64_t i = 0; i < count; ++i) {
+        struct cc_entry e;
+        if (cc_cancelled)
+            return cc_fail(err, "Selection cancelled");
+        if ((eligible ? cc_row : cc_row_meta)(catalog, first + i, &e, err))
+            return -1;
+        const char *base = strrchr(e.path, '/');
+        bool hit = !*args[3] || strstr(base ? base + 1 : e.path, args[3]);
+        int pending = hit && eligible ? cc_unplanned_entry(s->p, id, &e, err) : (int)hit;
+        int rc = pending > 0 ? remember(s, id, first + i, e.path, err) : pending;
+        cc_entry_clear(&e);
+        if (rc)
+            return rc;
+    }
+    return 0;
+}
+
+int cc_result_selection(struct cc_project *p, int n, char **args, struct cc_batch *batch,
+                        struct cc_error *err)
+{
+    struct selected s = {.p = p, .batch = batch};
+    int rc;
+    if (n == 5 && !strcmp(args[0], "directory")) {
+        rc = directory(&s, args, err);
+    } else if (n == 2 && !strcmp(args[0], "search")) {
+        struct cc_search *query = cc_search_open(p, args[1], err);
+        if (!query)
+            return -1;
+        rc = cc_search_collect(query, false, false, false, file, &s, err);
+        cc_search_close(query);
+    } else {
+        rc = cc_match_groups(p, n, args, group, &s, err);
+    }
+    if (s.whole) {
+        fputs("whole\n", cc_output());
+        return 0;
+    }
+    if (!rc && batch) {
+        if (!batch->count)
+            rc = cc_fail(err, "No regular files match this query");
+        else
+            rc = cc_plan_results(p, batch, &s.source, err);
+    }
+    if (s.source.spill)
+        fclose(s.source.spill);
+    return rc;
+}

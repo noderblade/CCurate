@@ -252,3 +252,36 @@ CC_BENCH_USAGE=1 CC_BENCH_WALK=1 out/catalog-scale 20000 10
 The depth-one path uses manifest totals for complete sources and still merges full digests to calculate the project union. Incomplete sources take the detailed traversal path to account for pending bytes. Fully verified flat catalogs can rank deeper leaves from row metadata. The 20,000-row run compared the complete serialized responses with the unoptimized traversal. At depth one both responses used 663 bytes and agreed byte for byte. Timings were 29.4 ms with the manifest and 161.8 ms by traversal. The depth-five results also agreed and took about 180 ms on both paths.
 
 Before the manifest change, a full depth-five query over 17 million rows took 45.35 s on one handle and 370.51 s on ten. It ranked individual filenames as well as sources. The different depths do different work. There is no measured depth-five speedup at that scale. Omit `CC_BENCH_ROOT` to include the expensive deep chart queries.
+
+## Ten independent catalogs with partial overlap
+
+The generator created a separate publication with a different UUID for each of ten sources. Each catalog held 17,000,000 paths. The first 8,500,000 were shared across all ten. The remaining serial numbers were disjoint. The first payload had a synthetic 16 GiB length. Each other key represented a 17-byte filename. The generator supplied names and digests directly to the production builder. No physical source device was read.
+
+A separate Linux process opened the approved project and compared it with counts calculated from the serial ranges. The comparison and both distributions agreed, including every pair and the single planned payload. The CLI comparison took 98.30 s under shared load. The largest child RSS observed by the status and comparison harness was 48,360 KiB. This excludes the generator, GTK, file cache and concurrent processes.
+
+| Quantity | Observed |
+| --- | ---: |
+| Current paths | 170,000,000 |
+| Space for ten complete catalog files | 15,656,652,800 bytes |
+| Catalog bytes per current path | 92.10 |
+| Distinct payloads | 93,500,000 |
+| Distinct logical bytes | 18,769,369,167 |
+| Payloads confined to one source | 85,000,000 |
+| Shared payloads in each of 45 pairs | 8,500,000 |
+| Distinct payloads outside the one-placement plan | 93,499,999 |
+
+A second process checked each last page at offset 16,999,990 and all ten suppliers of the shared first payload from every catalog. Each request started the CLI and opened the project again. The ten page checks took 0.254–1.645 s each. The ten supplier checks took 0.250–1.807 s each. The largest child RSS in this second harness was 48,616 KiB. These are elapsed ranges for a specific sample, with no control over the OS cache.
+
+The instrumented GTK baseline on the same catalogs first painted the active folder after 5.285, 2.639 and 6.052 seconds. All three visible groups painted after 5.285, 3.877 and 6.052 seconds. The third process aborted on exit after the final split. These observations preceded the shutdown and paged routing changes. Only the independent CLI comparison and navigation assertions completed successfully in that run.
+
+### Repeating the independent run
+
+Use an isolated display and enough working space for ten catalogs plus transient build files. The temporary folders must support the atomic publication operations. Use one scratch directory or ten parent directories in CC_WORKSPACE_DIRS, separated by the platform path separator. A lower worker count reduces overlapping scratch allocations.
+
+~~~sh
+make out/desktop-jobs out/catalog-scale cli
+CC_WORKSPACE_ROUNDS=5 CC_WORKSPACE_ROWS=17000000 CC_WORKSPACE_WORKERS=1 \
+    xvfb-run -a -s '-screen 0 1600x900x24' python3 tests/desktop_jobs.py out --workspace-only
+~~~
+
+The driver checks generated totals and all 45 intersections, last-page names and supplier lists, then opens the saved 25-tab workspace on each restart. After the last process exits, it recomputes the plan and full comparison and requires identical results. Set CC_DESKTOP_TIMEOUT to a number of seconds between 1 and 3600 for instrumentation or slower hosts. This changes the test deadline only.

@@ -5,6 +5,8 @@
 enum { ORDER_MASK = 7, REVERSE_ORDER = 8, ELIGIBLE = 16 };
 double cc_usage_scroll(struct page *p);
 void cc_usage_reveal(struct page *p);
+void cc_usage_reveal_at(struct page *p, const char *id, const char *selection);
+gboolean cc_usage_tree_key(struct page *p, guint key, GdkModifierType state);
 void cc_usage_chart_action(struct page *p, guint key);
 void cc_usage_controls(struct page *p);
 void cc_usage_start(struct page *p);

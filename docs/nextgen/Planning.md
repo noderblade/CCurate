@@ -76,7 +76,7 @@ The first command returns a review token as the second field. Use it only after 
 
 | Command | Evidence |
 | --- | --- |
-| `ccurate job-progress PROJECT [OFFSET LIMIT]` | Last local copy record with timestamp, revision status, copied, reused and directory counts. Supply both paging arguments for the outstanding paths and their original suppliers at that checkpoint. |
+| `ccurate job-progress PROJECT [OFFSET LIMIT] [--states]` | Last local copy record with timestamp, revision status, copied, reused and directory counts. Supply both paging arguments for the outstanding paths and their original suppliers at that checkpoint. For the same approved revision, `--states` adds placement and byte totals for finished, waiting for a source or child, pending verification and uncertain work, across all pages. Older revisions show historical totals only. |
 | `ccurate job-status PROJECT TARGET` | Connected archive ledger compared with the approved plan, including unfinished work and potential suppliers |
 | `ccurate verify-migration PROJECT TARGET` | Live check of the approved result, recorded operations and physical files |
 

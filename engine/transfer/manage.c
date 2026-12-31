@@ -223,22 +223,48 @@ static bool staged_object(struct cc_book *book, const char *name, int expected)
     return same;
 }
 
-static int restore_stage(struct cc_book *book, struct cc_parent *parent, const char *stage,
-                         const struct cc_entry *entry, struct cc_error *err)
+static int restore_stage(struct cc_book *book, struct cc_parent *parent, const char *path,
+                         const char *stage, const struct cc_entry *entry, bool confirm,
+                         struct cc_error *err)
 {
-    if (cc_book_check(book, err) ||
+    struct stat before, after, collision;
+    int fd = cc_open_read(book->control, stage);
+    if (fd < 0)
+        return cc_fail(err, "Cannot open the staged file .ccurate/%s", stage);
+    int rc = -1;
+    if (fstat(fd, &before) || !S_ISREG(before.st_mode) || before.st_nlink != 1 ||
         cc_verify_path(book->control, stage, entry, true, err) ||
-        cc_move_new(book->control, stage, parent->fd, parent->leaf)) {
-        return cc_fail(err, "Cannot restore safely. Keep both paths and inspect .ccurate/%s", stage);
+        fstat(fd, &after) || !cc_unchanged(&before, &after) ||
+        !staged_object(book, stage, fd) || cc_cancelled || cc_book_check(book, err) ||
+        !cc_under_parent(book->root, path, parent->fd) ||
+        !fstatat(parent->fd, parent->leaf, &collision, AT_SYMLINK_NOFOLLOW) || errno != ENOENT) {
+        cc_fail(err, "Cannot restore safely. Keep both paths and inspect .ccurate/%s", stage);
+        goto done;
     }
-    if (cc_sync(parent->fd) || cc_sync(book->control)) {
-        return cc_fail(err, "Check the restored file before continuing");
+    if (!confirm) {
+        rc = 0;
+        goto done;
     }
-    return 0;
+    if (cc_cancelled || cc_move_new(book->control, stage, parent->fd, parent->leaf)) {
+        cc_fail(err, "Recovery stopped. Keep both paths and inspect .ccurate/%s", stage);
+        goto done;
+    }
+    int moved = cc_open_input(book->root, path);
+    bool same = moved >= 0 && cc_same_object(fd, moved);
+    if (moved >= 0)
+        close(moved);
+    if (!same || cc_sync(parent->fd) || cc_sync(book->control) || cc_book_check(book, err)) {
+        cc_fail(err, "Check the restored file before continuing");
+        goto done;
+    }
+    rc = cc_parent_time(book, parent->fd, path, err);
+done:
+    close(fd);
+    return rc;
 }
 
 static int manage_file(struct cc_project *p, struct cc_book *book, const char *path, bool confirm,
-                       bool recover, struct cc_error *err)
+                       bool recover, bool *detached, struct cc_error *err)
 {
     const struct cc_operation *op = NULL;
     for (size_t i = 0; i < book->count; ++i) {
@@ -251,6 +277,7 @@ static int manage_file(struct cc_project *p, struct cc_book *book, const char *p
         for (const struct cc_event *e = book->events; e; e = e->next) {
             if (!*e->to && !strcmp(path, e->from)) {
                 op = &e->retired;
+                *detached = true;
             }
         }
     }
@@ -266,10 +293,7 @@ static int manage_file(struct cc_project *p, struct cc_book *book, const char *p
     snprintf(stage, sizeof(stage), "recover-%s-%" PRIu64, book->uuid, op->serial);
     const struct cc_entry *entry = &op->item.origins->entry;
     if (recover) {
-        int rc = restore_stage(book, &parent, stage, entry, err);
-        if (!rc) {
-            rc = cc_parent_time(book, parent.fd, path, err);
-        }
+        int rc = restore_stage(book, &parent, path, stage, entry, confirm, err);
         close(parent.fd);
         return rc;
     }
@@ -338,9 +362,10 @@ int cc_manage_archive(struct cc_project *p, const char *target, int n, char **ar
     bool remove_file = n == 2 && !strcmp(args[0], "review-remove");
     bool accept = n == 4 && !strcmp(args[0], "accept-move");
     bool drop = n == 3 && !strcmp(args[0], "remove");
-    bool recover = n == 2 && !strcmp(args[0], "recover");
+    bool check_recovery = n == 2 && !strcmp(args[0], "review-recover");
+    bool recover = (n == 2 || n == 3) && !strcmp(args[0], "recover");
     bool pair = move || accept || transfer || check_transfer;
-    if ((!pair && !remove_file && !drop && !recover) ||
+    if ((!pair && !remove_file && !drop && !recover && !check_recovery) ||
         !cc_safe_dest(args[1]) || (pair && !cc_safe_dest(args[2]))) {
         return cc_fail(err, "Select a valid archive management action and relative paths");
     }
@@ -351,11 +376,14 @@ int cc_manage_archive(struct cc_project *p, const char *target, int n, char **ar
         return cc_fail(err, "Open the project’s bound archive and close any other writer");
     }
     const char *from = args[1], *to = pair ? args[2] : "";
-    const char *operation = move || accept ? "map" : pair ? "relocate" : "remove";
+    bool detached = false;
+    const char *operation = move || accept ? "map" : pair ? "relocate" :
+                            recover || check_recovery ? "recover" : "remove";
     char token[65];
     size_t matches = 0;
     rc = token_for(p, &book, from, to, operation, token, err);
-    if (!rc && (accept || drop || transfer) && strcmp(token, args[n - 1])) {
+    if (!rc && (accept || drop || transfer || (recover && n == 3)) &&
+        strcmp(token, args[n - 1])) {
         rc = cc_fail(err, "Review expired. Check this archive and selection again");
     }
     if (!rc && (move || accept)) {
@@ -366,15 +394,19 @@ int cc_manage_archive(struct cc_project *p, const char *target, int n, char **ar
     } else if (!rc && pair) {
         rc = relocate(&book, from, to, transfer, &matches, err);
     } else if (!rc) {
-        rc = manage_file(p, &book, from, drop, recover, err);
+        rc = manage_file(p, &book, from, drop || recover, recover || check_recovery,
+                         &detached, err);
         matches = 1;
     }
-    if (!rc && (move || remove_file || check_transfer)) {
+    if (!rc && (move || remove_file || check_transfer || check_recovery)) {
         rc = cc_book_check(&book, err);
         if (!rc) {
             fprintf(cc_output(), "review\t%s\t%zu\t%s\n", token, matches, book.uuid);
             if (links) {
-                cc_affected_links(&book, move ? to : from);
+                if (check_recovery)
+                    fprintf(cc_output(), "recovery\t%s\n", detached ? "untracked" : "recorded");
+                if (!detached)
+                    cc_affected_links(&book, move ? to : from);
             }
         }
     } else if (!rc) {

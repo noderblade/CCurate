@@ -1,4 +1,5 @@
 #include "usage.h"
+#include "marks.h"
 
 /* A chart owns a copy of the input scope. Navigating inside it cannot broaden
  * a filtered result, reassign a mark or change the current output folder. */
@@ -106,7 +107,8 @@ static void copy_scope(struct page *tab, struct page *src, gboolean follow)
     if (mode == MARKED) {
         GHashTableIter iter;
         gpointer value;
-        g_hash_table_iter_init(&iter, src->marks);
+        g_autoptr(GHashTable) visible_marks = cc_visible_marks(src);
+        g_hash_table_iter_init(&iter, visible_marks);
         while (g_hash_table_iter_next(&iter, &value, NULL)) {
             char *key = src->type == files && !*tab->id
                             ? g_strdup_printf("%s:%s", src->id, (char *)value)
@@ -420,14 +422,18 @@ void cc_usage_navigate(struct page *p, const char *id, const char *path)
 
 void cc_usage_reveal(struct page *p)
 {
+    cc_usage_reveal_at(p, cc_usage_source(p), p->selection && *p->selection ? p->selection : NULL);
+}
+
+void cc_usage_reveal_at(struct page *p, const char *id, const char *selection)
+{
     gboolean virtual_tree = subject(p) == VIRTUAL;
-    const char *id = cc_usage_source(p);
     if (!virtual_tree && (!*id || !lookup(p->desk, id))) {
         message(p->desk, "Open a contributing source first.");
         return;
     }
-    g_autofree char *folder = g_strdup(p->path);
-    g_autofree char *selected = g_strdup(p->selection);
+    g_autofree char *folder = g_strdup(selection && !*selection ? "" : p->path);
+    g_autofree char *selected = g_strdup(selection);
     g_autofree char *source = g_strdup(id);
     gboolean pinned = p->pinned;
     p->pinned = TRUE;
@@ -475,10 +481,18 @@ static void crumb(GtkWidget *line, struct page *p, const char *title, const char
     g_object_set_data_full(G_OBJECT(b), "path", g_strdup(path), g_free);
 }
 
+static void up_clicked(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    cc_usage_key(data, GDK_KEY_BackSpace, 0);
+}
+
 static void breadcrumbs(struct page *p)
 {
     GtkWidget *line = row(p->content, 6);
     const char *id = cc_usage_source(p);
+    if (*p->path || (*id && subject(p) != LOCAL))
+        action(line, "Up", "link", G_CALLBACK(up_clicked), p);
     if (subject(p) != LOCAL) {
         crumb(line, p, names[subject(p)], "", "");
     }
@@ -630,6 +644,14 @@ gboolean cc_usage_key(struct page *p, guint key, GdkModifierType state)
         candidates(NULL, p);
     } else if (p->usage_mode) {
         return FALSE;
+    } else if (alt && !ctrl && key == GDK_KEY_Left) {
+        GPtrArray *history = g_object_get_data(G_OBJECT(p->box), "ancestors");
+        if (!history || !history->len)
+            return cc_usage_key(p, GDK_KEY_BackSpace, 0);
+        const struct visit *previous = g_ptr_array_index(history, history->len - 1);
+        cc_usage_navigate(p, previous->source, previous->path);
+    } else if (cc_usage_tree_key(p, key, state)) {
+        return TRUE;
     } else if (ctrl && alt && (lower == GDK_KEY_l || lower == GDK_KEY_c || lower == GDK_KEY_w)) {
         cc_usage_chart_action(p, lower);
     } else if (ctrl && alt && (key == GDK_KEY_Page_Down || key == GDK_KEY_Page_Up)) {

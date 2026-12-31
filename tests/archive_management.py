@@ -83,9 +83,26 @@ with tempfile.TemporaryDirectory() as work:
     stage = ledger.parent / f'recover-{identity}-{serial}'
     file.rename(stage)
     file.write_bytes(b'independent file')
+    manage('review-recover', path, expected=1)
     manage('recover', path, expected=1)
     assert file.read_bytes() == b'independent file' and stage.read_bytes() == b'one'
     file.unlink()
+    ticket, _, _ = review('recover', path)
+    assert ticket != token and not file.exists() and stage.read_bytes() == b'one'
+    assert 'recovery\trecorded' in manage('review-recover', path, '--links').splitlines()
+    manage('recover', path, token, expected=1)
+    file.write_bytes(b'late collision')
+    manage('recover', path, ticket, expected=1)
+    assert file.read_bytes() == b'late collision' and stage.read_bytes() == b'one'
+    file.unlink()
+    link = Path('linked')
+    os.link(stage, link)
+    manage('recover', path, ticket, expected=1)
+    link.unlink()
+    assert not file.exists() and stage.read_bytes() == b'one'
+    manage('recover', path, ticket)
+    assert not stage.exists() and file.read_bytes() == b'one'
+    file.rename(stage)
     manage('recover', path)
     assert not stage.exists() and file.read_bytes() == b'one'
     token, _, _ = review('remove', path)

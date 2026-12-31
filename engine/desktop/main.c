@@ -3171,9 +3171,8 @@ static void sort_menu(GtkWidget *popover, gpointer data)
     }
 }
 
-static void context_help(GtkWidget *popover, gpointer data)
+static GtkWidget *context_help(struct desk *d)
 {
-    struct desk *d = data;
     struct page *p = current(d, d->active);
     GtkWidget *box = column(NULL, 8);
     if (gtk_widget_get_visible(d->home)) {
@@ -3184,16 +3183,14 @@ static void context_help(GtkWidget *popover, gpointer data)
         caption(box, "sub",
                 "Enter    Next field or submit   ·   Esc    Dismiss form   ·   F10    Exit");
         caption(box, "sub", "Only a new project needs a name and a save location.");
-        cc_menu_content(popover, box);
-        return;
+        return box;
     }
     caption(box, "strong", "%s    /    Keyboard help", p ? titles[p->type] : "Workspace");
     if (!*d->project) {
         caption(box, "sub", "Esc    Stop an active task   ·   Ctrl+W    Home   ·   F10    Exit");
         caption(box, "sub",
                 "Audit verifies recorded archive files. Open a project to compare plans.");
-        cc_menu_content(popover, box);
-        return;
+        return box;
     }
     if (p && (p->type == files || p->type == search)) {
         caption(box, "sub", "Tab    Switch to output   ·   Ctrl+G    Jump to a folder");
@@ -3205,6 +3202,8 @@ static void context_help(GtkWidget *popover, gpointer data)
     } else if (p && p->type == usage) {
         caption(box, "sub", "R / T    Rings or treemap   ·   [ / ]    Depth   ·   Ctrl+F    Eligible");
         caption(box, "sub", "Backspace    Parent   ·   Ctrl+Home    Root   ·   F3    Reveal");
+        caption(box, "sub", "Space / Right    Expand   ·   Left    Collapse   ·   Alt+Left    Back");
+        caption(box, "sub", "Ctrl+D    Details   ·   Tab    Tree or details   ·   Ctrl+Enter    Reveal");
         caption(box, "sub", "Ctrl+S    Sort   ·   Ctrl+Shift+S    Reverse   ·   Ctrl+PgUp / PgDn    Page");
         caption(box, "sub", "Ctrl+Alt+C    Columns   ·   Ctrl+Alt+W    Fit   ·   Ctrl+Alt+L    Layout");
     } else if (p && p->type == output) {
@@ -3251,7 +3250,54 @@ static void context_help(GtkWidget *popover, gpointer data)
     caption(box, "sub", "Offline    Browse the saved catalog   ·   Missing    Locate the catalog");
     caption(box, "sub", "≥    Partial counts   ·   *    Incomplete metadata");
     caption(box, "sub", "Planned    Included in the virtual output. Verify the copy separately.");
-    cc_menu_content(popover, box);
+    return box;
+}
+
+/* The status strip can scroll its buttons outside the monitor at large
+ * scales. A help page uses the window allocation without a popup anchor. */
+static void help_closed(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct desk *d = data;
+    GtkStack *stack = GTK_STACK(gtk_widget_get_parent(d->body));
+    GtkWidget *page = gtk_stack_get_child_by_name(stack, "help");
+    if (page) {
+        gtk_stack_set_visible_child(stack, d->body);
+        gtk_stack_remove(stack, page);
+        gtk_window_set_title(GTK_WINDOW(d->window), "CCurate");
+    }
+}
+
+static void show_help(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct desk *d = data;
+    GtkStack *stack = GTK_STACK(gtk_widget_get_parent(d->body));
+    if (gtk_stack_get_child_by_name(stack, "help"))
+        return;
+    GtkWidget *page = column(NULL, 8);
+    gtk_widget_add_css_class(page, "card");
+    GtkWidget *close = action(page, "Back to workspace    Esc", "border", G_CALLBACK(help_closed), d);
+    GtkWidget *box = context_help(d);
+    for (GtkWidget *line = gtk_widget_get_first_child(box); line;
+         line = gtk_widget_get_next_sibling(line)) {
+        if (GTK_IS_LABEL(line)) {
+            gtk_label_set_ellipsize(GTK_LABEL(line), PANGO_ELLIPSIZE_NONE);
+            gtk_label_set_single_line_mode(GTK_LABEL(line), FALSE);
+            gtk_label_set_wrap(GTK_LABEL(line), TRUE);
+            gtk_label_set_wrap_mode(GTK_LABEL(line), PANGO_WRAP_WORD_CHAR);
+        }
+    }
+    GtkWidget *frame = scroll(page, box);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(frame), GTK_POLICY_NEVER,
+                                   GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(frame, TRUE);
+    g_object_set_data(G_OBJECT(page), "help-scroll", frame);
+    gtk_stack_add_named(stack, page, "help");
+    gtk_stack_set_visible_child(stack, page);
+    gtk_window_set_title(GTK_WINDOW(d->window), "CCurate — Keyboard help");
+    gtk_window_present(GTK_WINDOW(d->window));
+    gtk_widget_grab_focus(close);
 }
 
 static gboolean pan_content(GtkWidget *frame, guint key)
@@ -3369,8 +3415,16 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
         gtk_window_close(GTK_WINDOW(d->window));
         return TRUE;
     }
+    GtkWidget *help = gtk_stack_get_child_by_name(GTK_STACK(gtk_widget_get_parent(d->body)), "help");
+    if (help) {
+        if (key == GDK_KEY_Escape || key == GDK_KEY_F1) {
+            help_closed(NULL, d);
+            return TRUE;
+        }
+        return pan_content(g_object_get_data(G_OBJECT(help), "help-scroll"), key);
+    }
     if (key == GDK_KEY_F1) {
-        gtk_menu_button_popup(GTK_MENU_BUTTON(d->help_button));
+        show_help(NULL, d);
         return TRUE;
     }
     if ((state & (GDK_CONTROL_MASK | GDK_ALT_MASK)) == GDK_CONTROL_MASK) {
@@ -3826,7 +3880,11 @@ static void activate(GtkApplication *app, gpointer data)
                                                GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     theme(d);
     d->body = column(NULL, 0);
-    gtk_window_set_child(GTK_WINDOW(win), d->body);
+    GtkWidget *stack = gtk_stack_new();
+    gtk_stack_set_hhomogeneous(GTK_STACK(stack), FALSE);
+    gtk_stack_set_vhomogeneous(GTK_STACK(stack), FALSE);
+    gtk_stack_add_named(GTK_STACK(stack), d->body, "workspace");
+    gtk_window_set_child(GTK_WINDOW(win), stack);
 #ifdef G_OS_WIN32
     d->home = column(d->body, 0);
     gtk_widget_set_vexpand(d->home, TRUE);
@@ -3913,11 +3971,7 @@ static void activate(GtkApplication *app, gpointer data)
     gtk_widget_set_visible(attention, FALSE);
     d->destination_hint = caption(bar, "gold", "F5   →   /");
     gtk_label_set_max_width_chars(GTK_LABEL(d->destination_hint), 36);
-    d->help_button = put(bar, gtk_menu_button_new(), "small");
-    gtk_menu_button_set_label(GTK_MENU_BUTTON(d->help_button), "F1   Help");
-    GtkWidget *help = gtk_popover_new();
-    g_signal_connect(help, "show", G_CALLBACK(context_help), d);
-    gtk_menu_button_set_popover(GTK_MENU_BUTTON(d->help_button), help);
+    d->help_button = action(bar, "F1   Help", "small", G_CALLBACK(show_help), d);
     GtkWidget *storage = put(bar, gtk_menu_button_new(), "small");
     g_object_set_data(G_OBJECT(win), "storage", storage);
     gtk_widget_set_tooltip_text(storage, "Project and catalog sizes    Ctrl+Alt+I");

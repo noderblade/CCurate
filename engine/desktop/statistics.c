@@ -1,6 +1,7 @@
 /* Statistics tabs own the complete query they display. A pin freezes that
  * query, never its answer or permission to read a live source. */
 #include "statistics.h"
+#include "marks.h"
 
 static const char *const names[] = {
     "Project",      "Source",           "Folder",         "Entry",         "Marked paths",
@@ -92,9 +93,11 @@ static void capture(struct page *p, struct page *src)
                                 : s && g_strv_length(s) > publication_token ? s[publication_token]
                                                                             : NULL;
             if (token && *token && !g_strcmp0(src->publication, token)) {
-                copy_set(p->marks, src->marks, src->type == files ? src->id : NULL);
+                g_autoptr(GHashTable) visible = cc_visible_marks(src);
+                copy_set(p->marks, visible, src->type == files ? src->id : NULL);
             }
-        } else if (src->selection && *src->selection && src->selection_id && *src->selection_id) {
+        } else if (!cc_whole_marks(src) && src->selection && *src->selection &&
+                   src->selection_id && *src->selection_id) {
             reset(p, ENTRY, src->selection_id, src->selection);
         } else if (src->type == files) {
             reset(p, FOLDER, src->id, src->path);

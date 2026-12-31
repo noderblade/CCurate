@@ -237,8 +237,8 @@ static int unfinished(const struct cc_project *p, const uint8_t *map, uint64_t o
     return cc_cancelled || ferror(out) ? cc_fail(err, "Unfinished listing interrupted") : 0;
 }
 
-int cc_job_history(const char *file, const struct cc_project *p, uint64_t offset, uint64_t limit,
-                   struct cc_error *err)
+int cc_job_details(const char *file, const struct cc_project *p, uint64_t offset, uint64_t limit,
+                   bool totals, struct cc_error *err)
 {
     char name[65];
     int dir = open_directory(file, name, NULL);
@@ -283,16 +283,15 @@ int cc_job_history(const char *file, const struct cc_project *p, uint64_t offset
         free(map);
         return cc_fail(err, "Inconsistent local counts. Inspect the archive");
     }
+    uint64_t entries[CC_UNSETTLED + 1] = {0}, sizes[CC_UNSETTLED + 1] = {0};
     if (same) {
-        uint64_t finished = 0, bytes_done = 0;
         for (size_t i = 0; i < p->n && !cc_cancelled; ++i) {
-            if (row_state(map, i) == CC_FINISHED) {
-                ++finished;
-                bytes_done += p->items[i].kind == CC_FILE ? p->items[i].key.size : 0;
-            }
+            enum cc_record_state state = row_state(map, i);
+            ++entries[state];
+            sizes[state] += p->items[i].kind == CC_FILE ? p->items[i].key.size : 0;
         }
-        if (cc_cancelled || finished != v[copied] + v[reused] + v[folders] ||
-            bytes_done != v[copied_bytes] + v[reused_bytes]) {
+        if (cc_cancelled || entries[CC_FINISHED] != v[copied] + v[reused] + v[folders] ||
+            sizes[CC_FINISHED] != v[copied_bytes] + v[reused_bytes]) {
             free(map);
             return cc_fail(err, "Interrupted or inconsistent local evidence");
         }
@@ -303,7 +302,22 @@ int cc_job_history(const char *file, const struct cc_project *p, uint64_t offset
         fprintf(cc_output(), "\t%" PRIu64, v[i]);
     }
     fputc('\n', cc_output());
+    if (same && totals) {
+        const enum cc_record_state order[] = {CC_FINISHED, CC_NEED_SOURCE, CC_OUTSTANDING,
+                                              CC_UNSETTLED};
+        fputs("states", cc_output());
+        for (size_t i = 0; i < sizeof(order) / sizeof(*order); ++i) {
+            fprintf(cc_output(), "\t%" PRIu64 "\t%" PRIu64, entries[order[i]], sizes[order[i]]);
+        }
+        fputc('\n', cc_output());
+    }
     int rc = same && limit ? unfinished(p, map, offset, limit, v[issue], err) : 0;
     free(map);
     return rc;
+}
+
+int cc_job_history(const char *file, const struct cc_project *p, uint64_t offset, uint64_t limit,
+                   struct cc_error *err)
+{
+    return cc_job_details(file, p, offset, limit, false, err);
 }

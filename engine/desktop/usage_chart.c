@@ -7,6 +7,8 @@
 struct chart;
 struct branch {
     struct chart *chart;
+    struct branch *parent;
+    GtkWidget *button, *expander;
     char **fields;
     char *name, *description;
     GPtrArray *children;
@@ -20,7 +22,7 @@ struct branch {
 
 struct chart {
     struct page *tab;
-    struct branch *root, *hover;
+    struct branch *root, *hover, *cursor;
     GtkWidget *canvas, *info, *split, *list, *picker, *sort;
     GtkSizeGroup *columns[6];
     double x, y, radius, step;
@@ -69,6 +71,7 @@ static struct branch *append(struct chart *view, struct branch *parent, char **f
 {
     struct branch *v = g_new0(struct branch, 1);
     v->chart = view;
+    v->parent = parent;
     v->fields = fields;
     v->children = g_ptr_array_new_with_free_func(free_branch);
     v->size = number(fields[parent ? 5 : 1]);
@@ -100,6 +103,16 @@ static struct branch *append(struct chart *view, struct branch *parent, char **f
         " logical bytes    ·    %" G_GUINT64_FORMAT " distinct    ·    %" G_GUINT64_FORMAT
         " repeated    ·    %" G_GUINT64_FORMAT " unverified",
         v->name, v->count, v->size, v->distinct, v->size - v->distinct - v->pending, v->pending);
+    if (parent) {
+        g_autofree char *text = v->description;
+        if (parent->value) {
+            v->description = g_strdup_printf("%s    ·    %.2f%% of parent %s", text,
+                                             100. * v->value / parent->value,
+                                             view->tab->usage_measure == 1 ? "files" : "bytes");
+        } else {
+            v->description = g_strconcat(text, "    ·    No measured parent total", NULL);
+        }
+    }
     return v;
 }
 
@@ -326,7 +339,8 @@ static void point(GtkEventControllerMotion *controller, double x, double y, gpoi
 static void leave(GtkEventControllerMotion *controller, gpointer data)
 {
     (void)controller;
-    highlight(data, NULL);
+    struct chart *view = data;
+    highlight(view, view->cursor);
 }
 
 static void enter_row(GtkEventControllerMotion *controller, double x, double y, gpointer data)
@@ -370,7 +384,13 @@ static void open_branch(GtkWidget *button, gpointer data)
 static void press(GtkGestureClick *gesture, int count, double x, double y, gpointer data)
 {
     (void)gesture;
-    struct branch *v = hit(data, x, y);
+    struct chart *view = data;
+    if (count == 1 && !view->tab->usage_treemap &&
+        hypot(x - view->x, y - view->y) < view->radius * .31) {
+        cc_usage_key(view->tab, GDK_KEY_BackSpace, 0);
+        return;
+    }
+    struct branch *v = hit(view, x, y);
     if (count == 1 && v) {
         open_branch(NULL, v);
     }
@@ -484,6 +504,99 @@ static struct chart *active_chart(struct page *p)
     return NULL;
 }
 
+static void branch_focus(GtkEventControllerFocus *controller, gpointer data)
+{
+    (void)controller;
+    struct branch *v = data;
+    v->chart->cursor = v;
+    highlight(v->chart, v);
+}
+
+static void track_branch(GtkWidget *widget, struct branch *v)
+{
+    g_object_set_data(G_OBJECT(widget), "usage-row", v);
+    GtkEventController *observer = gtk_event_controller_focus_new();
+    g_signal_connect(observer, "enter", G_CALLBACK(branch_focus), v);
+    gtk_widget_add_controller(widget, observer);
+}
+
+static gboolean expanded(struct branch *v)
+{
+    return v->expander && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(v->expander));
+}
+
+static struct branch *visible_cursor(struct chart *view)
+{
+    struct branch *v = view->cursor;
+    if (!v && view->root->children->len)
+        v = g_ptr_array_index(view->root->children, 0);
+    if (v) {
+        for (struct branch *parent = v->parent; parent->level; parent = parent->parent)
+            if (!expanded(parent))
+                v = parent;
+    }
+    return v;
+}
+
+gboolean cc_usage_tree_key(struct page *p, guint key, GdkModifierType state)
+{
+    struct chart *view = active_chart(p);
+    if (!view || (state & (GDK_ALT_MASK | GDK_SHIFT_MASK)))
+        return FALSE;
+    GtkRoot *window_root = gtk_widget_get_root(view->list);
+    GtkWidget *focus = window_root ? gtk_root_get_focus(window_root) : NULL;
+    struct branch *v = focus ? g_object_get_data(G_OBJECT(focus), "usage-row") : NULL;
+    if (v && v->chart != view)
+        v = NULL;
+    gboolean details = focus == view->info;
+    gboolean ctrl = (state & GDK_CONTROL_MASK) != 0;
+    if ((ctrl && gdk_keyval_to_lower(key) == GDK_KEY_d) ||
+        (!ctrl && key == GDK_KEY_Tab && v)) {
+        highlight(view, v ? v : visible_cursor(view));
+        return gtk_widget_grab_focus(view->info);
+    }
+    if (!ctrl && key == GDK_KEY_Tab && details) {
+        v = visible_cursor(view);
+        return v && gtk_widget_grab_focus(v->button);
+    }
+    if (key == GDK_KEY_Return || key == GDK_KEY_KP_Enter) {
+        if (details)
+            v = visible_cursor(view);
+        if (!v)
+            return FALSE;
+        if (ctrl)
+            cc_usage_reveal_at(p, v->fields[3], v->fields[4]);
+        else
+            open_branch(NULL, v);
+        return TRUE;
+    }
+    if (ctrl || !v)
+        return FALSE;
+    if (key == GDK_KEY_Right || key == GDK_KEY_space) {
+        if (v->expander) {
+            if (key == GDK_KEY_Right && expanded(v)) {
+                struct branch *child = g_ptr_array_index(v->children, 0);
+                return gtk_widget_grab_focus(child->button);
+            }
+            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(v->expander), !expanded(v));
+            return TRUE;
+        }
+        if (key == GDK_KEY_Right && !strcmp(v->fields[2], "dir")) {
+            open_branch(NULL, v);
+            return TRUE;
+        }
+    } else if (key == GDK_KEY_Left) {
+        if (expanded(v))
+            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(v->expander), FALSE);
+        else if (v->parent->level)
+            return gtk_widget_grab_focus(v->parent->button);
+        else
+            return cc_usage_key(p, GDK_KEY_BackSpace, 0);
+        return TRUE;
+    }
+    return FALSE;
+}
+
 double cc_usage_scroll(struct page *p)
 {
     struct chart *view = active_chart(p);
@@ -588,6 +701,8 @@ static void populate(struct branch *parent, GtkWidget *box)
         watch(line, parent->chart, v);
         if (v->children->len) {
             GtkWidget *expander = put(line, gtk_toggle_button_new_with_label("+"), "link");
+            v->expander = expander;
+            track_branch(expander, v);
             gtk_widget_set_tooltip_text(expander, "Expand or collapse this branch");
             GtkWidget *detail = column(box, 4);
             gtk_widget_set_margin_start(detail, 14);
@@ -606,6 +721,8 @@ static void populate(struct branch *parent, GtkWidget *box)
         g_autofree char *name =
             !strcmp(v->fields[2], "dir") ? g_strconcat(v->name, "/", NULL) : g_strdup(v->name);
         GtkWidget *button = stretch(action(line, name, "link", G_CALLBACK(open_branch), v));
+        v->button = button;
+        track_branch(button, v);
         gtk_widget_set_tooltip_text(button, v->description);
         g_object_set_data(G_OBJECT(button), "branch-name", v);
         if (!g_strcmp0(v->fields[4], v->chart->tab->selection) && *v->fields[4]) {
@@ -738,9 +855,13 @@ void cc_usage_render_tree(struct page *p, char **lines)
     metrics(view, head, NULL, NULL);
     gtk_widget_add_tick_callback(split, mapped, view, NULL);
     view->info = caption(container, "mono", "%s", view->root->description);
+    gtk_widget_set_focusable(view->info, TRUE);
+    gtk_label_set_selectable(GTK_LABEL(view->info), TRUE);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(view->info), GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   "Disk Usage details", -1);
     populate(view->root, table);
     caption(container, "sub",
             "Select a folder to zoom or a file for its locations. Gray includes hidden siblings. "
-            "Areas use %s.",
+            "Areas use %s.    Ctrl+D  Details    Ctrl+Enter  Reveal    Alt+Left  Back",
             p->usage_measure == 1 ? "file counts" : "logical bytes");
 }

@@ -12,4 +12,6 @@ struct cc_local_job {
 };
 
 void cc_save_checkpoint(struct cc_local_job *cache, const struct cc_checkpoint *counts);
+int cc_job_details(const char *file, const struct cc_project *p, uint64_t offset, uint64_t limit,
+                   bool totals, struct cc_error *err);
 #endif

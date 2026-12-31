@@ -1,3 +1,5 @@
+#include "selection_ui.h"
+
 static void check_usage_report(struct page *p)
 {
     GtkWidget *menu = NULL;
@@ -233,5 +235,6 @@ static void check_statistics(struct desk *d)
                                  "All catalogs    /    Applied    no-such-entry-here", FALSE));
     close_tab(NULL, empty_scope);
     check_grouped_usage(d);
+    check_hidden_marks(d);
     g_assert_cmpuint(d->placements, ==, placements);
 }

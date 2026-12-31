@@ -1,6 +1,8 @@
 #include "ccurate/binding.h"
 #include "internal.h"
+#include "../project/job.h"
 #include "search.h"
+#include "selection.h"
 #include "scan_batch.h"
 #include "catalog_move.h"
 #include "ccurate/links.h"
@@ -274,32 +276,6 @@ static int migration(struct cc_project *p, bool status, int n, char **args, stru
     return rc;
 }
 
-static int collect_file(void *data, size_t source, const struct cc_entry *row, uint64_t paths,
-                        size_t sources, bool covered, struct cc_error *err)
-{
-    struct cc_batch *batch = data;
-    (void)paths;
-    (void)sources;
-    (void)covered;
-    if (row->kind != CC_FILE) {
-        return 0;
-    }
-    if (batch->count == batch->capacity) {
-        if (batch->capacity > SIZE_MAX / 2 / sizeof(*batch->results)) {
-            return cc_fail(err, "Too many results for this process");
-        }
-        size_t count = batch->capacity ? batch->capacity * 2 : 256;
-        struct cc_result_row *rows = realloc(batch->results, count * sizeof(*rows));
-        if (!rows) {
-            return cc_fail(err, "Cannot allocate the file selection");
-        }
-        batch->results = rows;
-        batch->capacity = count;
-    }
-    batch->results[batch->count++] = (struct cc_result_row){source, row->row};
-    return 0;
-}
-
 static int mixed_batch(struct cc_project *p, const char *op, int n, char **args,
                        struct cc_error *err)
 {
@@ -314,25 +290,19 @@ static int mixed_batch(struct cc_project *p, const char *op, int n, char **args,
         n -= 2;
         args += 2;
     }
+    int rc;
     if (strstr(op, "-results")) {
-        if (n != 2 || (*args[1] && (!cc_valid_path(args[1]) || cc_under(".ccurate", args[1])))) {
+        bool scope = n >= 3 && !strcmp(args[0], "--from");
+        if ((!scope && n != 2) ||
+            (*args[1] && (!cc_valid_path(args[1]) || cc_under(".ccurate", args[1]))))
             return cc_fail(err, "Choose a search and a relative output folder");
-        }
-        struct cc_search *query = cc_search_open(p, args[0], err);
-        if (!query) {
-            return -1;
-        }
-        int result = cc_search_collect(query, false, false, false, collect_file, &batch, err);
-        cc_search_close(query);
-        if (result || !batch.count) {
-            cc_batch_clear(&batch);
-            return result ? -1 : cc_fail(err, "No regular files match this query");
-        }
         batch.folder = args[1];
         batch.eligible = true;
-        n = 0;
+        char *search[] = {"search", args[0]};
+        rc = cc_result_selection(p, scope ? n - 2 : 2, scope ? args + 2 : search, &batch, err);
+    } else {
+        rc = cc_plan_mixed(p, &batch, n, args, err);
     }
-    int rc = cc_plan_mixed(p, &batch, n, args, err);
     for (size_t i = 0; i < batch.collisions; ++i) {
         const struct cc_conflict *c = batch.conflicts + i;
         fputs("conflict", cc_output());
@@ -403,10 +373,13 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         return -1;
     if (is("job-progress")) {
         uint64_t offset = 0, limit = 0;
+        bool totals = n && !strcmp(v[n - 1], "--states");
+        if (totals)
+            --n;
         if (n && (n != 2 || cc_decimal(v[0], &offset) || cc_decimal(v[1], &limit))) {
-            return cc_fail(err, "Use job-progress PROJECT [OFFSET LIMIT]");
+            return cc_fail(err, "Use job-progress PROJECT [OFFSET LIMIT] [--states]");
         }
-        return cc_job_history(file, p, offset, limit, err);
+        return cc_job_details(file, p, offset, limit, totals, err);
     }
     /* Verify the frozen revision independently of any now-missing catalogs. */
     if ((is("verify-migration") && n == 1) || (is("job-status") && (n == 1 || n == 3))) {
@@ -467,7 +440,9 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
             }
         }
     }
-    if (cc_open_sources(p, err))
+    bool browse = view && (is("status") || is("exclusions") || is("directory") ||
+                           is("locations") || is("plan-tree") || is("folder-nodes"));
+    if (browse ? cc_browse_sources(p, err) : cc_open_sources(p, err))
         return -1;
     if (cc_active_job->expected && *cc_active_job->expected &&
         strcmp(p->snapshot, cc_active_job->expected) &&

@@ -95,6 +95,7 @@ void cc_decision_detach(struct cc_project *p, size_t source);
 int cc_decision_prune(struct cc_project *p, struct cc_error *err);
 int cc_project_snapshot(const struct cc_project *p, const char revision[37], size_t count,
                         char snapshot[65], struct cc_error *err);
+int cc_browse_sources(struct cc_project *p, struct cc_error *err);
 int cc_open_sources(struct cc_project *p, struct cc_error *err);
 int cc_path_order(const char *left, const char *right);
 int cc_plan_check(struct cc_project *p, struct cc_error *err);

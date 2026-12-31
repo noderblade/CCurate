@@ -78,7 +78,7 @@ static int test_tied_fences(struct cc_error *err)
     rows = 1025;
     force_ties = true;
     if (cc_scan("ties", "input", "ties", NULL, NULL, 0, true, err) ||
-        cc_catalog_open("ties", &catalog, err)) {
+        cc_catalog_browse("ties", &catalog, err)) {
         goto done;
     }
     for (unsigned i = 0; i < rows; ++i) {

@@ -1,5 +1,6 @@
 #include "directory.h"
 #include "search.h"
+#include "selection.h"
 #include "internal.h"
 
 #include <inttypes.h>
@@ -264,7 +265,7 @@ static int content_keys(struct cc_project *p, int id, struct cc_directory_index 
 
 /* A directory remains navigable if any descendant still needs a decision.
  * The stack stores only the remaining sibling ranges, never a full subtree. */
-static int unplanned(struct cc_project *p, int id, const struct cc_entry *root,
+int cc_unplanned_entry(struct cc_project *p, int id, const struct cc_entry *root,
                      struct cc_error *err)
 {
     struct span {
@@ -368,7 +369,7 @@ static int build_index(struct cc_project *p, int id, struct cc_directory_index *
             continue;
         }
         if (index->eligible) {
-            int pending = unplanned(p, id, &e, err);
+            int pending = cc_unplanned_entry(p, id, &e, err);
             if (pending <= 0) {
                 cc_entry_clear(&e);
                 if (pending < 0) {
