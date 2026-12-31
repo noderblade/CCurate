@@ -75,6 +75,37 @@ GtkWidget *scroll(GtkWidget *parent, GtkWidget *content)
     return w;
 }
 
+/* Popovers get clipped to their monitor by GTK. Keep the whole form, including
+ * confirmation controls, reachable when the text exceeds the available area. */
+void cc_menu_content(GtkWidget *popover, GtkWidget *content)
+{
+    GtkWidget *parent_window = GTK_WIDGET(gtk_widget_get_root(popover));
+    int width = parent_window ? gtk_widget_get_width(parent_window) : 0;
+    int height = parent_window ? gtk_widget_get_height(parent_window) : 0;
+    GtkScrolledWindow *frame = GTK_SCROLLED_WINDOW(gtk_scrolled_window_new());
+    gtk_scrolled_window_set_max_content_width(frame, width ? MAX(240, width - 88) : 960);
+    gtk_scrolled_window_set_max_content_height(frame, height ? MAX(180, height - 200) : 500);
+    gtk_scrolled_window_set_propagate_natural_width(frame, TRUE);
+    gtk_scrolled_window_set_propagate_natural_height(frame, TRUE);
+    GtkWidget *viewport = gtk_viewport_new(NULL, NULL);
+    gtk_scrollable_set_hscroll_policy(GTK_SCROLLABLE(viewport), GTK_SCROLL_NATURAL);
+    gtk_scrollable_set_vscroll_policy(GTK_SCROLLABLE(viewport), GTK_SCROLL_NATURAL);
+    gtk_viewport_set_scroll_to_focus(GTK_VIEWPORT(viewport), TRUE);
+    gtk_viewport_set_child(GTK_VIEWPORT(viewport), content);
+    gtk_scrolled_window_set_child(frame, viewport);
+    gtk_popover_set_child(GTK_POPOVER(popover), GTK_WIDGET(frame));
+}
+
+GtkWidget *cc_menu_get_content(GtkWidget *popover)
+{
+    GtkWidget *frame = gtk_popover_get_child(GTK_POPOVER(popover));
+    if (!frame) {
+        return NULL;
+    }
+    GtkWidget *viewport = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(frame));
+    return gtk_viewport_get_child(GTK_VIEWPORT(viewport));
+}
+
 void clear_box(GtkWidget *box)
 {
     GtkWidget *child;
@@ -316,6 +347,9 @@ void theme(struct desk *d)
         "{background:@tab;color:@sub;opacity:1;font-weight:normal;border-style:dashed;}"
         ".cc .brandbar {padding:7px 22px;}"
         ".cc .status {background:@surf;}"
+        ".cc scrollbar,.cc scrollbar trough {background:@tab;border:0;}"
+        ".cc scrollbar slider {background:@sub;border:0;border-radius:0;}"
+        ".cc scrollbar slider:hover,.cc scrollbar slider:active {background:@blue;}"
         ".cc popover>contents {background:@surf;color:@fg;border:1px solid @line;}"
         ".cc popover>arrow {background:@surf;border-color:@line;}"
         ".cc notebook {border:0;} .cc notebook header {background:@tab;border:0;}"
@@ -421,6 +455,9 @@ void theme(struct desk *d)
 #else
     gtk_css_provider_load_from_data(d->style, css, -1);
 #endif
+    if (d->rescale) {
+        d->rescale(d);
+    }
 }
 
 /* Keep original path bytes for all engine calls, including names with controls. */

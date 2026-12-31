@@ -1021,7 +1021,7 @@ void refresh_folder_controls(struct page *p, GtkWidget *parent)
         scan_warning(box, "gold", "This updates the catalog in every linked project.");
         folder_buttons(p, row(box, 6), NULL);
     }
-    gtk_popover_set_child(GTK_POPOVER(menu), box);
+    cc_menu_content(menu, box);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(button), menu);
 }
 

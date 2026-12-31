@@ -247,7 +247,7 @@ void cc_usage_controls(struct page *p)
                               p->usage_scope & FOLLOW ? "Following" : names[subject(p)]);
     GtkWidget *menu = gtk_popover_new();
     GtkWidget *box = column(NULL, 4);
-    gtk_popover_set_child(GTK_POPOVER(menu), box);
+    cc_menu_content(menu, box);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(picker), menu);
     const guint actions[] = {WHOLE, VIRTUAL, WHOLE | FOLLOW};
     for (guint i = 0; i < G_N_ELEMENTS(actions); i++) {

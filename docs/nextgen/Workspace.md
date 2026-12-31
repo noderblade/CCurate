@@ -52,6 +52,10 @@ Use **Project** to save notes with the project or switch directly to a different
 
 **Appearance** offers ten palettes, separate spacing and text scale controls, and a searchable typeface list that includes installed monospace fonts. Choose **Monospace** for the system default. A missing named family falls back to monospace.
 
+Use **Ctrl++** or **Ctrl+−** to adjust the text from 50% to 400%. **Ctrl+0** resets it to 100%. Files and Find keep their column widths in units at 100%. Zooming changes the displayed width, including in inactive tabs. It leaves the stored proportions, current query, focus and marks intact. Drag a column edge or double-click to fit the visible rows at the current scale.
+
+At high magnification use the scrollbars on the top and status bars, folder tools and action rows to reach commands beyond the edge. Menus scroll independently when their contents exceed the available space. Use **Ctrl+Alt+Space** to maximize the current group.
+
 ## Review one file at a time
 
 Enable **Selection → Advance after adding** in a Files tab. A successful single addition selects the next row in this folder, including across page boundaries. The eligible-only filter removes the added item before selecting its successor. A collision, unchanged plan or marked batch leaves the cursor in place.

@@ -1277,7 +1277,7 @@ void dashboard(struct page *p)
         put(form, checks, NULL);
         GtkWidget *apply = action(form, "Apply", "primary", G_CALLBACK(compare_scope), p);
         g_object_set_data(G_OBJECT(apply), "checks", checks);
-        gtk_popover_set_child(GTK_POPOVER(popover), form);
+        cc_menu_content(popover, form);
         gtk_menu_button_set_popover(GTK_MENU_BUTTON(selector), popover);
         put(p->header, selector, NULL);
         g_autoptr(GPtrArray) args = g_ptr_array_new();

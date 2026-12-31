@@ -250,7 +250,7 @@ void originals_page(struct page *p)
     GtkWidget *popover = gtk_popover_new();
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);
     GtkWidget *box = column(NULL, 6);
-    gtk_popover_set_child(GTK_POPOVER(popover), box);
+    cc_menu_content(popover, box);
     caption(box, "small", "FIRST PRIORITY TO LAST");
     const char *rule = p->selection && *p->selection ? p->selection : "metadata";
     g_auto(GStrv) parts = g_strsplit(rule, ",", -1);

@@ -109,7 +109,7 @@ static void report_options(GtkWidget *menu, gpointer data)
         g_object_set_data(G_OBJECT(b), "marked", GINT_TO_POINTER(marked));
         g_object_set_data(G_OBJECT(b), "format", (gpointer)formats[i]);
     }
-    gtk_popover_set_child(GTK_POPOVER(menu), box);
+    cc_menu_content(menu, box);
 }
 
 void report_menu(struct page *p, GtkWidget *parent)

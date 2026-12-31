@@ -453,7 +453,7 @@ static void open_location(GtkWidget *menu, gpointer data)
                              g_utf8_validate(p->path, -1, NULL) ? p->path : "");
     gtk_widget_set_size_request(box, 300, -1);
     g_signal_connect(entry, "activate", G_CALLBACK(jump_to_folder), p);
-    gtk_popover_set_child(GTK_POPOVER(menu), box);
+    cc_menu_content(menu, box);
     gtk_widget_grab_focus(entry);
 }
 
@@ -930,16 +930,62 @@ static void resize_begin(GtkGestureDrag *drag, double x, double y, gpointer data
     g_object_set_data(G_OBJECT(drag), "start", GINT_TO_POINTER(gtk_widget_get_width(header)));
 }
 
-static void set_width(struct page *p, GtkWidget *header, int i, int width)
+/* Keep saved widths in pixels at 100%. Scaling is a presentation change,
+ * including for inactive tabs and for windows on a different monitor. */
+static int column_scale(const struct page *p)
 {
-    p->widths[i] = CLAMP(width, 52, 800);
-    gtk_widget_set_size_request(header, p->widths[i], -1);
+    return p->desk->scale ? (int)p->desk->scale : 100;
+}
+
+static int column_pixels(const struct page *p, int i)
+{
+    return (p->widths[i] * column_scale(p) + 50) / 100;
+}
+
+static void apply_width(struct page *p, GtkWidget *header, int i)
+{
+    int pixels = column_pixels(p, i);
+    gtk_widget_set_size_request(header, pixels, -1);
     for (GtkWidget *w = gtk_widget_get_first_child(p->table); w;
          w = gtk_widget_get_next_sibling(w)) {
         struct list_row *item = g_object_get_data(G_OBJECT(w), "row");
-        if (item && item->cells[i])
-            gtk_widget_set_size_request(item->cells[i], p->widths[i], -1);
+        if (item && item->cells[i]) {
+            gtk_widget_set_size_request(item->cells[i], pixels, -1);
+        }
     }
+}
+
+void cc_scale_columns(struct desk *d)
+{
+    for (int group = 0; group < d->n_groups; ++group) {
+        if (!d->books[group]) {
+            continue;
+        }
+        GtkNotebook *book = GTK_NOTEBOOK(d->books[group]);
+        for (int j = 0; j < gtk_notebook_get_n_pages(book); ++j) {
+            GtkWidget *box = gtk_notebook_get_nth_page(book, j);
+            struct page *p = g_object_get_data(G_OBJECT(box), "page");
+            if (!p || (p->type != files && p->type != search) || !p->headings || !p->table) {
+                continue;
+            }
+            /* Files and Find show the date and source at different positions. */
+            for (GtkWidget *w = gtk_widget_get_first_child(p->headings); w;
+                 w = gtk_widget_get_next_sibling(w)) {
+                GObject *button = g_object_get_data(G_OBJECT(w), "header");
+                int key = GPOINTER_TO_INT(g_object_get_data(button, "column"));
+                apply_width(p, w, key - 1);
+            }
+        }
+    }
+}
+
+static void set_width(struct page *p, GtkWidget *header, int i, int pixels, gboolean fit)
+{
+    int scale = column_scale(p);
+    /* Round a drag to the nearest logical pixel. Fit must always round up. */
+    int width = (CLAMP(pixels, 0, 3200) * 100 + (fit ? scale - 1 : scale / 2)) / scale;
+    p->widths[i] = CLAMP(width, 52, 800);
+    apply_width(p, header, i);
 }
 
 static void resize_column(GtkGestureDrag *drag, double x, double y, gpointer data)
@@ -950,7 +996,7 @@ static void resize_column(GtkGestureDrag *drag, double x, double y, gpointer dat
     int i = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(drag), "key"));
     GtkWidget *header =
         gtk_widget_get_parent(gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(drag)));
-    set_width(p, header, i, start + (int)x);
+    set_width(p, header, i, start + (int)x, FALSE);
 }
 
 static int measured_width(GtkWidget *widget)
@@ -989,7 +1035,7 @@ static void fit_column(GtkGestureClick *click, int count, double x, double y, gp
         if (item && item->cells[i])
             width = MAX(width, measured_width(item->cells[i]));
     }
-    set_width(p, header, i, width);
+    set_width(p, header, i, width, TRUE);
 }
 
 static void heading(struct page *p, int i, const char *title, int width)
@@ -1014,7 +1060,7 @@ static void heading(struct page *p, int i, const char *title, int width)
     }
     g_object_set_data(G_OBJECT(cell), "header", btn);
     g_object_set_data(G_OBJECT(btn), "column", GINT_TO_POINTER(i + 1));
-    gtk_widget_set_size_request(cell, p->widths[i], -1);
+    gtk_widget_set_size_request(cell, column_pixels(p, i), -1);
     GtkWidget *handle = put(cell, gtk_separator_new(GTK_ORIENTATION_VERTICAL), NULL);
     gtk_widget_set_size_request(handle, 4, 16);
     gtk_widget_set_cursor_from_name(handle, "col-resize");
@@ -1292,7 +1338,7 @@ static void selection_menu(struct page *p)
     GtkWidget *popover = gtk_popover_new();
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);
     GtkWidget *items = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
-    gtk_popover_set_child(GTK_POPOVER(popover), items);
+    cc_menu_content(popover, items);
     action(items, "Details    Ctrl+D", "link", G_CALLBACK(details_clicked), p);
     action(items, "Mark page", "link", G_CALLBACK(mark_page), p);
     GtkWidget *invert = action(items, "Invert page", "link", G_CALLBACK(mark_page), p);
@@ -1480,6 +1526,7 @@ static void source_labels(struct page *p, GtkWidget *cell, guint index, const ch
 static void listing(struct desk *d, struct page *p, char **lines, const char *error)
 {
     g_object_set_data(G_OBJECT(p->header), "directory-progress", NULL);
+    p->table = p->headings = NULL;
     clear_box(p->content);
     if (error) {
         caption(p->content, "gold", "%s", error);
@@ -1654,7 +1701,7 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
         }
         for (int j = 0; j < file_column_count; j++) {
             if (item->cells[j]) {
-                gtk_widget_set_size_request(item->cells[j], p->widths[j], -1);
+                gtk_widget_set_size_request(item->cells[j], column_pixels(p, j), -1);
                 if (j)
                     gtk_label_set_max_width_chars(GTK_LABEL(item->cells[j]), 1);
             }

@@ -57,7 +57,7 @@ static void saved_menu(GtkWidget *menu, gpointer data)
             g_object_set_data_full(G_OBJECT(remove), "query", g_strdup(it->data), g_free);
         }
     }
-    gtk_popover_set_child(GTK_POPOVER(menu), box);
+    cc_menu_content(menu, box);
 }
 
 /* Leave the applied query as plain, editable text so the same expression can
@@ -204,7 +204,7 @@ static void filter_button(struct page *p, GtkWidget *parent, GtkWidget *entry)
     GtkWidget *buttons = row(box, 6);
     action(buttons, "Clear all", "border", G_CALLBACK(reset_query), entry);
     stretch(action(buttons, "Add filter and search", "primary", G_CALLBACK(apply_criterion), form));
-    gtk_popover_set_child(GTK_POPOVER(menu), box);
+    cc_menu_content(menu, box);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(button), menu);
 }
 

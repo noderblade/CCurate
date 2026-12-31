@@ -169,7 +169,7 @@ static void appearance_menu(GtkWidget *popover, gpointer data)
     g_object_set_data(G_OBJECT(apply), "palette", palette);
     g_object_set_data(G_OBJECT(apply), "scale", scale);
     g_object_set_data(G_OBJECT(apply), "compact", compact);
-    gtk_popover_set_child(GTK_POPOVER(popover), box);
+    cc_menu_content(popover, box);
 }
 
 void appearance_button(GtkWidget *parent, struct desk *d)

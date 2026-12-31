@@ -75,7 +75,7 @@ static void new_folder_form(GtkWidget *popover, gpointer data)
     struct page *p = data;
     GtkWidget *box = column(NULL, 8);
     gtk_widget_set_size_request(box, 355, -1);
-    gtk_popover_set_child(GTK_POPOVER(popover), box);
+    cc_menu_content(popover, box);
     caption(box, "small", "NEW VIRTUAL FOLDER");
     caption(box, "sub", "Only the draft changes. Copying requires approval.");
     caption(box, "sub", "The folder will use local ownership and mode 0700.");
@@ -239,7 +239,7 @@ static void edit_actions(GtkWidget *menu, gpointer data)
     const char *count = g_object_get_data(G_OBJECT(menu), "count");
     GtkWidget *box = column(NULL, 8);
     gtk_widget_set_size_request(box, 340, -1);
-    gtk_popover_set_child(GTK_POPOVER(menu), box);
+    cc_menu_content(menu, box);
     caption(box, "small", "EDIT VIRTUAL OUTPUT");
     caption(box, "mono", "%s", path);
     if (count)

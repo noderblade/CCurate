@@ -1,4 +1,7 @@
-"""Run with xdotool and a dedicated Xvfb. Use 1280x720 for --home or 1600x900 otherwise."""
+"""Run with xdotool in a dedicated Xvfb session.
+
+Use 1280x720 for --home, 1280x800 or 1920x1200 for --scale and 1600x900 otherwise.
+"""
 
 import base64
 import configparser
@@ -283,6 +286,50 @@ def exercise_home(root, bin_dir):
             proc.wait(timeout=5)
 
 
+def exercise_scale(root, bin_dir):
+    engine = bin_dir / "ccurate"
+    project = root / "zoom.ccp"
+    source = root / "test-drive"
+    source.mkdir()
+    (source / "sample").write_bytes(b"test")
+    command(engine, "init", project, "Compact")
+    uid = command(engine, "scan", project, root / "first.cci", source, "Media drive", "")
+    command(engine, "unbind", project, uid)
+    env = dict(os.environ, XDG_CONFIG_HOME=str(root / "config"),
+               XDG_STATE_HOME=str(root / "state"), GTK_A11Y="none",
+               GDK_BACKEND="x11", GSK_RENDERER="cairo", G_DEBUG="fatal-criticals")
+    width, height = map(int, command("xdotool", "getdisplaygeometry").split())
+    for scale in (100, 150, 200, 400):
+        layout = (f"[ui]\ngroups=3\nactive=0\nscale={scale}\n"
+                  f"[group0]\ntabs=1\nactive=0\npos=270\n[tab0.0]\nview=1\nid={uid}\npath=\n")
+        command(engine, "layout-save", project, base64.b64encode(layout.encode()).decode())
+        proc = subprocess.Popen([bin_dir / "ccurate-gui", project], env=env)
+        try:
+            focus_app(proc)
+            win = command("xdotool", "getwindowfocus")
+            command("xdotool", "windowsize", win, str(width), str(height))
+            key("ctrl+alt+s")
+            wait_for(lambda: "window-width" in workspace(engine, project)["ui"])
+            state = workspace(engine, project)
+            assert state["ui"].getint("scale") == scale
+            assert state["tab0.0"]["id"] == uid
+            geometry = command("xdotool", "getwindowgeometry", "--shell", win)
+            size = dict(line.split("=", 1) for line in geometry.splitlines())
+            assert int(size["WIDTH"]) <= width and int(size["HEIGHT"]) <= height, size
+            key("F1")
+            key("Escape")
+            key("ctrl+0")
+            key("F10")
+            assert proc.wait(timeout=10) == 0
+            assert workspace(engine, project)["ui"].getint("scale") == 100
+            assert not command(engine, "plan", project)
+            print(f"Files at {width} x {height}, {scale}% zoom, reset and save passed.")
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=5)
+
+
 def exercise(root, bin_dir):
     engine = bin_dir / "ccurate"
     gui = bin_dir / "ccurate-gui"
@@ -368,7 +415,9 @@ def exercise(root, bin_dir):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="ccurate-desktop-") as directory:
         binaries = Path(sys.argv[1] if len(sys.argv) > 1 else "out").resolve()
-        if "--home" in sys.argv[2:]:
+        if "--scale" in sys.argv[2:]:
+            exercise_scale(Path(directory), binaries)
+        elif "--home" in sys.argv[2:]:
             exercise_home(Path(directory), binaries)
             print("Keyboard navigation from Home to archive and source review passed.")
         else:

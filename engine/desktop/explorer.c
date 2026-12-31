@@ -205,7 +205,7 @@ void cc_source_actions(struct desk *d, GtkWidget *name, GtkWidget *details, char
     GtkWidget *popover = gtk_popover_new();
     GtkWidget *options = column(NULL, 5);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);
-    gtk_popover_set_child(GTK_POPOVER(popover), options);
+    cc_menu_content(popover, options);
     caption(options, "strong", "%s", source[label]);
     caption(options, "mono", "%s", source[uuid]);
     gboolean missing = !g_strcmp0(source[field_count], "missing");

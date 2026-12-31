@@ -460,7 +460,7 @@ static void controls(struct chart *view, GtkWidget *nav)
     gtk_menu_button_set_label(GTK_MENU_BUTTON(picker), title);
     GtkWidget *choices = column(NULL, 4);
     GtkWidget *menu = gtk_popover_new();
-    gtk_popover_set_child(GTK_POPOVER(menu), choices);
+    cc_menu_content(menu, choices);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(picker), menu);
     for (guint i = 0; i < G_N_ELEMENTS(labels); i++) {
         GtkWidget *item = action(choices, labels[i], "link", G_CALLBACK(order_click), p);

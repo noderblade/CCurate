@@ -419,7 +419,7 @@ static void add_drive(struct desk *d, const char *path, const char *catalog_file
 static void check_project_notes(struct desk *d)
 {
     gtk_popover_popup(GTK_POPOVER(d->project_menu));
-    GtkWidget *box = gtk_popover_get_child(GTK_POPOVER(d->project_menu));
+    GtkWidget *box = cc_menu_get_content(d->project_menu);
     struct page *p = g_object_get_data(G_OBJECT(box), "page");
     while (!gtk_widget_get_sensitive(p->apply)) {
         pump("note editor");
@@ -803,7 +803,7 @@ static void check_search(struct desk *d)
     g_assert_nonnull(menu);
     gtk_menu_button_popup(GTK_MENU_BUTTON(menu));
     GtkWidget *pop = GTK_WIDGET(gtk_menu_button_get_popover(GTK_MENU_BUTTON(menu)));
-    GtkWidget *form = gtk_popover_get_child(GTK_POPOVER(pop));
+    GtkWidget *form = cc_menu_get_content(pop);
     GtkWidget *field =
         gtk_widget_get_next_sibling(gtk_widget_get_next_sibling(gtk_widget_get_first_child(form)));
     gtk_drop_down_set_selected(GTK_DROP_DOWN(field), 3);
@@ -985,6 +985,34 @@ static void check_advance(struct desk *d, const char *id)
     }
 }
 
+static void check_workspace_scale(struct page *source)
+{
+    struct desk *d = source->desk;
+    GtkWidget *first = gtk_widget_get_first_child(source->headings);
+    const int scales[] = {50, 100, 150, 200, 400, 100};
+    int logical_width = source->widths[0];
+    guint serial = source->serial;
+    for (guint i = 0; i < G_N_ELEMENTS(scales); ++i) {
+        zoom(d, scales[i] - (int)d->scale);
+        int pixels, width, height;
+        gtk_widget_get_size_request(first, &pixels, NULL);
+        g_assert_cmpint(pixels, ==, (logical_width * scales[i] + 50) / 100);
+        g_assert_cmpint(source->widths[0], ==, logical_width);
+        gtk_widget_measure(d->body, GTK_ORIENTATION_HORIZONTAL, -1, &width, NULL, NULL, NULL);
+        gtk_widget_measure(d->body, GTK_ORIENTATION_VERTICAL, 1280, &height, NULL, NULL, NULL);
+        g_assert_cmpint(width, <=, 1280);
+        g_assert_cmpint(height, <=, 800);
+        if (scales[i] == 400) {
+            GtkWidget *frame = gtk_widget_get_ancestor(source->header, GTK_TYPE_SCROLLED_WINDOW);
+            GtkPolicyType horizontal;
+            g_assert_nonnull(frame);
+            gtk_scrolled_window_get_policy(GTK_SCROLLED_WINDOW(frame), &horizontal, NULL);
+            g_assert_cmpint(horizontal, ==, GTK_POLICY_AUTOMATIC);
+        }
+    }
+    g_assert_cmpuint(source->serial, ==, serial);
+}
+
 static void check_folder_updates(struct desk *d, const char *id)
 {
     struct page *source = show(d, files, id, main_group);
@@ -992,6 +1020,7 @@ static void check_folder_updates(struct desk *d, const char *id)
     g_signal_emit_by_name(gtk_widget_get_prev_sibling(folder), "clicked");
     await_widget(source, "anchor", TRUE);
     g_assert_cmpstr(source->path, ==, "refresh-test");
+    check_workspace_scale(source);
     g_assert_true(g_file_set_contents("two/refresh-test/arrival", "new arrival", -1, NULL));
     g_autofree char *snapshot = g_strdup(d->snapshot);
     g_autofree char *token = g_strdup(lookup(d, id)[publication_token]);

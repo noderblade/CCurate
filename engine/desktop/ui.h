@@ -96,6 +96,7 @@ struct desk {
     unsigned generation, revision, busy, loading;
     int active;
     guint palette, family, scale;
+    void (*rescale)(struct desk *d);
     char *custom_font;
     GtkWidget *project_menu;
     char *next_project;
@@ -182,6 +183,8 @@ GtkWidget *action(GtkWidget *parent, const char *title, const char *style, GCall
 GtkWidget *input(GtkWidget *parent, const char *placeholder, const char *value);
 GtkWidget *stretch(GtkWidget *widget);
 GtkWidget *scroll(GtkWidget *parent, GtkWidget *content);
+void cc_menu_content(GtkWidget *popover, GtkWidget *content);
+GtkWidget *cc_menu_get_content(GtkWidget *popover);
 void clear_box(GtkWidget *box);
 void replace(char **dest, const char *value);
 char **fields(const char *line, size_t count);
@@ -208,6 +211,7 @@ char *appearance_css(struct desk *d);
 void restore_appearance(struct desk *d, GKeyFile *key);
 void save_appearance(const struct desk *d, GKeyFile *key);
 void zoom(struct desk *d, int amount);
+void cc_scale_columns(struct desk *d);
 void request(struct desk *desk, struct page *page, response_fn done, const char *verb,
              const char *file, ...) G_GNUC_NULL_TERMINATED;
 void submit(struct desk *desk, struct page *page, response_fn done, const char **argv);

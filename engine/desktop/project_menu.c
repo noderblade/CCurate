@@ -91,7 +91,7 @@ static void reload_notes(GtkWidget *button, gpointer data)
 
 static struct page *editor(struct desk *d)
 {
-    GtkWidget *box = gtk_popover_get_child(GTK_POPOVER(d->project_menu));
+    GtkWidget *box = cc_menu_get_content(d->project_menu);
     return box ? g_object_get_data(G_OBJECT(box), "page") : NULL;
 }
 
@@ -136,7 +136,7 @@ static void populate(GtkWidget *menu, gpointer data)
     p->box = column(NULL, 8);
     gtk_widget_set_size_request(p->box, 430, -1);
     g_object_set_data_full(G_OBJECT(p->box), "page", p, free_editor);
-    gtk_popover_set_child(GTK_POPOVER(menu), p->box);
+    cc_menu_content(menu, p->box);
     caption(p->box, "strong", "%s", d->name);
     GtkWidget *location = caption(p->box, "sub", "%s", d->project);
     gtk_label_set_selectable(GTK_LABEL(location), TRUE);

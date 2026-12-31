@@ -646,6 +646,46 @@ static void watch_edges(struct page *p)
     gtk_widget_add_controller(p->box, GTK_EVENT_CONTROLLER(drop));
 }
 
+/* Keep commands reachable even when the natural width of the strip exceeds
+ * its pane. Focus navigation also scrolls the focused control into view. */
+static GtkWidget *command_strip(GtkWidget *parent, int spacing)
+{
+    GtkWidget *frame = stretch(put(parent, gtk_scrolled_window_new(), NULL));
+    GtkWidget *viewport = gtk_viewport_new(NULL, NULL);
+    GtkWidget *bar = row(NULL, spacing);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(frame), GTK_POLICY_AUTOMATIC,
+                                   GTK_POLICY_NEVER);
+    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(frame), TRUE);
+    gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(frame), FALSE);
+    gtk_scrollable_set_hscroll_policy(GTK_SCROLLABLE(viewport), GTK_SCROLL_NATURAL);
+    gtk_viewport_set_scroll_to_focus(GTK_VIEWPORT(viewport), TRUE);
+    gtk_viewport_set_child(GTK_VIEWPORT(viewport), bar);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(frame), viewport);
+    g_object_bind_property(bar, "visible", frame, "visible", G_BINDING_SYNC_CREATE);
+    return bar;
+}
+
+static void size_title(GtkWidget *label_widget, guint scale)
+{
+    GtkLabel *text = GTK_LABEL(label_widget);
+    int chars = (int)g_utf8_strlen(gtk_label_get_text(text), -1) + 2;
+    int limit = CLAMP(3000 / (int)MAX(scale, 50), 8, 26);
+    gtk_label_set_width_chars(text, CLAMP(chars, 8, limit));
+}
+
+static void rescale_workspace(struct desk *d)
+{
+    for (int i = 0; i < d->n_groups; ++i) {
+        GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
+        for (int j = 0; j < gtk_notebook_get_n_pages(book); ++j) {
+            GtkWidget *page = gtk_notebook_get_nth_page(book, j);
+            GtkWidget *tab = gtk_notebook_get_tab_label(book, page);
+            size_title(gtk_widget_get_first_child(tab), d->scale);
+        }
+    }
+    cc_scale_columns(d);
+}
+
 static struct page *new_tab(struct desk *d, enum view type, const char *id, int pane)
 {
     GtkNotebook *book = GTK_NOTEBOOK(d->books[pane]);
@@ -659,14 +699,14 @@ static struct page *new_tab(struct desk *d, enum view type, const char *id, int 
     p->forward = g_ptr_array_new_with_free_func(g_free);
     p->box = column(NULL, 0);
     p->content = column(NULL, 10);
-    p->header = row(p->box, 6);
+    p->header = command_strip(p->box, 6);
     gtk_widget_add_css_class(p->header, "band");
     gtk_widget_add_css_class(p->content, "pad");
     p->scroller = scroll(p->box, p->content);
-    p->review = row(p->box, 6);
+    p->review = command_strip(p->box, 6);
     gtk_widget_add_css_class(p->review, "band");
     gtk_widget_set_visible(p->review, FALSE);
-    p->actions = row(p->box, 8);
+    p->actions = command_strip(p->box, 8);
     replace(&p->id, id);
     replace(&p->path, "");
     g_object_set_data_full(G_OBJECT(p->box), "page", p, free_page);
@@ -676,9 +716,7 @@ static struct page *new_tab(struct desk *d, enum view type, const char *id, int 
     g_autofree char *title =
         s ? g_strdup_printf("%s   /   %s", s[label], titles[type]) : g_strdup(titles[type]);
     GtkWidget *title_w = caption(tab, NULL, "%s", title);
-    gtk_label_set_width_chars(
-        GTK_LABEL(title_w),
-        CLAMP((int)g_utf8_strlen(gtk_label_get_text(GTK_LABEL(title_w)), -1) + 2, 10, 26));
+    size_title(title_w, d->scale);
     GtkWidget *move = action(tab, "⇥", NULL, G_CALLBACK(move_tab), p);
     gtk_widget_set_visible(move, *d->project != 0);
     gtk_widget_set_tooltip_text(move, "Move to the next group · Ctrl+M");
@@ -1072,7 +1110,7 @@ static void source_attention(struct desk *d)
     caption(box, "strong", "Sources needing attention");
     GtkWidget *view = scroll(box, list);
     gtk_widget_set_size_request(view, 360, MIN(320, MAX(70, (int)count * 65)));
-    gtk_popover_set_child(GTK_POPOVER(popover), box);
+    cc_menu_content(popover, box);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(button), popover);
     g_autofree char *title = g_strdup_printf("Attention    %u", count);
     gtk_menu_button_set_label(GTK_MENU_BUTTON(button), title);
@@ -1169,6 +1207,7 @@ static void status_done(struct desk *d, struct page *p, char **lines, const char
                     g_strdup_printf("%s   /   %s", s[label], titles[tab->type]);
                 g_autofree char *title_text = g_utf8_make_valid(new_title, -1);
                 gtk_label_set_text(GTK_LABEL(title_w), title_text);
+                size_title(title_w, d->scale);
                 gtk_widget_set_tooltip_text(title_w, title_text);
             }
             if ((tab->type != add_source || d->new_id) &&
@@ -2666,7 +2705,7 @@ static void layout_menu(GtkWidget *popover, gpointer data)
         "border", G_CALLBACK(workspace_layout), d);
     g_object_set_data(G_OBJECT(move), "mode", GINT_TO_POINTER(8));
     gtk_widget_set_size_request(options, 510, -1);
-    gtk_popover_set_child(GTK_POPOVER(popover), options);
+    cc_menu_content(popover, options);
 }
 
 /* Resolve the current notebook and index on demand. A saved index may
@@ -2727,7 +2766,7 @@ static void sort_menu(GtkWidget *popover, gpointer data)
     struct desk *d = data;
     struct page *p = current(d, d->active);
     GtkWidget *box = column(NULL, 4);
-    gtk_popover_set_child(GTK_POPOVER(popover), box);
+    cc_menu_content(popover, box);
     if (!p || p->type != files) {
         caption(box, "sub", "Select a Files tab to sort a folder.");
         return;
@@ -2767,7 +2806,7 @@ static void context_help(GtkWidget *popover, gpointer data)
         caption(box, "sub",
                 "Enter    Next field or submit   ·   Esc    Dismiss form   ·   F10    Exit");
         caption(box, "sub", "Only a new project needs a name and a save location.");
-        gtk_popover_set_child(GTK_POPOVER(popover), box);
+        cc_menu_content(popover, box);
         return;
     }
     caption(box, "strong", "%s    /    Keyboard help", p ? titles[p->type] : "Workspace");
@@ -2775,7 +2814,7 @@ static void context_help(GtkWidget *popover, gpointer data)
         caption(box, "sub", "Esc    Stop an active task   ·   Ctrl+W    Home   ·   F10    Exit");
         caption(box, "sub",
                 "Audit verifies recorded archive files. Open a project to compare plans.");
-        gtk_popover_set_child(GTK_POPOVER(popover), box);
+        cc_menu_content(popover, box);
         return;
     }
     if (p && (p->type == files || p->type == search)) {
@@ -2816,7 +2855,7 @@ static void context_help(GtkWidget *popover, gpointer data)
     caption(box, "sub", "Offline    Browse the saved catalog   ·   Missing    Locate the catalog");
     caption(box, "sub", "≥    Partial counts   ·   *    Incomplete metadata");
     caption(box, "sub", "Planned    Included in the virtual output. Verify the copy separately.");
-    gtk_popover_set_child(GTK_POPOVER(popover), box);
+    cc_menu_content(popover, box);
 }
 
 static gboolean home_key(struct desk *d, guint key, GdkModifierType state)
@@ -3217,7 +3256,7 @@ static void activate(GtkApplication *app, gpointer data)
     gtk_window_present(GTK_WINDOW(win));
     return;
 #endif
-    GtkWidget *top = row(d->body, 6);
+    GtkWidget *top = command_strip(d->body, 6);
     gtk_widget_add_css_class(top, "top");
     caption(top, "accent", "  ▰");
     action(top, "CCurate", "strong", G_CALLBACK(home_clicked), d);
@@ -3261,6 +3300,9 @@ static void activate(GtkApplication *app, gpointer data)
     gtk_widget_add_css_class(d->tree, "side");
     g_object_add_weak_pointer(G_OBJECT(d->tree), (gpointer *)&d->tree);
     GtkWidget *tree = d->tree_scroll = scroll(NULL, d->tree);
+    gtk_scrollable_set_hscroll_policy(
+        GTK_SCROLLABLE(gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(tree))),
+        GTK_SCROLL_NATURAL);
     d->n_groups = base_groups;
     d->maximized = -1;
     for (int i = 0; i < d->n_groups; ++i)
@@ -3273,7 +3315,7 @@ static void activate(GtkApplication *app, gpointer data)
     }
     gtk_paned_set_resize_start_child(GTK_PANED(d->panes[0]), FALSE);
     stretch(put(d->workspace, d->panes[0], NULL));
-    GtkWidget *bar = row(d->body, 14);
+    GtkWidget *bar = command_strip(d->body, 14);
     gtk_widget_add_css_class(bar, "status");
     d->project_title = caption(bar, "brandbar", "CCURATE");
     gtk_label_set_max_width_chars(GTK_LABEL(d->project_title), 24);
@@ -3292,6 +3334,7 @@ static void activate(GtkApplication *app, gpointer data)
     GtkWidget *help = gtk_popover_new();
     g_signal_connect(help, "show", G_CALLBACK(context_help), d);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(d->help_button), help);
+    d->rescale = rescale_workspace;
     install_keys(d, win);
     g_signal_connect(win, "close-request", G_CALLBACK(closing), d);
     home_screen(d);

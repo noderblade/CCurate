@@ -105,7 +105,7 @@ void replacement_menu(GtkWidget *parent, struct page *p, const char *path)
     GtkWidget *menu = gtk_popover_new();
     GtkWidget *box = column(NULL, 8);
     gtk_widget_set_size_request(box, 390, -1);
-    gtk_popover_set_child(GTK_POPOVER(menu), box);
+    cc_menu_content(menu, box);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(button), menu);
     caption(box, "strong", "Review corrected source    /    %s", path);
     caption(box, "sub", "If copying has started, reconnect the bound archive.");

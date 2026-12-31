@@ -45,6 +45,8 @@ make check-media
 xvfb-run -a make check-gui
 xvfb-run -a make check-contrast
 xvfb-run -a -s '-screen 0 1280x720x24' python3 tests/next_gui_e2e.py out --home
+xvfb-run -a -s '-screen 0 1280x800x24' python3 tests/next_gui_e2e.py out --scale
+xvfb-run -a -s '-screen 0 1920x1200x24' python3 tests/next_gui_e2e.py out --scale
 xvfb-run -a -s '-screen 0 1600x900x24' make check-desktop-jobs
 CC_BENCH_PLAN=50000 out/session-test
 bash tests/wayland.sh out/ccurate-gui
@@ -67,6 +69,7 @@ A packaged Linux trial used ten sequential mounted-folder simulations on tmpfs w
 ## Desktop and archive checks added after 23d9e64
 
 - The isolated 25-tab launch uses ten separate offline catalogs, ten Files views, ten usage scopes, two comparison selections, a Scan tab, a pinned output and a pinned preview. It checks deferred reads, activates a hidden folder and chart, moves and splits tabs, then compares the plan and all source totals independently. The fixture has two files per source. It exercises view lifetime and scope isolation. A local run reached the active folder and the visible groups in 489 ms. This result cannot predict a 170-million-path launch.
+- The Files scale test opens an offline source at 100%, 150%, 200% and 400% on 1280 × 800 and 1920 × 1200 Xvfb displays. It checks the window bounds, saved scale, help shortcut, reset, exit and unchanged plan. At 400% the previous 1430-pixel minimum overflowed a 1280-pixel display. Command strips now scroll. A separate GTK test checks scaled column requests down to 50% and unchanged logical widths. These checks cover one view and do not establish reachability of every action on every monitor.
 - A native GTK contrast check covers all ten palettes, two row densities and eight zoom settings from 50% to 400% in steps of 50 percentage points. The measured minima on GTK 4.18 under Cairo were 4.77 to 1 for sampled text and 3.11 to 1 for controls. Custom plot labels, hardware displays and complete assistive technology coverage still need inspection.
 - The archive fixtures exercise an external folder move, a physical subtree and file rename, untracked children, stale tokens, missing or changed originals, interrupted staging, recovery collisions, recopy, independent restore and rejection of an inactive imported index. The checked-folder fixture exercises interrupted creation and a new confirmation. All paths are under disposable test roots.
 - The manual tool tests compare interrupted and resumed output against uninterrupted runs, exercise 1,081 candidate pairs and reject changed scopes. The desktop never resumes either analysis automatically.
