@@ -49,7 +49,11 @@ int cc_read_entry(struct cc_catalog *c, uint32_t row, struct cc_entry *e, uint32
         (namesz == 2 && !memcmp(p, "..", 2))) {
         return cc_fail(err, "Bad name at row %u", row);
     }
-    e->path = strndup((const char *)p, namesz);
+    e->path = malloc(namesz + 1);
+    if (e->path) {
+        memcpy(e->path, p, namesz);
+        e->path[namesz] = 0;
+    }
     p += namesz;
     if (e->metadata_size) {
         size_t remaining = e->metadata_size, i = 0;
@@ -133,6 +137,17 @@ int cc_row_meta(struct cc_catalog *c, uint64_t i, struct cc_entry *out, struct c
     return 0;
 }
 
+int cc_group_ref(struct cc_catalog *c, uint64_t row, uint32_t *group, struct cc_error *err)
+{
+    if (!c || !group || row >= c->info.rows)
+        return cc_fail(err, "Invalid source row");
+    const uint8_t *ref = cc_page_read(c, CC_REF, row, err);
+    if (!ref || cc_get32(ref) >= c->info.groups)
+        return cc_fail(err, "Invalid group reference at row %llu", (unsigned long long)row);
+    *group = cc_get32(ref);
+    return 0;
+}
+
 int cc_row(struct cc_catalog *c, uint64_t i, struct cc_entry *out, struct cc_error *err)
 {
     int rc = cc_row_meta(c, i, out, err);
@@ -147,8 +162,9 @@ int cc_row(struct cc_catalog *c, uint64_t i, struct cc_entry *out, struct cc_err
         return 0;
     }
     struct cc_group g;
-    const uint8_t *ref = cc_page_read(c, CC_REF, i, err);
-    if (!ref || cc_group(c, cc_get32(ref), &g, err) || g.key.size != out->key.size) {
+    uint32_t group;
+    if (cc_group_ref(c, i, &group, err) || cc_group(c, group, &g, err) ||
+        g.key.size != out->key.size) {
         cc_entry_clear(out);
         return cc_fail(err, "Invalid group reference at row %llu", (unsigned long long)i);
     }

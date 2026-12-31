@@ -1,0 +1,416 @@
+#include "directory.h"
+#include "internal.h"
+
+#include <inttypes.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum column { by_name, by_size, by_mtime, by_btime, by_paths, by_sources, by_plan };
+
+/* Row offsets are valid only for this UUID/publication and sibling range.
+ * The view owns no catalog, file path or digest from a previous job. */
+struct cc_directory_index {
+    char uuid[37], token[37], snapshot[65];
+    uint64_t first;
+    uint32_t total, count, folders;
+    uint32_t *rows;
+    enum column column;
+    bool reverse;
+    char filter[];
+};
+
+static int parse_order(const char *order, enum column *column, bool *reverse, struct cc_error *err)
+{
+    static const char *const names[] = {"name",  "size",    "mtime", "btime",
+                                        "paths", "sources", "plan"};
+    if (!*order)
+        order = "name";
+    *reverse = *order == '-';
+    if (*reverse)
+        ++order;
+    for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i) {
+        if (!strcmp(order, names[i])) {
+            *column = (enum column)i;
+            return 0;
+        }
+    }
+    return cc_fail(err, "Unknown directory sort column");
+}
+
+static void release_index(struct cc_directory_index *index)
+{
+    if (index)
+        free(index->rows);
+    free(index);
+}
+
+void cc_directory_clear(struct cc_directory_cache *cache)
+{
+    if (cache) {
+        release_index(cache->last);
+        cache->last = NULL;
+    }
+}
+
+static int cancelled(struct cc_error *err)
+{
+    return cc_fail(err, "Directory query cancelled");
+}
+
+/* Stable least-significant-byte passes preserve the catalog's bytewise
+ * basename order on equal numeric keys in either direction. A first pass
+ * finds varying bytes, so e.g. coverage needs at most one scatter. */
+static int radix(uint32_t *rows, uint32_t *work, size_t count, const uint64_t *keys,
+                 const uint32_t *ordinals, struct cc_error *err)
+{
+    if (count < 2)
+        return 0;
+    uint64_t varying = 0;
+    uint64_t first = ordinals ? ordinals[rows[0]] : keys[rows[0]];
+    for (size_t i = 1; i < count; ++i) {
+        if (!(i & 4095) && cc_cancelled)
+            return cancelled(err);
+        varying |= first ^ (ordinals ? ordinals[rows[i]] : keys[rows[i]]);
+    }
+
+    uint32_t *in = rows, *out = work;
+    for (unsigned shift = 0; varying; varying >>= 8, shift += 8) {
+        if (!(varying & 255))
+            continue;
+        size_t positions[256] = {0};
+        for (size_t i = 0; i < count; ++i) {
+            if (!(i & 4095) && cc_cancelled)
+                return cancelled(err);
+            uint64_t key = ordinals ? ordinals[in[i]] : keys[in[i]];
+            positions[(key >> shift) & 255]++;
+        }
+        size_t next = 0;
+        for (size_t i = 0; i < 256; ++i) {
+            size_t n = positions[i];
+            positions[i] = next;
+            next += n;
+        }
+        for (size_t i = 0; i < count; ++i) {
+            if (!(i & 4095) && cc_cancelled)
+                return cancelled(err);
+            uint64_t key = ordinals ? ordinals[in[i]] : keys[in[i]];
+            out[positions[(key >> shift) & 255]++] = in[i];
+        }
+        uint32_t *swap = in;
+        in = out;
+        out = swap;
+    }
+    if (in != rows)
+        memcpy(rows, in, count * sizeof(*rows));
+    return 0;
+}
+
+/* Signed times become unsigned sort keys without subtraction or negating
+ * INT64_MIN. Zero is reserved for unknown birth times, always sorted last. */
+static uint64_t time_key(int64_t t, bool birth, bool reverse)
+{
+    if (birth && !t)
+        return UINT64_MAX;
+    uint64_t rank = (uint64_t)t ^ (UINT64_C(1) << 63);
+    if (reverse)
+        rank = ~rank;
+    if (birth && ((t > 0) != reverse))
+        --rank;
+    return rank;
+}
+
+/* A sparse query seeks directly into each other catalog. When the query
+ * covers a large share of its groups, advance one cursor monotonically.
+ * The crossover only chooses a traversal, never the equality rule. */
+struct group_cursor {
+    struct cc_group current;
+    uint64_t next;
+};
+
+static int occurrences(struct cc_source *s, struct group_cursor *cursor, size_t distinct,
+                       const struct cc_key *key, uint64_t *paths, struct cc_error *err)
+{
+    if (s->info->groups > 8 * (uint64_t)distinct) {
+        struct cc_group group;
+        int rc = cc_find(s->catalog, key, &group, err);
+        if (!rc)
+            *paths += group.count;
+        return rc;
+    }
+    for (;;) {
+        if (cursor->next) {
+            const struct cc_group *g = &cursor->current;
+            int order = memcmp(g->key.sha512, key->sha512, sizeof(key->sha512));
+            if (order > 0)
+                return 1;
+            if (!order) {
+                if (g->key.size != key->size)
+                    return cc_fail(err, "Length mismatch for the same SHA-512");
+                *paths += g->count;
+                return 0;
+            }
+        }
+        if (cursor->next == s->info->groups)
+            return 1;
+        if (cc_cancelled)
+            return cancelled(err);
+        if (cc_group(s->catalog, cursor->next++, &cursor->current, err))
+            return -1;
+    }
+}
+
+/* Walk only the requested source's selected digest groups, in catalog
+ * order. A local ordinal is never used in another catalog. Consult the
+ * entire key once per distinct group and validate every referenced size. */
+static int content_keys(struct cc_project *p, int id, struct cc_directory_index *index,
+                        uint32_t *ordinals, uint32_t *work, uint64_t *keys, struct cc_error *err)
+{
+    uint32_t *ordered = malloc(index->count * sizeof(*ordered));
+    if (!ordered)
+        return cc_fail(err, "Cannot allocate group traversal");
+    size_t count = 0;
+    for (size_t i = index->folders; i < index->count; ++i) {
+        uint32_t row = index->rows[i];
+        if (ordinals[row] != UINT32_MAX)
+            ordered[count++] = row;
+    }
+    int rc = radix(ordered, work, count, NULL, ordinals, err);
+    struct group_cursor *cursor = NULL;
+    size_t distinct = 0;
+    if (!rc && count && index->column != by_plan && p->count > 1) {
+        cursor = calloc(p->count, sizeof(*cursor));
+        if (!cursor)
+            rc = cc_fail(err, "Cannot allocate directory cursors");
+        for (size_t i = 0; i < count && !rc; ++i) {
+            if (!(i & 4095) && cc_cancelled)
+                rc = cancelled(err);
+            distinct += !i || ordinals[ordered[i]] != ordinals[ordered[i - 1]];
+        }
+    }
+    struct cc_group group = {0};
+    uint64_t value = 0;
+    for (size_t i = 0; i < count && !rc; ++i) {
+        if (cc_cancelled) {
+            rc = cancelled(err);
+            break;
+        }
+        if (i && !(i & 262143) && cc_active_job && cc_active_job->progress)
+            cc_progress("Ranking directory %zu of %zu\n", i, count);
+        uint32_t row = ordered[i];
+        if (!i || ordinals[row] != group.index) {
+            if (cc_group(p->sources[id].catalog, ordinals[row], &group, err)) {
+                rc = cc_fail(err, "Invalid directory group reference");
+                break;
+            }
+            if (index->column == by_plan) {
+                struct cc_entry e = {.kind = CC_FILE, .verified = true, .key = group.key};
+                value = cc_covered(p, &e, id);
+            } else {
+                uint64_t paths = group.count, sources = 1;
+                for (size_t k = 0; k < p->count; ++k) {
+                    if (k == (size_t)id || !p->sources[k].catalog)
+                        continue;
+                    int found =
+                        occurrences(&p->sources[k], &cursor[k], distinct, &group.key, &paths, err);
+                    if (found < 0) {
+                        rc = -1;
+                        break;
+                    }
+                    if (!found)
+                        ++sources;
+                }
+                value = index->column == by_paths ? paths : sources;
+            }
+        }
+        if (keys[row] != group.key.size) {
+            rc = cc_fail(err, "Length mismatch in directory group");
+            break;
+        }
+        keys[row] = index->reverse ? ~value : value;
+    }
+    free(cursor);
+    free(ordered);
+    return rc;
+}
+
+static int build_index(struct cc_project *p, int id, struct cc_directory_index *index,
+                       struct cc_error *err)
+{
+    const struct cc_source *s = &p->sources[id];
+    enum column column = index->column;
+    const size_t n = index->total;
+    if (!n)
+        return 0;
+    if (column == by_name && !*index->filter &&
+        (!s->info->dirs || s->info->dirs == s->info->rows)) {
+        index->count = n;
+        index->folders = s->info->dirs ? n : 0;
+        return 0;
+    }
+
+    bool content = column == by_paths || column == by_sources || column == by_plan;
+    uint64_t *keys = column == by_name ? NULL : malloc(n * sizeof(*keys));
+    uint32_t *ordinals = content ? malloc(n * sizeof(*ordinals)) : NULL;
+    uint32_t *work = NULL;
+    int rc = -1;
+    index->rows = malloc(n * sizeof(*index->rows));
+    if (!index->rows || (column != by_name && !keys) || (content && !ordinals))
+        goto oom;
+    size_t files = n;
+    for (size_t i = 0; i < n; ++i) {
+        if (cc_cancelled) {
+            cancelled(err);
+            goto done;
+        }
+        if (i && !(i & 262143) && cc_active_job && cc_active_job->progress)
+            cc_progress("Reading directory %zu of %zu\n", i, n);
+        struct cc_entry e;
+        if (cc_row_meta(s->catalog, index->first + i, &e, err))
+            goto done;
+        const char *base = strrchr(e.path, '/');
+        if (*index->filter && !strstr(base ? base + 1 : e.path, index->filter)) {
+            cc_entry_clear(&e);
+            continue;
+        }
+        bool folder = e.kind == CC_DIR;
+        if (folder)
+            index->rows[index->folders++] = i;
+        else
+            index->rows[--files] = i;
+        if (content) {
+            ordinals[i] = UINT32_MAX;
+            if (e.verified && e.key.size) {
+                if (cc_group_ref(s->catalog, e.row, &ordinals[i], err)) {
+                    cc_entry_clear(&e);
+                    goto done;
+                }
+                keys[i] = e.key.size;
+            } else {
+                uint64_t value = column == by_plan ? cc_covered(p, &e, id) : e.verified;
+                keys[i] = index->reverse ? ~value : value;
+            }
+        } else if (column == by_size) {
+            keys[i] = index->reverse ? ~e.key.size : e.key.size;
+        } else if (column == by_mtime || column == by_btime) {
+            bool birth = column == by_btime;
+            keys[i] = time_key(birth ? e.btime_ns : e.mtime_ns, birth, index->reverse);
+        }
+        cc_entry_clear(&e);
+    }
+
+    /* Directories grew from the front, other entries from the back. Restore
+     * ascending names in the second partition, then remove unmatched slots. */
+    for (size_t i = 0; i < (n - files) / 2; ++i) {
+        uint32_t swap = index->rows[files + i];
+        index->rows[files + i] = index->rows[n - 1 - i];
+        index->rows[n - 1 - i] = swap;
+    }
+    index->count = index->folders + n - files;
+    memmove(index->rows + index->folders, index->rows + files, (n - files) * sizeof(*index->rows));
+    if (!index->count) {
+        free(index->rows);
+        index->rows = NULL;
+    } else if (index->count < n) {
+        uint32_t *shorter = realloc(index->rows, index->count * sizeof(*index->rows));
+        if (shorter)
+            index->rows = shorter;
+    }
+    if (keys && index->count > 1) {
+        work = malloc(index->count * sizeof(*work));
+        if (!work)
+            goto oom;
+        if (content && content_keys(p, id, index, ordinals, work, keys, err))
+            goto done;
+        if (radix(index->rows, work, index->folders, keys, NULL, err) ||
+            radix(index->rows + index->folders, work, index->count - index->folders, keys, NULL,
+                  err))
+            goto done;
+    }
+    rc = 0;
+    goto done;
+oom:
+    cc_fail(err, "Cannot allocate directory order");
+done:
+    free(keys);
+    free(ordinals);
+    free(work);
+    return rc;
+}
+
+int cc_directory(struct cc_project *p, int id, const char *path, const char *order,
+                 const char *filter, uint64_t offset, uint64_t limit, struct cc_error *err)
+{
+    enum column column = by_name;
+    bool reverse = false;
+    if (id < 0 || (size_t)id >= p->count || !p->sources[id].catalog)
+        return cc_fail(err, "Locate the source catalog before browsing");
+    if (cc_cancelled)
+        return cancelled(err);
+    if (parse_order(order, &column, &reverse, err))
+        return -1;
+
+    const struct cc_source *source = &p->sources[id];
+    uint64_t first, total;
+    int rc = cc_children(source->catalog, path, &first, &total, err);
+    if (rc)
+        return rc < 0 ? rc : cc_fail(err, "Cannot read directory");
+    if (total > UINT32_MAX || total > SIZE_MAX / sizeof(uint64_t))
+        return cc_fail(err, "Directory exceeds addressable row count");
+    struct cc_directory_cache *cache = cc_active_job ? cc_active_job->directory : NULL;
+    struct cc_directory_index *index = cache ? cache->last : NULL;
+    bool numeric_reverse = column != by_name && reverse;
+    if (index && index->first == first && index->total == total && index->column == column &&
+        index->reverse == numeric_reverse && !strcmp(index->filter, filter) &&
+        !strcmp(index->uuid, source->uuid) && !strcmp(index->token, source->info->token) &&
+        (column < by_paths || !strcmp(index->snapshot, p->snapshot))) {
+        cache->hits++;
+    } else {
+        index = calloc(1, sizeof(*index) + strlen(filter) + 1);
+        if (!index)
+            return cc_fail(err, "Cannot allocate directory view");
+        memcpy(index->uuid, source->uuid, 37);
+        memcpy(index->token, source->info->token, 37);
+        memcpy(index->snapshot, p->snapshot, sizeof(index->snapshot));
+        strcpy(index->filter, filter);
+        index->first = first;
+        index->total = total;
+        index->column = column;
+        index->reverse = numeric_reverse;
+        if (build_index(p, id, index, err) || cc_cancelled) {
+            release_index(index);
+            return cc_cancelled ? cancelled(err) : -1;
+        }
+        if (cache) {
+            cc_directory_clear(cache);
+            cache->last = index;
+            cache->builds++;
+        }
+    }
+    if (limit && offset >= index->count)
+        offset = index->count ? (index->count - 1) / limit * limit : 0;
+    fprintf(cc_output(), "page\t%u\t%u\t%" PRIu64 "\n", index->count, index->total, offset);
+    for (uint64_t i = offset; i < index->count && i - offset < limit; ++i) {
+        if (cc_cancelled) {
+            rc = cancelled(err);
+            break;
+        }
+        uint64_t at = i;
+        if (column == by_name && reverse)
+            at = i < index->folders ? index->folders - 1 - i
+                                    : index->folders + (uint64_t)index->count - 1 - i;
+        struct cc_entry entry;
+        rc = cc_row(source->catalog, first + (index->rows ? index->rows[at] : at), &entry, err);
+        if (rc) {
+            if (rc > 0)
+                rc = cc_fail(err, "Invalid directory row");
+            break;
+        }
+        rc = print_row(p, id, &entry, err);
+        cc_entry_clear(&entry);
+        if (rc)
+            break;
+    }
+    if (!cache)
+        release_index(index);
+    return rc;
+}

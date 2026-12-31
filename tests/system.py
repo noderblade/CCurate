@@ -167,8 +167,46 @@ def exact_names():
     print('Byte-preserving names, empty entries, incremental refresh and relinking passed')
 
 
+def path_coverage():
+    for source in ('L', 'R'):
+        (Path(source) / 'dir').mkdir(parents=True)
+        for i in range(300):
+            (Path(source) / f'empty{i}').touch()
+        (Path(source) / 'common').write_bytes(b'same payload')
+    run('init', 'p', 'Coverage')
+    left, right = (scan('p', src) for src in ('L', 'R'))
+
+    def covered(source):
+        page, *entries = rows('directory', 'p', source, '', '-plan', '', '0', '500')
+        assert page[:3] == ['page', '302', '302']
+        return {row[2] for row in entries if int(row[7])}
+
+    names = {f'empty{i}' for i in range(0, 300, 2)}
+    pairs = [value for name in sorted(names) for value in (name, name)]
+    run('add', 'p', left, 'common', 'bytes', 'dir', 'folder', *pairs, 'empty0', 'other')
+    assert len(rows('plan', 'p')) == len(names) + 3
+    assert covered(left) == names | {'common', 'dir'}
+    assert covered(right) == {'common'}
+    run('remove', 'p', 'other')
+    assert 'empty0' in covered(left)
+    run('remove', 'p', 'empty0')
+    assert 'empty0' not in covered(left)
+    run('undo', 'p')
+    assert 'empty0' in covered(left)
+    run('redo', 'p')
+    assert 'empty0' not in covered(left)
+    run('remove', 'p', 'folder')
+    assert 'dir' not in covered(left)
+    assert covered(right) == {'common'}
+    print('Independent path coverage of directories and repeated empty placements passed')
+
+
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as work:
         os.chdir(work)
         workflow()
         exact_names()
+
+    with tempfile.TemporaryDirectory() as work:
+        os.chdir(work)
+        path_coverage()

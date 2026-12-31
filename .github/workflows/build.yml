@@ -10,6 +10,23 @@ permissions:
   contents: read
 
 jobs:
+  reader-fixture:
+    name: Create a portable Linux catalog
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libssl-dev libzstd-dev
+          make -j4 cli reader
+          python3 tests/windows_reader.py create out/ccurate fixture
+          python3 tests/windows_reader.py check out/ccurate-reader fixture
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reader-fixture
+          path: fixture/offline.cci
+          if-no-files-found: error
+
   linux:
     runs-on: ubuntu-24.04
     strategy:
@@ -29,7 +46,7 @@ jobs:
           make all
           make check check-fault check-media
           xvfb-run -a make check-gui
-          make bench SCALE=200000 SOURCES=3
+          CC_BENCH_DIRECTORY=1 make bench SCALE=200000 SOURCES=3
           make install DESTDIR="$RUNNER_TEMP/install"
           make package
           if ldd out/ccurate | grep -iq sqlite; then exit 1; fi
@@ -67,20 +84,33 @@ jobs:
           path: dist/*.tar.gz
 
   windows-desktop:
-    name: Windows GTK build and smoke test (desktop only)
+    name: Windows GTK and native offline catalog reader
+    needs: reader-fixture
     runs-on: windows-latest
     defaults:
       run:
         shell: msys2 {0}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: reader-fixture
+          path: fixture
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
           update: true
           install: >-
             make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-gtk4
-            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-zstd
       - run: |
-          make -j4 gui
+          make -j4 all
+          python tests/windows_reader.py check out/ccurate-reader.exe fixture
           GSK_RENDERER=cairo GTK_A11Y=none out/ccurate-gui.exe --smoke
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-catalog-reader
+          path: out/ccurate-reader.exe
+          if-no-files-found: error

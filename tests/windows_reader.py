@@ -1,0 +1,119 @@
+"""Create a catalog on Linux, then check the exact same bytes on Windows."""
+
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+from urllib.parse import unquote_to_bytes
+
+payload = bytes(range(256)) * 513 + b"\x1a\x00\r\n"
+original = "Family/Żaba:2026.jpg"
+alternate = "Alias.bin"
+raw_path = b"Linux-\xff-\t-\n-%"
+digest = hashlib.sha512(payload).hexdigest()
+
+
+def run(binary, *args, fail=False):
+    result = subprocess.run([binary, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            check=False, timeout=30)
+    assert result.returncode == int(fail), (args, result.returncode, result.stderr[-500:])
+    assert b"runtime error:" not in result.stderr, result.stderr
+    if fail:
+        assert result.stderr
+    return [s.split("\t") for s in result.stdout.decode("ascii").splitlines()]
+
+
+def create(cli, directory):
+    directory.mkdir(exist_ok=True, parents=True)
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work) / "source"
+        project = Path(work) / "project"
+        (root / "Family").mkdir(parents=True)
+        (root / original).write_bytes(payload)
+        (root / alternate).write_bytes(payload)
+        (root / "alias.bin").write_bytes(b"case matters")
+        (root / "empty").touch()
+        (root / "empty2").touch()
+        (root / "skip").write_bytes(b"excluded")
+        (root / "dir").mkdir()
+        for i in range(300):
+            (root / "dir" / f"photo-{i:03d}").write_bytes(str(i).encode("ascii"))
+        with open(os.path.join(os.fsencode(root), raw_path), "xb") as stream:
+            stream.write(b"POSIX only")
+        run(cli, "init", project, "Read-only fixture")
+        catalog = Path(work) / "offline.cci"
+        run(cli, "scan", project, catalog, root, "Łąka", "100%\tchecked", "skip")
+        run(cli, "verify", catalog)
+        shutil.copyfile(catalog, directory / "offline.cci")
+    print("Created the offline fixture with real byte hashes, exclusions and POSIX names.")
+
+
+def check(reader, directory):
+    with tempfile.TemporaryDirectory() as work:
+        catalog = Path(work) / "Źródło Świnoujście 🗂.cci"
+        local = Path(work) / "Kopia 🐸.dat"
+        shutil.copyfile(directory / "offline.cci", catalog)
+        pristine = catalog.read_bytes()
+        local.write_bytes(payload)
+        assert run(reader, "verify", catalog) == [["Catalog verified"]]
+        info = dict(run(reader, "info", catalog))
+        assert info["files"] == "306" and info["empty"] == "2", info
+        assert info["distinct_nonempty"] == "303" and info["unverified"] == "0", info
+        assert info["excluded"] == "skip"
+        assert unquote_to_bytes(info["label"]).decode() == "Łąka"
+        assert unquote_to_bytes(info["comment"]) == b"100%\tchecked"
+        rows = run(reader, "list", catalog)
+        assert rows[0] == ["page", "7", "0"], rows
+        encoded = next(r[1] for r in rows[1:] if unquote_to_bytes(r[1]) == raw_path)
+        assert run(reader, "show", catalog, encoded)[0][1] == encoded
+        assert run(reader, "show", catalog, original)[0][4] == digest
+        assert run(reader, "show", catalog, alternate)[0][4] == digest
+        assert run(reader, "show", catalog, "alias.bin")[0][4] != digest
+        rows = run(reader, "list", catalog, "dir", "125", "150")
+        assert rows[0] == ["page", "300", "125"] and len(rows) == 151
+        for i, row in enumerate(rows[1:], 125):
+            assert row[1] == f"dir/photo-{i:03d}"
+            assert row[4] == hashlib.sha512(str(i).encode("ascii")).hexdigest()
+        assert run(reader, "list", catalog, ".", "7", "3") == [["page", "7", "7"]]
+        rows = run(reader, "locations", catalog, original)
+        assert rows[0] == ["page", "2", "0"]
+        assert {unquote_to_bytes(r[1]).decode() for r in rows[1:]} == {original, alternate}
+        assert run(reader, "locations", catalog, alternate, "1", "1")[1:] == rows[2:]
+        assert run(reader, "locations", catalog, "empty")[0] == ["page", "1", "0"]
+        assert run(reader, "check-file", catalog, original, local) == [["SHA-512 and length match"]]
+        local.write_bytes(payload[:-1] + b"X")
+        run(reader, "check-file", catalog, original, local, fail=True)
+        local.write_bytes(b"")
+        run(reader, "check-file", catalog, original, local, fail=True)
+        run(reader, "check-file", catalog, "empty", local)
+        run(reader, "check-file", catalog, "Family", local, fail=True)
+        for malformed in ("skip", "%00", "..", "%2E%2E/file", "%FF%", "%3"):
+            run(reader, "show", catalog, malformed, fail=True)
+        for bad in ("-1", "1z", "18446744073709551616"):
+            run(reader, "list", catalog, ".", bad, "1", fail=True)
+        if os.name == "nt":
+            run(reader, "check-file", catalog, "empty", f"{local}::$DATA", fail=True)
+        else:
+            link = local.with_suffix(".link")
+            link.symlink_to(local)
+            run(reader, "check-file", catalog, "empty", link, fail=True)
+        assert catalog.read_bytes() == pristine
+        damaged = Path(work) / "damaged.cci"
+        for index in (0, 4096, len(pristine) // 2, len(pristine) - 1):
+            changed = bytearray(pristine)
+            changed[index] ^= 1
+            damaged.write_bytes(changed)
+            run(reader, "verify", damaged, fail=True)
+        damaged.write_bytes(pristine[:-1])
+        run(reader, "verify", damaged, fail=True)
+    print("Offline listing, exact names, alias lookup, SHA-512 checks and corruption tests passed.")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 4 or sys.argv[1] not in ("create", "check"):
+        raise SystemExit("Pass create|check, an executable and a fixture directory")
+    action = create if sys.argv[1] == "create" else check
+    action(Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve())

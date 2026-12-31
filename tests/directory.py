@@ -1,0 +1,128 @@
+"""Check whole-folder sorting and filtering against an independent byte oracle."""
+from collections import Counter, defaultdict
+import os
+from pathlib import Path
+import sys
+import tempfile
+from urllib.parse import unquote_to_bytes
+
+from system import rows, run, scan
+
+
+def directory(owner, folder='', order='name', query='', offset=0, limit=113):
+    page, *entries = rows('directory', 'p', owner, folder, order, query, str(offset), str(limit))
+    assert page[0] == 'page' and len(page) == 4, page
+    assert all(len(e) >= 15 and e[0] == 'row' for e in entries), entries[:1]
+    return tuple(map(int, page[1:])), entries
+
+
+def basename(entry):
+    return unquote_to_bytes(entry[2]).split(b'/')[-1]
+
+
+with tempfile.TemporaryDirectory() as work:
+    os.chdir(work)
+    for path in ('A/outer', 'B', 'C'):
+        Path(path).mkdir(parents=True)
+    for i in range(557):
+        name = f'{i:04d} {"Mark" if i % 3 else "mark"}'
+        file = Path('A/outer', name)
+        if i % 17 == 0:
+            file.mkdir()
+            (file / 'nested').write_bytes(b'nested')
+        else:
+            group = (i * 371) % 402
+            payload = b'' if i % 53 == 0 else bytes([group % 251]) + str(group).encode() * (group % 9)
+            file.write_bytes(payload)
+            if i % 7 == 0:
+                Path('B', name).write_bytes(payload)
+            if i % 11 == 0:
+                Path('C', name).write_bytes(payload)
+        # Interleaved timestamps, including ties and sub-second differences.
+        value = (i % 23 - 1) * 1_000_000_000 + i % 4
+        os.utime(file, ns=(value, value))
+    Path('A/outer/zzzz').mkdir()
+    Path('A/outer/single%\n\t').write_bytes(b'literal')
+    if sys.platform != 'darwin':
+        with open(b'A/outer/invalid\xff', 'wb') as f:
+            f.write(b'raw')
+    run('init', 'p', 'Full directory')
+    a, b, c = (scan('p', source) for source in 'ABC')
+    run('add', 'p', a, 'outer/0001 Mark', 'selected', 'outer/zzzz', 'folder')
+    planned = Path('A/outer/0001 Mark').read_bytes()
+
+    contents = Counter()
+    sources = defaultdict(set)
+    for source in 'ABC':
+        for entry in Path(source).rglob('*'):
+            if entry.is_file():
+                payload = entry.read_bytes()
+                if payload:
+                    contents[payload] += 1
+                    sources[payload].add(source)
+
+    facts = {}
+    folders = set()
+    for entry in Path('A/outer').iterdir():
+        name = os.fsencode(entry.name)
+        st = entry.stat()
+        if entry.is_dir():
+            folders.add(name)
+            facts[name] = dict(size=0, paths=0, sources=0, plan=int(name == b'zzzz'))
+        else:
+            payload = entry.read_bytes()
+            facts[name] = dict(size=len(payload), paths=contents[payload] if payload else 1,
+                               sources=len(sources[payload]) if payload else 1,
+                               plan=int(payload == planned))
+        facts[name]['mtime'] = st.st_mtime_ns
+    for source in 'ABC':
+        os.rename(source, source + '-unplugged')
+
+    # Birth time may be unavailable. Check order using the values actually observed.
+    total = len(facts)
+    header, observed = directory(a, 'outer', limit=total)
+    assert header == (total, total, 0)
+    assert len(observed) == total
+    for entry in observed:
+        name = basename(entry)
+        f = facts[name]
+        assert int(entry[3]) == f['size']
+        assert tuple(map(int, entry[5:9])) == (f['paths'], f['sources'], f['plan'], f['mtime'])
+        f['btime'] = int(entry[11])
+
+    for key in ('name', 'size', 'mtime', 'btime', 'paths', 'sources', 'plan'):
+        for reverse in (False, True):
+            order = ('-' if reverse else '') + key
+            names = sorted(facts, reverse=key == 'name' and reverse)
+            if key != 'name':
+                names.sort(key=lambda name: facts[name][key], reverse=reverse)
+                if key == 'btime':
+                    names.sort(key=lambda name: facts[name]['btime'] == 0)
+            names.sort(key=lambda name: name not in folders)
+            actual = []
+            for offset in range(0, total, 113):
+                header, result = directory(a, 'outer', order, offset=offset)
+                assert header == (total, total, offset)
+                actual.extend(map(basename, result))
+            assert actual == names, (order, next((i, x, y) for i, (x, y) in
+                                                 enumerate(zip(actual, names)) if x != y))
+            selected = [name for name in names if b'Mark' in name]
+            header, result = directory(a, 'outer', order, 'Mark', 127, 137)
+            assert header == (len(selected), total, 127)
+            assert list(map(basename, result)) == selected[127:264]
+
+    assert directory(a, 'outer', query='outer') == ((0, total, 0), [])
+    assert directory(a, 'outer/zzzz', '-sources') == ((0, 0, 0), [])
+    assert directory(a, 'outer', limit=0) == ((total, total, 0), [])
+    header, result = directory(a, 'outer', '-size', '%\n\t', 18446744073709551615, 2)
+    assert header == (1, total, 0) and basename(result[0]) == b'single%\n\t'
+    header, result = directory(a, 'outer', '', '', total, 117)
+    assert header == (total, total, (total - 1) // 117 * 117)
+    assert result == observed[header[2]:]
+    # The unfiltered name fast path must work in both directions with no directories.
+    _, direct = directory(b, '', '-name', limit=1000)
+    assert list(map(basename, direct)) == sorted(os.listdir(b'B-unplugged'), reverse=True)
+    for folder, order in (('outer/../outer', 'name'), ('outer/0001 Mark', 'name'),
+                          ('outer', 'bad'), ('outer', '-'), ('outer', '--name')):
+        run('directory', 'p', a, folder, order, '', '0', '50', expected=1)
+    print('Offline full-directory sort, folder-first stable ties, pagination and literal filters passed')

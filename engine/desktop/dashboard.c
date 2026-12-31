@@ -629,6 +629,7 @@ static void show_folder(GtkWidget *button, gpointer data)
     struct page *file_view = show(p->desk, files, p->id, main_group);
     if (strcmp(file_view->path, p->path)) {
         replace(&file_view->path, p->path);
+        g_clear_pointer(&file_view->folder_filter, g_free);
         file_view->offset = 0;
         replace(&file_view->selection, NULL);
         render(file_view);

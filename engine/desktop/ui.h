@@ -41,7 +41,8 @@ enum field {
     binding_state,
     expected_volume,
     observed_volume,
-    bound_path
+    bound_path,
+    publication_token
 };
 
 static inline gboolean binding_conflict(char **source)
@@ -87,8 +88,14 @@ struct page {
     GtkWidget *review, *summary, *apply, *table, *headings;
     gboolean impact_pending, impact_valid;
     int widths[6], sort_key;
-    char *batch_dest;
+    char *batch_dest, *folder_filter, *publication;
+    struct operation *directory_request;
+    gboolean show_created;
 };
+
+void stop_directory(struct page *p);
+void toggle_file_date(struct page *p);
+void focus_folder_filter(struct page *p);
 
 typedef void (*response_fn)(struct desk *, struct page *, char **, const char *);
 GtkWidget *row(GtkWidget *parent, int spacing);

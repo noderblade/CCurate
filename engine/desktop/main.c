@@ -32,6 +32,9 @@ static void page_focused(GtkEventControllerFocus *controller, gpointer data)
 static void free_page(gpointer data)
 {
     struct page *p = data;
+    stop_directory(p);
+    g_free(p->folder_filter);
+    g_free(p->publication);
     g_free(p->id);
     g_free(p->path);
     g_free(p->selection);
@@ -163,6 +166,7 @@ GtkWidget *link_view(GtkWidget *parent, struct desk *d, enum view type, const ch
 void render(struct page *p)
 {
     struct desk *d = p->desk;
+    stop_directory(p);
     clear_box(p->content);
     clear_box(p->header);
     clear_box(p->actions);
@@ -173,6 +177,17 @@ void render(struct page *p)
     p->serial++;
     p->entry = NULL;
     char **s = lookup(d, p->id);
+    if (p->type == files) {
+        const char *token = s && g_strv_length(s) > publication_token ? s[publication_token] : "";
+        if (g_strcmp0(token, p->publication)) {
+            if (g_hash_table_size(p->marks)) {
+                g_hash_table_remove_all(p->marks);
+                g_clear_pointer(&p->batch_dest, g_free);
+                message(d, "Source catalog changed. Review the files before marking them again.");
+            }
+            replace(&p->publication, token);
+        }
+    }
     if (*p->id && !s) {
         caption(p->content, "gold", "Source unavailable. Attach its catalog to continue.");
         return;
@@ -335,8 +350,6 @@ static void status_done(struct desk *d, struct page *p, char **lines, const char
         for (int j = 0; j < gtk_notebook_get_n_pages(book); j++) {
             GtkWidget *w = gtk_notebook_get_nth_page(book, j);
             struct page *tab = g_object_get_data(G_OBJECT(w), "page");
-            g_hash_table_remove_all(tab->marks);
-            g_clear_pointer(&tab->batch_dest, g_free);
             char **s = lookup(d, tab->id);
             if (s) {
                 GtkWidget *tab_label = gtk_notebook_get_tab_label(book, tab->box);
@@ -435,7 +448,57 @@ static void saved(struct desk *d, struct page *p, char **lines, const char *erro
         message(d, "Workspace saved");
 }
 
-static GKeyFile *capture_layout(struct desk *d)
+/* Only the active session restores marks. Applying an old layout preset
+ * must never revive a previously applied batch. Raw paths may contain any
+ * byte except NUL, including line breaks and non-UTF-8 names. */
+static void save_marks(GKeyFile *key, const char *section, const struct page *p)
+{
+    if (!p->publication || !*p->publication || !g_hash_table_size(p->marks))
+        return;
+    g_autoptr(GString) packed = g_string_new(NULL);
+    GHashTableIter iter;
+    gpointer path;
+    g_hash_table_iter_init(&iter, p->marks);
+    while (g_hash_table_iter_next(&iter, &path, NULL)) {
+        g_string_append(packed, path);
+        g_string_append_c(packed, 0);
+    }
+    g_autofree char *data = g_base64_encode((const guchar *)packed->str, packed->len);
+    g_key_file_set_string(key, section, "marks", data);
+    g_key_file_set_string(key, section, "marked-catalog", p->publication);
+    g_key_file_set_string(key, section, "marked-folder", p->batch_dest ? p->batch_dest : "");
+}
+
+static void restore_marks(GKeyFile *key, const char *section, struct page *p)
+{
+    char **s = lookup(p->desk, p->id);
+    g_autofree char *token = g_key_file_get_string(key, section, "marked-catalog", NULL);
+    if (!token || !s || g_strv_length(s) <= publication_token ||
+        strcmp(token, s[publication_token]))
+        return;
+    g_autofree char *data = g_key_file_get_string(key, section, "marks", NULL);
+    if (!data || !*data)
+        return;
+    gsize length = 0;
+    g_autofree guchar *raw = g_base64_decode(data, &length);
+    if (!length || raw[length - 1] || !raw[0])
+        return;
+    for (gsize i = 0; i < length;) {
+        const char *path = (const char *)raw + i;
+        if (!*path) {
+            g_hash_table_remove_all(p->marks);
+            return;
+        }
+        g_hash_table_add(p->marks, g_strdup(path));
+        i += strlen(path) + 1;
+    }
+    replace(&p->publication, token);
+    p->batch_dest = g_key_file_get_string(key, section, "marked-folder", NULL);
+    if (!p->batch_dest)
+        p->batch_dest = g_strdup("");
+}
+
+static GKeyFile *capture_layout(struct desk *d, gboolean session)
 {
     GKeyFile *key = g_key_file_new();
     GtkWidget *tree = gtk_paned_get_start_child(GTK_PANED(d->panes[0]));
@@ -462,6 +525,13 @@ static GKeyFile *capture_layout(struct desk *d)
             g_autofree char *section = g_strdup_printf("tab%d.%d", i, j);
             g_key_file_set_integer(key, section, "view", p->type);
             g_key_file_set_integer(key, section, "sort", p->sort_key);
+            if (p->type == files) {
+                g_key_file_set_string(key, section, "filter",
+                                      p->folder_filter ? p->folder_filter : "");
+                g_key_file_set_boolean(key, section, "created", p->show_created);
+                if (session)
+                    save_marks(key, section, p);
+            }
             g_key_file_set_integer_list(key, section, "widths", p->widths, G_N_ELEMENTS(p->widths));
             g_key_file_set_string(key, section, "id", p->id);
             g_key_file_set_uint64(key, section, "offset", p->offset);
@@ -494,7 +564,7 @@ static void store_preset(GKeyFile *key, guint index, const char *name, const cha
 
 void save_layout(struct desk *d)
 {
-    g_autoptr(GKeyFile) key = capture_layout(d);
+    g_autoptr(GKeyFile) key = capture_layout(d, TRUE);
     guint index = 0;
     g_autoptr(GList) names =
         g_list_sort(g_hash_table_get_keys(d->layouts), (GCompareFunc)g_strcmp0);
@@ -570,6 +640,12 @@ static void apply_snapshot(struct desk *d, GKeyFile *key, gboolean preset)
             int order = g_key_file_get_integer(key, section, "sort", NULL);
             if (order >= -6 && order <= 6)
                 p->sort_key = order;
+            if (type == files) {
+                p->folder_filter = g_key_file_get_string(key, section, "filter", NULL);
+                p->show_created = g_key_file_get_boolean(key, section, "created", NULL);
+                if (!preset)
+                    restore_marks(key, section, p);
+            }
             gsize width_count = 0;
             g_autofree int *widths =
                 g_key_file_get_integer_list(key, section, "widths", &width_count, NULL);
@@ -685,6 +761,10 @@ static void workspace_layout(GtkWidget *button, gpointer data)
         replace(&copy->path, p->path);
         replace(&copy->selection, p->selection);
         replace(&copy->selection_id, p->selection_id);
+        replace(&copy->folder_filter, p->folder_filter);
+        copy->show_created = p->show_created;
+        copy->sort_key = p->sort_key;
+        memcpy(copy->widths, p->widths, sizeof(copy->widths));
         copy->offset = p->offset;
         render(copy);
     } else if (mode == 3) {
@@ -739,7 +819,7 @@ static void save_as(GtkWidget *button, gpointer data)
         gtk_button_set_label(GTK_BUTTON(button), "Confirm replace");
         return;
     }
-    g_autoptr(GKeyFile) key = capture_layout(d);
+    g_autoptr(GKeyFile) key = capture_layout(d, FALSE);
     g_key_file_remove_key(key, "ui", "dest", NULL);
     d->pending_name = g_strdup(name);
     d->pending_layout = g_key_file_to_data(key, NULL, NULL);
@@ -849,6 +929,18 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
     if (!*d->project || d->restoring || !gtk_widget_get_visible(d->workspace))
         return FALSE;
     struct page *p = current(d, d->active);
+    if (p && p->type == files) {
+        GtkWidget *focused = gtk_root_get_focus(GTK_ROOT(d->window));
+        if (key == GDK_KEY_slash && !(state & (GDK_CONTROL_MASK | GDK_ALT_MASK)) &&
+            !GTK_IS_EDITABLE(focused)) {
+            focus_folder_filter(p);
+            return TRUE;
+        }
+        if (key == GDK_KEY_t && (state & GDK_CONTROL_MASK) && !(state & GDK_ALT_MASK)) {
+            toggle_file_date(p);
+            return TRUE;
+        }
+    }
     if ((state & GDK_ALT_MASK) && p && p->type == files &&
         (key == GDK_KEY_Left || key == GDK_KEY_Right)) {
         history(p, key == GDK_KEY_Right);

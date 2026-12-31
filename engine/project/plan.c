@@ -74,9 +74,47 @@ static size_t slot_for(struct cc_project *p, const struct cc_key *key)
     size_t i;
     memcpy(&i, key->sha512, sizeof(i));
     i &= p->slots - 1;
-    while (p->index[i] && cc_key_cmp(key, &p->items[p->index[i] - 1].key))
+    while (p->index[i]) {
+        const struct cc_selection *a = &p->items[p->index[i] - 1];
+        if (a->kind == CC_FILE && a->key.size && !cc_key_cmp(key, &a->key))
+            break;
         i = (i + 1) & (p->slots - 1);
+    }
     return i;
+}
+
+/* Directories and empty files have path coverage only. FNV routing is local
+ * to this table. Always compare the full source, type, path and length. */
+static size_t path_slot(struct cc_project *p, size_t source, uint32_t kind, const char *path,
+                        uint64_t size)
+{
+    size_t i = 14695981039346656037ull ^ source;
+    for (const unsigned char *s = (const unsigned char *)path; *s; ++s)
+        i = (i ^ *s) * 1099511628211ull;
+    i &= p->slots - 1;
+    while (p->index[i]) {
+        const struct cc_selection *a = &p->items[p->index[i] - 1];
+        if (a->source == source && a->kind == kind && a->key.size == size && !strcmp(a->path, path))
+            break;
+        i = (i + 1) & (p->slots - 1);
+    }
+    return i;
+}
+
+static int index_item(struct cc_project *p, size_t i, struct cc_error *err)
+{
+    const struct cc_selection *a = &p->items[i];
+    size_t pos;
+    if (a->kind == CC_FILE && a->key.size) {
+        pos = slot_for(p, &a->key);
+        if (p->index[pos])
+            return cc_fail(err, "Duplicate content in plan");
+    } else {
+        /* Multiple placements of an empty file may share one coverage entry. */
+        pos = path_slot(p, a->source, a->kind, a->path, a->key.size);
+    }
+    p->index[pos] = i + 1;
+    return 0;
 }
 
 static int reindex(struct cc_project *p, struct cc_error *err)
@@ -84,36 +122,31 @@ static int reindex(struct cc_project *p, struct cc_error *err)
     size_t slots = 16;
     while (slots / 2 <= p->n)
         slots *= 2;
-    size_t *table = calloc(slots, sizeof(*table));
-    if (!table)
-        return cc_fail(err, "Cannot allocate plan index");
-    free(p->index);
-    p->index = table;
-    p->slots = slots;
-    for (size_t i = 0; i < p->n; i++) {
-        if (!p->items[i].key.size || p->items[i].kind != CC_FILE)
-            continue;
-        size_t pos = slot_for(p, &p->items[i].key);
-        if (p->index[pos])
-            return cc_fail(err, "Duplicate content in plan");
-        table[pos] = i + 1;
+    if (slots == p->slots && p->index) {
+        memset(p->index, 0, slots * sizeof(*p->index));
+    } else {
+        size_t *table = calloc(slots, sizeof(*table));
+        if (!table)
+            return cc_fail(err, "Cannot allocate plan index");
+        free(p->index);
+        p->index = table;
+        p->slots = slots;
     }
+    for (size_t i = 0; i < p->n; i++)
+        if (index_item(p, i, err))
+            return -1;
     return 0;
 }
 
 bool cc_covered(struct cc_project *p, const struct cc_entry *e, size_t source)
 {
+    if (!p->n)
+        return false;
     if (e->kind == CC_FILE && e->verified && e->key.size)
         return p->index[slot_for(p, &e->key)] != 0;
     if (e->kind != CC_DIR && !(e->kind == CC_FILE && e->verified))
         return false;
-    for (size_t i = 0; i < p->n; i++) {
-        struct cc_selection *a = &p->items[i];
-        if (a->source == source && a->kind == (uint32_t)e->kind && !strcmp(a->path, e->path) &&
-            a->key.size == e->key.size)
-            return true;
-    }
-    return false;
+    return p->index[path_slot(p, source, e->kind, e->path, e->key.size)] != 0;
 }
 
 /* Ensure that an ancestor sorts before all its descendants and immediately
@@ -192,9 +225,7 @@ static int append_item(struct cc_project *p, size_t source, struct cc_entry *e, 
         return cc_fail(err, "Out of memory");
     if (p->n >= p->slots / 2)
         return reindex(p, err);
-    if (e->kind == CC_FILE && e->key.size)
-        p->index[slot_for(p, &e->key)] = p->n;
-    return 0;
+    return index_item(p, p->n - 1, err);
 }
 
 static int add_path(struct cc_project *p, size_t source, const char *path, const char *dest,

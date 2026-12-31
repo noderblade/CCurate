@@ -10,6 +10,9 @@
 #include <unistd.h>
 #include <zstd.h>
 
+#ifdef _WIN32
+#include "../windows/input.h"
+#else
 int cc_read_at(int fd, void *data, size_t n, uint64_t off, struct cc_error *err)
 {
     uint8_t *p = data;
@@ -28,6 +31,8 @@ int cc_read_at(int fd, void *data, size_t n, uint64_t off, struct cc_error *err)
     }
     return 0;
 }
+
+#endif
 
 int cc_page_write(FILE *fp, uint8_t *data, unsigned type, uint64_t index, const uint8_t tag[16],
                   struct cc_error *err)
@@ -83,12 +88,19 @@ const uint8_t *cc_page_read(struct cc_catalog *c, unsigned type, uint64_t row, s
 static int read_manifest(struct cc_catalog *c, struct cc_error *err)
 {
     uint8_t h[CC_PAGE], check[32];
-    struct stat st;
     struct cc_disk *d = &c->disk;
     struct cc_info *m = &c->info;
-    if (fstat(c->fd, &st) || !S_ISREG(st.st_mode)) {
+    uint64_t length;
+#ifdef _WIN32
+    if (cc_windows_size(c->fd, &length, err))
+        return -1;
+#else
+    struct stat st;
+    if (fstat(c->fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 0) {
         return cc_fail(err, "Expected a regular catalog file");
     }
+    length = (uint64_t)st.st_size;
+#endif
     if (checked_page(c->fd, h, 0, 0, 0, NULL, err)) {
         return -1;
     }
@@ -112,7 +124,7 @@ static int read_manifest(struct cc_catalog *c, struct cc_error *err)
         m->files > m->rows || m->dirs > m->rows - m->files || m->groups > m->files ||
         m->empty > m->files || m->unverified > m->rows || m->unique_bytes > m->logical_bytes ||
         d->root_count > m->rows || d->strings > CC_STRING_MAX || m->n_exclude > d->strings / 2 ||
-        d->end_frames < CC_PAGE + d->strings || d->end_frames > (uint64_t)st.st_size) {
+        d->end_frames < CC_PAGE + d->strings || d->end_frames > length) {
         return cc_fail(err, "Invalid catalog manifest");
     }
     uint64_t off = cc_div_up(d->end_frames, CC_PAGE) * CC_PAGE;
@@ -124,7 +136,7 @@ static int read_manifest(struct cc_catalog *c, struct cc_error *err)
         }
         off += cc_div_up(count, cc_slots(t)) * CC_PAGE;
     }
-    if (off != (uint64_t)st.st_size || d->section[CC_DATA].count != cc_div_up(m->rows, CC_FRAME) ||
+    if (off != length || d->section[CC_DATA].count != cc_div_up(m->rows, CC_FRAME) ||
         d->section[CC_DIGEST].count != m->groups || d->section[CC_REF].count != m->rows ||
         d->section[CC_FENCE].count != cc_div_up(m->groups, cc_slots(CC_DIGEST))) {
         return cc_fail(err, "Catalog length or section count mismatch");
@@ -212,10 +224,16 @@ int cc_catalog_open(const char *file, struct cc_catalog **out, struct cc_error *
     if (!c) {
         return cc_fail(err, "Out of memory opening catalog");
     }
+#ifdef _WIN32
+    c->fd = cc_windows_open(file, err);
+#else
     c->fd = open(file, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (c->fd < 0)
+        cc_fail(err, "Open catalog %s: %s", file, strerror(errno));
+#endif
     if (c->fd < 0) {
         free(c);
-        return cc_fail(err, "Open catalog %s: %s", file, strerror(errno));
+        return -1;
     }
     memset(c->cached, 0xff, sizeof(c->cached));
     c->frame_index = c->parent_id = CC_NONE;

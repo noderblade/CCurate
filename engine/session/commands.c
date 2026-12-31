@@ -434,9 +434,10 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
         return cc_fail(err, "Invalid project location");
     struct cc_project p = {0};
     const char *reads[] = {
-        "status",     "capacity",  "list",  "compare", "plan",    "plan-details", "usage",
-        "search",     "locations", "scope", "impact",  "donors",  "exposure",     "layout-load",
-        "exclusions", "content",   "pair",  "single",  "quality", "similarity",   NULL};
+        "status",       "capacity", "list",        "directory",  "compare", "plan",
+        "plan-details", "usage",    "search",      "locations",  "scope",   "impact",
+        "donors",       "exposure", "layout-load", "exclusions", "content", "pair",
+        "single",       "quality",  "similarity",  NULL};
     bool writer = true;
     for (size_t i = 0; reads[i]; i++)
         if (!strcmp(op, reads[i]))

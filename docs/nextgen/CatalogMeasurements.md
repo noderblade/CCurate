@@ -155,3 +155,16 @@ A repeat Linux run on 31 December 2026 used `make bench SCALE=17000000 SOURCES=1
 | Digest absent | 100,000 | 5.33 µs | 8.56 µs | 76.58 µs |
 
 The full-overlap merge consumed 170,000,000 input groups in 52.15 s through ten independent handles on this one file. It produced 17,000,000 unique contents. Other tests ran concurrently. These measurements do not predict cold SSD latency, disk scan time, a ten-drive deployment or the memory footprint of a 17-million-placement project.
+
+## Paging through a single 17-million-entry folder
+
+Run `CC_BENCH_DIRECTORY=1 make bench SCALE=17000000 SOURCES=0` for the one-catalog case. A separate Linux run on 31 December 2026 used GCC with `-O2`, tmpfs, one synthetic root directory and an empty plan. Every row has a distinct digest. All but the first file have the same size, while timestamps increase monotonically. Sorting happens after verification and digest probes. Each timer includes the engine query and formatting up to 100 rows into a buffered stream.
+
+| Descending order | First page including full sort | Page at offset 8,500,000 with cached order |
+| --- | ---: | ---: |
+| Size | 8.729 s | 1.049 ms |
+| Modification time | 18.153 s | 2.218 ms |
+
+This run produced 1,565,618,176 bytes (92.10 bytes per file), built in 98.06 s, opened in 20.4 ms and verified in 22.77 s. The median of 100,000 warm digest hits was 5.40 µs. A retained 32-bit order for all 17 million matches takes 68,000,000 bytes per tab, apart from the query descriptor and allocator overhead. Sorting also uses temporary arrays. These timings exclude project loading, GTK rendering, physical media and tree traversal. Cross-catalog rankings require additional work.
+
+The retained order is scoped by source UUID, publication, sibling range, query and, for content-dependent columns, project snapshot. A source-local group number is meaningful only in that publication. Across catalogs, the engine compares all 64 digest bytes and the length. An empty file or directory is covered by its exact source and path. Empty files can still receive multiple destinations.

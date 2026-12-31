@@ -66,7 +66,14 @@ struct cc_compare_cache {
     uint64_t hits, merges;
 };
 void cc_compare_clear(struct cc_compare_cache *cache);
+/* Shared by one directory worker at a time. Never owns an open catalog. */
+struct cc_directory_cache {
+    struct cc_directory_index *last;
+    uint64_t hits, builds;
+};
+void cc_directory_clear(struct cc_directory_cache *cache);
 struct cc_job {
+    struct cc_directory_cache *directory;
     struct cc_compare_cache *comparisons;
     struct cc_review *target;
     FILE *output;

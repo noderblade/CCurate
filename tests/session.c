@@ -141,6 +141,93 @@ static void scan(char id[37], char *file, char *root)
     id[36] = 0;
 }
 
+/* Reopen the project and source files between pages, as a GTK worker does.
+ * The retained order must match a new query, including counts on visible rows. */
+static void check_directory(struct cc_directory_cache *cache, char *source, char *folder,
+                            char *column, char *filter, char *offset, bool hit)
+{
+    uint64_t builds = cache->builds, hits = cache->hits;
+    job.directory = cache;
+    check(!run("directory", "p", source, folder, column, filter, offset, "1"));
+    check(cache->hits == hits + hit && cache->builds == builds + !hit);
+    char *result = strdup(output);
+    check(result);
+    job.directory = NULL;
+    check(!run("directory", "p", source, folder, column, filter, offset, "1"));
+    check(!strcmp(output, result));
+    free(result);
+}
+
+static void test_directory_cache(void)
+{
+    struct cc_directory_cache cache = {0};
+    char a[37], b[37];
+    check(!mkdir("pages", 0700) && !chdir("pages"));
+    check(!mkdir("a", 0700) && !mkdir("a/files", 0700) && !mkdir("b", 0700));
+    put("a/files/a", "one");
+    put("a/files/b", "bb");
+    put("a/files/empty", "");
+    put("b/donor", "one");
+    put("b/other", "two");
+    check(!run("init", "p", "Directory pages"));
+    scan(a, "a.cci", "a");
+    scan(b, "b.cci", "b");
+
+    check_directory(&cache, a, "files", "name", "", "0", false);
+    check_directory(&cache, a, "files", "-name", "", "0", true);
+    check(strstr(output, "row\tfile\tfiles/empty\t"));
+    check_directory(&cache, a, "files", "-name", "", "1", true);
+    check_directory(&cache, a, "files", "-name", "a", "1", false);
+    check(strstr(output, "page\t1\t3\t0\n"));
+    check_directory(&cache, a, "", "name", "", "0", false);
+    check_directory(&cache, b, "", "name", "", "0", false);
+    check_directory(&cache, a, "files", "-size", "", "0", false);
+    check(strstr(output, "files/a\t3\t1\t2\t2\t0\t"));
+
+    /* A foreign publication and a plan edit affect the printed facts but
+     * need no re-sort for a source-local key like size. */
+    put("b/donor", "bb");
+    check(!run("refresh", "p", b));
+    check_directory(&cache, a, "files", "-size", "", "0", true);
+    check(strstr(output, "files/a\t3\t1\t1\t1\t0\t"));
+    check(!run("add", "p", a, "files/a", "output"));
+    check_directory(&cache, a, "files", "-size", "", "0", true);
+    check(strstr(output, "files/a\t3\t1\t1\t1\t1\t"));
+    put("a/files/b", "longer");
+    check(!run("refresh", "p", a));
+    check_directory(&cache, a, "files", "-size", "", "0", false);
+    check(strstr(output, "files/b\t6\t"));
+
+    /* Counts and coverage depend on the complete scope. */
+    check_directory(&cache, a, "files", "-sources", "", "0", false);
+    check_directory(&cache, a, "files", "-sources", "", "1", true);
+    put("b/donor", "longer");
+    check(!run("refresh", "p", b));
+    check_directory(&cache, a, "files", "-sources", "", "0", false);
+    check(strstr(output, "files/b\t6\t1\t2\t2\t"));
+    check_directory(&cache, a, "files", "paths", "", "0", false);
+    check(!run("exclude", "p", b, "donor"));
+    check_directory(&cache, a, "files", "paths", "", "0", false);
+    check_directory(&cache, a, "files", "-plan", "", "0", false);
+    check(strstr(output, "files/a\t"));
+    check(!run("remove", "p", "output"));
+    check(!run("add", "p", a, "files/empty", "zero"));
+    check_directory(&cache, a, "files", "-plan", "", "0", false);
+    check(strstr(output, "files/empty\t"));
+    check(!run("layout-save", "p", "layout-only"));
+    check_directory(&cache, a, "files", "-plan", "", "0", true);
+
+    atomic_int stop = 1;
+    job.directory = &cache;
+    job.cancel = &stop;
+    check(run("directory", "p", a, "files", "name", "", "0", "1") < 0);
+    job.cancel = NULL;
+    check_directory(&cache, a, "files", "-plan", "", "0", true);
+    cc_directory_clear(&cache);
+    check(!cache.last);
+    check(!chdir(".."));
+}
+
 /* Corrupt the stamp reference preceding this unique length-prefixed alias
  * and recompute the project checksum. Structural verification must fail. */
 static void bad_reference(const char *alias)
@@ -337,6 +424,7 @@ int main(void)
     check(result && fread(bytes, 1, sizeof(bytes), result) == 14 && !fclose(result));
     check(!strcmp(bytes, "verified bytes"));
     test_cache(uuid);
+    test_directory_cache();
     test_mixed_approval();
     test_shared_exclusion();
     free(output);

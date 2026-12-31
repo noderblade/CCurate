@@ -25,6 +25,8 @@ const struct cc_info *cc_catalog_info(struct cc_catalog *c);
 int cc_catalog_verify(struct cc_catalog *c, struct cc_error *err);
 /* Same as cc_row except SHA bytes are omitted. Use cc_row for content identity. */
 int cc_row_meta(struct cc_catalog *c, uint64_t i, struct cc_entry *out, struct cc_error *err);
+/* Use only for a verified non-empty file in this catalog publication. */
+int cc_group_ref(struct cc_catalog *c, uint64_t row, uint32_t *group, struct cc_error *err);
 int cc_row(struct cc_catalog *c, uint64_t i, struct cc_entry *out, struct cc_error *err);
 int cc_lookup(struct cc_catalog *c, const char *rel, struct cc_entry *out, struct cc_error *err);
 int cc_children(struct cc_catalog *c, const char *rel, uint64_t *first, uint64_t *count,

@@ -523,6 +523,7 @@ void hotkeys(struct page *p)
     caption(p->content, "sub",
             "Ctrl+M    Move tab      Ctrl+W    Close tab      Ctrl+S    Save layout");
     GtkWidget *box = column(p->content, 4);
+    caption(box, "sub", "Files    /    Filter this folder      Ctrl+T    Modified or created");
     link_view(box, d, overview, NULL, "Overview    /    Ctrl+B", NULL);
     link_view(box, d, search, NULL, "Find files    /    Ctrl+K", NULL);
     link_view(box, d, add_source, NULL, "Add source or attach catalog", NULL);

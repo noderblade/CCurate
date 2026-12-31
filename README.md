@@ -18,6 +18,12 @@ make -j4 all
 
 Plain `make`, `make all` and `make -j all` build the same three programs. Keep them together. For a CLI-only installation use `make cli`, which needs only libcrypto and libzstd beyond the compiler and system libraries. Media commands need the separate helper. Use `make install DESTDIR=/tmp/stage` for staged installation. `make package` archives the executables and documentation. These binaries use the host's shared libraries. A packaged binary may require rebuilding from source when library versions differ.
 
+## Other platforms
+
+On macOS, install GNU Make, pkgconf, GTK 4, OpenSSL, Zstandard, Poppler, libarchive and FFmpeg. Use the Homebrew flags in the [native build workflow](.github/workflows/build.yml) and run `gmake all`. The binaries depend on the installed libraries.
+
+On Windows, the [UCRT64 catalog reader](engine/windows/README.md) can inspect and verify Linux source catalogs and compare an explicit local file with a catalog entry. It has no write commands. The Windows GTK build exercises window startup only.
+
 ## First project
 
 1. Choose **New project** and save a named project outside the source and destination trees. Use a location with space for independent catalogs and temporary work.
@@ -26,6 +32,14 @@ Plain `make`, `make all` and `make -j all` build the same three programs. Keep t
 4. Open **Files** and **Virtual output** in different groups. Pin an output folder. F5 adds a focused file or reviews a batch of marked entries. A duplicate with another name adds no bytes. The plan records the selected origin. Other known occurrences are resolved from the linked catalog publications. Ctrl+S saves the workspace. Use **Layout** to save, apply or delete named arrangements of tabs and panes. Applying one keeps the virtual result and pinned folder intact.
 5. Validate and approve the result. In **Copy jobs**, select an existing dedicated target directory, check it and explicitly start copying. **Release target** closes the checked directory if you decide to unmount it before copying. If a source is absent, reconnect it or bind a verified equivalent and resume. Copying never removes source files.
 6. Use **Archive** to verify the provenance database, audit the copied files, export a report or restore original paths to another location. See [archive operation and recovery](docs/nextgen/Archive.md).
+
+## Working in Files
+
+Click a header to sort the entire current folder, including rows on other pages. Click again to reverse the direction. Folders stay first. Press **/** to focus the case-sensitive name filter, **Enter** to apply and **Esc** in the field to clear it. **Ctrl+T** switches between modification and creation time. Unknown creation times sort last. Use **Alt+Left** and **Alt+Right** for folder history. A long sort can be cancelled inside the tab. **Ctrl+R** reloads it.
+
+Each Files tab keeps its own last order in memory. Marks survive changing page, order or filter. Review the off-page count before pressing **F5**. The first F5 on a marked batch shows its impact. Press it again to apply the batch. **Ctrl+S** saves the filter, date choice and pending marks in the active workspace. A replaced or missing catalog invalidates its own marks. Applying a named layout does not restore marks.
+
+The CLI command `directory PROJECT UUID FOLDER ORDER FILTER OFFSET LIMIT` performs the same query. Supply an empty folder for the root and an empty filter for all names. Orders are `name`, `size`, `mtime`, `btime`, `paths`, `sources` and `plan`. Prefix with a minus for descending order. The page header gives the match count, total number of entries and effective offset. Counts reflect the catalogs available to the project. Offline drives remain included when their catalogs are accessible.
 
 ## CLI example
 
@@ -41,6 +55,7 @@ b=$("$cc" scan "$p" "$HOME/b.cci" /mnt/b "Studio" "")
 "$cc" compare "$p" "$a" "$b"
 "$cc" capacity "$p" "$a" "$b"
 "$cc" list "$p" "$a" Photos 0 100
+"$cc" directory "$p" "$a" Photos -size .jpg 0 100
 "$cc" locations "$p" "$a" Photos/beach.jpg
 "$cc" impact "$p" "$a" Photos/beach.jpg Family/2016.jpg
 "$cc" add "$p" "$a" Photos/beach.jpg Family/2016.jpg

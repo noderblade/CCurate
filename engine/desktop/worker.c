@@ -19,10 +19,19 @@ struct operation {
     FILE *report;
     char snapshot[65];
     struct cc_review *target;
+    struct cc_directory_cache *directory;
     GMutex mutex;
     char *progress;
     guint timer;
 };
+
+static void release_directory(gpointer data)
+{
+#ifdef G_OS_UNIX
+    cc_directory_clear(data);
+#endif
+    g_free(data);
+}
 
 static void release_review(gpointer data)
 {
@@ -48,6 +57,16 @@ void stop_writer(struct desk *d)
 #endif
 }
 
+/* Operations and this pointer are owned by the GTK main context. Workers
+ * read only the atomic cancellation flag. Superseded pages ignore late replies. */
+void stop_directory(struct page *p)
+{
+    if (p->directory_request) {
+        atomic_store(&p->directory_request->cancelled, 1);
+        p->directory_request = NULL;
+    }
+}
+
 static void record_progress(void *data, const char *line)
 {
     struct operation *op = data;
@@ -63,8 +82,19 @@ static gboolean progress_tick(gpointer data)
     g_mutex_lock(&op->mutex);
     g_autofree char *line = g_steal_pointer(&op->progress);
     g_mutex_unlock(&op->mutex);
-    if (line && op->generation == op->desk->generation)
+    if (!line || op->generation != op->desk->generation)
+        return G_SOURCE_CONTINUE;
+    if (op->mutation) {
         message(op->desk, g_strchomp(line));
+    } else {
+        g_autoptr(GObject) widget = g_weak_ref_get(&op->page);
+        struct page *p = widget ? g_object_get_data(widget, "page") : NULL;
+        if (p && p->directory_request == op && p->serial == op->serial) {
+            GtkWidget *status = g_object_get_data(G_OBJECT(p->header), "directory-progress");
+            if (status)
+                gtk_label_set_text(GTK_LABEL(status), g_strchomp(line));
+        }
+    }
     return G_SOURCE_CONTINUE;
 }
 
@@ -77,13 +107,28 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
     g_auto(GStrv) lines = NULL;
     (void)source;
     (void)g_task_propagate_boolean(G_TASK(result), NULL);
-    if (op->mutation) {
+    if (p && p->directory_request == op) {
+        p->directory_request = NULL;
+        if (p->serial == op->serial && d->generation == op->generation)
+            g_object_set_data_full(widget, "directory-cache", g_steal_pointer(&op->directory),
+                                   release_directory);
+    }
+    release_directory(op->directory);
+    if (op->timer)
         g_source_remove(op->timer);
+    if (op->mutation) {
         d->busy--;
         d->writer = NULL;
         gtk_spinner_stop(GTK_SPINNER(d->activity));
     }
-    if (d->generation == op->generation && (!op->serial || (p && p->serial == op->serial))) {
+    gboolean current = !op->serial || (p && p->serial == op->serial);
+    if (d->generation == op->generation && (current || op->done == changed)) {
+        if (!op->error && p && p->type == files && !strcmp(op->args[1], "add")) {
+            for (guint i = 4; op->args[i] && op->args[i + 1]; i += 2)
+                g_hash_table_remove(p->marks, op->args[i]);
+            if (!g_hash_table_size(p->marks))
+                g_clear_pointer(&p->batch_dest, g_free);
+        }
         const char *text = op->text ? op->text : "";
         lines = g_strsplit(text, "\n", -1);
         if (!strcmp(op->args[1], "export")) {
@@ -100,7 +145,7 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
         if (p && !op->error && !strcmp(op->args[1], "preflight"))
             g_object_set_data_full(widget, "checked-target", g_steal_pointer(&op->target),
                                    release_review);
-        op->done(d, p, lines, op->error);
+        op->done(d, current ? p : NULL, lines, op->error);
     }
     release_review(op->target);
     g_weak_ref_clear(&op->page);
@@ -134,6 +179,7 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
         FILE *out = op->report ? op->report : open_memstream(&buffer, &length);
         if (out) {
             struct cc_job job = {.target = op->target,
+                                 .directory = op->directory,
                                  .output = out,
                                  .expected = op->snapshot,
                                  .progress = record_progress,
@@ -212,7 +258,8 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         p = NULL;
     }
     if ((mutation && strcmp(argv[1], "locate")) || !strcmp(argv[1], "compare") ||
-        !strcmp(argv[1], "capacity") || !strcmp(argv[1], "impact") || !strcmp(argv[1], "preflight"))
+        !strcmp(argv[1], "capacity") || !strcmp(argv[1], "directory") ||
+        !strcmp(argv[1], "impact") || !strcmp(argv[1], "preflight"))
         g_strlcpy(op->snapshot, d->snapshot, sizeof(op->snapshot));
     op->generation = d->generation;
     op->done = done;
@@ -222,6 +269,16 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
     g_weak_ref_init(&op->page, p ? p->box : NULL);
     g_mutex_init(&op->mutex);
     atomic_init(&op->cancelled, 0);
+    if (p && !strcmp(argv[1], "directory")) {
+        stop_directory(p);
+        /* Move the last order into the worker. A superseded worker releases
+         * its private order when it finishes, even if its tab was closed. */
+        op->directory = g_object_steal_data(G_OBJECT(p->box), "directory-cache");
+        if (!op->directory)
+            op->directory = g_new0(struct cc_directory_cache, 1);
+        p->directory_request = op;
+        op->timer = g_timeout_add(200, progress_tick, op);
+    }
     if (p)
         op->serial = ++p->serial;
     if (mutation) {

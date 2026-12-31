@@ -63,6 +63,29 @@ def exercise_layouts(engine, project):
     assert command(engine, "plan", project) == plan
 
 
+def exercise_folder(engine, project):
+    plan = command(engine, "plan", project)
+    key("slash")
+    command("xdotool", "type", "--delay", "60", "story")
+    key("Return")
+    key("ctrl+t")
+    click(360, 237)
+    key("ctrl+s")
+    wait_for(lambda: workspace(engine, project)["tab0.1"].get("filter") == "story")
+    tab = workspace(engine, project)["tab0.1"]
+    assert tab.getboolean("created")
+    assert base64.b64decode(tab["marks"]) == b"story.txt\0", dict(tab)
+    assert tab["marked-catalog"] == command(engine, "status", project).splitlines()[1].split("\t")[20]
+    assert command(engine, "plan", project) == plan
+
+
+def focus_app(proc):
+    window = command("xdotool", "search", "--sync", "--onlyvisible",
+                     "--pid", str(proc.pid), "--name", "CCurate").splitlines()[0]
+    command("xdotool", "windowfocus", window)
+    time.sleep(1.0)
+
+
 def exercise(root, bin_dir):
     engine = bin_dir / "ccurate"
     gui = bin_dir / "ccurate-gui"
@@ -79,10 +102,7 @@ def exercise(root, bin_dir):
                GDK_BACKEND="x11", GSK_RENDERER="cairo", G_DEBUG="fatal-criticals")
     proc = subprocess.Popen([gui, project], env=env)
     try:
-        window = command("xdotool", "search", "--sync", "--onlyvisible",
-                         "--pid", str(proc.pid), "--name", "CCurate").splitlines()[0]
-        command("xdotool", "windowfocus", window)
-        time.sleep(1.0)
+        focus_app(proc)
         click(400, 628)
         click(400, 628)
         for y in [237, 270, 304]:
@@ -107,6 +127,17 @@ def exercise(root, bin_dir):
         assert state["tab0.1"]["id"] == source_id
         assert state["group0"].getint("active") == 1
         if "--layouts" in sys.argv[2:]:
+            exercise_folder(engine, project)
+            proc.terminate()
+            proc.wait(timeout=5)
+            proc = subprocess.Popen([gui, project], env=env)
+            focus_app(proc)
+            # One toggle clears the single mark only if the tab actually restored it.
+            click(360, 237)
+            key("ctrl+s")
+            wait_for(lambda: "marks" not in workspace(engine, project)["tab0.1"])
+            assert workspace(engine, project)["tab0.1"].get("filter") == "story"
+            print("Offline filter, date choice and checked paths survived restart.")
             exercise_layouts(engine, project)
             print("Named layout save, apply and delete passed.")
         assert proc.poll() is None

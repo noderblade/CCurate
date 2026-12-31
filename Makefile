@@ -29,7 +29,12 @@ lib := $(OUT)/libccurate.a
 media_pkgs := gio-2.0 gdk-pixbuf-2.0 poppler-glib libarchive libavcodec libavformat libavutil libswscale
 programs := $(addprefix $(OUT)/,ccurate ccurate-gui ccurate-media)
 .PHONY: all gui cli media clean check check-gui check-fault bench install package
+ifeq ($(OS),Windows_NT)
+# Windows has a native read-only catalog tool and the desktop test build.
+all: gui reader
+else
 all: cli gui media
+endif
 cli: $(OUT)/ccurate
 gui: $(OUT)/ccurate-gui
 media: $(OUT)/ccurate-media
@@ -78,6 +83,7 @@ check: cli $(OUT)/root-test $(OUT)/volume-test $(OUT)/catalog-test $(OUT)/transf
 	$(OUT)/transfer-test
 	$(OUT)/session-test
 	python3 tests/system.py $(OUT)/ccurate
+	python3 tests/directory.py $(OUT)/ccurate
 	python3 tests/exposure.py $(OUT)/ccurate
 	python3 tests/overlap.py $(OUT)/ccurate
 .PHONY: check-media
@@ -95,7 +101,7 @@ install: all
 	install -m 755 $(programs) "$(DESTDIR)$(PREFIX)/bin/"
 package: all
 	mkdir -p dist
-	tar -czf dist/ccurate-$(shell uname -s)-$(shell uname -m).tar.gz README.md THIRD_PARTY.md docs/nextgen engine/catalog/FORMAT.md -C $(OUT) $(notdir $(programs))
+	tar -czf dist/ccurate-$(shell uname -s)-$(shell uname -m).tar.gz README.md THIRD_PARTY.md docs/nextgen engine/catalog/FORMAT.md engine/windows/README.md -C $(OUT) $(notdir $(programs))
 clean:
 	$(RM) -r -- "$(OUT)"
 -include $(core:.o=.d) $(cli:.o=.d) $(desktop:.o=.d) $(media:.o=.d)
@@ -105,3 +111,5 @@ clean:
 .PHONY: check-desktop
 check-desktop: all
 	python3 tests/next_gui_e2e.py $(OUT)
+
+include engine/windows/reader.mk

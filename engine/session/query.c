@@ -1,3 +1,4 @@
+#include "directory.h"
 #include "internal.h"
 #include <errno.h>
 #include <inttypes.h>
@@ -64,7 +65,7 @@ static int status(struct cc_project *p, struct cc_error *err)
                                    : "offline",
                 s->volume, s->observed.volume);
         escaped(s->binding);
-        fputc('\n', cc_output());
+        fprintf(cc_output(), "\t%s\n", info->token);
     }
     return 0;
 }
@@ -111,7 +112,8 @@ static int plan_details(struct cc_project *p, const struct cc_selection *a, stru
     return 0;
 }
 
-static int print_row(struct cc_project *p, int id, struct cc_entry *e, struct cc_error *err)
+static int row_fields(struct cc_project *p, int id, struct cc_entry *e, bool details,
+                      struct cc_error *err)
 {
     char hash[129] = "";
     const char *names[] = {"unknown", "file", "dir", "link", "special"};
@@ -125,10 +127,19 @@ static int print_row(struct cc_project *p, int id, struct cc_entry *e, struct cc
     escaped(e->path);
     fprintf(cc_output(), "\t%" PRIu64 "\t%d\t%" PRIu64 "\t%" PRIu64 "\t%d\t%" PRId64 "\t%s",
             e->key.size, e->verified, paths, sources, cc_covered(p, e, id), e->mtime_ns, hash);
-    if (e->meta_flags & CC_META_PARTIAL)
+    if (details)
+        fprintf(cc_output(), "\t%s\t%" PRId64 "\t%04o\t%u\t%u",
+                e->meta_flags & CC_META_PARTIAL ? "partial" : "complete", e->btime_ns,
+                e->mode & 07777, e->uid, e->gid);
+    else if (e->meta_flags & CC_META_PARTIAL)
         fputs("\tpartial", cc_output());
     fputc('\n', cc_output());
     return 0;
+}
+
+int print_row(struct cc_project *p, int id, struct cc_entry *e, struct cc_error *err)
+{
+    return row_fields(p, id, e, true, err);
 }
 
 static void match(const char *uuid, struct cc_entry *e)
@@ -369,6 +380,12 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
     if (id < 0 || !p->sources[id].catalog)
         return cc_fail(err, "Locate the source catalog first");
     struct cc_catalog *c = p->sources[id].catalog;
+    if (!strcmp(op, "directory")) {
+        if (n != 6 || decimal(args[4], &offset) || decimal(args[5], &limit) ||
+            (*args[1] && !cc_valid_path(args[1])))
+            goto bad;
+        return cc_directory(p, id, args[1], args[2], args[3], offset, limit, err);
+    }
     if (!strcmp(op, "exclusions") && n == 1) {
         const struct cc_info *info = p->sources[id].info;
         for (size_t i = 0; i < info->n_exclude; i++) {
@@ -447,7 +464,7 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
             struct cc_entry e = {0};
             if (cc_row(c, first + i, &e, err))
                 return -1;
-            int rc = print_row(p, id, &e, err);
+            int rc = row_fields(p, id, &e, false, err);
             cc_entry_clear(&e);
             if (rc)
                 return rc;

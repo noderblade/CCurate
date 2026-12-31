@@ -9,6 +9,7 @@
  * handles of one file. It measures full overlap, not disjoint storage.
  */
 #include "../engine/catalog/private.h"
+#include "../engine/session/directory.h"
 #include "ccurate/project.h"
 #include <openssl/evp.h>
 #include <stdlib.h>
@@ -202,6 +203,40 @@ static int replica_queries(struct cc_source *sources, unsigned count, struct cc_
     return 0;
 }
 
+/* The stream is one flat directory. Size has many ties, time is unique. */
+static int directory_queries(struct cc_catalog *catalog, struct cc_error *err)
+{
+    char uuid[37] = "00000000-0000-0000-0000-000000000001";
+    struct cc_source source = {
+        .catalog = catalog, .info = cc_catalog_info(catalog), .uuid = uuid};
+    struct cc_project project = {.sources = &source, .count = 1};
+    struct cc_directory_cache cache = {0};
+    struct cc_job job = {.directory = &cache, .output = tmpfile()};
+    if (!job.output)
+        return cc_fail(err, "Cannot buffer directory benchmark");
+    int rc = cc_plan_check(&project, err);
+    cc_active_job = &job;
+    const char *orders[] = {"-size", "-mtime"};
+    for (unsigned i = 0; !rc && i < 2; ++i) {
+        double start = now();
+        rc = cc_directory(&project, 0, "", orders[i], "", 0, 100, err);
+        double first = now();
+        if (!rc)
+            rc = cc_directory(&project, 0, "", orders[i], "", rows / 2, 100, err);
+        double last = now();
+        if (!rc && (cache.builds != i + 1 || cache.hits != i + 1))
+            rc = cc_fail(err, "Unexpected directory cache miss");
+        if (!rc)
+            printf("directory %s first=%.3fs cached middle page=%.3fms (limit 100)\n",
+                   orders[i], first - start, (last - first) * 1e3);
+    }
+    cc_active_job = NULL;
+    cc_directory_clear(&cache);
+    fclose(job.output);
+    free(project.index);
+    return rc;
+}
+
 static int full_overlap(unsigned count, struct cc_error *err)
 {
     struct cc_source sources[10] = {0};
@@ -304,7 +339,8 @@ int main(int argc, char **argv)
         goto done;
     }
     printf("verify=%.2fs\n", now() - start);
-    if (probes(c, &err) || (count && full_overlap(count, &err))) {
+    if (probes(c, &err) || (getenv("CC_BENCH_DIRECTORY") && directory_queries(c, &err)) ||
+        (count && full_overlap(count, &err))) {
         goto done;
     }
     rc = 0;
