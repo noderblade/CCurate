@@ -465,6 +465,26 @@ static void check_explorer(struct desk *d)
     g_assert_nonnull(source);
     gtk_expander_set_expanded(GTK_EXPANDER(source), TRUE);
     GtkWidget *details = gtk_expander_get_child(GTK_EXPANDER(source));
+    GtkWidget *name = gtk_expander_get_label_widget(GTK_EXPANDER(source));
+    GtkMenuButton *menu = GTK_MENU_BUTTON(gtk_widget_get_last_child(name));
+    GtkWidget *options = GTK_WIDGET(gtk_menu_button_get_popover(menu));
+    GtkWidget *inspect = find_widget(options, "Details", TRUE);
+    g_assert_nonnull(inspect);
+    g_signal_emit_by_name(inspect, "clicked");
+    struct page *info = current(d, d->active);
+    g_assert_cmpint(info->type, ==, source_details);
+    g_assert_cmpstr(info->id, ==, second[uuid]);
+    g_assert_nonnull(find_widget(info->content, second[catalog], FALSE));
+    g_assert_nonnull(find_widget(info->content, "Catalog inventory", FALSE));
+    g_assert_null(find_widget(info->content, "Refresh", TRUE));
+    GtkWidget *beside = gtk_widget_get_next_sibling(inspect);
+    g_signal_emit_by_name(beside, "clicked");
+    struct page *other = current(d, d->active);
+    g_assert_cmpint(other->type, ==, source_details);
+    g_assert_true(other != info);
+    g_assert_cmpstr(other->id, ==, info->id);
+    close_tab(NULL, other);
+    close_tab(NULL, info);
     GtkWidget *branch = gtk_widget_get_first_child(details);
     while (branch && !g_object_get_data(G_OBJECT(branch), "folder-branch")) {
         branch = gtk_widget_get_next_sibling(branch);
@@ -883,6 +903,69 @@ static void check_search(struct desk *d)
     close_tab(NULL, p);
 }
 
+static void check_advance(struct desk *d, const char *id)
+{
+    struct page *source = show(d, files, id, main_group);
+    replace(&source->folder_filter, "future-");
+    render(source);
+    click(source, "future-099");
+    GtkCheckButton *advance = g_object_get_data(G_OBJECT(source->actions), "advance");
+    g_assert_false(gtk_check_button_get_active(advance));
+    gtk_check_button_set_active(advance, TRUE);
+    g_assert_true(source->advance);
+    g_autoptr(GKeyFile) key = capture_layout(d, TRUE);
+    int tab = gtk_notebook_get_current_page(GTK_NOTEBOOK(d->books[main_group]));
+    g_autofree char *group = g_strdup_printf("tab0.%d", tab);
+    g_assert_true(g_key_file_get_boolean(key, group, "advance", NULL));
+    gtk_editable_set_text(GTK_EDITABLE(source->entry), "Sorted/result-000");
+    add_selected(source);
+    g_signal_emit_by_name(review_button(source, "Cancel"), "clicked");
+    g_assert_cmpstr(source->selection, ==, "future-099");
+    g_assert_cmpuint(d->placements, ==, 101);
+
+    gtk_editable_set_text(GTK_EDITABLE(source->entry), "future-099");
+    add_selected(source);
+    while (d->placements == 101) {
+        pump("single item plan addition");
+    }
+    await_widget(source, "future-100", TRUE);
+    g_assert_cmpuint(d->placements, ==, 102);
+    g_assert_cmpuint(source->offset, ==, 100);
+    g_assert_cmpstr(source->selection, ==, "future-100");
+    g_assert_cmpstr(d->selected, ==, "future-100");
+    replace(&source->path, "refresh-test");
+    replace(&source->folder_filter, "");
+    source->offset = 0;
+    render(source);
+    await_widget(source, "arrival", TRUE);
+    request(d, NULL, changed, "undo", d->project, NULL);
+    settle();
+    await_widget(source, "future-099", TRUE);
+    g_assert_cmpstr(source->selection, ==, "future-099");
+    g_assert_cmpstr(source->path, ==, "");
+    g_assert_cmpstr(source->folder_filter, ==, "future-");
+    g_assert_cmpuint(source->offset, ==, 0);
+    g_assert_cmpuint(d->placements, ==, 101);
+    g_assert_true(browser_key(source, GDK_KEY_f, GDK_CONTROL_MASK));
+    click(source, "future-000");
+    add_selected(source);
+    while (d->placements == 101) {
+        pump("eligible plan addition");
+    }
+    await_widget(source, "future-001", TRUE);
+    g_assert_cmpstr(source->selection, ==, "future-001");
+    request(d, NULL, changed, "undo", d->project, NULL);
+    settle();
+    await_widget(source, "future-000", TRUE);
+    g_assert_cmpstr(source->selection, ==, "future-000");
+    g_assert_cmpuint(d->placements, ==, 101);
+    close_tab(NULL, source);
+    struct page *inspector = current(d, lower_group);
+    if (inspector && inspector->type == preview) {
+        close_tab(NULL, inspector);
+    }
+}
+
 static void check_folder_updates(struct desk *d, const char *id)
 {
     struct page *source = show(d, files, id, main_group);
@@ -1033,6 +1116,7 @@ static gboolean exercise(gpointer data)
     g_assert_false(gtk_widget_get_sensitive(live_scan->stop));
     g_autofree char *secondary_id = g_strdup(live_scan->id);
     check_folder_updates(d, secondary_id);
+    check_advance(d, secondary_id);
     check_search(d);
     gtk_spin_button_set_value(g_object_get_data(G_OBJECT(advisory->box), "order-slots"), 2);
     click(advisory, "Suggest source order");
@@ -1077,7 +1161,11 @@ static gboolean exercise(gpointer data)
     click(queue, "Verify project database");
     await_widget(queue, "Project database verified", FALSE);
     click(queue, "Check target");
+    replace(&d->target, "/another-tab");
+    g_autofree char *question = g_strdup_printf("Write the approved plan to %s?", target);
+    await_widget(queue, question, FALSE);
     click(queue, "Start or resume copy");
+    g_assert_cmpstr(d->target, ==, target);
     g_assert_true(gtk_widget_get_sensitive(queue->stop));
     g_assert_false(gtk_widget_get_sensitive(advisory->stop));
     g_signal_emit_by_name(advisory->stop, "clicked");
@@ -1171,6 +1259,18 @@ static gboolean exercise(gpointer data)
     g_assert_true(gtk_root_get_focus(gtk_widget_get_root(cancel_remove)) == cancel_remove);
     g_signal_emit_by_name(cancel_remove, "clicked");
     g_assert_null(find_widget(guard, "Remove physical copy", TRUE));
+    GtkEditable *new_name = g_object_get_data(G_OBJECT(physical->box), "actual");
+    gtk_editable_set_text(new_name, "new-file");
+    g_assert_true(cc_archive_key(physical, GDK_KEY_F6, 0));
+    settle();
+    g_assert_nonnull(find_widget(guard, "Move physical item", TRUE));
+    g_assert_nonnull(find_widget(guard, "AFFECTED ORIGINALS", FALSE));
+    gtk_editable_set_text(new_name, "new-folder");
+    g_assert_null(find_widget(guard, "Move physical item", TRUE));
+    g_assert_true(cc_archive_key(physical, GDK_KEY_F7, 0));
+    settle();
+    g_assert_nonnull(find_widget(guard, "Create physical folder", TRUE));
+    g_signal_emit_by_name(find_widget(guard, "Cancel", TRUE), "clicked");
     gtk_expander_set_expanded(g_object_get_data(G_OBJECT(physical->box), "manage"), FALSE);
     for (int i = 0; i < 101; ++i) {
         g_autofree char *file = g_strdup_printf("%s/unknown-%03d", target, i);

@@ -66,7 +66,7 @@ int cc_retry_pending(const struct cc_source *s, const char *const *paths, size_t
         }
     }
     cc_progress("Retrying %zu unverified files\n", count);
-    return cc_correct_bound(s, paths, count, err);
+    return cc_correct_bound(s, paths, count, NULL, err);
 }
 
 static bool affected(const struct cc_project *p, const struct cc_selection *item, size_t id,

@@ -108,7 +108,8 @@ char *appearance_css(struct desk *d)
     if (d->palette == 3)
         g_string_append(
             css, ".cc button,.cc entry {border:1px solid @line;}"
-                 ".cc button:focus-visible, .cc entry:focus-within {outline:3px solid @blue;}");
+                 ".cc button:focus-visible, .cc entry:focus-within {outline:3px solid @blue;}"
+                 ".cc button.primary:focus-visible {outline:3px solid white;}");
     return g_string_free(g_steal_pointer(&css), FALSE);
 }
 

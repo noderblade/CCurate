@@ -170,6 +170,18 @@ static void source_context(GtkGestureClick *gesture, int count, double x, double
     }
 }
 
+static gboolean source_menu_key(GtkEventControllerKey *keys, guint key, guint code,
+                                GdkModifierType state, gpointer data)
+{
+    (void)keys;
+    (void)code;
+    if (key == GDK_KEY_Menu || (key == GDK_KEY_F10 && (state & GDK_SHIFT_MASK))) {
+        gtk_menu_button_popup(GTK_MENU_BUTTON(data));
+        return TRUE;
+    }
+    return FALSE;
+}
+
 static void open_source(GtkWidget *button, gpointer data)
 {
     struct desk *d = data;
@@ -196,9 +208,13 @@ void cc_source_actions(struct desk *d, GtkWidget *name, GtkWidget *details, char
     gtk_popover_set_child(GTK_POPOVER(popover), options);
     caption(options, "strong", "%s", source[label]);
     caption(options, "mono", "%s", source[uuid]);
-    const char *titles[] = {"Files", "Disk Usage", "Scan and details"};
-    const enum view types[] = {files, usage, scan};
+    gboolean missing = !g_strcmp0(source[field_count], "missing");
+    const char *titles[] = {"Files", "Disk Usage", missing ? "Locate catalog" : "Scan", "Details"};
+    const enum view types[] = {files, usage, scan, source_details};
     for (guint i = 0; i < G_N_ELEMENTS(titles); ++i) {
+        if (missing && (types[i] == files || types[i] == usage)) {
+            continue;
+        }
         GtkWidget *line = row(options, 4);
         for (int j = 0; j < 2; ++j) {
             GtkWidget *b = action(line, j ? "Open to the side" : titles[i], j ? "border" : "link",
@@ -215,7 +231,10 @@ void cc_source_actions(struct desk *d, GtkWidget *name, GtkWidget *details, char
     gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(right), GDK_BUTTON_SECONDARY);
     g_signal_connect(right, "pressed", G_CALLBACK(source_context), menu);
     gtk_widget_add_controller(name, GTK_EVENT_CONTROLLER(right));
-    if (g_strv_length(source) > publication_token) {
+    GtkEventController *keys = gtk_event_controller_key_new();
+    g_signal_connect_object(keys, "key-pressed", G_CALLBACK(source_menu_key), menu, 0);
+    gtk_widget_add_controller(gtk_widget_get_ancestor(name, GTK_TYPE_EXPANDER), keys);
+    if (!missing && g_strv_length(source) > publication_token) {
         add_branch(d, details, source[uuid], "", source[publication_token]);
     }
 }

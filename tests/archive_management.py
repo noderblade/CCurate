@@ -98,6 +98,37 @@ with tempfile.TemporaryDirectory() as work:
     run('verify-migration', 'project', 'archive')
     print('Subtree mapping, immutable origins, source guards, collision recovery and recopy passed')
 
+    # A physical move refuses untracked names, stale confirmations and overwrite.
+    top = Path('archive/current')
+    single = 'current/one'
+    (top / 'foreign').write_bytes(b'outside the archive')
+    manage('review-relocate', 'current', 'moved', expected=1)
+    (top / 'foreign').unlink()
+    stamp = Path('drive/source').stat().st_mtime_ns
+    os.utime(top, ns=(stamp, stamp))
+    token, count, _ = review('relocate', 'current', 'moved')
+    assert count == 5
+    lines = manage('review-relocate', 'current', 'moved', '--links').splitlines()
+    assert len(lines) == 6 and all(item.startswith('link\t') for item in lines[1:])
+    manage('relocate', 'current', 'moved', 'stale', expected=1)
+    Path('archive/moved').mkdir()
+    manage('relocate', 'current', 'moved', token, expected=1)
+    Path('archive/moved').rmdir()
+    manage('relocate', 'current', 'moved', token)
+    assert not top.exists()
+    assert Path('archive/moved/sub/two').read_bytes() == b'two'
+    run('audit', 'archive')
+    manage('relocate', 'moved', 'current', review('relocate', 'moved', 'current')[0])
+    token, count, _ = review('relocate', single, 'current/sub/new')
+    assert count == 1
+    manage('review-relocate', single, 'current/sub/two', expected=1)
+    manage('relocate', single, 'current/sub/new', token)
+    run('audit', 'archive')
+    manage('relocate', 'current/sub/new', single, review('relocate', 'current/sub/new', single)[0])
+    run('audit', 'archive')
+    run('verify-migration', 'project', 'archive')
+    print('Guarded physical file and tree moves, conflicts and parent metadata passed')
+
     # Portable metadata has no authority until a separate live audit succeeds.
     import shutil
     run('archive-index', 'archive', 'portable.ccr')

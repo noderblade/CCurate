@@ -676,7 +676,8 @@ int cc_scan_confirmed(const char *file, const char *root, const char *label, con
 }
 
 int cc_apply_corrections(const char *file, struct cc_catalog *old, struct cc_update *updates,
-                         size_t count, int root, const struct stat *original, struct cc_error *err)
+                         size_t count, int root, const struct stat *original, char published[37],
+                         struct cc_error *err)
 {
     struct cc_builder b = {.updates = updates,
                            .n_updates = count,
@@ -690,5 +691,9 @@ int cc_apply_corrections(const char *file, struct cc_catalog *old, struct cc_upd
     b.info.scanned = old->info.scanned;
     b.info.exclude = old->info.exclude;
     b.info.n_exclude = old->info.n_exclude;
-    return publish(file, &b, old, build_filter, NULL, false, err);
+    int rc = publish(file, &b, old, build_filter, NULL, false, err);
+    if (!rc && published) {
+        memcpy(published, b.info.token, 37);
+    }
+    return rc;
 }

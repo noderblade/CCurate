@@ -155,7 +155,7 @@ The local `CCAUDIT1` file contains a checksummed snapshot with the last result a
 
 ## Browse, export and reactivate a portable index
 
-In **Archive → Original names and portable index**, choose **Browse original names**. The first page lists source identifiers and recorded labels. Open a source and its folders to see which physical path holds each original. A date beside an entry is the copy completion time. A detached index can be browsed with all drives disconnected.
+In **Archive → Original names and portable index**, choose **Browse original names**. The first page lists source identifiers and recorded labels. Open a source and its folders to see which physical path holds each original. A date beside an entry is the copy completion time. A detached index can be browsed with all drives disconnected. On an active archive, choose **Select for restore** beside a source, folder or file. The restore form keeps the exact source identity and original bytes. An escaped path is read-only until cleared. Choose a separate folder and review the restore before writing.
 
 ~~~sh
 ccurate archive-names TARGET_OR_INDEX
@@ -174,14 +174,20 @@ Import requires a separate target with no existing `.ccurate` directory. CCurate
 Open the project's bound archive. Start with **Inspect physical archive**. These operations apply to physical storage. Editing the virtual plan is a separate action. Keep the target and the sources quiescent throughout the operation.
 
 ~~~sh
-ccurate archive-manage PROJECT TARGET review-move FROM TO
+ccurate archive-folder PROJECT TARGET RELATIVE_PATH
+ccurate archive-folder PROJECT TARGET RELATIVE_PATH TOKEN
+ccurate archive-manage PROJECT TARGET review-relocate FROM TO --links
+ccurate archive-manage PROJECT TARGET relocate FROM TO TOKEN
+ccurate archive-manage PROJECT TARGET review-move FROM TO --links
 ccurate archive-manage PROJECT TARGET accept-move FROM TO TOKEN
-ccurate archive-manage PROJECT TARGET review-remove PATH
+ccurate archive-manage PROJECT TARGET review-remove PATH --links
 ccurate archive-manage PROJECT TARGET remove PATH TOKEN
 ccurate archive-manage PROJECT TARGET recover PATH
 ~~~
 
-- **Moved path.** Supply the missing recorded path and the existing new path, both relative to the archive. Review checks the entire recorded subtree at the new location and requires nonempty content evidence. Acceptance rechecks the proposal and records the change. It never moves the physical files. Update the virtual plan separately if intended.
+- **New folder.** Enter the new relative path under **Manage files**. Press **F7** to review creating one real folder with mode `0700` under an existing parent. Confirm separately. An interrupted creation can be reviewed again if the archive has a matching ownership marker. An ambiguous existing path blocks creation.
+- **Physical move.** Use **F6** in the expanded management panel for an indexed file or folder containing verified nonempty content. Both parents must exist. Untracked descendants, unfinished transfers, unsafe links and name collisions block the operation. The review shows affected original names. Confirmation checks the subtree again and uses an exclusive rename within the archive. If interrupted after changing the path, inspect both paths and reconcile the external move before doing more work.
+- **Externally moved path.** Supply the missing recorded path and the existing new path, both relative to the archive. Review checks the entire recorded subtree at the new location and requires nonempty content evidence. Acceptance rechecks the proposal and records the change. It never moves the physical files. Update the virtual plan separately if intended.
 - **Physical removal.** Review one completed, nonempty regular file with one hard link. A connected, eligible recorded original must independently pass a fresh read. The confirmation token is returned in the second field of the review. The GTK confirmation starts on Cancel. Confirming repeats the checks, moves the file into a private recovery location, publishes the mapping change and checks the staged file and original again before unlinking. An unchanged approved plan can later place the file again.
 - **Interrupted removal.** Preserve any `.ccurate/recover-<archive UUID>-<serial>` file. Inspect the ledger and use **Recover** with the exact previous relative path. Recovery checks the bytes and refuses overwrite. If the mapping was already retired, the restored file is untracked. Inspect and reconcile it before continuing. Never discard the recovery file merely because the old mapping disappeared.
 

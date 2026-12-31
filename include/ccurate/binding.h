@@ -10,5 +10,5 @@ int cc_check_bound_folder(const struct cc_source *s, const char *folder,
 int cc_refresh_bound(struct cc_source *s, const char *folder, bool force, bool confirmed,
                      struct cc_error *err);
 int cc_correct_bound(const struct cc_source *s, const char *const *paths, size_t n,
-                     struct cc_error *err);
+                     char published[37], struct cc_error *err);
 #endif

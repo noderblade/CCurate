@@ -500,6 +500,12 @@ static int control_check(const struct cc_book *book, struct cc_error *err)
     return rc;
 }
 
+int cc_visit_folder(int fd, const char *path, cc_observe_fn observe, void *ctx, struct cc_error *err)
+{
+    struct inventory inv = {.observe = observe, .context = ctx};
+    return visit(&inv, fd, path, false, 0, err);
+}
+
 int cc_walk_target(struct cc_book *book, cc_observe_fn observe, void *ctx, struct cc_error *err)
 {
     struct inventory inv = {.observe = observe, .context = ctx};

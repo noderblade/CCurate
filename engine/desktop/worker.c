@@ -15,7 +15,7 @@ struct operation {
     enum view origin;
     int result;
     char **args, *text, *error;
-    gboolean mutation, hint;
+    gboolean mutation, hint, advance;
     GSubprocess *helper;
     atomic_int cancelled;
     char *report;
@@ -76,7 +76,8 @@ static gboolean owns_job(const struct page *p, const struct operation *op)
         return !strcmp(verb, "audit-run") || !strcmp(verb, "audit-plan");
     if (p->type == archive)
         return !strcmp(verb, "archive-index") || !strcmp(verb, "archive-import") ||
-               !strcmp(verb, "archive-activate") || !strcmp(verb, "archive-manage") || !strcmp(verb, "restore") || !strcmp(verb, "audit") ||
+               !strcmp(verb, "archive-activate") || !strcmp(verb, "archive-manage") ||
+               !strcmp(verb, "archive-folder") || !strcmp(verb, "restore") || !strcmp(verb, "audit") ||
                !strcmp(verb, "archive-inspect") || !strcmp(verb, "compare-archive");
     if (p->type != scan)
         return FALSE;
@@ -250,6 +251,9 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
             show_locations_hint(d, GTK_WIDGET(widget), lines);
         }
     } else if (d->generation == op->generation && (current || op->done == changed)) {
+        if (op->done == changed && !op->error) {
+            cc_review_edit(d, current && op->advance ? p : NULL, op->args);
+        }
         if (!op->error && p && (p->type == files || p->type == search) &&
             (!strcmp(op->args[1], "add-mixed") || !strcmp(op->args[1], "add-eligible"))) {
             for (guint i = 3; op->args[i] && op->args[i + 1] && op->args[i + 2]; i += 3) {
@@ -422,7 +426,8 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
     gboolean loss = !strcmp(argv[1], "exposure");
     gboolean mutation = done == changed || manual || loss ||
                         !strcmp(argv[1], "archive-index") || !strcmp(argv[1], "archive-import") ||
-                        !strcmp(argv[1], "archive-activate") || !strcmp(argv[1], "archive-manage") || !strcmp(argv[1], "audit-run") ||
+                        !strcmp(argv[1], "archive-activate") || !strcmp(argv[1], "archive-manage") ||
+                        !strcmp(argv[1], "archive-folder") || !strcmp(argv[1], "audit-run") ||
                         !strcmp(argv[1], "set-notes") ||
                         !strcmp(argv[1], "audit-plan") || !strcmp(argv[1], "restore") ||
                         !strcmp(argv[1], "layout-save") || !strcmp(argv[1], "verify-migration") ||
@@ -521,6 +526,8 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
     op->done = done;
     op->mutation = mutation;
     op->args = g_strdupv((char **)argv);
+    op->advance = p && p->type == files && p->advance && !strcmp(argv[1], "add-mixed") &&
+                  g_strv_length(op->args) == 6 && !g_hash_table_size(p->marks);
     op->report = g_strdup(report);
     op->hint = hint != NULL;
     g_weak_ref_init(&op->page, hint ? hint : p ? p->box : NULL);

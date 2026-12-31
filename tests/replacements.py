@@ -58,8 +58,20 @@ def check():
     assert rows('plan', 'p')[0][2] == '7'
     run('validate', 'p')
     run('approve', 'p')
+    # A correction by this job keeps its binding current. A second verified
+    # change requires another review even when the target is already bound.
+    assert rows('status', 'p')[1][13] == 'current'
+    Path('A/f').write_bytes(b'changed twice')
+    run('execute', 'p', 'out', expected=2)
+    assert rows('status', 'p')[1][13] == 'current'
+    assert not Path('out/folder/result').exists()
+    second, = rows('replacement', 'p', 'folder/result', 'out')
+    assert second[2:4] == ['7', '13'], second
+    run('replace-current', 'p', 'folder/result', current[1], 'out', expected=1)
+    run('replace-current', 'p', 'folder/result', second[1], 'out')
+    run('approve', 'p')
     run('execute', 'p', 'out')
-    assert Path('out/folder/result').read_bytes() == b'changed'
+    assert Path('out/folder/result').read_bytes() == b'changed twice'
     run('verify-migration', 'p', 'out')
     run('verify', 'p')
     print('Changed source proposal, duplicate effect, target guards, undo and renewed approval passed')

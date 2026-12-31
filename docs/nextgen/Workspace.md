@@ -45,11 +45,17 @@ Drag dividers to resize panes. Drag a tab to another group's tab strip to move i
 
 Save with `Ctrl+Alt+S`. Reopening a project restores its split directions, divider positions, occupied tabs, active group, maximized view, locks and floating groups. If the window size changes between sessions, CCurate scales horizontal and vertical dividers to the available space. Explorer normally keeps its width. **Layout → Save as** also stores these arrangements as named layouts within the project.
 
-In **Project Explorer**, expand a source and then **Folders** to browse the offline catalog. Use the disclosure arrow to load child folders or click the folder name to open Files. Right-click a source heading or use its menu to open Files, Disk Usage or Scan in the main group or in a new side tab.
+In **Project Explorer**, expand a source and then **Folders** to browse the offline catalog. Use the disclosure arrow to load child folders or click the folder name to open Files. Right-click a source heading or press **Shift+F10** there to open Files, Disk Usage, Scan or Details in the main group or in a new side tab. Source details show the catalog path, source UUID, mount identity and inventory without changing the catalog. A missing catalog keeps its identity and a link to Locate.
 
 Use **Project** to save notes with the project or switch directly to a different project. The switch saves your current layout first. A remembered destination only fills in the path. Review it again before copying.
 
 **Appearance** offers ten palettes, separate spacing and text scale controls, and a searchable typeface list that includes installed monospace fonts. Choose **Monospace** for the system default. A missing named family falls back to monospace.
+
+## Review one file at a time
+
+Enable **Selection → Advance after adding** in a Files tab. A successful single addition selects the next row in this folder, including across page boundaries. The eligible-only filter removes the added item before selecting its successor. A collision, unchanged plan or marked batch leaves the cursor in place.
+
+Use **Undo** in Virtual output immediately after adding to return the same live Files tab to the previous folder, filter and selected path. The advance setting and eligible-only filter are saved per view. This shortcut to the last review position lasts for the current session.
 
 ## Keep an output or chart visible
 

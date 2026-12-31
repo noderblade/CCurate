@@ -7,14 +7,15 @@
 /* Bind the two UI steps to an unchanged ledger, project, operation and path.
  * The token is a review guard. Every live check is repeated at confirmation. */
 static int token_for(const struct cc_project *p, const struct cc_book *book, const char *from,
-                     const char *to, char token[65], struct cc_error *err)
+                     const char *to, const char *operation, char token[65], struct cc_error *err)
 {
-    uint8_t input[6][32], result[32];
+    uint8_t input[7][32], result[32];
     memcpy(input[0], book->digest, 32);
     if (cc_sha256(book->uuid, strlen(book->uuid), input[1]) ||
         cc_sha256(p->snapshot, strlen(p->snapshot), input[2]) ||
         cc_sha256(from, strlen(from), input[3]) || cc_sha256(to, strlen(to), input[4]) ||
         cc_sha256(book->path, strlen(book->path), input[5]) ||
+        cc_sha256(operation, strlen(operation), input[6]) ||
         cc_sha256(input, sizeof(input), result)) {
         return cc_fail(err, "Cannot identify archive review");
     }
@@ -74,6 +75,90 @@ static int verify_move(struct cc_book *book, const char *from, const char *to, s
         rc = cc_check_unique(list, book->count, err);
     }
     free(list);
+    return rc;
+}
+
+/* Move within one controlled archive. If publication is interrupted, the
+ * previous ledger still names FROM. A later review-move reconciles TO. */
+static int relocate(struct cc_book *book, const char *from, const char *to, bool confirm,
+                    size_t *matches, struct cc_error *err)
+{
+    if (cc_under(from, to) || cc_under(to, from)) {
+        return cc_fail(err, "Choose independent archive paths");
+    }
+    struct cc_parent src = {.fd = -1}, dst = {.fd = -1};
+    int fd = -1, rc = -1;
+    struct stat before, after;
+    bool payload = false;
+    if (cc_walk_parent(book->root, from, false, &src) ||
+        cc_walk_parent(book->root, to, false, &dst) ||
+        (fd = cc_open_read(src.fd, src.leaf)) < 0 || fstat(fd, &before) ||
+        (!S_ISDIR(before.st_mode) && (!S_ISREG(before.st_mode) || before.st_nlink != 1)) ||
+        !fstatat(dst.fd, dst.leaf, &after, AT_SYMLINK_NOFOLLOW) || errno != ENOENT) {
+        cc_fail(err, "Choose a recorded file or folder and an unused name in an existing folder");
+        goto done;
+    }
+    if (S_ISDIR(before.st_mode) && cc_managed_tree(book, fd, from, err)) {
+        goto done;
+    }
+    for (size_t i = 0; i < book->count; ++i) {
+        const struct cc_operation *op = book->ops + i;
+        const struct cc_entry *entry = &op->item.origins->entry;
+        if (cc_under(to, op->item.dest) ||
+            (entry->kind != CC_DIR && cc_under(op->item.dest, to))) {
+            cc_fail(err, "The new path conflicts with an existing archive mapping");
+            goto done;
+        }
+        if (!cc_under(from, op->item.dest)) {
+            continue;
+        }
+        if (cc_cancelled || op->state != CC_COMPLETE ||
+            cc_verify_path(book->root, op->item.dest, entry, true, err)) {
+            cc_fail(err, "Cannot verify recorded content at %s", op->item.dest);
+            goto done;
+        }
+        payload |= entry->kind == CC_FILE && entry->key.size;
+        ++*matches;
+    }
+    if (!payload) {
+        cc_fail(err, "A move requires verified nonempty content");
+        goto done;
+    }
+    if (!confirm) {
+        rc = 0;
+        goto done;
+    }
+    if (cc_cancelled || cc_book_check(book, err) ||
+        !cc_under_parent(book->root, from, src.fd) || !cc_under_parent(book->root, to, dst.fd) ||
+        fstatat(src.fd, src.leaf, &after, AT_SYMLINK_NOFOLLOW) ||
+        !cc_unchanged(&before, &after) || cc_move_new(src.fd, src.leaf, dst.fd, dst.leaf)) {
+        cc_fail(err, "Path changed or exclusive rename unavailable. Inspect the archive again");
+        goto done;
+    }
+    int moved = cc_open_read(dst.fd, dst.leaf);
+    bool same = moved >= 0 && cc_same_object(fd, moved);
+    if (moved >= 0) {
+        close(moved);
+    }
+    size_t checked = 0;
+    if (!same || cc_sync(src.fd) || cc_sync(dst.fd) ||
+        cc_parent_time(book, src.fd, from, err) || cc_parent_time(book, dst.fd, to, err) ||
+        verify_move(book, from, to, &checked, err) || checked != *matches ||
+        cc_publish_event(book, err)) {
+        cc_fail(err, "Physical path changed. Inspect both paths and review the moved item");
+        goto done;
+    }
+    rc = 0;
+done:
+    if (fd >= 0) {
+        close(fd);
+    }
+    if (src.fd >= 0) {
+        close(src.fd);
+    }
+    if (dst.fd >= 0) {
+        close(dst.fd);
+    }
     return rc;
 }
 
@@ -225,7 +310,7 @@ static int manage_file(struct cc_project *p, struct cc_book *book, const char *p
     if (cc_cancelled || cc_verify_path(book->control, stage, &retired->item.origins->entry,
                                        true, err) ||
         source_check(p, book, retired, fd, err) || cc_cancelled ||
-        !cc_bound(book->root, book->path) || !staged_object(book, stage, fd) ||
+        cc_book_check(book, err) || !staged_object(book, stage, fd) ||
         unlinkat(book->control, stage, 0) || cc_sync(book->control)) {
         cc_fail(err, "Mapping detached. Check the recovery file .ccurate/%s", stage);
         goto done;
@@ -242,26 +327,35 @@ done:
 int cc_manage_archive(struct cc_project *p, const char *target, int n, char **args,
                       struct cc_error *err)
 {
+    bool links = n > 1 && !strcmp(args[n - 1], "--links") &&
+                 !strncmp(args[0], "review-", 7);
+    if (links) {
+        --n;
+    }
+    bool check_transfer = n == 3 && !strcmp(args[0], "review-relocate");
+    bool transfer = n == 4 && !strcmp(args[0], "relocate");
     bool move = n == 3 && !strcmp(args[0], "review-move");
     bool remove_file = n == 2 && !strcmp(args[0], "review-remove");
     bool accept = n == 4 && !strcmp(args[0], "accept-move");
     bool drop = n == 3 && !strcmp(args[0], "remove");
     bool recover = n == 2 && !strcmp(args[0], "recover");
-    if ((!move && !remove_file && !accept && !drop && !recover) ||
-        !cc_safe_dest(args[1]) || ((move || accept) && !cc_safe_dest(args[2]))) {
+    bool pair = move || accept || transfer || check_transfer;
+    if ((!pair && !remove_file && !drop && !recover) ||
+        !cc_safe_dest(args[1]) || (pair && !cc_safe_dest(args[2]))) {
         return cc_fail(err, "Select a valid archive management action and relative paths");
     }
     struct cc_book book;
-    int rc = cc_book_open(&book, target, accept || drop || recover, err);
+    int rc = cc_book_open(&book, target, accept || drop || recover || transfer, err);
     if (rc || !*p->archive || book.db < 0 || strcmp(p->archive, book.uuid)) {
         cc_book_close(&book);
         return cc_fail(err, "Open the project’s bound archive and close any other writer");
     }
-    const char *from = args[1], *to = move || accept ? args[2] : "";
+    const char *from = args[1], *to = pair ? args[2] : "";
+    const char *operation = move || accept ? "map" : pair ? "relocate" : "remove";
     char token[65];
     size_t matches = 0;
-    rc = token_for(p, &book, from, to, token, err);
-    if (!rc && (accept || drop) && strcmp(token, args[n - 1])) {
+    rc = token_for(p, &book, from, to, operation, token, err);
+    if (!rc && (accept || drop || transfer) && strcmp(token, args[n - 1])) {
         rc = cc_fail(err, "Review expired. Check this archive and selection again");
     }
     if (!rc && (move || accept)) {
@@ -269,14 +363,19 @@ int cc_manage_archive(struct cc_project *p, const char *target, int n, char **ar
         if (!rc && accept) {
             rc = cc_publish_event(&book, err);
         }
+    } else if (!rc && pair) {
+        rc = relocate(&book, from, to, transfer, &matches, err);
     } else if (!rc) {
         rc = manage_file(p, &book, from, drop, recover, err);
         matches = 1;
     }
-    if (!rc && (move || remove_file)) {
+    if (!rc && (move || remove_file || check_transfer)) {
         rc = cc_book_check(&book, err);
         if (!rc) {
             fprintf(cc_output(), "review\t%s\t%zu\t%s\n", token, matches, book.uuid);
+            if (links) {
+                cc_affected_links(&book, move ? to : from);
+            }
         }
     } else if (!rc) {
         fprintf(cc_output(), "completed\t%zu\n", matches);

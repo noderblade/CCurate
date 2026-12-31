@@ -104,6 +104,7 @@ int cc_ready(struct cc_book *book, size_t id, uint32_t donor, const char *stage,
 int cc_complete(struct cc_book *book, size_t id, struct cc_error *err);
 bool cc_same_approval(const struct cc_placement *a, const struct cc_placement *b);
 bool cc_same_record(const struct cc_entry *a, const struct cc_entry *b);
+int cc_write_folder(struct cc_book *book, size_t id, int parent, struct cc_error *err);
 bool cc_pending_directory(int fd, const struct cc_operation *op);
 bool cc_valid_placement(const struct cc_placement *p);
 int cc_inspect(struct cc_book *book, const struct cc_placement *items, size_t n, size_t *ids,
@@ -117,6 +118,9 @@ int cc_check_originals(const struct cc_placement **items, size_t n, struct cc_er
 int cc_transfer_order(const char *a, const char *b);
 typedef int (*cc_observe_fn)(void *ctx, int fd, const char *path, const struct stat *st,
                              struct cc_error *err);
+int cc_visit_folder(int fd, const char *path, cc_observe_fn observe, void *ctx, struct cc_error *err);
+int cc_managed_tree(struct cc_book *book, int fd, const char *path, struct cc_error *err);
+void cc_affected_links(struct cc_book *book, const char *prefix);
 int cc_walk_target(struct cc_book *book, cc_observe_fn observe, void *ctx, struct cc_error *err);
 #endif
 

@@ -30,6 +30,7 @@ enum view {
     folder_compare,
     originals,
     file_details,
+    source_details,
     view_count
 };
 enum field {
@@ -143,12 +144,14 @@ struct page {
     struct operation *directory_request;
     GtkWidget *stop, *job_label, *activity_text, *log_filter;
     guint stop_token;
-    gboolean show_created, output_details;
+    gboolean show_created, output_details, advance;
     guint usage_mode, usage_measure;
     guint usage_depth, usage_scope;
     gboolean usage_treemap;
 };
 
+void cc_review_edit(struct desk *d, struct page *p, char **args);
+void cc_review_synced(struct desk *d);
 gboolean browser_key(struct page *p, guint key, GdkModifierType state);
 char *search_publication(struct desk *d);
 struct page *show_details(struct desk *d, gboolean explicit_focus);

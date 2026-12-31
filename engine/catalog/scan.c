@@ -1001,16 +1001,15 @@ static bool same_observation(const struct cc_entry *a, const struct cc_entry *b)
            (!a->metadata_size || !memcmp(a->metadata, b->metadata, a->metadata_size));
 }
 
-int cc_correct_guarded(const char *file, const char *binding, const char *const *paths,
-                       size_t count, const struct cc_root_hint *expected, int pinned_root,
-                       struct cc_error *err)
+int cc_correct_open(const char *file, struct cc_catalog *old, const char *binding,
+                    const char *const *paths, size_t count, const struct cc_root_hint *expected,
+                    int pinned_root, char published[37], struct cc_error *err)
 {
+    if (published) {
+        *published = 0;
+    }
     if (!count) {
         return 0;
-    }
-    struct cc_catalog *old;
-    if (cc_catalog_open(file, &old, err)) {
-        return -1;
     }
     int rc = 0;
     size_t n = 0;
@@ -1110,7 +1109,7 @@ int cc_correct_guarded(const char *file, const char *binding, const char *const 
         }
     }
     n = unique;
-    rc = cc_apply_corrections(file, old, edits, n, root, &original, err);
+    rc = cc_apply_corrections(file, old, edits, n, root, &original, published, err);
 done:
     for (size_t i = 0; i < n; ++i) {
         cc_entry_clear(&edits[i].entry);
@@ -1119,6 +1118,21 @@ done:
     if (root >= 0) {
         close(root);
     }
+    return rc;
+}
+
+int cc_correct_guarded(const char *file, const char *binding, const char *const *paths,
+                       size_t count, const struct cc_root_hint *expected, int pinned_root,
+                       struct cc_error *err)
+{
+    if (!count) {
+        return 0;
+    }
+    struct cc_catalog *old;
+    if (cc_catalog_open(file, &old, err)) {
+        return -1;
+    }
+    int rc = cc_correct_open(file, old, binding, paths, count, expected, pinned_root, NULL, err);
     cc_catalog_close(old);
     return rc;
 }

@@ -80,8 +80,11 @@ int cc_refresh_bound(struct cc_source *s, const char *folder, bool force, bool c
 }
 
 int cc_correct_bound(const struct cc_source *s, const char *const *paths, size_t n,
-                     struct cc_error *err)
+                     char published[37], struct cc_error *err)
 {
+    if (published) {
+        *published = 0;
+    }
     if (strcmp(s->token, s->info->token)) {
         cc_progress("Catalog changed. Refresh the entire source before correcting donor paths "
                     "for %s\n",
@@ -89,6 +92,6 @@ int cc_correct_bound(const struct cc_source *s, const char *const *paths, size_t
         return 0;
     }
     struct cc_root_hint expected = saved_root(s);
-    return cc_correct_guarded(s->file, s->binding, paths, n, &expected, s->pinned_root_plus_one - 1,
-                              err);
+    return cc_correct_open(s->file, s->catalog, s->binding, paths, n, &expected,
+                           s->pinned_root_plus_one - 1, published, err);
 }

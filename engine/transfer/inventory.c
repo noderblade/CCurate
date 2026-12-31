@@ -176,6 +176,53 @@ static void field(FILE *out, const char *path)
     }
 }
 
+/* Disallow moving a directory containing anything other than recorded
+ * placements and their structural parents. Never follow a symlink. */
+static int managed(void *context, int fd, const char *path, const struct stat *st,
+                   struct cc_error *err)
+{
+    (void)fd;
+    bool parent = false;
+    struct known *item = find_name(context, path, &parent);
+    if ((item && item->op->state == CC_COMPLETE &&
+         (S_ISDIR(st->st_mode) || st->st_nlink == 1)) ||
+        (!item && parent && S_ISDIR(st->st_mode))) {
+        return 0;
+    }
+    return cc_fail(err, "Untracked, pending or multiply linked path in folder: %s", path);
+}
+
+int cc_managed_tree(struct cc_book *book, int fd, const char *path, struct cc_error *err)
+{
+    struct inventory inv = {0};
+    int rc = prepare(&inv, book, err);
+    if (!rc) {
+        rc = cc_visit_folder(fd, path, managed, &inv, err);
+    }
+    free(inv.rows);
+    free(inv.keys);
+    return rc;
+}
+
+void cc_affected_links(struct cc_book *book, const char *prefix)
+{
+    FILE *out = cc_output();
+    size_t n = strlen(prefix);
+    for (size_t i = 0; i < book->count && !cc_cancelled; ++i) {
+        const struct cc_placement *p = &book->ops[i].item;
+        if (strncmp(prefix, p->dest, n) || (p->dest[n] && p->dest[n] != '/')) {
+            continue;
+        }
+        for (size_t j = 0; j < p->count; ++j) {
+            fprintf(out, "link\t%s\t", p->origins[j].uuid);
+            field(out, p->origins[j].entry.path);
+            fputc('\t', out);
+            field(out, p->dest);
+            fputc('\n', out);
+        }
+    }
+}
+
 static void finding(FILE *out, const char *kind, const char *path, const char *original,
                     uint64_t bytes)
 {

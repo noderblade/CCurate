@@ -138,6 +138,8 @@ const struct cc_selection *cc_destination(const struct cc_project *p, const char
 int cc_prefer_many(struct cc_project *p, size_t n, char **args, struct cc_error *err);
 int cc_prefer(struct cc_project *p, const char *dest, const char *uuid, const char *path,
               struct cc_error *err);
+int cc_archive_folder(const struct cc_project *p, const char *target, char *path,
+                      const char *token, struct cc_error *err);
 int cc_manage_archive(struct cc_project *p, const char *target, int n, char **args,
                       struct cc_error *err);
 int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err);

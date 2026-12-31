@@ -1070,8 +1070,103 @@ static void replacement_review(struct page *p, GtkWidget *mount, char **s)
     g_signal_connect_object(accept, "toggled", G_CALLBACK(confirmation_changed), button, 0);
 }
 
+static void detail_value(GtkWidget *box, const char *title, const char *text)
+{
+    if (!text || !*text) {
+        return;
+    }
+    caption(box, "small", "%s", title);
+    GtkWidget *item = caption(box, "mono", "%s", text);
+    gtk_label_set_selectable(GTK_LABEL(item), TRUE);
+    gtk_label_set_ellipsize(GTK_LABEL(item), PANGO_ELLIPSIZE_NONE);
+    gtk_label_set_wrap(GTK_LABEL(item), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(item), PANGO_WRAP_WORD_CHAR);
+}
+
+/* A stable source identity is independent of the file inspector selection.
+ * Use only project status so this tab also works with a missing catalog. */
+static void source_information(struct page *p, char **s)
+{
+    if (!s) {
+        caption(p->content, "gold", "Source unavailable. Attach its catalog to continue.");
+        return;
+    }
+    struct desk *d = p->desk;
+    gboolean missing = !g_strcmp0(s[field_count], "missing");
+    gboolean stale = !g_strcmp0(s[field_count], "changed");
+    gboolean conflict = binding_conflict(s);
+    caption(p->header, "strong", "  Source details    /    Read only");
+    caption(p->content, "title", "%s", s[label]);
+    GtkWidget *links = row(p->content, 6);
+    link_view(links, d, scan, p->id, missing ? "Locate catalog" : "Scan and manage", "link");
+    if (!missing) {
+        link_view(links, d, files, p->id, "Browse files", "border");
+        link_view(links, d, usage, p->id, "Disk Usage", "border");
+    }
+    GtkWidget *identity = column(p->content, 5);
+    gtk_widget_add_css_class(identity, "card");
+    caption(identity, missing || stale || conflict ? "gold" : "strong", "%s",
+            missing    ? "Catalog missing"
+            : conflict ? "Check the mounted volume"
+            : stale    ? "Catalog changed"
+            : *s[root] ? "Online"
+                       : "Offline");
+    detail_value(identity, "SOURCE UUID", p->id);
+    detail_value(identity, "COMMENT", s[note]);
+    detail_value(identity, "CATALOG FILE", s[catalog]);
+    if (missing) {
+        scan_warning(identity, "gold",
+                     "Locate the catalog with this UUID to recover the inventory.");
+        return;
+    }
+    guint fields_count = g_strv_length(s);
+    if (fields_count > original_root) {
+        detail_value(identity, "ORIGINAL ROOT", s[original_root]);
+    }
+    detail_value(identity, "CONNECTED ROOT", s[root]);
+    if (fields_count > bound_path) {
+        if (g_strcmp0(s[bound_path], s[root])) {
+            detail_value(identity, "SAVED BINDING", s[bound_path]);
+        }
+        detail_value(identity, "SAVED VOLUME", s[expected_volume]);
+        if (conflict || g_strcmp0(s[observed_volume], s[expected_volume])) {
+            detail_value(identity, "MOUNTED VOLUME", s[observed_volume]);
+        }
+    }
+    GtkWidget *summary = column(p->content, 5);
+    gtk_widget_add_css_class(summary, "card");
+    caption(summary, "strong", "Catalog inventory");
+    if (fields_count > scan_timestamp) {
+        gint64 timestamp = g_ascii_strtoll(s[scan_timestamp], NULL, 10);
+        g_autoptr(GDateTime) scanned =
+            timestamp > 0 ? g_date_time_new_from_unix_local(timestamp) : NULL;
+        if (scanned) {
+            g_autofree char *when = g_date_time_format(scanned, "%Y-%m-%d %H:%M %Z");
+            caption(summary, "sub", "Last full scan    %s", when);
+        } else {
+            scan_warning(summary, "gold", "Run a full-source scan to cover the current scope.");
+        }
+    }
+    caption(summary, "mono", "%s files    /    %s folders", s[n_files], s[n_dirs]);
+    caption(summary, "mono", "%s content groups", s[groups]);
+    g_autofree char *all = size_text(s[logical]);
+    g_autofree char *unique = size_text(s[distinct]);
+    g_autofree char *db = size_text(s[catalog_size]);
+    caption(summary, "mono", "Logical size    %s", all);
+    caption(summary, "mono", "Verified distinct content    %s", unique);
+    caption(summary, "mono", "Catalog size    %s", db);
+    if (g_ascii_strtoull(s[pending], NULL, 10)) {
+        caption(summary, "gold", "%s unverified files", s[pending]);
+        link_view(summary, d, scan, p->id, "Review unverified paths", "link");
+    }
+}
+
 void edit_source(struct page *p)
 {
+    if (p->type == source_details) {
+        source_information(p, lookup(p->desk, p->id));
+        return;
+    }
     GtkWidget *box = p->content;
     struct desk *d = p->desk;
     if (p->type == scan) {

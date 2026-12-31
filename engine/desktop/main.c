@@ -1,10 +1,16 @@
 #include "ui.h"
 
-static const char *titles[] = {
-    "Overview", "Files",     "Disk Usage", "Scan",      "Virtual output",   "Compare",
-    "Preview",  "Copy jobs", "Add source", "Find",      "Capacity Planner", "Analysis",
-    "Actions",  "Archive",   "Decisions",  "Integrity", "Compare folders",  "Preferred original",
-    "Details"};
+static const char *titles[] = {"Overview",         "Files",
+                               "Disk Usage",       "Scan",
+                               "Virtual output",   "Compare",
+                               "Preview",          "Copy jobs",
+                               "Add source",       "Find",
+                               "Capacity Planner", "Analysis",
+                               "Actions",          "Archive",
+                               "Decisions",        "Integrity",
+                               "Compare folders",  "Preferred original",
+                               "Details",          "Source details"};
+G_STATIC_ASSERT(G_N_ELEMENTS(titles) == view_count);
 
 static struct page *current(struct desk *d, int pane)
 {
@@ -882,6 +888,7 @@ void render(struct page *p)
         dashboard(p);
         break;
     case scan:
+    case source_details:
     case add_source:
         edit_source(p);
         break;
@@ -973,6 +980,8 @@ static void explorer(struct desk *d)
         g_signal_connect(expander, "notify::expanded", G_CALLBACK(expand_source), d);
         if (missing) {
             link_view(details, d, scan, s[uuid], "   Locate catalog…", "gold");
+            link_view(details, d, source_details, s[uuid], "   Source details", NULL);
+            cc_source_actions(d, name, details, s);
             continue;
         }
         g_autofree char *bytes = size_text(s[distinct]);
@@ -995,7 +1004,8 @@ static void explorer(struct desk *d)
         caption(details, "sub", "Catalog    %s", db);
         link_view(details, d, files, s[uuid], "   Files", NULL);
         link_view(details, d, usage, s[uuid], "   Disk Usage", NULL);
-        link_view(details, d, scan, s[uuid], "   Scan and details", NULL);
+        link_view(details, d, scan, s[uuid], "   Scan", NULL);
+        link_view(details, d, source_details, s[uuid], "   Source details", NULL);
         cc_source_actions(d, name, details, s);
     }
     put(box, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
@@ -1118,6 +1128,7 @@ static void status_done(struct desk *d, struct page *p, char **lines, const char
             g_ptr_array_add(d->sources, g_steal_pointer(&s));
         }
     }
+    cc_review_synced(d);
     gtk_label_set_text(GTK_LABEL(d->project_title), d->name);
     g_autofree char *location = g_utf8_make_valid(d->project, -1);
     gtk_widget_set_tooltip_text(d->project_title, location);
@@ -1246,6 +1257,7 @@ void reset_tabs(struct desk *d)
     if (d->busy)
         return;
     d->generation++;
+    g_object_set_data(G_OBJECT(d->window), "advance-position", NULL);
     gtk_widget_set_visible(d->workspace, FALSE);
     d->snapshot[0] = 0;
     g_object_set_data(G_OBJECT(d->home), "--source", NULL);
@@ -1514,6 +1526,11 @@ static GKeyFile *capture_layout(struct desk *d, gboolean session)
             g_autofree char *section = g_strdup_printf("tab%d.%d", i, j);
             g_key_file_set_integer(key, section, "view", p->type);
             g_key_file_set_integer(key, section, "sort", p->sort_key);
+            if (p->type == files) {
+                g_key_file_set_boolean(key, section, "advance", p->advance);
+                g_key_file_set_boolean(key, section, "eligible-only",
+                                       g_object_get_data(G_OBJECT(p->box), "pending-only") != NULL);
+            }
             if (p->type == output)
                 g_key_file_set_boolean(key, section, "output-details", p->output_details);
             if (p->type == usage) {
@@ -1982,10 +1999,17 @@ static void apply_snapshot(struct desk *d, GKeyFile *key, gboolean preset)
             if (type < 0 || type >= view_count || type == add_source)
                 continue;
             g_autofree char *id = g_key_file_get_string(key, section, "id", NULL);
-            if ((type == scan || (type == usage && id && *id) || type == files) && !lookup(d, id))
+            if ((type == scan || type == source_details || (type == usage && id && *id) ||
+                 type == files) &&
+                !lookup(d, id))
                 continue;
             struct page *p = new_tab(d, type, id, i);
             int order = g_key_file_get_integer(key, section, "sort", NULL);
+            if (type == files) {
+                p->advance = g_key_file_get_boolean(key, section, "advance", NULL);
+                gboolean eligible = g_key_file_get_boolean(key, section, "eligible-only", NULL);
+                g_object_set_data(G_OBJECT(p->box), "pending-only", GINT_TO_POINTER(eligible));
+            }
             if (type == output)
                 p->output_details = g_key_file_get_boolean(key, section, "output-details", NULL);
             if (type == usage) {
@@ -2156,6 +2180,9 @@ static struct page *copy_view(struct page *p, int to)
     replace(&copy->selection_id, p->selection_id);
     replace(&copy->folder_filter, p->folder_filter);
     copy->show_created = p->show_created;
+    copy->advance = p->advance;
+    g_object_set_data(G_OBJECT(copy->box), "pending-only",
+                      g_object_get_data(G_OBJECT(p->box), "pending-only"));
     copy->output_details = p->output_details;
     copy->usage_mode = p->usage_mode;
     copy->usage_depth = p->usage_depth;
@@ -2747,6 +2774,9 @@ static void context_help(GtkWidget *popover, gpointer data)
     } else {
         caption(box, "sub",
                 "Ctrl+B    Overview   ·   Ctrl+K    Find files   ·   Ctrl+L    Activity");
+    }
+    if (p && p->type == files) {
+        caption(box, "sub", "Selection    /    Advance after adding a single item to the plan");
     }
     if (p && (p->type == files || p->type == scan)) {
         caption(box, "sub",

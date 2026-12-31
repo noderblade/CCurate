@@ -1105,9 +1105,30 @@ static int bind_target(const char *uuid, void *context, struct cc_error *err)
     return cc_project_store(pub->file, p, false, err);
 }
 
+/* Update the binding only for the exact publication produced by this job.
+ * Frozen donor facts keep their original tokens and metadata. */
+static int corrected_source(struct cc_source *s, const char *published, struct cc_error *err)
+{
+    struct cc_catalog *catalog;
+    if (cc_catalog_open(s->file, &catalog, err)) {
+        return -1;
+    }
+    const struct cc_info *info = cc_catalog_info(catalog);
+    if (strcmp(info->uuid, s->uuid) || strcmp(info->token, published)) {
+        cc_catalog_close(catalog);
+        return cc_fail(err, "Catalog replaced during donor correction. Review the source");
+    }
+    cc_catalog_close(s->catalog);
+    s->catalog = catalog;
+    s->info = info;
+    memcpy(s->token, published, 37);
+    return 0;
+}
+
 /* Never reinterpret a missing mount as a complete source inventory. Correct
  * only the specific donor paths for which the reader observed a discrepancy. */
-static int correct_donors(struct cc_project *p, struct cc_placement *items, struct cc_error *err)
+static int correct_donors(struct cc_project *p, const char *file, struct cc_placement *items,
+                          struct cc_error *err)
 {
     struct observed {
         const char **paths;
@@ -1139,14 +1160,28 @@ static int correct_donors(struct cc_project *p, struct cc_placement *items, stru
             list->paths[list->n++] = o->entry.path;
         }
     }
+    bool changed = false;
     for (size_t i = 0; i < p->count; i++) {
         struct cc_source *s = p->sources + i;
         struct observed *list = sources + i;
         if (!list->n || !s->online)
             continue;
         struct cc_error problem = {0};
-        if (cc_correct_bound(s, list->paths, list->n, &problem))
+        char published[37];
+        if (cc_correct_bound(s, list->paths, list->n, published, &problem) ||
+            (*published && corrected_source(s, published, &problem))) {
             rc = cc_fail(err, "Review source %s before resuming: %s", s->uuid, problem.message);
+        } else if (*published) {
+            changed = true;
+        }
+    }
+    if (!rc && changed) {
+        /* The approved plan and its revision are unchanged. The new
+         * catalog tokens independently invalidate pending review snapshots. */
+        struct cc_error problem = {0};
+        if (cc_decision_prune(p, &problem) || cc_project_store(file, p, false, &problem)) {
+            rc = cc_fail(err, "Review corrected catalogs before resuming. %s", problem.message);
+        }
     }
 done:
     for (size_t i = 0; i < p->count; i++)
@@ -1276,7 +1311,7 @@ int cc_plan_run(struct cc_project *p, const struct cc_target *target, struct cc_
         if (pub.local.directory >= 0) {
             close(pub.local.directory);
         }
-        if (correct_donors(p, items, err)) {
+        if (correct_donors(p, target->file, items, err)) {
             /* The new archive binding may already have published a revision.
              * Reuse its checksum when revoking approval after a failed correction. */
             struct cc_project stale = {0};

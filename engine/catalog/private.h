@@ -150,7 +150,8 @@ int cc_builder_push(struct cc_builder *b, const struct cc_entry *e, uint32_t par
                     const char *name, struct cc_error *err);
 bool cc_omitted(const struct cc_info *info, const char *rel);
 int cc_apply_corrections(const char *file, struct cc_catalog *old, struct cc_update *updates,
-                         size_t count, int root, const struct stat *original, struct cc_error *err);
+                         size_t count, int root, const struct stat *original, char published[37],
+                         struct cc_error *err);
 int cc_check_source(struct cc_builder *b, struct cc_error *err);
 int cc_scan_inventory(struct cc_builder *b, struct cc_catalog *old, bool force,
                       struct cc_error *err);

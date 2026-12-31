@@ -587,7 +587,8 @@ static int payload(struct stream *s, struct cc_project *p)
     return history(s, p);
 }
 
-static int codec(FILE *file, bool write_mode, uint64_t length, struct cc_project *p)
+static int codec(FILE *file, bool write_mode, uint64_t length, struct cc_project *p,
+                 uint8_t digest[32])
 {
     unsigned char checksum[32], expected[32];
     unsigned int n = 0;
@@ -604,8 +605,8 @@ static int codec(FILE *file, bool write_mode, uint64_t length, struct cc_project
                  fgetc(file) == EOF && !ferror(file))
             rc = 0;
     }
-    if (!rc && !write_mode)
-        memcpy(p->prior, checksum, 32);
+    if (!rc)
+        memcpy(digest, checksum, 32);
     EVP_MD_CTX_free(s.ctx);
     return rc;
 }
@@ -617,7 +618,7 @@ static int decode_project(int fd, const struct stat *st, struct cc_project *p, s
         close(fd);
         return cc_fail(err, "Cannot read project");
     }
-    int bad = codec(f, false, st->st_size - 32, p);
+    int bad = codec(f, false, st->st_size - 32, p, p->prior);
     fclose(f);
     if (cc_cancelled)
         return cc_fail(err, "Project read cancelled");
@@ -784,7 +785,8 @@ int cc_project_store(const char *file, struct cc_project *p, bool create, struct
     FILE *f = fd < 0 ? NULL : fdopen(fd, "wb");
     int rc = -1;
     if (f) {
-        int bad = codec(f, true, UINT64_MAX, p) || fflush(f) || fsync(fd) || cc_cancelled;
+        uint8_t digest[32];
+        int bad = codec(f, true, UINT64_MAX, p, digest) || fflush(f) || fsync(fd) || cc_cancelled;
         if (fclose(f))
             bad = 1;
         if (!bad && !create && !original_file(file, p->prior)) {
@@ -795,6 +797,10 @@ int cc_project_store(const char *file, struct cc_project *p, bool create, struct
             if (create)
                 unlink(tmp);
             rc = fsync(parent) ? cc_fail(err, "Project published but durability uncertain") : 0;
+            /* A first copy may persist its archive binding and then the
+             * source publication observed during that same execution. */
+            if (!rc && !create)
+                memcpy(p->prior, digest, 32);
         }
     } else if (fd >= 0)
         close(fd);

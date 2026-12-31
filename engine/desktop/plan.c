@@ -724,11 +724,13 @@ static void execute(GtkWidget *button, gpointer data)
         message(d, "Wait for the current job before copying.");
         return;
     }
-    if (strcmp(path, d->target)) {
+    const char *reviewed = g_object_get_data(G_OBJECT(button), "checked-path");
+    if (!reviewed || strcmp(path, reviewed)) {
         message(d, "Check the selected target again before starting");
         return;
     }
     gtk_widget_set_sensitive(button, FALSE);
+    replace(&d->target, path);
     request(d, p, changed, "execute", d->project, path, NULL);
 }
 
@@ -762,10 +764,15 @@ static void checked(struct desk *d, struct page *p, char **lines, const char *er
     }
     if (!error) {
         GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
-        caption(box, "strong", "Write the approved plan to %s?", d->target);
+        /* Another tab can select a different default while this review runs.
+         * Editing this page's entry invalidates its serial and checked handle. */
+        const char *path = gtk_editable_get_text(GTK_EDITABLE(p->entry));
+        caption(box, "strong", "Write the approved plan to %s?", path);
         caption(box, "sub", "The checked folder stays open. Release it before unmounting.");
         GtkWidget *buttons = row(box, 6);
-        action(buttons, "Start or resume copy", "primary", G_CALLBACK(execute), p);
+        GtkWidget *start =
+            action(buttons, "Start or resume copy", "primary", G_CALLBACK(execute), p);
+        g_object_set_data_full(G_OBJECT(start), "checked-path", g_strdup(path), g_free);
         action(buttons, "Release target", "border", G_CALLBACK(cancel_review), p);
     }
 }

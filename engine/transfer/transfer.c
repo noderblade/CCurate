@@ -337,7 +337,7 @@ bool cc_pending_directory(int fd, const struct cc_operation *op)
 }
 
 static int directory(struct cc_book *book, size_t id, struct new_directory *created, size_t *count,
-                     struct cc_error *err)
+                     int checked_parent, struct cc_error *err)
 {
     struct cc_operation *op = &book->ops[id];
     if (op->state == CC_COMPLETE) {
@@ -350,8 +350,13 @@ static int directory(struct cc_book *book, size_t id, struct new_directory *crea
     }
     const char *path = op->item.dest;
     struct cc_parent parent;
-    if (cc_book_check(book, err) || cc_walk_parent(book->root, path, true, &parent)) {
-        return cc_fail(err, "Cannot create directory parent for %s", path);
+    if (cc_book_check(book, err) || cc_walk_parent(book->root, path, checked_parent < 0, &parent)) {
+        return cc_fail(err, "Cannot access directory parent for %s", path);
+    }
+    if (checked_parent >= 0 && (cc_cancelled || !cc_same_object(parent.fd, checked_parent) ||
+                                !cc_under_parent(book->root, path, parent.fd))) {
+        close(parent.fd);
+        return cc_fail(err, "Parent changed or folder creation cancelled");
     }
     bool made = !mkdirat(parent.fd, parent.leaf, 0700);
     int fd = made || errno == EEXIST ? openat(parent.fd, parent.leaf, CC_DIR_FLAGS) : -1;
@@ -369,6 +374,8 @@ static int directory(struct cc_book *book, size_t id, struct new_directory *crea
                 (struct new_directory){s.st_dev, s.st_ino, id, path, false, marked == 0};
             rc = 0;
         }
+    } else if (checked_parent >= 0) {
+        cc_fail(err, "Destination occupied by an unconfirmed folder");
     } else if (!cc_metadata(fd, &op->item.origins->entry, false, err)) {
         rc = cc_complete(book, id, err);
     }
@@ -416,6 +423,22 @@ static int finish_directory(struct cc_book *book, const struct new_directory *d,
     if (!stable)
         return cc_fail(err, "Directory replaced during finalization: %s", p->dest);
     return cc_complete(book, d->id, err);
+}
+
+/* Physical New folder never creates ancestors or adopts an unmarked
+ * occupant. Keep the existing marker through parent metadata recovery. */
+int cc_write_folder(struct cc_book *book, size_t id, int parent, struct cc_error *err)
+{
+    struct new_directory created;
+    size_t count = 0;
+    if (id >= book->count || book->ops[id].item.count || parent < 0) {
+        return cc_fail(err, "Invalid physical folder request");
+    }
+    if (directory(book, id, &created, &count, parent, err) || !count ||
+        cc_parent_time(book, parent, created.path, err) || finish_directory(book, &created, err)) {
+        return -1;
+    }
+    return cc_book_check(book, err);
 }
 
 static int directory_order(const void *x, const void *y)
@@ -547,7 +570,7 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
         }
         bool prior = complete(&book, ids[i]);
         if ((ids[i] == SIZE_MAX && cc_intent(&book, dirs[j], &ids[i], err)) ||
-            directory(&book, ids[i], created, &made, err)) {
+            directory(&book, ids[i], created, &made, -1, err)) {
             goto done;
         }
         record_new(binding, &tally, &book, ids[i], prior);

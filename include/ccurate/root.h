@@ -32,6 +32,11 @@ struct cc_folder_check {
 int cc_check_folder(struct cc_catalog *old, const char *root, const char *folder,
                     const struct cc_root_hint *expected, struct cc_folder_check *result,
                     struct cc_error *err);
+/* Borrow the exact catalog being corrected. The optional output token
+ * identifies a new durable publication and stays empty for a skipped edit. */
+int cc_correct_open(const char *file, struct cc_catalog *old, const char *binding,
+                    const char *const *paths, size_t count, const struct cc_root_hint *expected,
+                    int pinned_root, char published[37], struct cc_error *err);
 int cc_correct_guarded(const char *file, const char *binding, const char *const *paths,
                        size_t count, const struct cc_root_hint *expected, int pinned_root,
                        struct cc_error *err);

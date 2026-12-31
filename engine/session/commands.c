@@ -461,7 +461,7 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
     if (cc_active_job->expected && *cc_active_job->expected &&
         strcmp(p->snapshot, cc_active_job->expected))
         return cc_fail(err, "Project or catalog changed. Refresh and review the current selection");
-    if (is("archive-manage") && n >= 3) {
+    if ((is("archive-manage") && n >= 3) || (is("archive-folder") && (n == 2 || n == 3))) {
         char *target = realpath(v[0], NULL);
         int rc = check_root(p, file, target, err);
         for (size_t i = 0; !rc && i < p->count; ++i) {
@@ -471,7 +471,9 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
             }
         }
         if (!rc) {
-            rc = cc_manage_archive(p, target, n - 1, v + 1, err);
+            rc = is("archive-folder")
+                     ? cc_archive_folder(p, target, v[1], n == 3 ? v[2] : NULL, err)
+                     : cc_manage_archive(p, target, n - 1, v + 1, err);
         }
         free(target);
         return rc;

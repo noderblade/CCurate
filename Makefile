@@ -119,6 +119,7 @@ check-fault: cli
 	python3 tests/audit_schedule.py $(OUT)/ccurate
 	python3 tests/archive_inspect.py $(OUT)/ccurate
 	python3 tests/archive_management.py $(OUT)/ccurate
+	python3 tests/archive_folder.py $(OUT)/ccurate
 	python3 tests/report.py $(OUT)/ccurate
 	python3 tests/preferred.py $(OUT)/ccurate
 	python3 tests/interruption.py $(OUT)/ccurate
@@ -150,3 +151,9 @@ check-desktop-jobs: all $(OUT)/desktop-jobs
 -include $(OUT)/desktop-jobs.d
 
 include engine/windows/reader.mk
+
+.PHONY: check-contrast
+$(OUT)/contrast: tests/contrast.c $(OUT)/engine/desktop/widgets.o $(OUT)/engine/desktop/appearance.o
+	$(compile) $(shell $(PKG_CONFIG) --cflags gtk4) $^ $(LDFLAGS) -o $@ $(shell $(PKG_CONFIG) --libs gtk4) -lm
+check-contrast: $(OUT)/contrast
+	GSK_RENDERER=cairo GTK_A11Y=none G_DEBUG=fatal-criticals $(OUT)/contrast

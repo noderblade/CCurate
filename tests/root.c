@@ -122,6 +122,17 @@ int main(void)
     assert(cc_scan_guarded("index", "disk", NULL, NULL, NULL, 0, false, false, &empty, &observed,
                            &err) < 0);
     put("disk/second", "2");
+    /* An explicit edit from another project must win over corrections
+     * derived from an older catalog, even when the source UUID matches. */
+    struct cc_catalog *prior;
+    char published[37] = "unchanged";
+    assert(!cc_catalog_open("index", &prior, &err));
+    assert(!cc_catalog_describe("index", "Another project", NULL, &err));
+    assert(cc_correct_open("index", prior, "disk", paths, 1, &empty, fd, published, &err) < 0);
+    assert(!*published && strstr(err.message, "replaced"));
+    cc_catalog_close(prior);
+    current = lookup("first");
+    assert(!cc_key_cmp(&current, &first));
     assert(!cc_correct_guarded("index", "disk", paths, 1, &empty, fd, &err));
     current = lookup("first");
     assert(cc_key_cmp(&current, &first));

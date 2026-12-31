@@ -397,6 +397,17 @@ static gboolean restore_scroll(GtkWidget *list, GdkFrameClock *clock, gpointer d
     return G_SOURCE_REMOVE;
 }
 
+static void restore_visit(struct page *p, const struct folder_visit *visit)
+{
+    replace(&p->path, visit->path);
+    replace(&p->folder_filter, visit->filter);
+    replace(&p->selection, visit->selection);
+    replace(&p->selection_id, p->id);
+    p->offset = visit->offset;
+    p->sort_key = visit->sort_key;
+    p->show_created = visit->show_created;
+}
+
 void history(struct page *p, gboolean forward)
 {
     GPtrArray *from = forward ? p->forward : p->back;
@@ -405,13 +416,7 @@ void history(struct page *p, gboolean forward)
         return;
     g_ptr_array_add(to, current_folder(p));
     g_autofree struct folder_visit *visit = g_ptr_array_steal_index(from, from->len - 1);
-    replace(&p->path, visit->path);
-    replace(&p->folder_filter, visit->filter);
-    replace(&p->selection, visit->selection);
-    replace(&p->selection_id, p->id);
-    p->offset = visit->offset;
-    p->sort_key = visit->sort_key;
-    p->show_created = visit->show_created;
+    restore_visit(p, visit);
     render(p);
     struct scroll_target *target = g_new0(struct scroll_target, 1);
     target->wait = TRUE;
@@ -1189,6 +1194,109 @@ static void toggle_pending(GtkWidget *button, gpointer data)
     render(p);
 }
 
+/* Keep only the most recent single addition, never a row number for undo.
+ * The previous path and view belong to this particular Files tab. */
+struct advance_position {
+    GWeakRef tab;
+    struct folder_visit *before;
+    char *publication;
+    guint serial;
+    guint64 placements;
+    gboolean eligible, applied, undo;
+};
+
+static void free_position(gpointer data)
+{
+    struct advance_position *pos = data;
+    g_weak_ref_clear(&pos->tab);
+    g_free(pos->publication);
+    g_free(pos->before);
+    g_free(pos);
+}
+
+static gboolean focused_files(struct page *p)
+{
+    GtkNotebook *book = GTK_NOTEBOOK(p->desk->books[p->desk->active]);
+    return gtk_notebook_get_nth_page(book, gtk_notebook_get_current_page(book)) == p->box;
+}
+
+void cc_review_edit(struct desk *d, struct page *p, char **args)
+{
+    struct advance_position *pos = g_object_get_data(G_OBJECT(d->window), "advance-position");
+    if (!strcmp(args[1], "undo") && pos && pos->applied) {
+        pos->undo = TRUE;
+        return;
+    }
+    g_object_set_data(G_OBJECT(d->window), "advance-position", NULL);
+    if (!p || !p->advance || !focused_files(p) || g_hash_table_size(p->marks) ||
+        g_strcmp0(p->id, args[3]) || g_strcmp0(p->selection, args[4])) {
+        return;
+    }
+    pos = g_new0(struct advance_position, 1);
+    g_weak_ref_init(&pos->tab, p->box);
+    pos->before = current_folder(p);
+    pos->publication = g_strdup(p->publication);
+    pos->placements = d->placements;
+    pos->serial = p->serial;
+    pos->eligible = g_object_get_data(G_OBJECT(p->box), "pending-only") != NULL;
+    g_object_set_data_full(G_OBJECT(d->window), "advance-position", pos, free_position);
+}
+
+/* A successful command may have discovered a duplicate. Wait for project
+ * status to prove a placement was added before moving the keyboard cursor. */
+void cc_review_synced(struct desk *d)
+{
+    struct advance_position *pos = g_object_get_data(G_OBJECT(d->window), "advance-position");
+    if (!pos || (pos->applied && !pos->undo)) {
+        return;
+    }
+    g_autoptr(GObject) box = g_weak_ref_get(&pos->tab);
+    struct page *p = box ? g_object_get_data(box, "page") : NULL;
+    char **s = p ? lookup(d, p->id) : NULL;
+    if (!s || g_strv_length(s) <= publication_token ||
+        g_strcmp0(s[publication_token], pos->publication) || g_hash_table_size(p->marks)) {
+        g_object_set_data(G_OBJECT(d->window), "advance-position", NULL);
+        return;
+    }
+    if (pos->undo) {
+        if (d->placements == pos->placements) {
+            restore_visit(p, pos->before);
+            g_object_set_data(box, "pending-only", GINT_TO_POINTER(pos->eligible));
+            replace(&d->selected, p->selection);
+            replace(&d->selected_id, p->id);
+        }
+        g_object_set_data(G_OBJECT(d->window), "advance-position", NULL);
+        return;
+    }
+    GtkWidget *item = file_row(p, -1);
+    guint64 *count = g_object_get_data(box, "result-count");
+    if (!item || !count || !p->advance || !focused_files(p) || p->serial != pos->serial ||
+        g_strcmp0(p->selection, pos->before->selection) || d->placements <= pos->placements) {
+        g_object_set_data(G_OBJECT(d->window), "advance-position", NULL);
+        return;
+    }
+    pos->applied = TRUE;
+    guint64 index = p->offset;
+    while ((item = gtk_widget_get_prev_sibling(item))) {
+        ++index;
+    }
+    if (index + 1 >= *count) {
+        return;
+    }
+    /* The eligible filter removes the added row. Its successor then occupies
+     * the same slot instead of the next one. */
+    index += !pos->eligible;
+    p->offset = index - index % visible_count;
+    g_object_set_data(G_OBJECT(p->header), "advance-target",
+                      GUINT_TO_POINTER((guint)(index - p->offset) + 1));
+}
+
+static void toggle_advance(GtkCheckButton *button, gpointer data)
+{
+    struct page *p = data;
+    p->advance = gtk_check_button_get_active(button);
+}
+
 static void selection_menu(struct page *p)
 {
     GtkWidget *menu = put(p->actions, gtk_menu_button_new(), NULL);
@@ -1208,8 +1316,16 @@ static void selection_menu(struct page *p)
     action(items, "Review eligible tree    Ctrl+F5", "link", G_CALLBACK(review_tree), p);
     if (p->type == files) {
         gboolean enabled = g_object_get_data(G_OBJECT(p->box), "pending-only") != NULL;
-        action(items, enabled ? "Show all    Ctrl+F" : "Eligible outside plan    Ctrl+F",
-               "link", G_CALLBACK(toggle_pending), p);
+        GtkWidget *advance =
+            put(items, gtk_check_button_new_with_label("Advance after adding"), NULL);
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(advance), p->advance);
+        gtk_widget_set_tooltip_text(
+            advance,
+            "Select the next row after adding one item. Conflicts and batches stay in place.");
+        g_signal_connect(advance, "toggled", G_CALLBACK(toggle_advance), p);
+        g_object_set_data(G_OBJECT(p->actions), "advance", advance);
+        action(items, enabled ? "Show all    Ctrl+F" : "Eligible outside plan    Ctrl+F", "link",
+               G_CALLBACK(toggle_pending), p);
     }
 }
 
@@ -1534,8 +1650,11 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
                 gtk_editable_set_text(GTK_EDITABLE(p->entry), dest);
         }
     }
+    guint advance = GPOINTER_TO_UINT(g_object_steal_data(G_OBJECT(p->entry), "advance-target"));
     if (target_index) {
         focus_result(p, target_index - 1);
+    } else if (advance && p->advance && focused_files(p)) {
+        focus_result(p, advance - 1);
     }
     if (p->type == files) {
         if (!n)
@@ -2134,6 +2253,8 @@ void browse(struct page *p)
                      g_hash_table_size(p->marks) ? "Destination folder   /   Root"
                                                  : "Relative output path",
                      p->batch_dest);
+    g_object_set_data(G_OBJECT(p->entry), "advance-target",
+                      g_object_steal_data(G_OBJECT(p->header), "advance-target"));
     selection_menu(p);
     action(p->actions, "Decisions", "border", G_CALLBACK(inspect_decisions), p);
     p->apply = action(p->actions, "F5    Add to plan", "primary", G_CALLBACK(add_clicked), p);

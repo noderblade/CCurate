@@ -922,13 +922,18 @@ int cc_publish_event(struct cc_book *book, struct cc_error *err)
     if (!cc_sync(book->control) && !fstat(stage.db, &stage.publication) &&
         !cc_book_check(&stage, err)) {
         event->end = stage.end;
+        close(book->db);
+        *book = stage;
+        stage.db = -1;
         rc = 0;
     }
 done:
     if (*name) {
         unlinkat(book->control, name, 0);
     }
-    close(stage.db);
+    if (stage.db >= 0) {
+        close(stage.db);
+    }
     return rc ? cc_fail(err, "Archive update incomplete. Reopen and inspect the archive") : 0;
 }
 
