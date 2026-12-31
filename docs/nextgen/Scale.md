@@ -1,4 +1,4 @@
-# Scale and responsiveness
+# Scale and responsiveness · UX review 03
 
 The priority is fast browsing and comparison of compact, portable catalogs. Building a catalog may take longer. A user should be able to reopen a project with ten catalogs on a laptop, leave all source drives unplugged and immediately resume at the last active tab.
 
@@ -19,6 +19,10 @@ The priority is fast browsing and comparison of compact, portable catalogs. Buil
 **NFR-07 — Analytical consistency.** The ten-source graph must support all 45 undirected pairs. Project statistics, the selected matrix, graph weights, exact combinations, distributions by source and by path, and individual chart details must agree for a common scope. Opening a pair or a distribution bucket must lead to the corresponding group count and first usable page without requiring connected media. Make missing evidence and unfinished results explicit.
 
 **NFR-08 — Current state.** Repeated scans, refreshes and copy checks must replace current file observations. Measure catalog size after repeated full rewrites of files with the same count, path lengths, metadata size and distinctness. Investigate sustained growth across passes. No superseded file records, checksum timelines or previous metadata snapshots may remain as source history. The size of an actual archive's provenance is measured separately.
+
+**NFR-09 — Context changes.** Statistics, charts, lists and exports must agree across the whole project, a source, a folder, a selection, filtered results and the single current plan. A pinned scope remains independent of the focused scope. Changing the focus or filters during an unfinished calculation must never apply a stale result to the next context. A preview of the effect of an addition, removal or hypothetical loss must never modify the plan or the inventory.
+
+**NFR-10 — Optional work.** Measure Similarity and Metadata quality separately from normal indexing, browsing, archive comparisons and integrity checks. Each requires explicit user initiation for a stated scope. Neither may run during a scan, start automatically, resume by itself or trigger the other. Retain normal metadata collection and full checksums in the ordinary scan baseline. Approximate matches and quality findings cannot alter exact counts, source facts or physical placement.
 
 ## Proposed budgets for discussion
 
@@ -47,6 +51,23 @@ Test disjoint sources, partially overlapping sources with three-way matches and 
 | Replace the path on C with different verified bytes of the same size during a copy check. | The project now contains 8 GiB distinct. The A–B link remains 4 GiB. C has no overlap, its current path appears once, and the affected output requires a decision if the new content would be used. Earlier completed placements remain traceable. |
 | Show all ten identical collections with one path per content per source. | Every pair has the same weight. The exact ten-source bucket contains the entire distinct collection. Local repeats are zero. Focusing one node shows nine links. The sum of 45 edge weights is never shown as the size of the collection. |
 | Restore the project with a missing catalog and another source offline. | Locate the missing catalog without closing unrelated tabs. The disconnected source with its catalog present remains explorable. Clearly identify partial project totals, paused jobs and the current output location. |
+
+### UX review 03 workloads
+
+Repeat the relevant cases with a single 17-million-path catalog and ten such catalogs together. Use smaller independent examples with exact expected answers before measuring the large sets. The figures below describe test inputs and expected results, never measured throughput.
+
+| Workload | What to measure or verify |
+|---|---|
+| Keep project totals pinned while moving between a million-row filtered view, a folder, a 100,000-path selection and the virtual output. | Record first useful statistics, final exact totals, response to changes and time to open contributing rows. Compare a single panel with three active panels. Verify that late results cannot change the active scope. |
+| Select 50 and 40 GiB folders with 30 GiB in common. Include content already in the current plan. | Predict 60 GiB on an empty plan or 40 GiB when 20 GiB of the intersection is already planned. Repeat across search pages, overlapping parent and child folders, repeated tags and two collections. Changes in grouping cannot double-count the selection. |
+| Estimate the full collection offline, then complete a deliberate subset. | With 432 GiB verified distinct, 16 GiB unresolved, all names known and lengths unchanged, expect a conditional 432–448 GiB of content. An unreadable subtree removes the finite upper bound. After 300 GiB verified on the archive, account for 132 GiB outside that plan and the unresolved 16 GiB separately. Track zero-byte markers, directories, missing names and metadata apart from byte coverage. |
+| Simulate losing multiple sources, switch the coverage basis and change the set of connected drives. | Time the first useful answer and the exact affected file list. Cross-check groups against the union of all remaining sources. Verify a planned placement can reduce simulated exposure only in the projected view. A verified output can reduce it in the verified view. Count dependencies once even if several alternative donors exist. |
+| Add one more source to a collection of nine and compare heavily renamed and nested trees. | Measure the time to identify additional distinct bytes, matching subtrees, same-name conflicts and metadata differences. Reattaching the same catalog adds no distinct content. Preserve exact distinctions between an absent relative path and missing bytes. |
+| Group all content by date, type or number of sources. Apply a preferred-copy rule and export the filtered result. | Measure first page, final group counts, batch preview and complete report cost. Include mixed names, missing dates, long paths, quotes and line breaks. Validate CSV, JSONL and HTML reports against the underlying selection and recheck cancellation. Known origins outside the filter stay discoverable. |
+| Compare an existing archive, run a partial integrity check, then restore a many-name folder outside the archive. | Measure time to identify unresolved groups, read volume, completed checks and extra space for recreated paths separately. A restored folder can require more bytes than its deduplicated content. Confirm the archive remains unchanged by the restore. |
+| Compare a normal scan against two separately requested analyses at small, medium and whole-source scopes. | Record actual starts, reads, run time, coverage, peak memory, temporary space, durable result size and cancellation delay for each analysis independently. Track unavailable inputs separately. A canceled or stale partial analysis can never be reported as complete. Exact duplicate counts remain unchanged. |
+
+**Manual-only acceptance checks.** Run each transition in [the usability trials](Usability.md) on clean and previously analyzed scopes. Include an open analysis tab during a scan, a scan interrupting active analysis, a scheduled integrity check and a restart after a source disconnect. Observe actual work even if a panel is closed. Require zero unauthorized starts or resumptions, zero overlap with scanning and zero background similarity or quality work. Report the cost and latency of pausing before scanning separately from foreground navigation.
 
 ## Historical baseline
 

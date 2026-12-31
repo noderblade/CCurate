@@ -1,8 +1,79 @@
 # CCurate · A project for every collection
 
-**UX review 02 · Proposed experience**  |  [Open the 32-screen walkthrough](CCurate-Nextgen-UX.pdf)  |  [Product requirements](Requirements.md)  |  [Research](Research.md)
+**UX review 03** · [Open the updated screens](CCurate-Nextgen-UX-03.pdf) · [Requirements](Requirements.md#8-decisions-across-the-collection) · [Actions](Actions.md) · [Trials](Usability.md)
 
-A project holds the sources you want to compare, one virtual output, your decisions and the arrangement of your views. Open a project on a laptop with every drive disconnected. Resume at the same file, compare two drives side by side or finish building the result. A physical destination is needed only for the final check and transfer.
+A project brings together independent catalogs, a single virtual output, your decisions and the arrangement of your views. Before you select a destination, find out how much different content exists, how much is already in the plan and which files depend on a particular source.
+
+[![Project overview with distinct file count, total size, pending reads and offline capacity estimate](images/ux03-project.png)](CCurate-Nextgen-UX-03.pdf)
+
+**Reading the PDF.** Pages 1–28 show the new experience. Page 27 is a clickable screen index. Pages 29–60 reproduce the approved [UX 02 walkthrough](CCurate-Nextgen-UX.pdf) as a reference. Its original page numbers are preserved in that section. Use **Return to UX 03 screen index** at the bottom of any reference page. A new screen takes precedence where it expands an older example. The drawings link related examples. No file operation is performed. Individual scenes illustrate different stages of the same project and are not a live session.
+
+## What changes as you explore
+
+[![A selection of two folders adds 24 GiB to the pinned output after shared bytes are counted once](images/ux03-selection.png)](images/ux03-selection.png)
+
+**Try 02 → 25.** With two folders marked on A, their 68 GiB of logical files contain 52 GiB of distinct content. The draft already covers 28 GiB, so the net addition is 24 GiB. If you ask for each folder separately the estimates are 18 GiB and 14 GiB. Both figures include the same 8 GiB. In the proposed arrangement, 14 GiB in the destination folder would become 38 GiB and the whole plan would grow from 300 to 324 GiB. One naming decision is still open.
+
+Pin project totals in one group and the plan in another. Let a third Statistics panel follow the marked files. Scope, evidence and freshness travel with the panel. Every total backed by file records offers the contributing files, with the original scope and filters preserved. A calculated estimate exposes its assumptions.
+
+[![Two pinned statistics panels and a third panel following the current selection](images/ux03-statistics.png)](images/ux03-statistics.png)
+
+## Decide how much space to prepare
+
+**Try 01 → 03 → 04.** The 1,500 different verified files contain 432 GiB. If the two pending files keep their lengths they can add up to 16 GiB. This bound covers the indexed scope only. With unknown lengths or an incomplete directory listing the upper bound is unknown.
+
+At the high end, 448 GiB is about 481.04 decimal GB. Screen 03 uses two illustrative allowances, 2 GB for archive records and 10 GB for other overhead. Keeping 20% of capacity free requires about (481.04 + 12) / 0.8 = 616.3 GB. The 300 GiB plan would require about 417.7 GB with the same assumptions. These estimates are editable. A connected target still needs its own checks.
+
+**Try 26 → 04 → 19.** The selected job has verified all 300 GiB. This represents 69.4% of the 432 GiB of verified source content. The other 132 GiB splits in two different ways.
+
+| Question | Breakdown of the same 132 GiB |
+|---|---|
+| Where was it seen? | 68 GiB on one source and 64 GiB on more than one |
+| Has someone decided what to do? | 48 GiB intentionally omitted, 20 GiB reviewed without a decision and 64 GiB still to review |
+
+The remaining 16 GiB without verified content and the two excluded subtrees are separate. A completed job never certifies that a source can be erased.
+
+## Two tools with independent start actions
+
+[![Analysis with separate setup actions for Similarity and Metadata quality](images/ux03-analysis.png)](images/ux03-analysis.png)
+
+- **16 → 17 → 24.** Choose inputs, inspect types and read requirements, then explicitly select **Run similarity**. Two PDF diagrams resemble each other, but only one has R14. Their distinct hashes, copies and placement decisions remain separate.
+- **16 → 18 → 23.** Choose fields and explicitly select **Run metadata quality**. An extension discrepancy, a suspicious date, a missing value and a field that could not be read have different meanings. There is no automatic correction.
+- **22.** Both tools are unavailable during a scan. If a scan starts, it first pauses the active analysis. No queued start, background preparation or automatic continuation is permitted. The user must check the current scope and explicitly continue. A normal scan still collects ordinary file metadata and exact checksums.
+
+[Inspect the R14 example](images/ux03-similarity.png) · [Inspect the scan pause](images/ux03-scan.png)
+
+## New requirement coverage
+
+The identifiers below follow the approved list. GAP-15 is excluded. Page numbers identify examples independently of requirement numbers. No alternate plan is introduced.
+
+| Requirement | Updated screens | What to verify |
+|---|---|---|
+| GAP-01 | 01, 02, 25 | Follow or pin the project, a source, a file, results, a selection or the output. |
+| GAP-02 | 01, 03 | Test a drive size offline, including spare space, unknowns and overhead. |
+| GAP-03 | 02, 25 | See the net effect of overlapping selections before F5. |
+| GAP-04 | 04, 19, 26 | Distinguish the job, the project goal and the coverage actually verified. |
+| GAP-05 | 05 | Inspect the 224 GiB without another known source if A and B are lost together. |
+| GAP-06 | 06, 20, 28 | Separate recorded hashes, live availability, recent reads and target verification. |
+| GAP-07 | 07 | Compare content and relative path coverage using separate denominators. |
+| GAP-08 | 08 | Inspect matching names with different contents and renamed matches. |
+| GAP-09 | 09 | See what C adds beyond the union of A and B. |
+| GAP-10 | 10 | Group disk usage by content type and change the measure. |
+| GAP-11 | 06 | Browse distinct content and inspect every known occurrence. |
+| GAP-12 | 11 | Apply a project label to one path or the entire group. |
+| GAP-13 | 12 | Plan reads with one source slot and adjust the order. |
+| GAP-14 | 14, 28 | Rebuild recorded relative paths in a separate working location. |
+| GAP-16 | 15 | Explain suggested names and metadata. Protect manual choices. |
+| GAP-17 | 16, 17, 22, 24 | Run advisory similarity matching manually. |
+| GAP-18 | 16, 18, 22, 23 | Run a separate manual metadata review. |
+| GAP-19 | 19 | Compare current catalogs with existing audited content. |
+| GAP-20 | 12, 13 | Distinguish all eligible suppliers from sole suppliers. |
+| GAP-21 | 20, 28 | Inspect verification times and recurring archive checks. |
+| GAP-22 | 21 | Export the chosen scope as HTML, CSV or JSONL with clear evidence limits. |
+
+## Approved workspace reference
+
+The remaining examples in this guide use **UX 02 screen numbers**. In the combined PDF add 28 to the printed reference number. For example, the original catalog size column remains on reference screen 14, PDF page 42.
 
 [![Home archive with three linked sources, the current folder on A, a virtual output group and the live PDF preview below](images/curation.png)](CCurate-Nextgen-UX.pdf)
 
@@ -10,7 +81,7 @@ A project holds the sources you want to compare, one virtual output, your decisi
 
 The walkthrough contains static mockups with navigation links. Use the page strip, bookmarks and selected controls to move between examples. No files are read, scanned or copied. The numbers illustrate the intended calculations. They are not benchmarks.
 
-## What to try in the walkthrough
+## What to try in the approved reference
 
 | Question | Pages | Interaction to review |
 |---|---|---|
@@ -111,13 +182,13 @@ The archive records what actually happened. The file on page 25 was selected on 
 
 | Document | What to check |
 |---|---|
-| [Requirements.md](Requirements.md) | 80 requirements with acceptance evidence, proposed choices and open platform limitations. |
+| [Requirements.md](Requirements.md) | 101 requirements with acceptance evidence, proposed choices and open platform limitations. |
 | [Actions.md](Actions.md) | New project controls, the 89 original menu entries, four explicit retirements and 14 additional interactions. |
 | [Continuity.md](Continuity.md) | Existing workflows, changed commands and scenarios to check across views. |
 | [Scale.md](Scale.md) | Offline and random-access targets for 17 million files per source, ten catalogs and rapid view changes. These targets await measurement. |
-| [Usability.md](Usability.md) | 15 proposed trials covering first use, orientation, layouts, comparisons and recovery. |
+| [Usability.md](Usability.md) | 29 proposed trials covering first use, orientation, layouts, comparisons and recovery. |
 | [Research.md](Research.md) | Product references, desktop workspace patterns and evidence behind using both a graph and a matrix. |
 
 Linux defines the functional baseline. Windows and macOS builds are required. Bring platform gaps back for an explicit decision before narrowing any behavior. The [platform review](Requirements.md#platform-issues-to-bring-back-to-the-owner) records known Windows gaps and unverified macOS parity.
 
-This branch contains a UX proposal for review. Approval of the experience precedes technical design. Technical design requires a separate decision before implementation.
+The base workspace is approved. The additional views are ready for review. Technical design and implementation remain separate decisions.

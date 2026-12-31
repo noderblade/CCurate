@@ -1,4 +1,4 @@
-# CCurate Nextgen — Action and shortcut map
+# CCurate Nextgen · Action and shortcut map · UX 03
 
 This is a review of the proposed project workspace. The 89 entries in the [original action menu](https://github.com/noderblade/CCurate/blob/bee5084/src/gui/gui_menu.c#L30) keep their original names, order and shortcut labels in this appendix. A dash means no shortcut was assigned. The last column describes the new interaction. Four retired version commands appear only for traceability. The project controls below are new.
 
@@ -6,7 +6,7 @@ This is a review of the proposed project workspace. The 89 entries in the [origi
 
 First launch opens **Home**. Create a named project, open an existing one or inspect an archive. Opening an earlier CCurate session starts with a read-only review. Later launches restore the last project and its layout. Home remains available on demand. A missing catalog offers **Locate** and **Continue without it**. A pending transfer opens paused.
 
-**Project Explorer** shows the project name, its sources, comparisons, virtual output, jobs and any physical archive. Expand a source to see its scan status, local repetition, overlap with other sources and remaining decisions. Open **Files**, **Scan**, **Details** or **Disk Usage** from that source. The virtual output has its own files and usage views before a physical target exists.
+**Project Explorer** shows the project name, its sources, All Content, Collections, comparisons, virtual output, jobs and any physical archive. Expand a source to see its scan status, local repetition, overlap with other sources and remaining decisions. Open **Files**, **Scan**, **Details** or **Disk Usage** from that source. The virtual output has its own files and usage views before a physical target exists.
 
 **Find** (`Ctrl+K`) searches the chosen catalogs. **Actions** (`F2`) searches commands. `F9` starts in command mode. Each result names the scope, shortcut, effect and reason if unavailable. **Help** (`F1`), **Appearance**, **Balance** (`Ctrl+B`) and **Activity** (`Ctrl+L`) remain available throughout.
 
@@ -31,9 +31,62 @@ The focused view owns its commands. Show the project name, focused tab, short so
 | Compare → Copies by count | Switch between the number of sources and the number of paths. Open an exact count or a minimum count. Display groups and distinct bytes once per qualifying content. Unverified items remain separate. |
 | Explorer → Source → Remove from project | Preview affected references. Remove only the project link. Other projects, the catalog file, original files and completed archive records stay intact. |
 
+## Context and decisions · UX 03
+
+**One project has one current plan.** Additional tabs, collections, comparison scopes and what-if calculations all refer to that plan. Opening a result never changes its inclusion, the preferred source, the pinned output path or the checked comparison set.
+
+**Discover an action.** Open a project, source, folder, file, selection, result, virtual output or archive menu. Offer relevant actions in the same words as **Actions**. From the keyboard, focus that object, press `F2`, type the action name and choose it with the arrow keys and `Enter`. Show the subject and any reason the action is unavailable. For operations with a separate run, review or write step this opens the form only. The original `F9` text commands keep their meanings.
+
+**Explore a number.** Give every count or byte total backed by file records a focusable **Show files** action. Open the contributing rows in place or to the side. Retain the source set, filters, unit, verification state and relevant selection. Keep the parent tab's scroll position. For a calculated estimate, show its inputs and assumptions instead. Label incomplete, outdated or unknown numbers. Do not silently substitute zero.
+
+### Inspect the active scope
+
+| Requirement | Entry point | What the user can do |
+|---|---|---|
+| GAP-01 | View or context menu → Statistics | **Follow** the active project, source, folder, file, selection, results, plan or archive. **Pin** to keep a named scope while browsing elsewhere. Open multiple panels independently. Refresh values for the same scope when evidence changes. |
+| GAP-02 | Project → Capacity Planner | Compare the whole collection and the current plan with a hypothetical drive size. Enter decimal GB or TB and a free-space reserve. See logical GiB, uncertainty, archive database costs and other overhead separately. No target is required. |
+| GAP-03 | Selection → Statistics | Before `F5` or removal from the plan, inspect logical bytes, distinct bytes, overlap with the plan, net change, conflicts, unresolved items and hidden marks. Count overlapping selections once. Show which relative paths would be absent after a move. |
+| GAP-04 | Project → Coverage | Choose whether to preserve all distinct content, keep a selection or require a decision for each group. Compare decisions, planned content and verified archive results for the same scope. Open missing content, omissions, unresolved items, path gaps and metadata gaps separately. |
+| GAP-05 | Project or context menu → Source loss | Choose which sources to omit from the simulation. Compare the remaining catalogs alone, the expected result after copying and actual verified archive contents. Open the exposed files. Simulation leaves every link and file intact. |
+| GAP-06 | File → Details → Verification | Inspect last indexed, matched in catalogs, available, live verified, planned, written and archive verified facts independently. Show the time, scope and actual source of each check when known. Offer the relevant check if available. |
+
+### Organize the collection
+
+| Requirement | Entry point | What the user can do |
+|---|---|---|
+| GAP-07 | Folder → Compare folders | Pick a reference folder and a candidate, or find folders with the most matching content across sources. Inspect reference coverage, relative paths, renamed matches, extras and missing files. Swap the reference to reverse the question. |
+| GAP-08 | Compare → Differences | Inspect identical relative paths with different content, identical content under different names, and differences between recorded metadata fields. Open both occurrences side by side before placing anything. |
+| GAP-09 | Source → Statistics → Contribution | Compare this source with all other linked sources. Show added content, known content, additional names and groups gaining a second source. Open the corresponding results. |
+| GAP-10 | Context menu → Disk Usage | Choose grouping and measure independently. Group by folder, source, extension, detected type, year, size band, copies, plan status or verification. Inspect counts, logical, distinct, repeated or additional planned bytes. Open the members of a segment. |
+| GAP-11 | Explorer → All Content | Browse one row per distinct verified nonempty content. Expand names, sources, status and placement. Keep zero-byte markers separate and offer unresolved items without claiming matches. Search, sort, inspect or add selected rows to the same plan. |
+| GAP-12 | Explorer → Collections or Selection → Add to collection | Create project collections and labels. Choose whether a tag follows one occurrence or the whole verified content group. Show the choice before applying. Membership in several collections adds no copies. |
+| GAP-16 | Virtual output → Preferred copy | Preview how source priority, metadata completeness, path and filename preferences select proposed originals. Inspect reasons and ties. Preserve manual choices unless explicitly changed. Review the affected items before applying the proposal. |
+
+### Execute and revisit
+
+| Requirement | Entry point | What the user can do |
+|---|---|---|
+| GAP-13 | Virtual output or Copy job → Source order | Choose the number of available source ports. See what can be done now, required and replaceable sources, and the next useful connection. Distinguish no remaining reads in CCurate from an operating system eject. |
+| GAP-14 | Archive → Original paths → Restore original tree | Select a recorded subtree, inspect missing paths, metadata limitations and conflicts, then choose a separate work location. Review space requirements and explicitly start restoration. Never modify originals or add duplicates inside the archive. |
+| GAP-19 | Compare → Compare archive | Choose an existing archive and project scope. Inspect verified matches, project-only groups, archive-only groups, name differences and items awaiting verification. Open results without adding, removing or approving files. |
+| GAP-20 | Virtual output → Dependencies | Inspect which placements rely on each potential source. Separate essential reads, interchangeable donors, missing evidence and approved metadata origins. Follow a dependency to its affected files or source order. |
+| GAP-21 | Archive → Integrity | Inspect last successful verification and coverage. Choose the scope for a new check or plan a periodic check. A due date never counts as verification. Locate an unavailable target or defer the check. |
+| GAP-22 | Context menu → Export | Choose CSV, JSONL or HTML. Preview the scope, filters, counts, units, missing evidence and included paths before saving. The existing `F9` → `export` command still exports archive provenance. |
+
+### Analyses that require an explicit start
+
+| Requirement | Entry point | Separate user action |
+|---|---|---|
+| GAP-17 | Selection or results → Similarity | Choose the scope and supported file types, review the data to be read and start **Run similarity**. Inspect candidate pairs, confidence and reasons. Similarity cannot establish equality, choose a donor, suppress a file or count as deduplication savings. |
+| GAP-18 | Selection or results → Metadata quality | Choose the scope and checks, inspect which fields are available and start **Run metadata quality**. Inspect dates, missing or conflicting fields and filenames inconsistent with detected content. Explain each flag and separate denied access from an absent value. No record is repaired, preferred or rejected automatically. |
+
+Opening either form is passive. Show the chosen scope, estimated work when available, skipped items and the name of the operation on the final button. The keyboard route requires deliberate focus on that button. Neither tool starts from the other. Opening **Differences** compares existing facts only. Reading normal metadata or displaying a missing field during scanning never runs a quality analysis.
+
+While a scan or refresh is active, explain the conflict and keep both run actions unavailable. Finishing the scan launches nothing. If a scan starts during either analysis, pause the analysis first. Keep partial results clearly marked and invalidate any affected findings. Require explicit continuation after rechecking the scope. Opening a view, reconnecting a source, changing a selection, restoring a layout, retrying a scan or running a scheduled check can never start or resume either analysis. The same restriction applies to command-line use.
+
 ## From browsing to execution
 
-**Add to plan** uses the focused source or comparison tab's selection and the pinned result folder. Other groups keep their marks. Simple additions leave focus in place. A collision, batch or unset folder opens a placement review with a route back. For identical nonempty bytes show **Keep location**, **Move planned file** and **Reveal**. Empty files keep separate placements.
+**Add to plan** uses the selection in the active source or results view and the pinned result folder. Other groups keep their marks. Simple additions leave focus in place. A collision, batch or unset folder opens a placement review with a route back. For identical nonempty bytes show **Keep location**, **Move planned file** and **Reveal**. Empty files keep separate placements.
 
 **Validate** opens unresolved choices. **Approve plan** fixes the reviewed result. **Compile** selects and checks the physical target without writing. Only **Start copy** begins execution. Jobs shows verified outputs, waiting sources and remaining bytes. Archive management is a separate, explicitly labelled context for existing physical files.
 
@@ -106,7 +159,7 @@ A stable change found during a scan or live copy check replaces the source entry
 | ID | Original action | Original key or command | Proposed location and result |
 |---|---|---|---|
 | ACT-43 | Focus preview | `F3` | Inspector → Preview. Focus the viewer, then return to the same file pane on a second press. |
-| ACT-44 | Focus details / occurrences | `Ctrl+D` | Inspector → Details. Show the current path, metadata, verification and matching locations. Distinguish current catalog entries from origins recorded on the archive. |
+| ACT-44 | Focus details / occurrences | `Ctrl+D` | Inspector → Details. Show the current path, metadata, separate verification times and matching locations. Distinguish current catalog entries from origins recorded on the archive. |
 | ACT-45 | Format / hex preview | `Ctrl+X` | Inspector → Preview → Format or Hex. Keep the same source and path. Offer hex for unsupported formats with accessible bytes. |
 | ACT-46 | Previous PDF page / frame | `[` | Preview → Previous page or frame. Move one PDF page or ten seconds back in video. Show the current position. |
 | ACT-47 | Next PDF page / frame | `]` | Preview → Next page or frame. Move one PDF page or ten seconds forward in video. |
@@ -138,7 +191,7 @@ A stable change found during a scan or live copy check replaces the source entry
 | ID | Original action | Original key or command | Proposed location and result |
 |---|---|---|---|
 | ACT-65 | Keyboard and safety help | `F1` | Top bar → Help. Open contextual shortcuts, a searchable action guide, the status legend and file safety rules without replacing Details. |
-| ACT-66 | Statistics / balance | `Ctrl+B` | Project → Balance. Show scope, exact bytes, verified coverage, repetitions, unverified data and remaining work. Open affected rows from each total. |
+| ACT-66 | Statistics / balance | `Ctrl+B` | Project → Balance. Show scope, exact bytes, verified coverage, repetitions, unverified data and remaining work. Open the contributing rows or pin a Statistics panel for this scope. |
 | ACT-67 | Text command | `F9` | Top bar → Actions → Command mode. Retain typed commands and suggest valid arguments. Display the target and any required approval before action. |
 | ACT-68 | File status legend | — | Help → Status legend. Explain each label, symbol and color in the current view. Make the same explanation reachable from the status itself. |
 
@@ -146,7 +199,7 @@ A stable change found during a scan or live copy check replaces the source entry
 
 | ID | Original action | Original key or command | Proposed location and result |
 |---|---|---|---|
-| ACT-69 | Disk Usage workspace | `Ctrl+Tab` | Explorer → Source or Virtual output → Disk Usage. Open the named chart as its own tab. `Ctrl+Tab` now switches recent tabs across groups. |
+| ACT-69 | Disk Usage workspace | `Ctrl+Tab` | Project, source, folder, results, selection or virtual output menu → Disk Usage. Open the named chart as its own tab. `Ctrl+Tab` now switches recent tabs across groups. |
 | ACT-70 | Curation workspace | `Ctrl+Tab` | Explorer → Source → Files or Virtual output → Files. `Ctrl+Tab` returns to recent tabs, including the last file view, without disturbing other groups. |
 
 ## Disk Usage
@@ -156,7 +209,7 @@ A stable change found during a scan or live copy check replaces the source entry
 | ACT-71 | Rings chart | `R` | Disk Usage → Chart → Rings. Match branch colors to the tree and distinguish touching sectors with alternating shades. |
 | ACT-72 | Treemap chart | `T` | Disk Usage → Chart → Treemap. Preserve the chart root, depth and scope. |
 | ACT-73 | parent directory | `Backspace` | Disk Usage → Parent. Return to the previous level, restoring the selected child and scroll. |
-| ACT-74 | source root | `Ctrl+Home` | Disk Usage → Root breadcrumb. Restore the selected source, comparison set or plan as the 100% reference. |
+| ACT-74 | source root | `Ctrl+Home` | Disk Usage → Root breadcrumb. Restore the original view scope as the 100% reference. |
 | ACT-75 | fewer chart levels | `[` | Disk Usage → Depth → Decrease. Stop at one level and keep the root unchanged. |
 | ACT-76 | more chart levels | `]` | Disk Usage → Depth → Increase. Stop at five levels. Tiny entries remain in the tree and totals. |
 | ACT-77 | all / keep candidates | `Ctrl+F` | Disk Usage → Scope. Toggle All entries and Keep candidates. Keep the comparison set stable and label the active filter. |
