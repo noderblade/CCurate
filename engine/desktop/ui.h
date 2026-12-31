@@ -1,0 +1,119 @@
+#ifndef CCURATE_UI_H
+#define CCURATE_UI_H
+
+#include <gtk/gtk.h>
+
+enum pane { main_group, side_group, lower_group, group_count };
+enum view {
+    overview,
+    files,
+    usage,
+    scan,
+    output,
+    compare,
+    preview,
+    jobs,
+    add_source,
+    search,
+    capacity,
+    analysis,
+    commands,
+    archive,
+    view_count
+};
+enum field {
+    kind,
+    uuid,
+    label,
+    root,
+    catalog,
+    n_files,
+    groups,
+    logical,
+    distinct,
+    pending,
+    catalog_size,
+    note,
+    n_dirs,
+    field_count
+};
+
+struct desk {
+    GtkWidget *window, *body, *status, *project_title, *activity, *tree;
+    GtkWidget *books[group_count], *panes[group_count], *workspace, *home;
+    GtkCssProvider *style;
+    char *cli, *project, *name, *dest, *selected, *selected_id, *recent, *target;
+    GPtrArray *sources;
+    GHashTable *stats, *expanded;
+    struct operation *writer;
+    char *new_id;
+    char snapshot[65];
+    GString *log;
+    guint64 planned, placements;
+    unsigned generation, revision, busy, loading;
+    int active;
+    gboolean approved, closing, light, restoring, reversed, unavailable;
+};
+
+struct page {
+    struct desk *desk;
+    enum view type;
+    GtkWidget *box, *content, *header, *entry, *actions;
+    char *id, *path, *selection, *selection_id;
+    guint64 offset;
+    unsigned serial;
+    gboolean pinned;
+    GHashTable *omit;
+    GPtrArray *back, *forward;
+    GHashTable *marks;
+    GtkWidget *review, *summary, *apply, *table, *headings;
+    gboolean impact_pending, impact_valid;
+    int widths[6], sort_key;
+    char *batch_dest;
+};
+
+typedef void (*response_fn)(struct desk *, struct page *, char **, const char *);
+GtkWidget *row(GtkWidget *parent, int spacing);
+GtkWidget *column(GtkWidget *parent, int spacing);
+GtkWidget *put(GtkWidget *parent, GtkWidget *widget, const char *style);
+GtkWidget *caption(GtkWidget *parent, const char *style, const char *fmt, ...) G_GNUC_PRINTF(3, 4);
+GtkWidget *action(GtkWidget *parent, const char *title, const char *style, GCallback fn,
+                  gpointer context);
+GtkWidget *input(GtkWidget *parent, const char *placeholder, const char *value);
+GtkWidget *stretch(GtkWidget *widget);
+GtkWidget *scroll(GtkWidget *parent, GtkWidget *content);
+void clear_box(GtkWidget *box);
+void replace(char **dest, const char *value);
+char **fields(const char *line, size_t count);
+char *size_text(const char *value);
+char **lookup(struct desk *desk, const char *id);
+void message(struct desk *desk, const char *text);
+void theme(struct desk *desk);
+void request(struct desk *desk, struct page *page, response_fn done, const char *verb,
+             const char *file, ...) G_GNUC_NULL_TERMINATED;
+void submit(struct desk *desk, struct page *page, response_fn done, const char **argv);
+void stop_writer(struct desk *desk);
+void export_report(struct desk *desk, const char *path, const char *archive_root,
+                   const char *format);
+void changed(struct desk *desk, struct page *page, char **lines, const char *error);
+void load_project(struct desk *desk, const char *path);
+void update_project(struct desk *desk);
+void render(struct page *page);
+void filter_matches(struct desk *desk, const char *a, const char *b);
+void reset_tabs(struct desk *desk);
+struct page *show(struct desk *desk, enum view type, const char *id, int pane);
+void go(GtkWidget *button, gpointer context);
+GtkWidget *link_view(GtkWidget *parent, struct desk *desk, enum view type, const char *id,
+                     const char *title, const char *style);
+void add_selected(struct page *page);
+void browse(struct page *page);
+void history(struct page *page, gboolean forward);
+void dashboard(struct page *page);
+void edit_source(struct page *page);
+void transfer(struct page *page);
+void choose(GtkWidget *parent, GtkWidget *entry, GtkFileChooserAction mode);
+void hotkeys(struct page *page);
+void home_screen(struct desk *desk);
+void save_layout(struct desk *desk);
+void reload_layout(struct desk *desk);
+#endif

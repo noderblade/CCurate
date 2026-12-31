@@ -1,0 +1,172 @@
+"""Small independent end-to-end oracles. Only temporary directories are used."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from urllib.parse import unquote_to_bytes
+
+binary = Path(sys.argv[1]).resolve()
+
+
+def run(*args, expected=0):
+    cp = subprocess.run([binary, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        timeout=60, check=False)
+    assert cp.returncode == expected, (args, cp.returncode, cp.stdout, cp.stderr)
+    assert b'runtime error:' not in cp.stderr, cp.stderr
+    return cp.stdout.decode('utf-8').strip('\n')
+
+
+def rows(*args):
+    return [line.split('\t') for line in run(*args).splitlines()]
+
+
+def scan(project, name, *exclude):
+    return run('scan', project, name + '.ccs', name, name, 'Test', *exclude)
+
+
+def workflow():
+    for path in ('A/photos', 'B', 'C', 'output', 'unrelated', 'restore', 'A/private'):
+        Path(path).mkdir(parents=True)
+    data = b'12345678'
+    for name in ('A/photos/a', 'A/second', 'B/beach', 'C/x'):
+        Path(name).write_bytes(data)
+    Path('A/photos/a').chmod(0o640)
+    Path('B/beach').chmod(0o600)
+    Path('A/private/hidden').write_bytes(b'ignored')
+    Path('A/private2').write_bytes(b'ab')
+    Path('C/u').write_bytes(b'xy')
+    Path('B/z').write_bytes(b'xy')
+    Path('B/empty').touch()
+    Path('B/empty2').touch()
+    Path('B/empty_dir').mkdir()
+    run('init', 'session', 'Moving house')
+    run('init', 'session', 'replace', expected=1)
+    a = scan('session', 'A', 'private')
+    b = scan('session', 'B')
+    c = scan('session', 'C')
+    assert len(rows('content', 'session', '0', '50')) == 3
+    assert len(rows('content', 'session', '2', '50')) == 1
+    run('verify', 'session')
+    for s in 'ABC':
+        run('verify', s + '.ccs')
+    run('attach', 'session', 'A.ccs', expected=1)
+    assert run('exclusions', 'session', a) == 'exclude\tprivate'
+    assert len(rows('search', 'session', 'private', '0', '50')) == 1
+    assert ['usage', 'photos', '8', '1'] in rows('usage', 'session', a, '')
+    assert len(rows('locations', 'session', a, 'photos/a')) == 4
+    listing = rows('list', 'session', a, 'photos', '0', '1')[0]
+    assert listing[5:7] == ['4', '3'] and listing[-1] == hashlib.sha512(data).hexdigest()
+    result = rows('compare', 'session')
+    assert result[0] == ['total', '3', '12']
+    assert ['pair', b, c, '2', '10'] in result
+    assert ['bucket', '3', '1', '8'] in result
+    assert ['paths', '4', '1', '8'] in result
+    assert ['single-outside', '1', '2'] in result
+    assert len(rows('pair', 'session', b, c, '0', '100')) == 2
+    assert rows('single', 'session', a, '0', '100')[0][2] == 'private2'
+    assert rows('compare', 'session', c, a)[0] == ['total', '3', '12']
+    run('compare', 'session', a, a, expected=1)
+    for name in ('A', 'B', 'C'):
+        os.rename(name, name + '.offline')
+    batch = [a,'photos/a','photos/summer','second','alias','private2','second-output']
+    assert rows('impact', 'session', *batch) == [['impact', '2', '10', '1', '10']]
+    assert not rows('plan', 'session')
+    run('add', 'session', *batch)
+    assert len(rows('plan', 'session')) == 2
+    run('undo', 'session')
+    assert not rows('plan', 'session')
+    run('redo', 'session')
+    run('move', 'session', 'photos', 'edited')
+    run('undo', 'session')
+    assert rows('plan', 'session')[0][1] == 'photos/summer'
+    run('redo', 'session')
+    assert rows('plan', 'session')[0][1] == 'edited/summer'
+    run('undo', 'session')
+    run('remove', 'session', 'second-output')
+    run('undo', 'session')
+    assert len(rows('plan', 'session')) == 2
+    run('redo', 'session')
+    run('add', 'session', a, 'photos/a', 'photos/summer')
+    run('add', 'session', c, 'x', 'alias')
+    run('add', 'session', b, 'z', 'photos/summer', expected=1)
+    run('add', 'session', b, 'z', 'photos/summer/no', expected=1)
+    run('add', 'session', b, 'z', '../unsafe', expected=1)
+    assert len(rows('plan', 'session')) == 1
+    assert rows('plan', 'session')[0][-1] == '4'
+    run('execute', 'session', 'output', expected=1)
+    run('approve', 'session')
+    run('move', 'session', 'photos/summer', 'portraits/today')
+    run('preflight', 'session', 'output', expected=1)
+    run('approve', 'session')
+    run('layout-save', 'session', 'tabs=(A+B)/C')
+    assert run('layout-load', 'session') == 'tabs=(A+B)/C'
+    run('preflight', 'session', 'output')
+    assert not list(Path('output').iterdir())
+    run('execute', 'session', 'output', expected=2)
+    assert not Path('output/portraits/today').exists()
+    run('execute', 'session', 'unrelated', expected=1)
+    assert not list(Path('unrelated').iterdir())
+    run('bind', 'session', b, 'B.offline')
+    run('execute', 'session', 'output')
+    run('execute', 'session', 'output')
+    assert Path('output/portraits/today').read_bytes() == data
+    assert Path('output/portraits/today').stat().st_mode & 0o777 == 0o640
+    assert not Path('output/alias').exists()
+    run('archive-verify', 'output')
+    run('audit', 'output')
+    exported = [json.loads(row) for row in run('export', 'output').splitlines()]
+    assert len(exported) == 4
+    assert [r['uuid'] for r in exported if r['supplier']] == [b]
+    assert [r['uuid'] for r in exported if r['chosen']] == [a]
+    run('init', 'other', 'Another project')
+    run('attach', 'other', 'A.ccs')
+    run('describe', 'other', a, 'Field', 'Outdoor scenes')
+    assert rows('status', 'session')[1][2] == 'Field'
+    assert rows('status', 'session')[1][11] == 'Outdoor scenes'
+    run('exclude', 'other', a, 'photos')
+    assert rows('status', 'session')[0][2] == '0'
+    run('approve', 'session', expected=1)
+    assert not rows('search', 'other', 'photos', '0', '10')
+    run('detach', 'other', a)
+    assert Path('A.ccs').exists()
+    for path in ('session', 'A.ccs', 'B.ccs', 'C.ccs'):
+        Path(path).unlink()
+    run('restore-check', 'output', a, 'restore')
+    assert not list(Path('restore').iterdir())
+    run('restore', 'output', a, 'restore')
+    assert Path('restore/photos/a').read_bytes() == Path('restore/second').read_bytes() == data
+    print('Offline deduplication, alternate donor, target identity, stale approval and restore passed')
+
+
+def exact_names():
+    Path('names/dir').mkdir(parents=True)
+    name = b'names/dir/100%\xff\t\n'
+    with open(name, 'wb') as f:
+        f.write(b'raw')
+    Path('names/dir/one').touch()
+    Path('names/dir/two').touch()
+    Path('names/dir/sub').mkdir()
+    run('init', 'bytes', 'Names')
+    source = scan('bytes', 'names')
+    assert name[6:] in [unquote_to_bytes(r[2]) for r in rows('list', 'bytes', source, 'dir')]
+    run('add', 'bytes', source, 'dir', 'directory')
+    assert len(rows('plan', 'bytes')) == 5
+    run('remove', 'bytes', 'directory')
+    assert not rows('plan', 'bytes')
+    run('incremental', 'bytes', source)
+    run('verify', 'names.ccs')
+    os.rename('names.ccs', 'relocated')
+    run('compare', 'bytes', expected=1)
+    run('locate', 'bytes', source, 'relocated')
+    assert rows('compare', 'bytes')[0] == ['total', '1', '3']
+    print('Byte-preserving names, empty entries, incremental refresh and relinking passed')
+
+
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory() as work:
+        os.chdir(work)
+        workflow()
+        exact_names()

@@ -1,0 +1,494 @@
+#include "ccurate/project.h"
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+int cc_source_id(struct cc_project *p, const char *uuid)
+{
+    for (size_t i = 0; i < p->count; i++)
+        if (!strcmp(p->sources[i].uuid, uuid))
+            return (int)i;
+    return -1;
+}
+
+int cc_open_sources(struct cc_project *p, struct cc_error *err)
+{
+    for (size_t i = 0; i < p->count; i++) {
+        struct cc_source *s = p->sources + i;
+        if (access(s->file, F_OK)) {
+            p->missing = true;
+            continue;
+        }
+        if (cc_catalog_open(s->file, &s->catalog, err))
+            return -1;
+        s->info = cc_catalog_info(s->catalog);
+        if (strcmp(s->uuid, s->info->uuid))
+            return cc_fail(err, "Unexpected source at %s", s->file);
+        if (strcmp(s->token, s->info->token))
+            p->stale = true;
+        struct stat st;
+        s->online = *s->binding && !lstat(s->binding, &st) && S_ISDIR(st.st_mode);
+    }
+    if (p->missing || p->stale)
+        p->approved = false;
+    /* A project view is valid only for this plan revision and this ordered
+     * set of source publications. Layout edits alone keep the revision. */
+    char *tokens = calloc(p->count + 1, 37);
+    if (!tokens)
+        return cc_fail(err, "Cannot verify project snapshot");
+    memcpy(tokens, p->revision, 37);
+    for (size_t i = 0; i < p->count; i++)
+        if (p->sources[i].info)
+            memcpy(tokens + 37 * (i + 1), p->sources[i].info->token, 37);
+    uint8_t digest[32];
+    int rc = cc_sha256(tokens, (p->count + 1) * 37, digest);
+    free(tokens);
+    if (rc)
+        return cc_fail(err, "Cannot verify project snapshot");
+    cc_hex(digest, 32, p->snapshot);
+    return 0;
+}
+
+/* Index values are one-based offsets valid only during this load. Probe by the
+ * digest prefix, verify every candidate against the entire approved key. */
+static size_t slot_for(struct cc_project *p, const struct cc_key *key)
+{
+    size_t i;
+    memcpy(&i, key->sha512, sizeof(i));
+    i &= p->slots - 1;
+    while (p->index[i] && cc_key_cmp(key, &p->items[p->index[i] - 1].key))
+        i = (i + 1) & (p->slots - 1);
+    return i;
+}
+
+static int reindex(struct cc_project *p, struct cc_error *err)
+{
+    size_t slots = 16;
+    while (slots / 2 <= p->n)
+        slots *= 2;
+    size_t *table = calloc(slots, sizeof(*table));
+    if (!table)
+        return cc_fail(err, "Cannot allocate plan index");
+    free(p->index);
+    p->index = table;
+    p->slots = slots;
+    for (size_t i = 0; i < p->n; i++) {
+        if (!p->items[i].key.size || p->items[i].kind != CC_FILE)
+            continue;
+        size_t pos = slot_for(p, &p->items[i].key);
+        if (p->index[pos])
+            return cc_fail(err, "Duplicate content in plan");
+        table[pos] = i + 1;
+    }
+    return 0;
+}
+
+bool cc_covered(struct cc_project *p, const struct cc_entry *e, size_t source)
+{
+    if (e->kind == CC_FILE && e->verified && e->key.size)
+        return p->index[slot_for(p, &e->key)] != 0;
+    if (e->kind != CC_DIR && !(e->kind == CC_FILE && e->verified))
+        return false;
+    for (size_t i = 0; i < p->n; i++) {
+        struct cc_selection *a = &p->items[i];
+        if (a->source == source && a->kind == (uint32_t)e->kind && !strcmp(a->path, e->path) &&
+            a->key.size == e->key.size)
+            return true;
+    }
+    return false;
+}
+
+/* Ensure that an ancestor sorts before all its descendants and immediately
+ * before the first of them, including when names contain arbitrary bytes. */
+static int path_order(const void *x, const void *y)
+{
+    const struct cc_selection *a = *(struct cc_selection *const *)x;
+    const struct cc_selection *b = *(struct cc_selection *const *)y;
+    const unsigned char *l = (void *)a->dest, *r = (void *)b->dest;
+    while (*l && *l == *r) {
+        ++l;
+        ++r;
+    }
+    int u = *l == '/' ? 1 : *l ? *l + 1 : 0, v = *r == '/' ? 1 : *r ? *r + 1 : 0;
+    return u - v;
+}
+
+int cc_plan_check(struct cc_project *p, struct cc_error *err)
+{
+    if (reindex(p, err))
+        return -1;
+    if (!p->n)
+        return 0;
+    struct cc_selection **order = calloc(p->n, sizeof(*order));
+    if (!order)
+        return cc_fail(err, "Cannot allocate plan validation");
+    for (size_t i = 0; i < p->n; i++)
+        order[i] = p->items + i;
+    qsort(order, p->n, sizeof(*order), path_order);
+    int rc = 0;
+    for (size_t i = 0; i < p->n; i++) {
+        struct cc_selection *a = order[i];
+        if (!cc_valid_path(a->dest) || cc_under(".ccurate", a->dest) ||
+            (i + 1 < p->n && (!strcmp(a->dest, order[i + 1]->dest) ||
+                              (a->kind != CC_DIR && cc_under(a->dest, order[i + 1]->dest))))) {
+            rc = cc_fail(err, "Invalid or conflicting destination: %s", a->dest);
+            break;
+        }
+    }
+    free(order);
+    return rc;
+}
+
+static int append_item(struct cc_project *p, size_t source, struct cc_entry *e, const char *dest,
+                       struct cc_error *err)
+{
+    if (cc_cancelled)
+        return cc_fail(err, "Cancelled");
+    if (e->kind != CC_DIR && (e->kind != CC_FILE || !e->verified))
+        return cc_fail(err, "Cannot place special or unresolved entry: %s", e->path);
+    if (e->kind == CC_FILE && e->key.size && cc_covered(p, e, source)) {
+        p->duplicates++;
+        return 0;
+    }
+    if (p->n == p->capacity) {
+        size_t cap = p->capacity ? p->capacity * 2 : 32;
+        struct cc_selection *items = realloc(p->items, cap * sizeof(*items));
+        if (!items)
+            return cc_fail(err, "Out of memory");
+        p->items = items;
+        p->capacity = cap;
+    }
+    struct cc_selection *a = &p->items[p->n++];
+    *a = (struct cc_selection){.path = strdup(e->path),
+                               .dest = strdup(dest),
+                               .key = e->key,
+                               .kind = e->kind,
+                               .source = source};
+    if (!a->path || !a->dest)
+        return cc_fail(err, "Out of memory");
+    if (p->n >= p->slots / 2)
+        return reindex(p, err);
+    if (e->kind == CC_FILE && e->key.size)
+        p->index[slot_for(p, &e->key)] = p->n;
+    return 0;
+}
+
+static int add_path(struct cc_project *p, size_t source, const char *path, const char *dest,
+                    struct cc_error *err)
+{
+    if (!cc_valid_path(dest))
+        return cc_fail(err, "Unsafe output path");
+    struct cc_catalog *c = p->sources[source].catalog;
+    struct cc_entry e = {0};
+    size_t start = p->n;
+    if (cc_lookup(c, path, &e, err))
+        return cc_fail(err, "Cannot resolve source entry: %s", path);
+    int rc = append_item(p, source, &e, dest, err);
+    cc_entry_clear(&e);
+    /* Queue new directories in the plan itself, with no recursion per path. */
+    for (size_t i = start; !rc && i < p->n; i++) {
+        if (p->items[i].kind != CC_DIR)
+            continue;
+        uint64_t first, n;
+        if (cc_children(c, p->items[i].path, &first, &n, err))
+            return -1;
+        for (uint64_t j = 0; j < n && !rc; j++) {
+            if (cc_row(c, first + j, &e, err))
+                return -1;
+            const char *leaf = strrchr(e.path, '/');
+            char *name = cc_join(p->items[i].dest, leaf ? leaf + 1 : e.path);
+            rc = name ? append_item(p, source, &e, name, err) : cc_fail(err, "Out of memory");
+            free(name);
+            cc_entry_clear(&e);
+        }
+    }
+    if (rc)
+        return rc;
+    if (start != p->n)
+        p->approved = false;
+    return 0;
+}
+
+void cc_forget(struct cc_project *p)
+{
+    struct cc_delta *d = &p->edit;
+    if (d->saved)
+        for (size_t i = 0; i < d->n; i++) {
+            free(d->saved[i].path);
+            free(d->saved[i].dest);
+        }
+    free(d->positions);
+    free(d->saved);
+    *d = (struct cc_delta){0};
+}
+
+static int remember(struct cc_project *p, enum cc_edit op, size_t n, struct cc_error *err)
+{
+    cc_forget(p);
+    struct cc_delta *d = &p->edit;
+    d->op = op;
+    d->n = n;
+    d->positions = calloc(n, sizeof(*d->positions));
+    if (op != CC_EDIT_DROP)
+        d->saved = calloc(n, sizeof(*d->saved));
+    if (!d->positions || (op != CC_EDIT_DROP && !d->saved))
+        return cc_fail(err, "Cannot allocate plan edit");
+    return 0;
+}
+
+int cc_plan_batch(struct cc_project *p, size_t source, int n, char **pairs, bool preview,
+                  struct cc_error *err)
+{
+    size_t before = p->n;
+    for (int i = 0; i < n; i += 2)
+        if (add_path(p, source, pairs[i], pairs[i + 1], err))
+            return -1;
+    if (cc_plan_check(p, err))
+        return -1;
+    uint64_t extra = 0, total = 0;
+    for (size_t i = 0; i < p->n; i++)
+        if (p->items[i].kind == CC_FILE) {
+            if (p->items[i].key.size > UINT64_MAX - total)
+                return cc_fail(err, "Plan size overflow");
+            if (i >= before)
+                extra += p->items[i].key.size;
+            total += p->items[i].key.size;
+        }
+    if (preview) {
+        fprintf(cc_output(), "impact\t%zu\t%llu\t%zu\t%llu\n", p->n - before,
+                (unsigned long long)extra, p->duplicates, (unsigned long long)total);
+        return 0;
+    }
+    if (before < p->n) {
+        if (remember(p, CC_EDIT_DROP, p->n - before, err))
+            return -1;
+        for (size_t i = before; i < p->n; i++)
+            p->edit.positions[i - before] = i;
+    }
+    fprintf(cc_output(), "Added %zu placements, %zu already covered\n", p->n - before,
+            p->duplicates);
+    return 0;
+}
+
+int cc_plan_edit(struct cc_project *p, const char *old, const char *new_name, struct cc_error *err)
+{
+    if (!cc_valid_path(old) || (new_name && !cc_valid_path(new_name)))
+        return cc_fail(err, "Invalid path");
+    size_t keep = 0, changed = 0;
+    for (size_t i = 0; i < p->n; i++)
+        if (cc_under(old, p->items[i].dest))
+            changed++;
+    if (!changed)
+        return cc_fail(err, "No planned destination matches");
+    if (remember(p, new_name ? CC_EDIT_RENAME : CC_EDIT_RESTORE, changed, err))
+        return -1;
+    size_t index = 0;
+    for (size_t i = 0; i < p->n; i++) {
+        struct cc_selection *a = &p->items[i];
+        if (cc_under(old, a->dest)) {
+            p->edit.positions[index] = i;
+            struct cc_selection *saved = &p->edit.saved[index++];
+            if (new_name) {
+                char *next = NULL;
+                if (asprintf(&next, "%s%s", new_name, a->dest + strlen(old)) < 0)
+                    return cc_fail(err, "Out of memory");
+                saved->dest = a->dest;
+                a->dest = next;
+            } else {
+                *saved = *a;
+                continue;
+            }
+        }
+        p->items[keep++] = *a;
+    }
+    p->n = keep;
+    p->approved = false;
+    return cc_plan_check(p, err);
+}
+
+/* Retain a single reversible edit inside the project. Moving a tree stores
+ * only names. Adding a tree stores only the ordinals of its new placements. */
+int cc_plan_swap(struct cc_project *p, bool redo, struct cc_error *err)
+{
+    struct cc_delta *d = &p->edit;
+    if (!d->n || d->redo != redo)
+        return cc_fail(err, "No such reversible edit");
+    if (d->op == CC_EDIT_RENAME) {
+        for (size_t i = 0; i < d->n; i++) {
+            struct cc_selection *a = &p->items[d->positions[i]];
+            char *temp = a->dest;
+            a->dest = d->saved[i].dest;
+            d->saved[i].dest = temp;
+        }
+    } else if (d->op == CC_EDIT_DROP) {
+        d->saved = calloc(d->n, sizeof(*d->saved));
+        if (!d->saved)
+            return cc_fail(err, "Out of memory");
+        size_t keep = 0, j = 0;
+        for (size_t i = 0; i < p->n; i++) {
+            if (j < d->n && d->positions[j] == i)
+                d->saved[j++] = p->items[i];
+            else
+                p->items[keep++] = p->items[i];
+        }
+        p->n = keep;
+        d->op = CC_EDIT_RESTORE;
+    } else {
+        struct cc_selection *items = calloc(p->n + d->n, sizeof(*items));
+        if (!items)
+            return cc_fail(err, "Out of memory");
+        size_t j = 0, k = 0;
+        for (size_t i = 0; i < p->n + d->n; i++) {
+            if (j < d->n && d->positions[j] == i)
+                items[i] = d->saved[j++];
+            else
+                items[i] = p->items[k++];
+        }
+        free(p->items);
+        free(d->saved);
+        d->saved = NULL;
+        p->items = items;
+        p->n += d->n;
+        p->capacity = p->n;
+        d->op = CC_EDIT_DROP;
+    }
+    d->redo = !d->redo;
+    p->approved = false;
+    return cc_plan_check(p, err);
+}
+
+void cc_drop_placement(struct cc_placement *item)
+{
+    for (size_t i = 0; i < item->count; i++)
+        cc_entry_clear(&item->origins[i].entry);
+    free(item->origins);
+    *item = (struct cc_placement){0};
+}
+
+int cc_matches(struct cc_project *p, const struct cc_key *key, struct cc_placement *item,
+               uint64_t *paths, uint64_t *sources, struct cc_error *err)
+{
+    *paths = *sources = 0;
+    for (size_t i = 0; i < p->count; i++) {
+        struct cc_source *s = p->sources + i;
+        if (!s->catalog)
+            continue;
+        struct cc_group g = {0};
+        int rc = cc_find(s->catalog, key, &g, err);
+        if (rc < 0)
+            return -1;
+        if (rc)
+            continue;
+        (*sources)++;
+        *paths += g.count;
+        if (!item)
+            continue;
+        if (*paths > SIZE_MAX / sizeof(*item->origins))
+            return cc_fail(err, "Too many origins");
+        struct cc_origin *list = realloc(item->origins, *paths * sizeof(*list));
+        if (!list)
+            return cc_fail(err, "Out of memory");
+        item->origins = list;
+        for (uint64_t nth = 0; nth < g.count; nth++) {
+            uint64_t row;
+            struct cc_origin *o = list + item->count++;
+            *o = (struct cc_origin){.root = (char *)s->info->root,
+                                    .label = (char *)s->info->label,
+                                    .live = s->online ? s->binding : NULL,
+                                    .eligible = true};
+            memcpy(o->uuid, s->uuid, 37);
+            if (cc_occurrence(s->catalog, &g, nth, &row, err) ||
+                cc_row(s->catalog, row, &o->entry, err) || !o->entry.verified ||
+                cc_key_cmp(&o->entry.key, key))
+                return cc_fail(err, "Inconsistent occurrence list");
+        }
+    }
+    return 0;
+}
+
+static int resolve(struct cc_project *p, struct cc_selection *a, struct cc_placement *item,
+                   struct cc_error *err)
+{
+    struct cc_source *s = p->sources + a->source;
+    item->dest = a->dest;
+    if (a->kind == CC_FILE && a->key.size) {
+        uint64_t paths, sources;
+        if (cc_matches(p, &a->key, item, &paths, &sources, err))
+            return -1;
+        for (size_t i = 0; i < item->count; i++) {
+            struct cc_origin *o = item->origins + i;
+            if (!strcmp(o->uuid, s->uuid) && !strcmp(o->entry.path, a->path)) {
+                struct cc_origin first = item->origins[0];
+                item->origins[0] = *o;
+                *o = first;
+                return 0;
+            }
+        }
+    } else {
+        item->origins = calloc(1, sizeof(*item->origins));
+        if (!item->origins)
+            return cc_fail(err, "Out of memory");
+        item->count = 1;
+        struct cc_origin *o = item->origins;
+        memcpy(o->uuid, s->uuid, 37);
+        o->label = (char *)s->info->label;
+        o->root = (char *)s->info->root;
+        o->live = s->online ? s->binding : NULL;
+        o->eligible = true;
+        if (!cc_lookup(s->catalog, a->path, &o->entry, err) && a->kind == (uint32_t)o->entry.kind &&
+            (a->kind == CC_DIR || (o->entry.verified && !cc_key_cmp(&o->entry.key, &a->key))))
+            return 0;
+    }
+    return cc_fail(err, "Review required: chosen origin missing or changed: %s", a->path);
+}
+
+int cc_plan_run(struct cc_project *p, const char *target, bool run, struct cc_error *err)
+{
+    if (!p->n || p->missing)
+        return cc_fail(err, "No placements or a linked catalog is missing");
+    if (target && !p->approved)
+        return cc_fail(err, "Review and approve the current plan first");
+    struct cc_placement *items = calloc(target ? p->n : 1, sizeof(*items));
+    if (!items)
+        return cc_fail(err, "Out of memory");
+    int rc = 0;
+    for (size_t i = 0; i < p->n; i++) {
+        struct cc_placement *item = items + (target ? i : 0);
+        rc = resolve(p, &p->items[i], item, err);
+        if (!target)
+            cc_drop_placement(item);
+        if (rc)
+            break;
+    }
+    if (!rc && !target) {
+        for (size_t i = 0; i < p->count; i++)
+            memcpy(p->sources[i].token, p->sources[i].info->token, 37);
+        p->approved = true;
+    }
+    if (!rc && target)
+        rc = run ? cc_execute(target, items, p->n, err) : cc_preflight(target, items, p->n, err);
+    if (target && run) {
+        for (size_t i = 0; i < p->n; i++)
+            for (size_t j = 0; j < items[i].count; j++) {
+                struct cc_origin *o = items[i].origins + j;
+                if (!o->observed_change)
+                    continue;
+                struct cc_source *s = p->sources + cc_source_id(p, o->uuid);
+                if (!s->online)
+                    continue;
+                s->online = false;
+                struct cc_error secondary = {0};
+                if (cc_scan(s->file, s->binding, s->info->label, s->info->note, NULL, 0, true,
+                            &secondary)) {
+                    cc_progress("Source %s requires refresh: %s\n", s->uuid, secondary.message);
+                    rc = cc_fail(err, "Could not refresh a changed source");
+                }
+            }
+    }
+    if (target)
+        for (size_t i = 0; i < p->n; i++)
+            cc_drop_placement(items + i);
+    free(items);
+    return rc;
+}

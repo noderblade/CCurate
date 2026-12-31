@@ -1,0 +1,65 @@
+#ifndef CC_BASE_H
+#define CC_BASE_H
+#include <signal.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+struct cc_error {
+    char message[1024];
+};
+struct cc_key {
+    uint8_t sha512[64];
+    uint64_t size;
+};
+enum cc_kind { CC_FILE = 1, CC_DIR, CC_LINK, CC_SPECIAL };
+struct cc_entry {
+    uint64_t row;
+    char *path; /* caller frees using cc_entry_clear */
+    uint8_t *metadata;
+    size_t metadata_size;
+    struct cc_key key; /* size valid even if unverified */
+    int64_t mtime_ns, atime_ns, ctime_ns, btime_ns;
+    uint32_t mode, uid, gid;
+    enum cc_kind kind;
+    bool verified;
+};
+struct cc_group {
+    struct cc_key key;
+    uint64_t index, count, locator;
+};
+struct cc_info {
+    char uuid[37], token[37];
+    const char *root, *label, *note;
+    const char *const *exclude;
+    size_t n_exclude;
+    uint64_t rows, files, groups, logical_bytes, unique_bytes, unverified, empty, dirs;
+    int64_t scanned;
+};
+void cc_entry_clear(struct cc_entry *entry);
+int cc_fail(struct cc_error *err, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+int cc_uuid(char out[37], struct cc_error *err);
+int cc_hash_fd(int fd, struct cc_key *out, struct cc_error *err); /* reads from current position */
+int cc_sha256(const void *data, size_t len, uint8_t out[32]);
+int cc_key_cmp(const struct cc_key *a, const struct cc_key *b);
+char *cc_join(const char *root, const char *rel);
+bool cc_valid_path(const char *rel); /* nonempty safe POSIX relative path */
+void cc_hex(const uint8_t *in, size_t len, char *out);
+extern _Thread_local atomic_int cc_interrupted;
+extern _Thread_local atomic_int *cc_stop_token;
+#define cc_cancelled (*(cc_stop_token ? cc_stop_token : &cc_interrupted))
+typedef void (*cc_progress_fn)(void *context, const char *message);
+void cc_progress(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+FILE *cc_output(void);
+struct cc_job {
+    FILE *output;
+    const char *expected;
+    atomic_int *cancel;
+    cc_progress_fn progress;
+    void *context;
+};
+extern _Thread_local struct cc_job *cc_active_job;
+int cc_run(struct cc_job *job, int argc, char **argv, struct cc_error *err);
+#endif

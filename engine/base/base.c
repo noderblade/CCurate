@@ -1,0 +1,168 @@
+#include "ccurate/base.h"
+
+#include <errno.h>
+#include <openssl/evp.h>
+#include <openssl/rand.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+_Thread_local atomic_int cc_interrupted;
+_Thread_local atomic_int *cc_stop_token;
+_Thread_local struct cc_job *cc_active_job;
+
+FILE *cc_output(void)
+{
+    return cc_active_job && cc_active_job->output ? cc_active_job->output : stdout;
+}
+
+void cc_progress(const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    if (cc_active_job && cc_active_job->progress) {
+        char line[1024];
+        vsnprintf(line, sizeof(line), fmt, args);
+        cc_active_job->progress(cc_active_job->context, line);
+    } else {
+        vfprintf(stderr, fmt, args);
+    }
+    va_end(args);
+}
+
+int cc_fail(struct cc_error *err, const char *fmt, ...)
+{
+    if (err) {
+        va_list args;
+        va_start(args, fmt);
+        vsnprintf(err->message, sizeof(err->message), fmt, args);
+        va_end(args);
+    }
+    return -1;
+}
+
+void cc_entry_clear(struct cc_entry *entry)
+{
+    if (entry) {
+        free(entry->metadata);
+        free(entry->path);
+        memset(entry, 0, sizeof(*entry));
+    }
+}
+
+void cc_hex(const uint8_t *in, size_t length, char *out)
+{
+    static const char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < length; ++i) {
+        *out++ = digits[in[i] >> 4];
+        *out++ = digits[in[i] & 15];
+    }
+    *out = 0;
+}
+
+int cc_uuid(char out[37], struct cc_error *err)
+{
+    unsigned char b[16];
+    if (RAND_bytes(b, sizeof(b)) != 1) {
+        return cc_fail(err, "Cannot generate a source identifier");
+    }
+    b[6] = 0x40 | (b[6] & 15);
+    b[8] = 0x80 | (b[8] & 63);
+    char hex[33];
+    cc_hex(b, sizeof(b), hex);
+    snprintf(out, 37, "%.8s-%.4s-%.4s-%.4s-%.12s", hex, hex + 8, hex + 12, hex + 16, hex + 20);
+    return 0;
+}
+
+int cc_sha256(const void *data, size_t length, uint8_t out[32])
+{
+    unsigned int n;
+    return EVP_Digest(data, length, out, &n, EVP_sha256(), NULL) == 1 && n == 32 ? 0 : -1;
+}
+
+int cc_hash_fd(int fd, struct cc_key *out, struct cc_error *err)
+{
+    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    struct cc_key key = {0};
+    unsigned char buf[65536];
+    unsigned int n;
+    int rc = -1;
+    if (!ctx || EVP_DigestInit_ex(ctx, EVP_sha512(), NULL) != 1) {
+        goto crypto_error;
+    }
+    while (!cc_cancelled) {
+        ssize_t got = read(fd, buf, sizeof(buf));
+        if (got < 0 && errno == EINTR) {
+            continue;
+        }
+        if (got < 0) {
+            cc_fail(err, "Read failed: %s", strerror(errno));
+            goto done;
+        }
+        if (!got) {
+            if (EVP_DigestFinal_ex(ctx, key.sha512, &n) != 1 || n != 64) {
+                goto crypto_error;
+            }
+            *out = key;
+            rc = 0;
+            goto done;
+        }
+        if (key.size > UINT64_MAX - (uint64_t)got || EVP_DigestUpdate(ctx, buf, (size_t)got) != 1) {
+            goto crypto_error;
+        }
+        key.size += (uint64_t)got;
+    }
+    cc_fail(err, "Cancelled");
+    goto done;
+crypto_error:
+    cc_fail(err, "SHA-512 calculation failed");
+done:
+    EVP_MD_CTX_free(ctx);
+    return rc;
+}
+
+int cc_key_cmp(const struct cc_key *a, const struct cc_key *b)
+{
+    int rc = memcmp(a->sha512, b->sha512, sizeof(a->sha512));
+    return rc ? rc : (a->size > b->size) - (a->size < b->size);
+}
+
+bool cc_valid_path(const char *rel)
+{
+    if (!rel || !*rel || *rel == '/') {
+        return false;
+    }
+    for (;;) {
+        const char *end = strchr(rel, '/');
+        size_t n = end ? (size_t)(end - rel) : strlen(rel);
+        if (!n || (n == 1 && *rel == '.') || (n == 2 && !memcmp(rel, "..", 2))) {
+            return false;
+        }
+        if (!end) {
+            return true;
+        }
+        rel = end + 1;
+    }
+}
+
+char *cc_join(const char *root, const char *rel)
+{
+    if (!root || !rel) {
+        return NULL;
+    }
+    size_t a = strlen(root), b = strlen(rel);
+    if (a > SIZE_MAX - b - 2) {
+        return NULL;
+    }
+    char *result = malloc(a + b + 2);
+    if (result) {
+        memcpy(result, root, a);
+        if (a && root[a - 1] != '/' && b) {
+            result[a++] = '/';
+        }
+        memcpy(result + a, rel, b + 1);
+    }
+    return result;
+}

@@ -1,0 +1,868 @@
+#include "ui.h"
+
+static const char *titles[] = {"Overview",       "Files",   "Disk Usage",       "Scan",
+                               "Virtual output", "Compare", "Preview",          "Copy jobs",
+                               "Add source",     "Find",    "Capacity Planner", "Analysis",
+                               "Actions",        "Archive"};
+
+static struct page *current(struct desk *d, int pane)
+{
+    GtkNotebook *book = GTK_NOTEBOOK(d->books[pane]);
+    GtkWidget *w = gtk_notebook_get_nth_page(book, gtk_notebook_get_current_page(book));
+    return w ? g_object_get_data(G_OBJECT(w), "page") : NULL;
+}
+
+static void switch_tab(GtkNotebook *book, GtkWidget *child, guint pos, gpointer data)
+{
+    struct desk *d = data;
+    (void)child;
+    (void)pos;
+    for (int i = 0; i < group_count; i++)
+        if (GTK_WIDGET(book) == d->books[i])
+            d->active = i;
+}
+
+static void page_focused(GtkEventControllerFocus *controller, gpointer data)
+{
+    struct desk *d = data;
+    GtkWidget *book = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(controller));
+    d->active = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(book), "group"));
+}
+
+static void free_page(gpointer data)
+{
+    struct page *p = data;
+    g_free(p->id);
+    g_free(p->path);
+    g_free(p->selection);
+    g_free(p->selection_id);
+    g_hash_table_unref(p->omit);
+    g_hash_table_unref(p->marks);
+    g_free(p->batch_dest);
+    g_ptr_array_unref(p->back);
+    g_ptr_array_unref(p->forward);
+    g_free(p);
+}
+
+static void close_tab(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    (void)button;
+    GtkNotebook *book = GTK_NOTEBOOK(gtk_widget_get_ancestor(p->box, GTK_TYPE_NOTEBOOK));
+    gtk_notebook_remove_page(book, gtk_notebook_page_num(book, p->box));
+}
+
+static void count_tabs(GtkNotebook *book, GtkWidget *child, guint page_num, gpointer data)
+{
+    (void)child;
+    (void)page_num;
+    struct desk *d = data;
+    if (GTK_WIDGET(book) != d->books[main_group])
+        gtk_widget_set_visible(GTK_WIDGET(book), gtk_notebook_get_n_pages(book) > 0);
+}
+
+static void move_tab(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    struct desk *d = p->desk;
+    GtkNotebook *old = GTK_NOTEBOOK(gtk_widget_get_ancestor(p->box, GTK_TYPE_NOTEBOOK));
+    GtkNotebook *next = GTK_NOTEBOOK(
+        d->books[(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(old), "group")) + 1) % group_count]);
+    GtkWidget *tab = gtk_notebook_get_tab_label(old, p->box);
+    (void)button;
+    g_object_ref(tab);
+    g_object_ref(p->box);
+    gtk_notebook_remove_page(old, gtk_notebook_page_num(old, p->box));
+    int n = gtk_notebook_append_page(next, p->box, tab);
+    gtk_notebook_set_tab_reorderable(next, p->box, TRUE);
+    gtk_notebook_set_tab_detachable(next, p->box, TRUE);
+    gtk_notebook_set_current_page(next, n);
+    g_object_unref(tab);
+    g_object_unref(p->box);
+}
+
+static struct page *new_tab(struct desk *d, enum view type, const char *id, int pane)
+{
+    GtkNotebook *book = GTK_NOTEBOOK(d->books[pane]);
+    struct page *p = g_new0(struct page, 1);
+    p->desk = d;
+    p->omit = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    p->type = type;
+    p->marks = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    p->back = g_ptr_array_new_with_free_func(g_free);
+    p->forward = g_ptr_array_new_with_free_func(g_free);
+    p->box = column(NULL, 0);
+    p->content = column(NULL, 10);
+    p->header = row(p->box, 6);
+    gtk_widget_add_css_class(p->header, "band");
+    gtk_widget_add_css_class(p->content, "pad");
+    scroll(p->box, p->content);
+    p->review = row(p->box, 6);
+    gtk_widget_add_css_class(p->review, "band");
+    gtk_widget_set_visible(p->review, FALSE);
+    p->actions = row(p->box, 8);
+    replace(&p->id, id);
+    replace(&p->path, "");
+    g_object_set_data_full(G_OBJECT(p->box), "page", p, free_page);
+    GtkWidget *tab = row(NULL, 3);
+    char **s = lookup(d, id);
+    g_autofree char *title =
+        s ? g_strdup_printf("%s   /   %s", s[label], titles[type]) : g_strdup(titles[type]);
+    GtkWidget *title_w = caption(tab, NULL, "%s", title);
+    gtk_label_set_width_chars(
+        GTK_LABEL(title_w),
+        CLAMP((int)g_utf8_strlen(gtk_label_get_text(GTK_LABEL(title_w)), -1) + 2, 10, 26));
+    GtkWidget *move = action(tab, "⇥", NULL, G_CALLBACK(move_tab), p);
+    gtk_widget_set_tooltip_text(move, "Move to the next group · Ctrl+M");
+    gtk_widget_set_tooltip_text(action(tab, "×", NULL, G_CALLBACK(close_tab), p), "Close tab");
+    int n = gtk_notebook_append_page(book, p->box, tab);
+    gtk_notebook_set_tab_reorderable(book, p->box, TRUE);
+    gtk_notebook_set_tab_detachable(book, p->box, TRUE);
+    gtk_notebook_set_current_page(book, n);
+    d->active = pane;
+    return p;
+}
+
+struct page *show(struct desk *d, enum view type, const char *id, int pane)
+{
+    for (int i = 0; i < group_count; i++) {
+        GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
+        for (int j = 0; j < gtk_notebook_get_n_pages(book); j++) {
+            GtkWidget *w = gtk_notebook_get_nth_page(book, j);
+            struct page *p = g_object_get_data(G_OBJECT(w), "page");
+            if (p->type == type && !g_strcmp0(p->id, id ? id : "")) {
+                gtk_notebook_set_current_page(book, j);
+                d->active = i;
+                if (type == jobs || (type == preview && !p->pinned))
+                    render(p);
+                return p;
+            }
+        }
+    }
+    struct page *p = new_tab(d, type, id, pane);
+    render(p);
+    return p;
+}
+
+void go(GtkWidget *button, gpointer context)
+{
+    enum view type = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "type"));
+    char *id = g_object_get_data(G_OBJECT(button), "id");
+    show(context, type, id, type == output ? side_group : main_group);
+}
+
+GtkWidget *link_view(GtkWidget *parent, struct desk *d, enum view type, const char *id,
+                     const char *title, const char *style)
+{
+    GtkWidget *b = action(parent, title, style, G_CALLBACK(go), d);
+    g_object_set_data(G_OBJECT(b), "type", GINT_TO_POINTER(type));
+    g_object_set_data_full(G_OBJECT(b), "id", g_strdup(id), g_free);
+    return b;
+}
+
+void render(struct page *p)
+{
+    struct desk *d = p->desk;
+    clear_box(p->content);
+    clear_box(p->header);
+    clear_box(p->actions);
+    clear_box(p->review);
+    gtk_widget_set_visible(p->review, FALSE);
+    p->table = p->headings = p->summary = p->apply = NULL;
+    p->impact_pending = p->impact_valid = FALSE;
+    p->serial++;
+    p->entry = NULL;
+    char **s = lookup(d, p->id);
+    if (*p->id && !s) {
+        caption(p->content, "gold", "Source unavailable. Attach its catalog to continue.");
+        return;
+    }
+    switch (p->type) {
+    case overview:
+    case compare:
+    case capacity:
+    case usage:
+        dashboard(p);
+        break;
+    case scan:
+    case add_source:
+        edit_source(p);
+        break;
+    case files:
+    case preview:
+    case search:
+        browse(p);
+        break;
+    case commands:
+        hotkeys(p);
+        break;
+    default:
+        transfer(p);
+    }
+}
+
+static void expand_source(GtkExpander *expander, GParamSpec *spec, gpointer data)
+{
+    struct desk *d = data;
+    (void)spec;
+    const char *id = g_object_get_data(G_OBJECT(expander), "source-id");
+    if (gtk_expander_get_expanded(expander))
+        g_hash_table_add(d->expanded, g_strdup(id));
+    else
+        g_hash_table_remove(d->expanded, id);
+}
+
+static void explorer(struct desk *d)
+{
+    GtkWidget *box = d->tree;
+    g_hash_table_remove_all(d->stats);
+    clear_box(box);
+    caption(box, "small", "PROJECT EXPLORER");
+    caption(box, "strong", "⌄   %s", d->name);
+    link_view(box, d, overview, NULL, "  ◫    Overview", NULL);
+    link_view(box, d, search, NULL, "  ⌕    All content", NULL);
+    put(box, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
+    GtkWidget *line = row(box, 0);
+    stretch(caption(line, "small", "⌄   SOURCES    %u", d->sources->len));
+    link_view(line, d, add_source, NULL, "＋", "link");
+    for (guint i = 0; i < d->sources->len; i++) {
+        char **s = g_ptr_array_index(d->sources, i);
+        GtkWidget *expander = put(box, gtk_expander_new(NULL), NULL);
+        GtkWidget *name = row(NULL, 6);
+        gtk_expander_set_label_widget(GTK_EXPANDER(expander), name);
+        if (i < 26)
+            caption(name, "link", "%c", 'A' + i);
+        else
+            caption(name, "link", "%u", i + 1);
+        stretch(caption(name, "strong", "%s", s[label]));
+        gboolean missing = s[field_count] && !strcmp(s[field_count], "missing");
+        gboolean stale = s[field_count] && !strcmp(s[field_count], "changed");
+        caption(name,
+                missing || stale ? "gold"
+                : *s[root]       ? "mint"
+                                 : "sub",
+                "%s",
+                missing    ? "Missing"
+                : stale    ? "Changed"
+                : *s[root] ? "Online"
+                           : "Offline");
+        GtkWidget *details = column(NULL, 1);
+        gtk_expander_set_child(GTK_EXPANDER(expander), details);
+        gtk_expander_set_expanded(GTK_EXPANDER(expander),
+                                  g_hash_table_contains(d->expanded, s[uuid]));
+        g_object_set_data_full(G_OBJECT(expander), "source-id", g_strdup(s[uuid]), g_free);
+        g_signal_connect(expander, "notify::expanded", G_CALLBACK(expand_source), d);
+        if (missing) {
+            link_view(details, d, scan, s[uuid], "   Locate catalog…", "gold");
+            continue;
+        }
+        g_autofree char *bytes = size_text(s[distinct]);
+        g_autofree char *db = size_text(s[catalog_size]);
+        caption(details, "sub", "%s distinct    ·    %s files", bytes, s[n_files]);
+        guint64 all = g_ascii_strtoull(s[logical], NULL, 10);
+        guint64 one = g_ascii_strtoull(s[distinct], NULL, 10);
+        if (!atoi(s[pending]) && one <= all) {
+            g_autofree char *local = g_format_size_full(all - one, G_FORMAT_SIZE_IEC_UNITS);
+            caption(details, "sub", "Local repeats    %s", local);
+        }
+        GtkWidget *stats = caption(details, "sub", "Shared    /    Open Overview");
+        g_hash_table_insert(d->stats, g_strdup(s[uuid]), stats);
+        caption(details, "sub", "Catalog    %s", db);
+        link_view(details, d, files, s[uuid], "   Files", NULL);
+        link_view(details, d, usage, s[uuid], "   Disk Usage", NULL);
+        link_view(details, d, scan, s[uuid], "   Scan and details", NULL);
+    }
+    put(box, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
+    link_view(box, d, compare, NULL, "  ⚯    Compare", NULL);
+    link_view(box, d, analysis, NULL, "  ≡    Analysis", NULL);
+    link_view(box, d, capacity, NULL, "  ▥    Capacity Planner", NULL);
+    put(box, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
+    link_view(box, d, output, NULL, "  ⇥    Virtual output", "gold");
+    link_view(box, d, jobs, NULL, "  ◷    Copy jobs", NULL);
+    link_view(box, d, archive, NULL, "  ☐    Archive", NULL);
+    put(box, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
+    link_view(box, d, add_source, NULL, "  ＋    Add source", "link");
+}
+
+static void status_done(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    (void)p;
+    gboolean again = d->loading == 2;
+    d->loading = 0;
+    if (again) {
+        update_project(d);
+        return;
+    }
+    if (error || !lines[0]) {
+        if (d->restoring)
+            home_screen(d);
+        return;
+    }
+    g_auto(GStrv) head = fields(lines[0], 5);
+    if (!head || strcmp(head[0], "project")) {
+        message(d, "Could not read project status");
+        return;
+    }
+    replace(&d->name, head[1]);
+    g_strlcpy(d->snapshot, head[5] ? head[5] : "", sizeof(d->snapshot));
+    d->approved = atoi(head[2]);
+    d->placements = g_ascii_strtoull(head[3], NULL, 10);
+    d->planned = g_ascii_strtoull(head[4], NULL, 10);
+    g_ptr_array_set_size(d->sources, 0);
+    d->unavailable = FALSE;
+    for (int i = 1; lines[i]; i++) {
+        g_auto(GStrv) s = fields(lines[i], field_count);
+        if (s && !strcmp(s[0], "source")) {
+            if (s[field_count] && strcmp(s[field_count], "current"))
+                d->unavailable = TRUE;
+            g_ptr_array_add(d->sources, g_steal_pointer(&s));
+        }
+    }
+    if (d->unavailable)
+        d->approved = FALSE;
+    gtk_label_set_text(GTK_LABEL(d->project_title), d->name);
+    gtk_widget_set_visible(d->home, FALSE);
+    gtk_widget_set_visible(g_object_get_data(G_OBJECT(d->window), "tools"), TRUE);
+    gtk_widget_set_visible(d->workspace, TRUE);
+    explorer(d);
+    if (d->restoring) {
+        g_file_set_contents(d->recent, d->project, -1, NULL);
+        reload_layout(d);
+        return;
+    }
+    for (int i = 0; i < group_count; i++) {
+        GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
+        for (int j = 0; j < gtk_notebook_get_n_pages(book); j++) {
+            GtkWidget *w = gtk_notebook_get_nth_page(book, j);
+            struct page *tab = g_object_get_data(G_OBJECT(w), "page");
+            g_hash_table_remove_all(tab->marks);
+            g_clear_pointer(&tab->batch_dest, g_free);
+            char **s = lookup(d, tab->id);
+            if (s) {
+                GtkWidget *tab_label = gtk_notebook_get_tab_label(book, tab->box);
+                GtkWidget *title_w = gtk_widget_get_first_child(tab_label);
+                g_autofree char *new_title =
+                    g_strdup_printf("%s   /   %s", s[label], titles[tab->type]);
+                g_autofree char *title_text = g_utf8_make_valid(new_title, -1);
+                gtk_label_set_text(GTK_LABEL(title_w), title_text);
+                gtk_widget_set_tooltip_text(title_w, title_text);
+            }
+            if (tab->type != add_source || d->new_id)
+                render(tab);
+        }
+    }
+    if (d->new_id && lookup(d, d->new_id)) {
+        show(d, scan, d->new_id, main_group);
+        g_clear_pointer(&d->new_id, g_free);
+    }
+}
+
+void update_project(struct desk *d)
+{
+    if (!d->loading) {
+        d->loading = 1;
+        request(d, NULL, status_done, "status", d->project, NULL);
+    } else
+        d->loading = 2;
+}
+
+void changed(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    (void)p;
+    if (!error && lines && lines[0] && g_uuid_string_is_valid(lines[0])) {
+        replace(&d->new_id, lines[0]);
+        g_hash_table_add(d->expanded, g_strdup(d->new_id));
+    }
+    if (!error || !d->restoring)
+        update_project(d);
+    else
+        home_screen(d);
+}
+
+void reset_tabs(struct desk *d)
+{
+    if (d->busy)
+        return;
+    d->generation++;
+    d->restoring = TRUE;
+    d->loading = 0;
+    g_hash_table_remove_all(d->expanded);
+    g_string_truncate(d->log, 0);
+    replace(&d->dest, "");
+    replace(&d->target, "");
+    replace(&d->selected, "");
+    replace(&d->selected_id, "");
+    for (int i = 0; i < group_count; i++) {
+        GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
+        while (gtk_notebook_get_n_pages(book))
+            gtk_notebook_remove_page(book, -1);
+    }
+}
+
+void load_project(struct desk *d, const char *path)
+{
+    if (d->busy)
+        return;
+    reset_tabs(d);
+    replace(&d->project, path);
+    update_project(d);
+}
+
+static void saved(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    (void)p;
+    (void)lines;
+    if (error)
+        d->closing = FALSE;
+    else if (d->closing)
+        gtk_window_destroy(GTK_WINDOW(d->window));
+    else
+        message(d, "Workspace saved");
+}
+
+void save_layout(struct desk *d)
+{
+    g_autoptr(GKeyFile) key = g_key_file_new();
+    g_key_file_set_boolean(key, "ui", "light", d->light);
+    g_key_file_set_boolean(key, "ui", "reversed", d->reversed);
+    g_key_file_set_string(key, "ui", "dest", d->dest);
+    g_key_file_set_integer(key, "ui", "active", d->active);
+    for (guint i = 0; i < d->sources->len; i++) {
+        char **s = g_ptr_array_index(d->sources, i);
+        if (g_hash_table_contains(d->expanded, s[uuid]))
+            g_key_file_set_boolean(key, "expanded", s[uuid], TRUE);
+    }
+    for (int i = 0; i < group_count; i++) {
+        GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
+        g_autofree char *group = g_strdup_printf("group%d", i);
+        int n = gtk_notebook_get_n_pages(book);
+        g_key_file_set_integer(key, group, "tabs", n);
+        g_key_file_set_integer(key, group, "pos", gtk_paned_get_position(GTK_PANED(d->panes[i])));
+        g_key_file_set_integer(key, group, "active", gtk_notebook_get_current_page(book));
+        for (int j = 0; j < n; j++) {
+            GtkWidget *w = gtk_notebook_get_nth_page(book, j);
+            struct page *p = g_object_get_data(G_OBJECT(w), "page");
+            g_autofree char *section = g_strdup_printf("tab%d.%d", i, j);
+            g_key_file_set_integer(key, section, "view", p->type);
+            g_key_file_set_integer(key, section, "sort", p->sort_key);
+            g_key_file_set_integer_list(key, section, "widths", p->widths, G_N_ELEMENTS(p->widths));
+            g_key_file_set_string(key, section, "id", p->id);
+            g_key_file_set_uint64(key, section, "offset", p->offset);
+            g_key_file_set_boolean(key, section, "pinned", p->pinned);
+            for (guint k = 0; k < d->sources->len; k++) {
+                char **s = g_ptr_array_index(d->sources, k);
+                if (g_hash_table_contains(p->omit, s[uuid]))
+                    g_key_file_set_boolean(key, section, s[uuid], TRUE);
+            }
+            g_autofree char *path = g_base64_encode((const guchar *)p->path, strlen(p->path));
+            g_key_file_set_string(key, section, "path", path);
+            if (p->selection_id)
+                g_key_file_set_string(key, section, "selection-id", p->selection_id);
+            if (p->selection) {
+                g_autofree char *sel =
+                    g_base64_encode((const guchar *)p->selection, strlen(p->selection));
+                g_key_file_set_string(key, section, "selection", sel);
+            }
+        }
+    }
+    g_autofree char *data = g_key_file_to_data(key, NULL, NULL);
+    g_autofree char *encoded = g_base64_encode((guchar *)data, strlen(data));
+    request(d, NULL, saved, "layout-save", d->project, encoded, NULL);
+}
+
+static char *layout_string(GKeyFile *key, const char *section, const char *field)
+{
+    g_autofree char *data = g_key_file_get_string(key, section, field, NULL);
+    if (!data || !*data)
+        return g_strdup("");
+    gsize len = 0;
+    g_autofree guchar *raw = g_base64_decode(data, &len);
+    return len ? g_strndup((char *)raw, len) : g_strdup("");
+}
+
+static void reverse_groups(struct desk *d, gboolean reversed)
+{
+    if (reversed == d->reversed)
+        return;
+    GtkPaned *pane = GTK_PANED(d->panes[1]);
+    GtkWidget *a = g_object_ref(gtk_paned_get_start_child(pane));
+    GtkWidget *b = g_object_ref(gtk_paned_get_end_child(pane));
+    gtk_paned_set_start_child(pane, NULL);
+    gtk_paned_set_end_child(pane, NULL);
+    gtk_paned_set_start_child(pane, b);
+    gtk_paned_set_end_child(pane, a);
+    g_object_unref(a);
+    g_object_unref(b);
+    d->reversed = reversed;
+}
+
+static void restored(struct desk *d, struct page *unused, char **lines, const char *error)
+{
+    (void)unused;
+    g_autoptr(GKeyFile) key = g_key_file_new();
+    d->restoring = FALSE;
+    if (!error && lines[0] && lines[0][0]) {
+        gsize len;
+        g_autofree guchar *raw = g_base64_decode(lines[0], &len);
+        if (len && g_key_file_load_from_data(key, (char *)raw, len, G_KEY_FILE_NONE, NULL)) {
+            reverse_groups(d, g_key_file_get_boolean(key, "ui", "reversed", NULL));
+            d->light = g_key_file_get_boolean(key, "ui", "light", NULL);
+            theme(d);
+            g_autofree char *dest = g_key_file_get_string(key, "ui", "dest", NULL);
+            replace(&d->dest, dest);
+            for (guint i = 0; i < d->sources->len; i++) {
+                char **s = g_ptr_array_index(d->sources, i);
+                if (g_key_file_get_boolean(key, "expanded", s[uuid], NULL))
+                    g_hash_table_add(d->expanded, g_strdup(s[uuid]));
+            }
+            explorer(d);
+            for (int i = 0; i < group_count; i++) {
+                g_autofree char *group = g_strdup_printf("group%d", i);
+                int n = g_key_file_get_integer(key, group, "tabs", NULL);
+                int pos = g_key_file_get_integer(key, group, "pos", NULL);
+                if (pos > 0)
+                    gtk_paned_set_position(GTK_PANED(d->panes[i]), pos);
+                for (int j = 0; j < MIN(n, 64); j++) {
+                    g_autofree char *section = g_strdup_printf("tab%d.%d", i, j);
+                    int type = g_key_file_get_integer(key, section, "view", NULL);
+                    if (type < 0 || type >= view_count || type == add_source)
+                        continue;
+                    g_autofree char *id = g_key_file_get_string(key, section, "id", NULL);
+                    if ((type == scan || type == usage || type == files) && !lookup(d, id))
+                        continue;
+                    struct page *p = new_tab(d, type, id, i);
+                    int order = g_key_file_get_integer(key, section, "sort", NULL);
+                    if (order >= -6 && order <= 6)
+                        p->sort_key = order;
+                    gsize width_count = 0;
+                    g_autofree int *widths =
+                        g_key_file_get_integer_list(key, section, "widths", &width_count, NULL);
+                    for (gsize c = 0; c < MIN(width_count, G_N_ELEMENTS(p->widths)); c++)
+                        p->widths[c] = CLAMP(widths[c], 0, 800);
+                    p->offset = g_key_file_get_uint64(key, section, "offset", NULL);
+                    g_free(p->path);
+                    p->path = layout_string(key, section, "path");
+                    p->selection = layout_string(key, section, "selection");
+                    p->selection_id = g_key_file_get_string(key, section, "selection-id", NULL);
+                    p->pinned = g_key_file_get_boolean(key, section, "pinned", NULL);
+                    for (guint k = 0; k < d->sources->len; k++) {
+                        char **s = g_ptr_array_index(d->sources, k);
+                        if (g_key_file_get_boolean(key, section, s[uuid], NULL))
+                            g_hash_table_add(p->omit, g_strdup(s[uuid]));
+                    }
+                    if (type == preview) {
+                        replace(&d->selected_id, p->path);
+                        replace(&d->selected, p->selection);
+                    }
+                    render(p);
+                }
+                gtk_notebook_set_current_page(GTK_NOTEBOOK(d->books[i]),
+                                              g_key_file_get_integer(key, group, "active", NULL));
+            }
+            d->active =
+                CLAMP(g_key_file_get_integer(key, "ui", "active", NULL), 0, group_count - 1);
+        }
+    }
+    if (!current(d, main_group))
+        show(d, overview, NULL, main_group);
+    message(d, d->unavailable ? "A catalog has changed or is missing. Review source details."
+               : d->approved  ? "Approved    /    No transfer running"
+                              : "Draft    /    Ready");
+}
+
+void reload_layout(struct desk *d)
+{
+    request(d, NULL, restored, "layout-load", d->project, NULL);
+}
+
+static gboolean closing(GtkWindow *window, gpointer data)
+{
+    struct desk *d = data;
+    (void)window;
+    if (d->busy) {
+        message(d, "A project change is still running. Wait for it to finish before closing.");
+        return TRUE;
+    }
+    if (!d->project || !*d->project || d->restoring)
+        return FALSE;
+    if (!d->closing) {
+        d->closing = TRUE;
+        save_layout(d);
+    }
+    return TRUE;
+}
+
+static void home_clicked(GtkWidget *button, gpointer data)
+{
+    struct desk *d = data;
+    (void)button;
+    if (d->busy)
+        message(d, "A project change is still running.");
+    else {
+        if (*d->project && !d->restoring)
+            save_layout(d);
+        home_screen(d);
+    }
+}
+
+static void toggle_style(GtkWidget *button, gpointer data)
+{
+    struct desk *d = data;
+    (void)button;
+    d->light = !d->light;
+    theme(d);
+}
+
+static void workspace_layout(GtkWidget *button, gpointer data)
+{
+    struct desk *d = data;
+    int mode = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "mode"));
+    GtkPopover *popover = GTK_POPOVER(gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER));
+    gtk_popover_popdown(popover);
+    if (mode == 2) {
+        struct page *p = current(d, d->active);
+        if (!p)
+            return;
+        struct page *copy =
+            new_tab(d, p->type, p->id, d->active == side_group ? main_group : side_group);
+        replace(&copy->path, p->path);
+        replace(&copy->selection, p->selection);
+        replace(&copy->selection_id, p->selection_id);
+        copy->offset = p->offset;
+        render(copy);
+    } else if (mode == 3) {
+        GtkWidget *tree = gtk_paned_get_start_child(GTK_PANED(d->panes[0]));
+        gtk_widget_set_visible(tree, !gtk_widget_get_visible(tree));
+    } else {
+        reverse_groups(d, mode == 1);
+        show(d, output, NULL, side_group);
+        gtk_paned_set_position(GTK_PANED(d->panes[1]), mode == 1 ? 420 : 680);
+    }
+}
+
+static void save_clicked(GtkWidget *button, gpointer data)
+{
+    struct desk *d = data;
+    (void)button;
+    if (!d->busy && !d->restoring && *d->project)
+        save_layout(d);
+}
+
+static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
+                            GdkModifierType state, gpointer data)
+{
+    struct desk *d = data;
+    (void)keys;
+    (void)code;
+    if (!*d->project || d->restoring || !gtk_widget_get_visible(d->workspace))
+        return FALSE;
+    struct page *p = current(d, d->active);
+    if ((state & GDK_ALT_MASK) && p && p->type == files &&
+        (key == GDK_KEY_Left || key == GDK_KEY_Right)) {
+        history(p, key == GDK_KEY_Right);
+        return TRUE;
+    }
+    if (state & GDK_CONTROL_MASK) {
+        switch (key) {
+        case GDK_KEY_Tab:
+        case GDK_KEY_ISO_Left_Tab: {
+            GtkNotebook *book = GTK_NOTEBOOK(d->books[d->active]);
+            int n = gtk_notebook_get_n_pages(book);
+            int next = gtk_notebook_get_current_page(book) + ((state & GDK_SHIFT_MASK) ? -1 : 1);
+            if (n)
+                gtk_notebook_set_current_page(book, (next + n) % n);
+            break;
+        }
+        case GDK_KEY_k:
+            show(d, search, NULL, main_group);
+            break;
+        case GDK_KEY_b:
+            show(d, overview, NULL, main_group);
+            break;
+        case GDK_KEY_l:
+            show(d, jobs, NULL, lower_group);
+            break;
+        case GDK_KEY_r:
+            if (p && p->type != add_source)
+                render(p);
+            break;
+        case GDK_KEY_s:
+            save_clicked(NULL, d);
+            break;
+        case GDK_KEY_w:
+            if (p)
+                close_tab(NULL, p);
+            break;
+        case GDK_KEY_m:
+            if (p)
+                move_tab(NULL, p);
+            break;
+        default:
+            return FALSE;
+        }
+    } else if (key == GDK_KEY_F5) {
+        if (p && (p->type == files || p->type == search))
+            add_selected(p);
+        else
+            message(d, "Select a file or folder first");
+    } else if (key == GDK_KEY_F1 || key == GDK_KEY_F2 || key == GDK_KEY_F9)
+        show(d, commands, NULL, main_group);
+    else
+        return FALSE;
+    return TRUE;
+}
+
+static GtkWidget *split(GtkWidget *first, GtkWidget *second, GtkOrientation direction, int pos)
+{
+    GtkWidget *splitter = gtk_paned_new(direction);
+    gtk_paned_set_start_child(GTK_PANED(splitter), first);
+    gtk_paned_set_end_child(GTK_PANED(splitter), second);
+    gtk_paned_set_position(GTK_PANED(splitter), pos);
+    gtk_paned_set_wide_handle(GTK_PANED(splitter), TRUE);
+    return splitter;
+}
+
+static gboolean smoke_done(gpointer data)
+{
+    gtk_window_destroy(GTK_WINDOW(data));
+    return G_SOURCE_REMOVE;
+}
+
+static void activate(GtkApplication *app, gpointer data)
+{
+    struct desk *d = data;
+    GtkWidget *win = d->window = gtk_application_window_new(app);
+    gtk_window_set_title(GTK_WINDOW(win), "CCurate");
+    gtk_window_set_default_size(GTK_WINDOW(win), 1520, 900);
+    gtk_widget_add_css_class(win, "cc");
+    d->style = gtk_css_provider_new();
+    gtk_style_context_add_provider_for_display(gtk_widget_get_display(win),
+                                               GTK_STYLE_PROVIDER(d->style),
+                                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    theme(d);
+    d->body = column(NULL, 0);
+    gtk_window_set_child(GTK_WINDOW(win), d->body);
+    GtkWidget *top = row(d->body, 6);
+    gtk_widget_add_css_class(top, "top");
+    caption(top, "accent", "  ▰");
+    action(top, "CCurate", "strong", G_CALLBACK(home_clicked), d);
+    action(top, "File", NULL, G_CALLBACK(home_clicked), d);
+    action(top, "Appearance", NULL, G_CALLBACK(toggle_style), d);
+    GtkWidget *tools = row(top, 5);
+    g_object_set_data(G_OBJECT(win), "tools", tools);
+    link_view(tools, d, commands, NULL, "Actions   F2", NULL);
+    GtkWidget *layout = put(tools, gtk_menu_button_new(), NULL);
+    gtk_menu_button_set_label(GTK_MENU_BUTTON(layout), "Layout");
+    GtkWidget *popover = gtk_popover_new();
+    GtkWidget *options = column(NULL, 4);
+    const char *names[] = {"Output right", "Output left", "Split active view", "Toggle Explorer"};
+    for (guint i = 0; i < G_N_ELEMENTS(names); i++) {
+        GtkWidget *b = action(options, names[i], NULL, G_CALLBACK(workspace_layout), d);
+        g_object_set_data(G_OBJECT(b), "mode", GUINT_TO_POINTER(i));
+    }
+    action(options, "Save layout    Ctrl+S", NULL, G_CALLBACK(save_clicked), d);
+    gtk_popover_set_child(GTK_POPOVER(popover), options);
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(layout), popover);
+    stretch(link_view(stretch(tools), d, search, NULL, "   ⌕     Find files           Ctrl K",
+                      "border"));
+    link_view(tools, d, jobs, NULL, "Activity", NULL);
+    d->activity = put(top, gtk_spinner_new(), NULL);
+
+    d->home = column(d->body, 0);
+    gtk_widget_set_vexpand(d->home, TRUE);
+    d->workspace = row(d->body, 0);
+    gtk_widget_set_vexpand(d->workspace, TRUE);
+    GtkWidget *rail = column(d->workspace, 13);
+    gtk_widget_add_css_class(rail, "side");
+    link_view(rail, d, overview, NULL, "◫", "strong");
+    link_view(rail, d, search, NULL, "⌕", "strong");
+    link_view(rail, d, compare, NULL, "⚯", "strong");
+    link_view(rail, d, jobs, NULL, "◷", "strong");
+    link_view(rail, d, output, NULL, "⇥", "strong");
+    d->tree = column(NULL, 6);
+    gtk_widget_add_css_class(d->tree, "side");
+    GtkWidget *tree = scroll(NULL, d->tree);
+    for (int i = 0; i < group_count; i++) {
+        GtkWidget *book = d->books[i] = gtk_notebook_new();
+        gtk_notebook_set_scrollable(GTK_NOTEBOOK(book), TRUE);
+        gtk_notebook_set_group_name(GTK_NOTEBOOK(book), "ccurate");
+        g_object_set_data(G_OBJECT(book), "group", GINT_TO_POINTER(i));
+        g_signal_connect(book, "switch-page", G_CALLBACK(switch_tab), d);
+        GtkEventController *focus = gtk_event_controller_focus_new();
+        g_signal_connect(focus, "enter", G_CALLBACK(page_focused), d);
+        gtk_widget_add_controller(book, focus);
+        g_signal_connect_after(book, "page-added", G_CALLBACK(count_tabs), d);
+        g_signal_connect_after(book, "page-removed", G_CALLBACK(count_tabs), d);
+        gtk_widget_set_visible(book, i == 0);
+    }
+    d->panes[1] = split(d->books[0], d->books[1], GTK_ORIENTATION_HORIZONTAL, 680);
+    d->panes[2] = split(d->panes[1], d->books[2], GTK_ORIENTATION_VERTICAL, 490);
+    d->panes[0] = split(tree, d->panes[2], GTK_ORIENTATION_HORIZONTAL, 270);
+    gtk_paned_set_resize_start_child(GTK_PANED(d->panes[0]), FALSE);
+    stretch(put(d->workspace, d->panes[0], NULL));
+    GtkWidget *bar = row(d->body, 14);
+    gtk_widget_add_css_class(bar, "status");
+    d->project_title = caption(bar, "brandbar", "CCURATE");
+    gtk_label_set_max_width_chars(GTK_LABEL(d->project_title), 24);
+    d->status = stretch(caption(bar, "mono", "Welcome    /    No project open"));
+    caption(bar, "small", "F1    Help     ");
+    GtkEventController *keys = gtk_event_controller_key_new();
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(key_pressed), d);
+    gtk_widget_add_controller(win, keys);
+    g_signal_connect(win, "close-request", G_CALLBACK(closing), d);
+    home_screen(d);
+    g_autofree char *last = NULL;
+    if (!strcmp(d->project, "--smoke"))
+        g_timeout_add(350, smoke_done, win);
+    else if (*d->project)
+        load_project(d, d->project);
+    else if (g_file_get_contents(d->recent, &last, NULL, NULL) && *last)
+        load_project(d, last);
+    gtk_window_present(GTK_WINDOW(win));
+}
+
+int main(int argc, char **argv)
+{
+    struct desk desk = {0};
+    g_autoptr(GtkApplication) app =
+        gtk_application_new("org.ccurate.desktop", G_APPLICATION_NON_UNIQUE);
+    g_autofree char *path = NULL;
+#ifdef __linux__
+    path = g_file_read_link("/proc/self/exe", NULL);
+#endif
+    if (!path)
+        path = g_find_program_in_path(argv[0]);
+    g_autofree char *folder = g_path_get_dirname(path ? path : argv[0]);
+    g_autofree char *settings = g_build_filename(g_get_user_config_dir(), "ccurate", NULL);
+    g_mkdir_with_parents(settings, 0700);
+    desk.recent = g_build_filename(settings, "last-project", NULL);
+#ifdef G_OS_WIN32
+    desk.cli = g_build_filename(folder, "ccurate.exe", NULL);
+#else
+    desk.cli = g_build_filename(folder, "ccurate", NULL);
+#endif
+    desk.log = g_string_new("");
+    desk.stats = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    desk.expanded = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    desk.sources = g_ptr_array_new_with_free_func((GDestroyNotify)g_strfreev);
+    desk.project = argc > 1 && !strcmp(argv[1], "--smoke") ? g_strdup("--smoke")
+                   : argc > 1                              ? g_canonicalize_filename(argv[1], NULL)
+                                                           : g_strdup("");
+    g_signal_connect(app, "activate", G_CALLBACK(activate), &desk);
+    int status = g_application_run(G_APPLICATION(app), 1, argv);
+    g_ptr_array_unref(desk.sources);
+    g_string_free(desk.log, TRUE);
+    g_hash_table_unref(desk.stats);
+    g_hash_table_unref(desk.expanded);
+    g_free(desk.new_id);
+    g_free(desk.name);
+    g_free(desk.recent);
+    g_free(desk.cli);
+    g_free(desk.dest);
+    g_free(desk.target);
+    g_free(desk.project);
+    g_free(desk.selected);
+    g_free(desk.selected_id);
+    g_clear_object(&desk.style);
+    return status;
+}

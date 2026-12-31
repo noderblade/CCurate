@@ -1,0 +1,47 @@
+#ifndef CC_TRANSFER_H
+#define CC_TRANSFER_H
+
+#include "ccurate/base.h"
+#include <stdio.h>
+
+/* Caller owns all fields. live is an independently confirmed mount or NULL.
+ * Execution reports observations back to the catalog owner via observed_change.
+ * The first occurrence supplies the approved metadata regardless of donor. */
+struct cc_origin {
+    char uuid[37];
+    char *label, *root, *live;
+    struct cc_entry entry;
+    bool eligible;
+    bool observed_change;
+};
+
+struct cc_placement {
+    char *dest;
+    struct cc_origin *origins;
+    size_t count;
+};
+
+int cc_preflight(const char *target, const struct cc_placement *items, size_t n,
+                 struct cc_error *err);
+/* 0 complete, 2 waiting on missing or changed sources, -1 error or uncertainty. */
+int cc_execute(const char *target, const struct cc_placement *items, size_t n,
+               struct cc_error *err);
+int cc_archive_verify(const char *target, bool audit, struct cc_error *err);
+/* Scope is a nonempty relative archive destination path. A file selects
+ * one placement, a directory also selects descendants at component boundaries. */
+int cc_audit_scope(const char *target, const char *subtree, struct cc_error *err);
+int cc_archive_export(const char *target, FILE *out, struct cc_error *err);
+/* One row per known occurrence. Accepted formats are jsonl, csv and html. */
+int cc_archive_report(const char *target, FILE *out, const char *format, struct cc_error *err);
+int cc_restore_check(const char *target, const char *uuid, const char *to, struct cc_error *err);
+int cc_restore(const char *target, const char *uuid, const char *to, struct cc_error *err);
+
+/* Scope is relative to the original source. Restored paths retain the
+ * prefix. Pass false for a read-only check, true to validate and restore. */
+int cc_restore_scope(const char *target, const char *uuid, const char *subtree, const char *to,
+                     bool execute, struct cc_error *err);
+
+/* Read-only: 0 existing archive, 1 new target (empty uuid), -1 unsafe. */
+int cc_archive_identity(const char *target, char uuid[37], struct cc_error *err);
+
+#endif

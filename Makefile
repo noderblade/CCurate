@@ -1,0 +1,96 @@
+.DEFAULT_GOAL := all
+CC ?= cc
+AR ?= ar
+PKG_CONFIG ?= pkg-config
+PREFIX ?= /usr/local
+SCALE ?= 17000000
+SOURCES ?= 10
+ifeq ($(shell uname -s),Darwin)
+CPPFLAGS += -D_DARWIN_C_SOURCE
+endif
+OUT ?= out
+ifeq ($(strip $(OUT)),)
+$(error OUT must be a nonempty build directory)
+endif
+ifneq ($(filter / . ..,$(strip $(OUT))),)
+$(error Refusing to build into $(OUT))
+endif
+CPPFLAGS += -Iinclude -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE
+CFLAGS ?= -O2 -g
+warnings := -Wall -Wextra -Wshadow -Wformat=2 -Wstrict-prototypes
+compile = $(CC) $(CPPFLAGS) $(CFLAGS) $(warnings) -std=c11 -MMD -MP
+engine := $(wildcard engine/base/*.c engine/session/*.c engine/catalog/*.c engine/transfer/*.c engine/project/*.c engine/compare/*.c)
+objects = $(patsubst %.c,$(OUT)/%.o,$(1))
+core := $(call objects,$(engine))
+cli := $(call objects,$(wildcard engine/cli/*.c))
+desktop := $(call objects,$(wildcard engine/desktop/*.c))
+media := $(call objects,$(wildcard engine/media/*.c))
+lib := $(OUT)/libccurate.a
+media_pkgs := gio-2.0 gdk-pixbuf-2.0 poppler-glib libarchive libavcodec libavformat libavutil libswscale
+programs := $(addprefix $(OUT)/,ccurate ccurate-gui ccurate-media)
+.PHONY: all gui cli media clean check check-gui check-fault bench install package
+all: cli gui media
+cli: $(OUT)/ccurate
+gui: $(OUT)/ccurate-gui
+media: $(OUT)/ccurate-media
+$(OUT)/engine/desktop/%.o: private CPPFLAGS += $(shell $(PKG_CONFIG) --cflags gtk4)
+$(OUT)/engine/media/%.o: private CPPFLAGS += $(shell $(PKG_CONFIG) --cflags $(media_pkgs))
+.PHONY: force
+$(OUT)/configuration: Makefile force
+	@mkdir -p $(@D)
+	@printf '%s\n' "$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(LDLIBS) $(PKG_CONFIG) $(PKG_CONFIG_PATH) $(PKG_CONFIG_SYSROOT_DIR) $(engine) $(cli) $(desktop) $(media)" >$@.new
+	@cmp -s $@.new $@ || mv $@.new $@
+	@$(RM) $@.new
+$(OUT)/%.o: %.c $(OUT)/configuration
+	@mkdir -p $(@D)
+	$(compile) -c $< -o $@
+$(lib): $(core)
+	$(RM) $@
+	$(AR) rcs $@ $^
+$(OUT)/ccurate: $(cli) $(lib)
+	$(CC) $(LDFLAGS) -o $@ $^ -lcrypto -lzstd -lm $(LDLIBS)
+ifeq ($(OS),Windows_NT)
+gui_link :=
+else
+gui_core := $(lib)
+gui_link := -lcrypto -lzstd
+endif
+$(OUT)/ccurate-gui: $(desktop) $(gui_core)
+	$(CC) $(LDFLAGS) -o $@ $^ $(shell $(PKG_CONFIG) --libs gtk4) -lm $(gui_link) $(LDLIBS)
+$(OUT)/ccurate-media: $(media) $(lib)
+	$(CC) $(LDFLAGS) -o $@ $^ $(shell $(PKG_CONFIG) --libs $(media_pkgs)) -lm -lcrypto -lzstd $(LDLIBS)
+$(OUT)/catalog-test: tests/catalog.c $(lib)
+	$(compile) $< $(lib) $(LDFLAGS) -lcrypto -lzstd -lm $(LDLIBS) -o $@
+$(OUT)/transfer-test: tests/next_transfer.c $(lib)
+	$(compile) $< $(lib) $(LDFLAGS) -lcrypto -lzstd -lm $(LDLIBS) -o $@
+$(OUT)/catalog-scale: tests/next_catalog_scale.c $(lib)
+	$(compile) $< $(lib) $(LDFLAGS) -lcrypto -lzstd -lm $(LDLIBS) -o $@
+check: cli $(OUT)/catalog-test $(OUT)/transfer-test
+	$(OUT)/catalog-test
+	$(OUT)/transfer-test
+	python3 tests/system.py $(OUT)/ccurate
+	python3 tests/exposure.py $(OUT)/ccurate
+.PHONY: check-media
+check-media: cli media
+	python3 tests/media.py $(OUT)/ccurate
+check-fault: cli
+	python3 tests/fault.py $(OUT)/ccurate
+check-gui: all
+	GSK_RENDERER=cairo GTK_A11Y=none $(OUT)/ccurate-gui --smoke
+bench: $(OUT)/catalog-scale
+	$(OUT)/catalog-scale $(SCALE) $(SOURCES)
+install: all
+	install -d "$(DESTDIR)$(PREFIX)/bin"
+	install -m 755 $(programs) "$(DESTDIR)$(PREFIX)/bin/"
+package: all
+	mkdir -p dist
+	tar -czf dist/ccurate-$(shell uname -s)-$(shell uname -m).tar.gz README.md THIRD_PARTY.md docs/nextgen engine/catalog/FORMAT.md -C $(OUT) $(notdir $(programs))
+clean:
+	$(RM) -r -- "$(OUT)"
+-include $(core:.o=.d) $(cli:.o=.d) $(desktop:.o=.d) $(media:.o=.d)
+
+-include $(OUT)/catalog-test.d $(OUT)/transfer-test.d $(OUT)/catalog-scale.d
+
+.PHONY: check-desktop
+check-desktop: all
+	python3 tests/next_gui_e2e.py $(OUT)

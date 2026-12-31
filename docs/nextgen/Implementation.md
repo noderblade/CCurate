@@ -2,7 +2,7 @@
 
 **31 December 2026** · [Approved UX 03](README.md) · [Requirements](Requirements.md) · [Architecture](architecture/README.md) · [C modules](architecture/Code.md) · [Engineering rules](architecture/Engineering.md)
 
-**Current state.** The product direction and decisions A–H are accepted. I is excluded. This document proposes how to deliver the approved scope in eight stages. The branch contains the earlier application and the new documentation. Implementation has not started. The stages are internal integration milestones. A user can review one integrated result without approving each intermediate step.
+**Current state.** The product direction and decisions A–H are accepted. I is excluded. This document proposes how to deliver the approved scope in eight stages. The first integrated Linux implementation is now available. Consult the [implementation record](Status.md) for verified features and open work. The stages are internal integration milestones. A user can review one integrated result without approving each intermediate step.
 
 ## What the finished application must do
 

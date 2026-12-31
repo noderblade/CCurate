@@ -1,0 +1,460 @@
+#include "ui.h"
+
+#if GTK_CHECK_VERSION(4, 10, 0)
+static void picked_path(GObject *source, GAsyncResult *result, gpointer data)
+{
+    GtkFileDialog *dialog = GTK_FILE_DIALOG(source);
+    GtkFileChooserAction mode = GPOINTER_TO_INT(g_object_get_data(source, "mode"));
+    g_autoptr(GFile) file = mode == GTK_FILE_CHOOSER_ACTION_SAVE
+                                ? gtk_file_dialog_save_finish(dialog, result, NULL)
+                            : mode == GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER
+                                ? gtk_file_dialog_select_folder_finish(dialog, result, NULL)
+                                : gtk_file_dialog_open_finish(dialog, result, NULL);
+    g_autofree char *path = file ? g_file_get_path(file) : NULL;
+    if (path)
+        gtk_editable_set_text(GTK_EDITABLE(data), path);
+    g_object_unref(data);
+}
+
+static void pick(GtkWidget *button, gpointer data)
+{
+    GtkWindow *window = GTK_WINDOW(gtk_widget_get_root(button));
+    gpointer mode = g_object_get_data(G_OBJECT(button), "mode");
+    g_autoptr(GtkFileDialog) dialog = gtk_file_dialog_new();
+    g_object_set_data(G_OBJECT(dialog), "mode", mode);
+    if (GPOINTER_TO_INT(mode) == GTK_FILE_CHOOSER_ACTION_SAVE)
+        gtk_file_dialog_save(dialog, window, NULL, picked_path, g_object_ref(data));
+    else if (GPOINTER_TO_INT(mode) == GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER)
+        gtk_file_dialog_select_folder(dialog, window, NULL, picked_path, g_object_ref(data));
+    else
+        gtk_file_dialog_open(dialog, window, NULL, picked_path, g_object_ref(data));
+}
+#else
+static void chosen(GtkNativeDialog *dialog, gint result, gpointer data)
+{
+    if (result == GTK_RESPONSE_ACCEPT) {
+        g_autoptr(GFile) file = gtk_file_chooser_get_file(GTK_FILE_CHOOSER(dialog));
+        g_autofree char *path = file ? g_file_get_path(file) : NULL;
+        if (path)
+            gtk_editable_set_text(GTK_EDITABLE(data), path);
+    }
+    g_object_unref(data);
+    g_object_unref(dialog);
+}
+
+static void pick(GtkWidget *button, gpointer data)
+{
+    GtkWindow *window = GTK_WINDOW(gtk_widget_get_root(button));
+    GtkFileChooserAction mode = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "mode"));
+    GtkFileChooserNative *chooser = gtk_file_chooser_native_new(
+        mode == GTK_FILE_CHOOSER_ACTION_SAVE ? "Save as" : "Choose location", window, mode, NULL,
+        NULL);
+    g_signal_connect(chooser, "response", G_CALLBACK(chosen), g_object_ref(data));
+    gtk_native_dialog_show(GTK_NATIVE_DIALOG(chooser));
+}
+
+#endif
+
+void choose(GtkWidget *parent, GtkWidget *entry, GtkFileChooserAction mode)
+{
+    GtkWidget *button = action(parent, "Browse…", "border", G_CALLBACK(pick), entry);
+    g_object_set_data(G_OBJECT(button), "mode", GINT_TO_POINTER(mode));
+}
+
+static GtkWidget *location(GtkWidget *box, const char *title, const char *initial,
+                           GtkFileChooserAction mode)
+{
+    caption(box, "small", "%s", title);
+    GtkWidget *line = row(box, 6);
+    GtkWidget *entry = input(line, "Absolute path", initial);
+    choose(line, entry, mode);
+    return entry;
+}
+
+static const char *value(GtkWidget *widget, const char *name)
+{
+    return gtk_editable_get_text(g_object_get_data(G_OBJECT(widget), name));
+}
+
+static void open_project(GtkWidget *button, gpointer data)
+{
+    struct desk *d = data;
+    const char *file = value(button, "file");
+    GtkEditable *entry = g_object_get_data(G_OBJECT(button), "name");
+    if (!*file || (entry && !*gtk_editable_get_text(entry))) {
+        message(d, "Choose a project file and enter its name");
+        return;
+    }
+    if (entry) {
+        if (d->busy)
+            return;
+        reset_tabs(d);
+        replace(&d->project, file);
+        request(d, NULL, changed, "init", file, gtk_editable_get_text(entry), NULL);
+    } else {
+        load_project(d, file);
+    }
+}
+
+static void show_form(GtkWidget *button, gpointer data)
+{
+    struct desk *d = data;
+    gboolean create = g_object_get_data(G_OBJECT(button), "create") != NULL;
+    GtkWidget *form = g_object_get_data(G_OBJECT(d->home), "form");
+    clear_box(form);
+    caption(form, "title", "%s project", create ? "New" : "Open");
+    GtkWidget *name = NULL;
+    if (create) {
+        caption(form, "small", "PROJECT NAME");
+        name = input(form, "Home archive", NULL);
+    }
+    GtkWidget *file =
+        location(form, "PROJECT FILE", NULL,
+                 create ? GTK_FILE_CHOOSER_ACTION_SAVE : GTK_FILE_CHOOSER_ACTION_OPEN);
+    GtkWidget *run = action(form, create ? "Create project" : "Open project", "primary",
+                            G_CALLBACK(open_project), d);
+    g_object_set_data(G_OBJECT(run), "file", file);
+    g_object_set_data(G_OBJECT(run), "name", name);
+    gtk_widget_grab_focus(name ? name : file);
+}
+
+static void resume(GtkWidget *button, gpointer data)
+{
+    struct desk *d = data;
+    (void)button;
+    load_project(d, d->project);
+}
+
+void home_screen(struct desk *d)
+{
+    gtk_widget_set_visible(d->home, TRUE);
+    gtk_widget_set_visible(d->workspace, FALSE);
+    gtk_widget_set_visible(g_object_get_data(G_OBJECT(d->window), "tools"), FALSE);
+    clear_box(d->home);
+    GtkWidget *columns = row(NULL, 65);
+    gtk_widget_set_halign(columns, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(columns, GTK_ALIGN_CENTER);
+    scroll(d->home, columns);
+    gtk_widget_add_css_class(columns, "welcome");
+    GtkWidget *left = column(columns, 12);
+    caption(left, "brand", "CCurate");
+    caption(left, "lead", "Organize drives into one verified collection.");
+    caption(left, NULL, " ");
+    GtkWidget *new_button = action(left, "＋    New project", "link", G_CALLBACK(show_form), d);
+    g_object_set_data(G_OBJECT(new_button), "create", GINT_TO_POINTER(1));
+    caption(left, "sub", "        Name the collection and choose where to save your work.");
+    action(left, "▱    Open project", "link", G_CALLBACK(show_form), d);
+    caption(left, "sub", "        Restore its tabs, decisions and pending work.");
+    if (*d->project) {
+        action(left, "↪    Reopen project", "link", G_CALLBACK(resume), d);
+        GtkWidget *recent = caption(left, "sub", "        %s", d->project);
+        gtk_label_set_max_width_chars(GTK_LABEL(recent), 44);
+    }
+    put(columns, gtk_separator_new(GTK_ORIENTATION_VERTICAL), NULL);
+    GtkWidget *right = column(columns, 15);
+    gtk_widget_set_size_request(right, 420, -1);
+    g_object_set_data(G_OBJECT(d->home), "form", right);
+    caption(right, "title", "What is a project?");
+    caption(right, "sub",
+            "Your project keeps the source list, your plan and the\n"
+            "arrangement of your views, even with drives unplugged.");
+    caption(right, "strong", "01     Index");
+    caption(right, "sub", "         One portable catalog per source.");
+    caption(right, "strong", "02     Organize");
+    caption(right, "sub", "         Compare content and build the result offline.");
+    caption(right, "strong", "03     Verify");
+    caption(right, "sub", "         Approve the plan before selecting a destination.");
+    caption(right, "mint", "Next launch    /    Restore the last project");
+}
+
+struct listing {
+    GWeakRef box;
+    char *relative;
+    GFileEnumerator *stream;
+};
+
+static void free_listing(struct listing *list)
+{
+    g_weak_ref_clear(&list->box);
+    g_clear_object(&list->stream);
+    g_free(list->relative);
+    g_free(list);
+}
+
+static void list_folder(GtkWidget *box, GFile *folder, const char *relative);
+
+static void expand_directory(GtkExpander *expander, GParamSpec *spec, gpointer data)
+{
+    GtkWidget *box = gtk_expander_get_child(expander);
+    (void)spec;
+    if (!gtk_expander_get_expanded(expander) || gtk_widget_get_first_child(box))
+        return;
+    list_folder(box, data, g_object_get_data(G_OBJECT(expander), "relative"));
+}
+
+static void more_files(GtkWidget *button, gpointer data);
+
+static void list_ready(GObject *source, GAsyncResult *result, gpointer data)
+{
+    struct listing *list = data;
+    g_autoptr(GObject) box = g_weak_ref_get(&list->box);
+    g_autoptr(GError) error = NULL;
+    GList *items = g_file_enumerator_next_files_finish(G_FILE_ENUMERATOR(source), result, &error);
+    if (box && error)
+        caption(GTK_WIDGET(box), "gold", "%s", error->message);
+    for (GList *item = items; box && item; item = item->next) {
+        GFileInfo *info = item->data;
+        g_autofree char *path = g_strconcat(list->relative, *list->relative ? "/" : "",
+                                            g_file_info_get_name(info), NULL);
+        GtkWidget *line = row(GTK_WIDGET(box), 5);
+        GtkWidget *check = put(line, gtk_check_button_new(), NULL);
+        g_object_set_data_full(G_OBJECT(check), "exclude", g_strdup(path), g_free);
+        const char *name = g_file_info_get_display_name(info);
+        if (g_file_info_get_file_type(info) == G_FILE_TYPE_DIRECTORY) {
+            GtkWidget *expand = put(line, gtk_expander_new(name), NULL);
+            gtk_expander_set_child(GTK_EXPANDER(expand), column(NULL, 2));
+            GFile *file = g_file_enumerator_get_child(list->stream, info);
+            g_object_set_data_full(G_OBJECT(expand), "folder", file, g_object_unref);
+            g_object_set_data_full(G_OBJECT(expand), "relative", g_strdup(path), g_free);
+            g_signal_connect(expand, "notify::expanded", G_CALLBACK(expand_directory), file);
+        } else {
+            caption(line, "sub", "%s", name);
+        }
+    }
+    if (box && items) {
+        GtkWidget *button =
+            action(GTK_WIDGET(box), "Load more", "link", G_CALLBACK(more_files), list);
+        g_object_set_data_full(G_OBJECT(button), "listing", list, (GDestroyNotify)free_listing);
+    } else {
+        free_listing(list);
+    }
+    g_list_free_full(items, g_object_unref);
+}
+
+static void more_files(GtkWidget *button, gpointer data)
+{
+    struct listing *list = data;
+    if (button) {
+        g_object_steal_data(G_OBJECT(button), "listing");
+        gtk_box_remove(GTK_BOX(gtk_widget_get_parent(button)), button);
+    }
+    g_file_enumerator_next_files_async(list->stream, 128, G_PRIORITY_DEFAULT, NULL, list_ready,
+                                       list);
+}
+
+static void folder_ready(GObject *source, GAsyncResult *result, gpointer data)
+{
+    struct listing *list = data;
+    g_autoptr(GError) error = NULL;
+    list->stream = g_file_enumerate_children_finish(G_FILE(source), result, &error);
+    if (list->stream)
+        more_files(NULL, list);
+    else {
+        g_autoptr(GObject) box = g_weak_ref_get(&list->box);
+        if (box)
+            caption(GTK_WIDGET(box), "gold", "%s", error->message);
+        free_listing(list);
+    }
+}
+
+static void list_folder(GtkWidget *box, GFile *folder, const char *relative)
+{
+    struct listing *list = g_new0(struct listing, 1);
+    g_weak_ref_init(&list->box, G_OBJECT(box));
+    list->relative = g_strdup(relative);
+    g_file_enumerate_children_async(folder, "standard::name,standard::display-name,standard::type",
+                                    G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, G_PRIORITY_DEFAULT, NULL,
+                                    folder_ready, list);
+}
+
+static void exclusions(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    const char *folder = value(button, "root");
+    if (!*folder)
+        return;
+    replace(&p->path, folder);
+    GtkWidget *tree = g_object_get_data(G_OBJECT(button), "tree");
+    clear_box(tree);
+    g_autoptr(GFile) directory = g_file_new_for_path(folder);
+    list_folder(column(tree, 2), directory, "");
+}
+
+static void gather(GtkWidget *parent, GPtrArray *args)
+{
+    const char *path = g_object_get_data(G_OBJECT(parent), "exclude");
+    if (path && gtk_check_button_get_active(GTK_CHECK_BUTTON(parent)))
+        g_ptr_array_add(args, (gpointer)path);
+    for (GtkWidget *w = gtk_widget_get_first_child(parent); w; w = gtk_widget_get_next_sibling(w))
+        gather(w, args);
+}
+
+static void start_scan(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    struct desk *d = p->desk;
+    const char *folder = value(button, "root");
+    if (!*folder || strcmp(folder, p->path)) {
+        message(d, "Open the exclusions tree for this folder before starting a scan");
+        return;
+    }
+    if (!*value(button, "catalog") || !*value(button, "name")) {
+        message(d, "Enter a source name and catalog path");
+        return;
+    }
+    g_autoptr(GPtrArray) args = g_ptr_array_new();
+    g_ptr_array_add(args, d->cli);
+    g_ptr_array_add(args, "scan");
+    g_ptr_array_add(args, d->project);
+    g_ptr_array_add(args, (gpointer)value(button, "catalog"));
+    g_ptr_array_add(args, (gpointer)folder);
+    g_ptr_array_add(args, (gpointer)value(button, "name"));
+    g_ptr_array_add(args, (gpointer)value(button, "comment"));
+    gather(g_object_get_data(G_OBJECT(button), "tree"), args);
+    g_ptr_array_add(args, NULL);
+    submit(d, NULL, changed, (const char **)args->pdata);
+}
+
+static void review_details(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    (void)d;
+    if (error) {
+        caption(p->content, "gold", "%s", error);
+        return;
+    }
+    caption(p->content, "small", "SAVED EXCLUSIONS");
+    if (!lines[0] || !*lines[0])
+        caption(p->content, "sub", "No exclusions");
+    for (char **line = lines; *line; line++) {
+        g_auto(GStrv) entry = fields(*line, 2);
+        if (entry)
+            caption(p->content, "mono", "%s", entry[1]);
+    }
+}
+
+static void verified(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    (void)p;
+    (void)lines;
+    if (!error)
+        message(d, "Catalog integrity verified");
+}
+
+static void source_cmd(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    struct desk *d = p->desk;
+    const char *cmd = g_object_get_data(G_OBJECT(button), "cmd");
+    const char *arg = g_object_get_data(G_OBJECT(button), "entry") ? value(button, "entry") : NULL;
+    if (!strcmp(cmd, "exclude") || !strcmp(cmd, "detach")) {
+        const char *check = g_object_get_data(G_OBJECT(button), "confirm");
+        const char *subject = arg ? arg : p->id;
+        if (!*subject) {
+            message(d, "Choose the path to exclude first");
+            return;
+        }
+        if (g_strcmp0(check, subject)) {
+            g_object_set_data_full(G_OBJECT(button), "confirm", g_strdup(subject), g_free);
+            gtk_button_set_label(GTK_BUTTON(button), arg ? "Confirm exclusion" : "Confirm unlink");
+            message(
+                d,
+                arg ? "Matching entries will be removed from this catalog. Originals remain intact."
+                    : "Only the project link is removed. Original files and the catalog stay "
+                      "intact.");
+            return;
+        }
+    }
+    if (!strcmp(cmd, "describe")) {
+        request(d, NULL, changed, cmd, d->project, p->id, value(button, "name"),
+                value(button, "comment"), NULL);
+    } else if (!strcmp(cmd, "verify")) {
+        char **s = lookup(d, p->id);
+        request(d, p, verified, "verify", s[catalog], NULL);
+    } else if (!strcmp(cmd, "attach"))
+        request(d, NULL, changed, cmd, d->project, arg, NULL);
+    else
+        request(d, NULL, changed, cmd, d->project, p->id, arg, NULL);
+}
+
+static GtkWidget *command(GtkWidget *parent, struct page *p, const char *title, const char *verb,
+                          GtkWidget *entry)
+{
+    GtkWidget *b = action(parent, title, "border", G_CALLBACK(source_cmd), p);
+    g_object_set_data(G_OBJECT(b), "cmd", (gpointer)verb);
+    g_object_set_data(G_OBJECT(b), "entry", entry);
+    return b;
+}
+
+void edit_source(struct page *p)
+{
+    GtkWidget *box = p->content;
+    struct desk *d = p->desk;
+    if (p->type == scan) {
+        char **s = lookup(d, p->id);
+        g_autofree char *db = size_text(s[catalog_size]);
+        caption(p->header, "strong", "  %s    /    Scan", s[label]);
+        caption(box, "title", "%s", s[label]);
+        if (s[field_count] && !strcmp(s[field_count], "changed"))
+            caption(box, "gold", "Catalog changed. Verify its contents and refresh the source.");
+        GtkWidget *edit = row(box, 6);
+        GtkWidget *new_name = input(edit, "Readable name", s[label]);
+        GtkWidget *new_note = input(edit, "Comment", s[note]);
+        GtkWidget *apply = command(edit, p, "Update details", "describe", NULL);
+        g_object_set_data(G_OBJECT(apply), "name", new_name);
+        g_object_set_data(G_OBJECT(apply), "comment", new_note);
+        caption(box, "mono", "Source    %s", p->id);
+        GtkWidget *catalog_path =
+            location(box, "CATALOG FILE", s[catalog], GTK_FILE_CHOOSER_ACTION_OPEN);
+        GtkWidget *options = row(box, 6);
+        command(options, p, "Locate catalog", "locate", catalog_path);
+        command(options, p, "Unlink source", "detach", NULL);
+        if (s[field_count] && !strcmp(s[field_count], "missing")) {
+            caption(box, "gold", "Catalog missing. Locate the file for this source UUID.");
+            return;
+        }
+        command(options, p, "Verify database", "verify", NULL);
+        caption(box, "mono", "Catalog    %s", db);
+        caption(box, "mint", "%s files    /    %s folders    /    %s distinct files", s[n_files],
+                s[n_dirs], s[groups]);
+        caption(box, "gold", "%s unverified", s[pending]);
+        GtkWidget *mount =
+            location(box, "MOUNTED ROOT", s[root], GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
+        GtkWidget *line = row(box, 5);
+        command(line, p, "Bind root", "bind", mount);
+        command(line, p, "Disconnect", "unbind", NULL);
+        command(line, p, "Refresh", "refresh", NULL);
+        command(line, p, "Incremental", "incremental", NULL);
+        link_view(line, d, files, p->id, "Browse files", "link");
+        caption(box, "small", "EXCLUDE LATER    /    Removes matching catalog entries only");
+        line = row(box, 6);
+        GtkWidget *relative = input(line, "Relative path or subtree", NULL);
+        command(line, p, "Exclude from catalog", "exclude", relative);
+        request(d, p, review_details, "exclusions", d->project, p->id, NULL);
+        return;
+    }
+    caption(p->header, "strong", "  Sources    /    Add source");
+    caption(box, "title", "Index a mounted folder");
+    GtkWidget *folder = location(box, "MOUNTED ROOT", NULL, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
+    GtkWidget *name = input(box, "Readable name", NULL);
+    GtkWidget *comment = input(box, "Comment", NULL);
+    g_autofree char *id = g_uuid_string_random();
+    g_autofree char *filename = g_strconcat(id, ".cci", NULL);
+    g_autofree char *dir = g_path_get_dirname(d->project);
+    g_autofree char *default_file = g_build_filename(dir, filename, NULL);
+    GtkWidget *file = location(box, "CATALOG FILE", default_file, GTK_FILE_CHOOSER_ACTION_SAVE);
+    GtkWidget *review = action(box, "Review exclusions    /    Check paths to skip", "link",
+                               G_CALLBACK(exclusions), p);
+    GtkWidget *tree = column(box, 0);
+    GtkWidget *start = action(box, "Start scan", "primary", G_CALLBACK(start_scan), p);
+    g_object_set_data(G_OBJECT(start), "root", folder);
+    g_object_set_data(G_OBJECT(start), "catalog", file);
+    g_object_set_data(G_OBJECT(start), "name", name);
+    g_object_set_data(G_OBJECT(start), "comment", comment);
+    g_object_set_data(G_OBJECT(start), "tree", tree);
+    g_object_set_data(G_OBJECT(review), "tree", tree);
+    g_object_set_data(G_OBJECT(review), "root", folder);
+    put(box, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
+    GtkWidget *saved =
+        location(box, "OR ATTACH AN EXISTING CATALOG", NULL, GTK_FILE_CHOOSER_ACTION_OPEN);
+    command(box, p, "Open catalog without scanning", "attach", saved);
+}

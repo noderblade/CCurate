@@ -1,0 +1,296 @@
+#include "ccurate/catalog.h"
+
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+#ifdef __linux__
+#include <sys/xattr.h>
+#endif
+
+static struct cc_error problem;
+#define check(expr)                                                                                \
+    do {                                                                                           \
+        if (!(expr)) {                                                                             \
+            fprintf(stderr, "%s:%d: %s (%s)\n", __FILE__, __LINE__, #expr, problem.message);       \
+            exit(EXIT_FAILURE);                                                                    \
+        }                                                                                          \
+    } while (0)
+
+static void write_file(const char *path, const char *content)
+{
+    FILE *f = fopen(path, "wb");
+    check(f && fputs(content, f) >= 0 && !fclose(f));
+}
+
+static struct cc_catalog *catalog(void)
+{
+    struct cc_catalog *c = NULL;
+    check(!cc_catalog_open("source.ccs", &c, &problem));
+    check(!cc_catalog_verify(c, &problem));
+    return c;
+}
+
+static void test_damage(struct cc_catalog *c)
+{
+    int fd = open("source.ccs", O_RDWR);
+    struct stat s;
+    check(fd >= 0 && !fstat(fd, &s));
+    for (off_t pos = 0; pos < s.st_size; pos += 4096) {
+        unsigned char byte;
+        check(pread(fd, &byte, 1, pos) == 1);
+        byte ^= 1;
+        check(pwrite(fd, &byte, 1, pos) == 1);
+        check(cc_catalog_verify(c, &problem) < 0);
+        byte ^= 1;
+        check(pwrite(fd, &byte, 1, pos) == 1);
+    }
+    check(!cc_catalog_verify(c, &problem));
+    check(!close(fd));
+}
+
+static void test_lifecycle(void)
+{
+    const char *rules[] = {"ignore"};
+    check(!mkdir("disk", 0700));
+    const char *initial = "11111111-2222-4333-a444-555555555555.cci";
+    check(!cc_scan(initial, "disk", "Test", "note", rules, 1, true, &problem));
+    check(!rename(initial, "source.ccs"));
+    struct cc_catalog *c = catalog();
+    struct cc_info first = *cc_catalog_info(c);
+    check(first.rows == 0 && !strcmp(first.label, "Test"));
+    check(!strncmp(first.uuid, initial, 36));
+    check(!mkdir("disk/album", 0700));
+    check(!mkdir("disk/album/b", 0700));
+    check(!mkdir("disk/album/empty", 0700));
+    check(!mkdir("disk/ignore", 0700));
+    write_file("disk/ignore/n", "skip");
+    write_file("disk/ignored", "u");
+    write_file("disk/a", "a");
+    write_file("disk/z", "b");
+    write_file("disk/album/b/c", "a");
+    write_file("disk/album/d", "a");
+    write_file("disk/album/f\n\xff", "b");
+    write_file("disk/album/0", "");
+    check(!symlink("../../", "disk/album/link"));
+    check(!mkfifo("disk/pipe", 0600));
+#ifdef __linux__
+    int xattr = setxattr("disk/a", "user.key", "a\0b", 3, 0);
+#endif
+    check(!cc_scan("source.ccs", "disk", NULL, NULL, NULL, 0, true, &problem));
+    check(!cc_catalog_verify(c, &problem) && !cc_catalog_info(c)->rows);
+    cc_catalog_close(c);
+    c = catalog();
+    const struct cc_info *m = cc_catalog_info(c);
+    check(!strcmp(m->uuid, first.uuid) && strcmp(m->token, first.token));
+    check(!strcmp(m->note, "note") && m->n_exclude == 1);
+    check(m->rows == 12 && m->files == 7 && m->dirs == 3 && m->empty == 1);
+    check(m->groups == 3 && m->logical_bytes == 6 && m->unique_bytes == 3);
+    struct cc_entry e;
+    uint64_t row, count;
+    check(!cc_children(c, "", &row, &count, &problem) && !row && count == 5);
+    check(!cc_children(c, "album", &row, &count, &problem) && row == 5 && count == 6);
+    check(!cc_children(c, "album/empty", &row, &count, &problem) && count == 0);
+    check(cc_lookup(c, "ignore/n", &e, &problem) == 1);
+    check(cc_lookup(c, "../x", &e, &problem) < 0);
+    check(!cc_lookup(c, "album/link", &e, &problem) && e.kind == CC_LINK && e.metadata_size == 14);
+    cc_entry_clear(&e);
+    check(!cc_lookup(c, "a", &e, &problem));
+#ifdef __linux__
+    check(xattr || e.metadata_size >= 19);
+#endif
+    struct cc_key a = e.key;
+    cc_entry_clear(&e);
+    struct cc_group g;
+    check(!cc_find(c, &a, &g, &problem) && g.count == 3);
+    for (uint64_t n = 0; n < 3; n++) {
+        check(!cc_occurrence(c, &g, n, &row, &problem));
+        check(!cc_row(c, row, &e, &problem) && !cc_key_cmp(&a, &e.key));
+        cc_entry_clear(&e);
+    }
+    a.size++;
+    check(cc_find(c, &a, &g, &problem) < 0);
+    a.size--;
+    test_damage(c);
+    cc_catalog_close(c);
+    check(!rename("disk", "offline"));
+    c = catalog();
+    struct cc_info before = *cc_catalog_info(c);
+    char note[8193];
+    memset(note, 'z', sizeof(note) - 1);
+    note[sizeof(note) - 1] = 0;
+    check(!cc_catalog_describe("source.ccs", "Offline", note, &problem));
+    struct cc_catalog *updated = catalog();
+    const struct cc_info *after = cc_catalog_info(updated);
+    check(!strcmp(before.uuid, after->uuid) && strcmp(before.token, after->token));
+    check(!strcmp(before.root, after->root) && before.scanned == after->scanned);
+    check(!strcmp(after->label, "Offline") && !strcmp(after->note, note));
+    check(before.rows == after->rows && before.n_exclude == after->n_exclude);
+    check(!strcmp(before.exclude[0], after->exclude[0]));
+    for (uint64_t i = 0; i < before.rows; ++i) {
+        struct cc_entry l, r;
+        check(!cc_row(c, i, &l, &problem) && !cc_row(updated, i, &r, &problem));
+        check(!strcmp(l.path, r.path) && !cc_key_cmp(&l.key, &r.key) && l.kind == r.kind);
+        check(l.metadata_size == r.metadata_size && l.mtime_ns == r.mtime_ns);
+        check(!l.metadata_size || !memcmp(l.metadata, r.metadata, l.metadata_size));
+        cc_entry_clear(&l);
+        cc_entry_clear(&r);
+    }
+    cc_catalog_close(updated);
+    cc_catalog_close(c);
+    check(!cc_catalog_describe("source.ccs", NULL, "", &problem));
+    c = catalog();
+    check(!*cc_catalog_info(c)->note && !strcmp(cc_catalog_info(c)->label, "Offline"));
+    cc_catalog_close(c);
+    check(!mkdir("disk", 0700));
+    check(cc_scan("source.ccs", "disk", NULL, NULL, NULL, 0, true, &problem) < 0);
+    write_file("disk/wrong", "wrong mount");
+    check(cc_scan("source.ccs", "disk", NULL, NULL, NULL, 0, false, &problem) < 0);
+    check(!unlink("disk/wrong") && !rmdir("disk"));
+    check(!cc_exclude("source.ccs", "album", &problem));
+    c = catalog();
+    m = cc_catalog_info(c);
+    check(m->rows == 4 && m->files == 3 && m->groups == 3 && m->n_exclude == 2);
+    check(cc_lookup(c, "album/b/c", &e, &problem) == 1);
+    check(!cc_find(c, &a, &g, &problem) && g.count == 1);
+    cc_catalog_close(c);
+    check(!rename("offline", "disk"));
+    int fd = open("disk/a", O_RDONLY);
+    check(fd >= 0 && !flock(fd, LOCK_EX));
+    check(!cc_scan("source.ccs", "disk", NULL, NULL, NULL, 0, false, &problem));
+    check(!close(fd));
+    c = catalog();
+    check(cc_catalog_info(c)->unverified == 1 && cc_find(c, &a, &g, &problem) == 1);
+    cc_catalog_close(c);
+    write_file("disk/a", "b");
+    check(!cc_scan("source.ccs", "disk", NULL, NULL, NULL, 0, true, &problem));
+    c = catalog();
+    check(cc_catalog_info(c)->groups == 2 && cc_find(c, &a, &g, &problem) == 1);
+    struct cc_info stable = *cc_catalog_info(c);
+    cc_catalog_close(c);
+    cc_cancelled = 1;
+    check(cc_scan("source.ccs", "disk", NULL, NULL, NULL, 0, true, &problem) < 0);
+    cc_cancelled = 0;
+    c = catalog();
+    check(!strcmp(cc_catalog_info(c)->token, stable.token));
+    cc_catalog_close(c);
+    check(cc_scan("disk/self", "disk", NULL, NULL, NULL, 0, false, &problem) < 0);
+    const char *files[] = {"disk/a",       "disk/z",          "disk/ignored", "disk/ignore/n",
+                           "disk/pipe",    "disk/album/link", "disk/album/d", "disk/album/f\n\xff",
+                           "disk/album/0", "disk/album/b/c",  "source.ccs",   NULL};
+    for (unsigned i = 0; files[i]; i++) {
+        check(!unlink(files[i]));
+    }
+    check(!rmdir("disk/ignore") && !rmdir("disk/album/empty") && !rmdir("disk/album/b"));
+    check(!rmdir("disk/album") && !rmdir("disk"));
+}
+
+/* A sibling range can start and end inside frames shared with unrelated
+ * directories. These names also force real comparisons after prefix ties. */
+static void test_name_boundaries(void)
+{
+    check(!mkdir("disk", 0700));
+    const unsigned counts[] = {123, 521, 2, 128, 266};
+    char path[128];
+    for (unsigned d = 0; d < 5; ++d) {
+        snprintf(path, sizeof(path), "disk/group-%u", d);
+        check(!mkdir(path, 0700));
+        for (unsigned i = 0; i < counts[d]; ++i) {
+            snprintf(path, sizeof(path), "disk/group-%u/abcdefghijklmnop-%04u", d, i);
+            write_file(path, path);
+        }
+    }
+    check(!cc_scan("source.ccs", "disk", NULL, NULL, NULL, 0, true, &problem));
+    struct cc_catalog *c = catalog();
+    for (unsigned d = 0; d < 5; ++d) {
+        uint64_t first, count;
+        snprintf(path, sizeof(path), "disk/group-%u", d);
+        check(!cc_children(c, path + 5, &first, &count, &problem) && count == counts[d]);
+        for (unsigned i = 0; i <= counts[d]; ++i) {
+            snprintf(path, sizeof(path), "disk/group-%u/abcdefghijklmnop-%04u", d, i);
+            struct cc_entry e;
+            int rc = cc_lookup(c, path + 5, &e, &problem);
+            if (i == counts[d]) {
+                check(rc == 1);
+                break;
+            }
+            check(!rc && e.row == first + i && !strcmp(path + 5, e.path));
+            cc_entry_clear(&e);
+            check(!unlink(path));
+        }
+        snprintf(path, sizeof(path), "disk/group-%u", d);
+        check(!rmdir(path));
+    }
+    cc_catalog_close(c);
+    check(!rmdir("disk") && !unlink("source.ccs"));
+}
+
+static double now(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec / 1e9;
+}
+
+static void test_large(unsigned n)
+{
+    check(!mkdir("disk", 0700));
+    char name[64];
+    for (unsigned i = 0; i < n; ++i) {
+        snprintf(name, sizeof(name), "disk/name%08u", i);
+        write_file(name, i % 4 ? name : "repeated");
+    }
+    double start = now();
+    check(!cc_scan("source.ccs", "disk", NULL, NULL, NULL, 0, true, &problem));
+    double published = now();
+    struct cc_catalog *c = catalog();
+    printf("scan and publish %.2fs, reopen and verify %.2fs\n", published - start,
+           now() - published);
+    unsigned groups = n - (n + 3) / 4 + 1;
+    check(cc_catalog_info(c)->groups == groups);
+    struct cc_key *keys = calloc(groups, sizeof(*keys));
+    check(keys);
+    for (unsigned i = 0; i < groups; ++i) {
+        struct cc_group g;
+        check(!cc_group(c, i, &g, &problem));
+        keys[i] = g.key;
+    }
+    struct timespec begin, finish;
+    clock_gettime(CLOCK_MONOTONIC, &begin);
+    for (unsigned i = 0; i < groups; ++i) {
+        unsigned id = (unsigned)(((uint64_t)i * 65537) % groups);
+        struct cc_group g;
+        check(!cc_find(c, keys + id, &g, &problem) && id == g.index);
+    }
+    clock_gettime(CLOCK_MONOTONIC, &finish);
+    struct stat st;
+    check(!stat("source.ccs", &st));
+    double elapsed = finish.tv_sec - begin.tv_sec + (finish.tv_nsec - begin.tv_nsec) / 1e9;
+    printf("%u files, %u groups, %lld bytes, %.2f bytes/file, %.2f us/warm digest lookup\n", n,
+           groups, (long long)st.st_size, (double)st.st_size / n, elapsed * 1e6 / groups);
+    free(keys);
+    cc_catalog_close(c);
+    for (unsigned i = 0; i < n; ++i) {
+        snprintf(name, sizeof(name), "disk/name%08u", i);
+        check(!unlink(name));
+    }
+    check(!rmdir("disk") && !unlink("source.ccs"));
+}
+
+int main(int argc, char **argv)
+{
+    const char *root = getenv("TMPDIR");
+    char *temp = cc_join(root && root[0] == '/' ? root : "/tmp", "cc-catalog-XXXXXX");
+    check(temp && mkdtemp(temp) && !chdir(temp));
+    test_lifecycle();
+    test_name_boundaries();
+    test_large(argc == 2 ? (unsigned)strtoul(argv[1], NULL, 10) : 4096);
+    check(!chdir("/") && !rmdir(temp));
+    free(temp);
+    puts("catalog tests passed");
+    return 0;
+}

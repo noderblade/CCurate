@@ -1,0 +1,90 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#ifndef CC_TRANSFER_INTERNAL_H
+#define CC_TRANSFER_INTERNAL_H
+
+#include "ccurate/transfer.h"
+
+#ifndef _WIN32
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define CC_CONTROL ".ccurate"
+#define CC_LEDGER "archive.ccr"
+#define CC_DIR_FLAGS (O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)
+#define CC_READ_FLAGS (O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+
+enum cc_record_kind { CC_INTENT = 1, CC_READY, CC_COMPLETE };
+struct cc_operation {
+    struct cc_placement item;
+    uint32_t supplier; /* one-based. Zero means reuse or no payload */
+    enum cc_record_kind state;
+    char stage[37];
+    uint64_t completed;
+};
+
+struct cc_book_source {
+    char uuid[37];
+    char *label;
+    char *root;
+};
+
+struct cc_book {
+    const char *path;
+    int root, control, db;
+    char uuid[37];
+    struct stat publication;
+    uint64_t sequence, end;
+    uint8_t digest[32];
+    struct cc_book_source *sources;
+    size_t nsources;
+    struct cc_operation *ops;
+    size_t count, cap;
+};
+
+struct cc_parent {
+    int fd;
+    const char *leaf;
+};
+
+bool cc_safe_dest(const char *rel);
+bool cc_same_object(int a, int b);
+bool cc_unchanged(const struct stat *a, const struct stat *b);
+bool cc_bound(int root, const char *path);
+bool cc_overlap(const char *a, const char *b);
+int cc_walk_parent(int root, const char *rel, bool create, struct cc_parent *parent);
+int cc_open_input(int root, const char *rel);
+int cc_verify_fd(int fd, const struct cc_entry *entry, struct cc_error *err);
+int cc_verify_path(int root, const char *path, const struct cc_entry *entry, struct cc_error *err);
+int cc_metadata(int fd, const struct cc_entry *entry, bool apply, struct cc_error *err);
+int cc_sync(int fd);
+bool cc_metadata_supported(const struct cc_entry *entry);
+bool cc_metadata_valid(const struct cc_entry *entry);
+int cc_stream(int src, int dst, const struct cc_entry *entry, bool *changed, struct cc_error *err);
+int cc_book_open(struct cc_book *book, const char *target, bool exclusive, struct cc_error *err);
+int cc_book_create(struct cc_book *book, struct cc_error *err);
+void cc_book_close(struct cc_book *book);
+int cc_book_check(const struct cc_book *book, struct cc_error *err);
+int cc_intent(struct cc_book *book, const struct cc_placement *item, size_t *id,
+              struct cc_error *err);
+int cc_ready(struct cc_book *book, size_t id, uint32_t donor, const char *stage,
+             struct cc_error *err);
+int cc_complete(struct cc_book *book, size_t id, struct cc_error *err);
+bool cc_same_approval(const struct cc_placement *a, const struct cc_placement *b);
+bool cc_valid_placement(const struct cc_placement *p);
+int cc_inspect(struct cc_book *book, const struct cc_placement *items, size_t n, size_t *ids,
+               struct cc_error *err);
+int cc_stage(int dir, char name[37], struct cc_error *err);
+int cc_discard(int dir, const char *name, int owned);
+bool cc_under_parent(int root, const char *path, int fd);
+int cc_space(int root, uint64_t need, struct cc_error *err);
+int cc_check_unique(const struct cc_placement **items, size_t n, struct cc_error *err);
+#endif
+
+#endif

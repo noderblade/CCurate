@@ -1,0 +1,382 @@
+#include "internal.h"
+
+#ifndef _WIN32
+#include <openssl/evp.h>
+#if defined(__linux__) || defined(__APPLE__)
+#include <sys/xattr.h>
+#endif
+
+int cc_sync(int fd)
+{
+    if (fsync(fd)) {
+        return -1;
+    }
+#if defined(__APPLE__) && defined(F_FULLFSYNC)
+    struct stat st;
+    if (fstat(fd, &st) || (S_ISREG(st.st_mode) && fcntl(fd, F_FULLFSYNC) < 0)) {
+        return -1;
+    }
+#endif
+    return 0;
+}
+
+bool cc_safe_dest(const char *rel)
+{
+    size_t n = sizeof(CC_CONTROL) - 1;
+    return rel && cc_valid_path(rel) &&
+           (strncmp(rel, CC_CONTROL, n) != 0 || (rel[n] && rel[n] != '/'));
+}
+
+/* Device and inode are ephemeral race checks only. They are never serialized. */
+static bool same_stat(const struct stat *a, const struct stat *b)
+{
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
+}
+
+bool cc_same_object(int a, int b)
+{
+    struct stat x, y;
+    return fstat(a, &x) == 0 && fstat(b, &y) == 0 && same_stat(&x, &y);
+}
+
+#ifdef __APPLE__
+#define CC_MTIME st_mtimespec
+#define CC_CTIME st_ctimespec
+#else
+#define CC_MTIME st_mtim
+#define CC_CTIME st_ctim
+#endif
+
+bool cc_unchanged(const struct stat *a, const struct stat *b)
+{
+    return same_stat(a, b) && a->st_size == b->st_size &&
+           a->CC_MTIME.tv_sec == b->CC_MTIME.tv_sec && a->CC_MTIME.tv_nsec == b->CC_MTIME.tv_nsec &&
+           a->CC_CTIME.tv_sec == b->CC_CTIME.tv_sec && a->CC_CTIME.tv_nsec == b->CC_CTIME.tv_nsec;
+}
+
+bool cc_bound(int root, const char *path)
+{
+    int fd = open(path, CC_DIR_FLAGS);
+    if (fd < 0) {
+        return false;
+    }
+    bool ok = cc_same_object(root, fd);
+    close(fd);
+    return ok;
+}
+
+static bool under(const char *base, const char *candidate)
+{
+    size_t n = strlen(base);
+    return (n == 1 && base[0] == '/') ||
+           (!strncmp(base, candidate, n) && (candidate[n] == '/' || !candidate[n]));
+}
+
+bool cc_overlap(const char *a, const char *b)
+{
+    if (!a || !b || !*a || !*b) {
+        return false;
+    }
+    char *pa = realpath(a, NULL);
+    char *pb = realpath(b, NULL);
+    if (!pa && *a == '/') {
+        pa = strdup(a);
+    }
+    if (!pb && *b == '/') {
+        pb = strdup(b);
+    }
+    bool overlap = !pa || !pb || under(pa, pb) || under(pb, pa);
+    free(pa);
+    free(pb);
+    return overlap;
+}
+
+/* Return 1 when no parent exists. Never follow a symlink component. */
+int cc_walk_parent(int root, const char *rel, bool create, struct cc_parent *parent)
+{
+    parent->fd = -1;
+    if (!cc_valid_path(rel)) {
+        errno = EINVAL;
+        return -1;
+    }
+    int fd = openat(root, ".", CC_DIR_FLAGS);
+    if (fd < 0) {
+        return -1;
+    }
+    const char *cursor = rel, *slash;
+    while ((slash = strchr(cursor, '/'))) {
+        char *name = strndup(cursor, (size_t)(slash - cursor));
+        if (!name) {
+            close(fd);
+            return -1;
+        }
+        int next = openat(fd, name, CC_DIR_FLAGS);
+        if (next < 0 && errno == ENOENT && create) {
+            if (mkdirat(fd, name, 0700) == 0 && cc_sync(fd) == 0) {
+                next = openat(fd, name, CC_DIR_FLAGS);
+            }
+        }
+        int saved = errno;
+        free(name);
+        close(fd);
+        if (next < 0) {
+            errno = saved;
+            return !create && saved == ENOENT ? 1 : -1;
+        }
+        fd = next;
+        cursor = slash + 1;
+    }
+    parent->fd = fd;
+    parent->leaf = cursor;
+    return 0;
+}
+
+int cc_open_input(int root, const char *rel)
+{
+    struct cc_parent parent;
+    if (cc_walk_parent(root, rel, false, &parent)) {
+        return -1;
+    }
+    int fd = openat(parent.fd, parent.leaf, CC_READ_FLAGS);
+    int saved = errno;
+    close(parent.fd);
+    errno = saved;
+    return fd;
+}
+
+int cc_verify_fd(int fd, const struct cc_entry *e, struct cc_error *err)
+{
+    struct stat a, b;
+    struct cc_key actual;
+    if (fstat(fd, &a)) {
+        return cc_fail(err, "Cannot inspect the output");
+    }
+    if (e->kind == CC_DIR) {
+        return S_ISDIR(a.st_mode) ? 0 : cc_fail(err, "Expected a directory");
+    }
+    if (!S_ISREG(a.st_mode) || (uint64_t)a.st_size != e->key.size || lseek(fd, 0, SEEK_SET) < 0 ||
+        cc_hash_fd(fd, &actual, err) || fstat(fd, &b) || !cc_unchanged(&a, &b) ||
+        cc_key_cmp(&actual, &e->key)) {
+        return cc_fail(err, "Output does not match the approved full SHA-512 and length");
+    }
+    return 0;
+}
+
+int cc_verify_path(int root, const char *path, const struct cc_entry *e, struct cc_error *err)
+{
+    int fd = cc_open_input(root, path);
+    if (fd < 0) {
+        return cc_fail(err, "Output missing or inaccessible: %s", path);
+    }
+    int rc = cc_verify_fd(fd, e, err);
+    if (!rc) {
+        int now = cc_open_input(root, path);
+        if (now < 0 || !cc_same_object(fd, now)) {
+            rc = cc_fail(err, "Output replaced during verification: %s", path);
+        }
+        if (now >= 0) {
+            close(now);
+        }
+    }
+    close(fd);
+    return rc;
+}
+
+static uint32_t le32(const uint8_t *p)
+{
+    return p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+bool cc_metadata_valid(const struct cc_entry *e)
+{
+    size_t n = e->metadata_size;
+    const uint8_t *p = e->metadata;
+    if (n && !p) {
+        return false;
+    }
+    while (n) {
+        if (n < 8) {
+            return false;
+        }
+        size_t name = le32(p), size = le32(p + 4);
+        if (!name || name > n - 8 || size > n - 8 - name || memchr(p + 8, 0, name)) {
+            return false;
+        }
+        n -= 8 + name + size;
+        p += 8 + name + size;
+    }
+    return true;
+}
+
+static bool supported(const uint8_t *name, size_t n)
+{
+#if defined(__linux__) || defined(__APPLE__)
+    if (n > 5 && !memcmp(name, "user.", 5)) {
+        return true;
+    }
+#endif
+#ifdef __APPLE__
+    static const char *const keys[] = {"com.apple.FinderInfo",   "com.apple.ResourceFork",
+                                       "com.apple.quarantine",   "com.apple.lastuseddate#PS",
+                                       "com.apple.TextEncoding", "com.apple.provenance"};
+    if (n > 19 && !memcmp(name, "com.apple.metadata:", 19)) {
+        return true;
+    }
+    for (size_t i = 0; i < sizeof(keys) / sizeof(*keys); i++) {
+        if (n == strlen(keys[i]) && !memcmp(name, keys[i], n)) {
+            return true;
+        }
+    }
+#endif
+    (void)name;
+    (void)n;
+    return false;
+}
+
+bool cc_metadata_supported(const struct cc_entry *e)
+{
+    if (!cc_metadata_valid(e) || e->mode & 07000 || e->uid != geteuid()) {
+        return false;
+    }
+    const uint8_t *p = e->metadata;
+    size_t n = e->metadata_size;
+    while (n) {
+        size_t name = le32(p), size = le32(p + 4);
+        if (!supported(p + 8, name)) {
+            return false;
+        }
+        n -= 8 + name + size;
+        p += 8 + name + size;
+    }
+    return true;
+}
+
+static struct timespec timestamp(int64_t ns)
+{
+    struct timespec t = {ns / 1000000000, ns % 1000000000};
+    if (t.tv_nsec < 0) {
+        t.tv_sec--;
+        t.tv_nsec += 1000000000;
+    }
+    return t;
+}
+
+int cc_metadata(int fd, const struct cc_entry *e, bool apply, struct cc_error *err)
+{
+    struct stat s;
+    struct timespec t[2] = {timestamp(e->atime_ns), timestamp(e->mtime_ns)};
+    if (fstat(fd, &s) || (e->mode & 07000) || s.st_uid != e->uid || s.st_gid != e->gid) {
+        return cc_fail(err, "Ownership or privileged mode needs explicit resolution: %s", e->path);
+    }
+    if (!cc_metadata_valid(e)) {
+        return cc_fail(err, "Invalid extended metadata for %s", e->path);
+    }
+    const uint8_t *p = e->metadata;
+    size_t n = e->metadata_size;
+    while (n) {
+        size_t name = le32(p), size = le32(p + 4);
+        bool match = false;
+#if defined(__linux__) || defined(__APPLE__)
+        if (supported(p + 8, name)) {
+            char *key = strndup((const char *)p + 8, name);
+            void *data = malloc(size ? size : 1);
+#ifdef __APPLE__
+            if (key && data && (!apply || fsetxattr(fd, key, p + 8 + name, size, 0, 0) == 0)) {
+                ssize_t got = fgetxattr(fd, key, data, size, 0, 0);
+#else
+            if (key && data && (!apply || fsetxattr(fd, key, p + 8 + name, size, 0) == 0)) {
+                ssize_t got = fgetxattr(fd, key, data, size);
+#endif
+                match = got >= 0 && (size_t)got == size && !memcmp(data, p + 8 + name, size);
+            }
+            free(key);
+            free(data);
+        }
+#endif
+        if (!match) {
+            return cc_fail(err, "Extended metadata needs review: %s", e->path);
+        }
+        n -= 8 + name + size;
+        p += 8 + name + size;
+    }
+    if ((apply && (fchmod(fd, e->mode & 0777) || futimens(fd, t))) || fstat(fd, &s) ||
+        (s.st_mode & 07777) != (e->mode & 07777) || s.CC_MTIME.tv_sec != t[1].tv_sec ||
+        s.CC_MTIME.tv_nsec != t[1].tv_nsec) {
+        return cc_fail(err, "Mode or modification time does not match: %s", e->path);
+    }
+    return 0;
+}
+
+/* A source failure permits another donor. A staging write failure does not. */
+int cc_stream(int src, int dst, const struct cc_entry *e, bool *changed, struct cc_error *err)
+{
+    struct stat before, after;
+    *changed = false;
+    if (fstat(src, &before) || !S_ISREG(before.st_mode)) {
+        return 2;
+    }
+    if ((uint64_t)before.st_size != e->key.size) {
+        *changed = true;
+        return 2;
+    }
+    uint8_t buf[65536], digest[64];
+    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    int rc = -1;
+    unsigned int length = 0;
+    uint64_t total = 0;
+    if (!ctx || !EVP_DigestInit_ex(ctx, EVP_sha512(), NULL)) {
+        goto done;
+    }
+    for (;;) {
+        if (cc_cancelled) {
+            break;
+        }
+        ssize_t got = read(src, buf, sizeof(buf));
+        if (got < 0 && errno == EINTR) {
+            continue;
+        }
+        if (got < 0) {
+            rc = 2;
+            break;
+        }
+        if (!got) {
+            if (!EVP_DigestFinal_ex(ctx, digest, &length) || length != 64) {
+                break;
+            }
+            if (fstat(src, &after) || !cc_unchanged(&before, &after) || total != e->key.size ||
+                memcmp(digest, e->key.sha512, 64)) {
+                *changed = true;
+                rc = 2;
+            } else {
+                rc = 0;
+            }
+            break;
+        }
+        if ((uint64_t)got > e->key.size - total) {
+            *changed = true;
+            rc = 2;
+            break;
+        }
+        total += (uint64_t)got;
+        if (!EVP_DigestUpdate(ctx, buf, (size_t)got)) {
+            break;
+        }
+        for (size_t off = 0; off < (size_t)got;) {
+            ssize_t n = write(dst, buf + off, (size_t)got - off);
+            if (n < 0 && errno == EINTR) {
+                continue;
+            }
+            if (n <= 0) {
+                goto done;
+            }
+            off += (size_t)n;
+        }
+    }
+done:
+    EVP_MD_CTX_free(ctx);
+    if (rc < 0) {
+        return cc_fail(err, cc_cancelled ? "Copy interrupted" : "Cannot hash or stage output");
+    }
+    return rc;
+}
+#endif

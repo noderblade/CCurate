@@ -1,6 +1,6 @@
 # CCurate · A project for every collection
 
-**UX 03 approved** · [Implementation plan](Implementation.md) · [Architecture decisions and C design](architecture/README.md) · [Open the updated screens](CCurate-Nextgen-UX-03.pdf) · [Requirements](Requirements.md#8-decisions-across-the-collection) · [Actions](Actions.md) · [Trials](Usability.md)
+**UX 03 approved** · [Working build and gaps](Status.md) · [Implementation plan](Implementation.md) · [Architecture decisions and C design](architecture/README.md) · [Open the updated screens](CCurate-Nextgen-UX-03.pdf) · [Requirements](Requirements.md#8-decisions-across-the-collection) · [Actions](Actions.md) · [Trials](Usability.md)
 
 A project brings together independent catalogs, a single virtual output, your decisions and the arrangement of your views. Before you select a destination, find out how much different content exists, how much is already in the plan and which files depend on a particular source.
 

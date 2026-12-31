@@ -1,0 +1,138 @@
+# Catalog measurements
+
+These are single runs of the C catalog and comparison engine in a shared Linux
+x86-64 environment. The VM reported a Xeon Platinum 8573C, GCC 14.2.0,
+OpenSSL 3.5.10 and Zstandard 1.5.7. C code was built with `-O2`. Timings
+use the monotonic clock. CPU and cache state were uncontrolled and other
+work ran concurrently.
+
+The first build, CCC1, used 48-byte frame descriptors and searched directory
+rows directly. The second build, CCC2, adds a 16-byte routing prefix for the
+first basename of every 128-row frame. Current builds use CCC2 exclusively.
+A tied prefix is resolved against the complete name. A separate test checks
+1,040 files across five directories with identical 16-byte prefixes,
+including directory ranges starting or ending inside shared frames.
+
+## Scope of the measurements
+
+| Workload | What the benchmark exercises | Important limits |
+| --- | --- | --- |
+| 270,000 real directory entries | Full file enumeration, metadata, opening and hashing regular files, two external sort runs, one large posting list, publication, verification and exact digest probes | Generated tiny files in one directory on the workspace volume. Files were just created and can be cached. |
+| 17,000,000 generated entries | Real frame encoding, spilling, merging, durable publication calls, verification, reopening and exact digest probes | The data generator replaces directory enumeration. No large collection of source files was read. The catalog and scratch reside on tmpfs. |
+| 170,000,000 input groups | Production `cc_compare` and pair statistics, one independent cursor and checked page cache per handle | Ten views of the same catalog represent complete overlap. They share the same underlying bytes. This is a benchmark-only fixture with synthetic labels and an empty plan. |
+
+### A scan of 270,000 files
+
+Each fourth file contains the same eight bytes. The other files contain their
+own generated path. There were 202,501 distinct nonempty groups, including
+one with 67,500 occurrences. The source contained 3,982,500 logical bytes.
+The scan timer excludes creation and deletion of fixtures. Lookup is a pass
+of 202,501 permuted successful digest queries after the independent check.
+
+| Format | Catalog bytes | B/file | Scan through publication | Reopen and verify | Mean lookup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CCC1 | 21,123,072 | 78.23 | 6.60 s | 0.61 s | 33.20 µs |
+| CCC2 | 21,196,800 | 78.51 | 13.89 s | 0.61 s | 11.73 µs |
+
+### A catalog of 17 million generated files
+
+The generator emits siblings named like `DSC_000000001.ARW` with common
+permissions, sequential timestamps and no extended attributes. It derives
+distinct SHA-512 digests from the generated names. One logical size is set
+to 16 GiB to exercise the wide-size encoding. That row does not imply
+hashing 16 GiB. Repetitive names and metadata compress especially well.
+The [architecture model](architecture/Measurements.md) uses a different
+distribution of names, directories and metadata.
+
+| Format | Catalog bytes | B/file | Build including verification | Open | Separate deep verification |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CCC1 | 1,563,459,584 | 91.97 | 118.44 s | 10.3 ms | 29.02 s |
+| CCC2 | 1,565,618,176 | 92.10 | 81.21 s | 46.5 ms | 37.99 s |
+
+The extra routing information cost 2,158,592 bytes on disk, approximately
+0.127 bytes per file. One open CCC2 handle holds 2,125,008 bytes for
+132,813 name prefixes and 2,428,576 bytes for 303,572 digest prefixes.
+This is about 4.34 MiB of resident routing tables per source. Frame buffers,
+the application, project data and operating system cache require more space.
+On these synthetic inputs, verification allocates another 204 MB for row
+and group cross-checks. The peak resident memory was not measured.
+
+| Digest probe | Mean | p50 | p95 | p99 |
+| --- | ---: | ---: | ---: | ---: |
+| CCC1 hit | 21.13 µs | 6.11 µs | 10.25 µs | 153.74 µs |
+| CCC1 miss | 18.00 µs | 5.81 µs | 9.69 µs | 104.50 µs |
+| CCC2 hit | 19.92 µs | 5.62 µs | 10.06 µs | 82.74 µs |
+| CCC2 miss | 17.35 µs | 5.42 µs | 10.05 µs | 77.55 µs |
+
+The hit and miss passes each contain 100,000 deterministic probes. A miss
+changes only the last byte of a known SHA-512 digest, retaining all eight
+routing bytes and the original length. Each successful query checks the
+entire digest, byte length and occurrence count. Probe latency includes
+the clock call. Percentiles use nearest ranks. All reads follow a complete
+verification and are warm.
+
+### Ten handles with complete overlap
+
+| Format | Open ten handles | Merge 170M input groups |
+| --- | ---: | ---: |
+| CCC1 | 154.7 ms | 35.58 s |
+| CCC2 | 412.1 ms | 33.73 s |
+
+All 45 pairs and the ten-way bucket reported exactly 17,000,000 shared
+groups containing 17,468,869,167 logical unique bytes. The single-source
+bucket is empty. The merge time excludes handle creation and querying.
+
+The replica query test issues 1,000 requests per route with a miss every
+fifth request. A single time sample covers **all ten handles**. For a
+successful digest probe it finds the group, resolves its singleton occurrence,
+materializes the row and checks its name and key. For the other route it
+performs an exact path lookup and checks the same facts. Misses differ from
+existing entries by the last byte of the digest or basename.
+
+| Query across ten handles | Samples | p50 | p95 | p99 |
+| --- | ---: | ---: | ---: | ---: |
+| CCC1 digest hit | 800 | 0.493 ms | 2.667 ms | 4.043 ms |
+| CCC1 digest miss | 200 | 0.047 ms | 0.115 ms | 0.882 ms |
+| CCC1 path hit | 800 | 11.636 ms | 18.903 ms | 23.919 ms |
+| CCC1 path miss | 200 | 11.362 ms | 17.433 ms | 21.608 ms |
+| CCC2 digest hit | 800 | 0.505 ms | 2.495 ms | 4.453 ms |
+| CCC2 digest miss | 200 | 0.046 ms | 0.421 ms | 1.521 ms |
+| CCC2 path hit | 800 | 0.499 ms | 2.076 ms | 3.518 ms |
+| CCC2 path miss | 200 | 0.417 ms | 2.356 ms | 4.253 ms |
+
+The ten-handle path-hit p95 fell from 18.903 ms to 2.076 ms. The latter is
+below the 5 ms warm target in this fixture. Opening a handle takes longer
+because it now loads and checks the frame prefixes. The improvement is
+specific to names distinguishable by a short prefix. Repeated long prefixes
+can still require decoding several boundary frames. Variations in scan and
+digest timings across these single runs cannot be attributed solely to the
+descriptor change.
+
+The measurements do not establish cold lookup times, performance on
+removable drives or network mounts, memory peaks, a ten-disk ingest rate,
+disjoint merges, or GUI latency. Performance targets are diagnostic and
+do not override exact comparison and integrity checks.
+
+## Reproduction
+
+Run in the repository root on Linux. Use a disposable workspace with
+sufficient free memory and disk. The 17M fixture builds a roughly 1.56 GB
+catalog and a separate temporary stream of roughly 1.36 GB, plus working
+memory. The directory fixture needs 270,000 inodes and storage for the
+files. The test removes its own fixtures on successful completion.
+
+```sh
+make cli
+cc -std=c11 -O2 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -Iinclude \
+    tests/catalog.c out/libccurate.a -lcrypto -lzstd -lm -o /tmp/catalog-test
+TMPDIR="$PWD" /tmp/catalog-test 270000
+cc -std=c11 -O2 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -Iinclude \
+    tests/next_catalog_scale.c out/libccurate.a -lcrypto -lzstd -lm -o /tmp/catalog-scale
+/tmp/catalog-scale 17000000 10
+```
+
+The optional second argument runs the replicated comparison and lookup
+workload. Omitting it limits the test to one catalog. The physical scan
+test uses the regular scanner. The scale driver provides its own
+`cc_enumerate` implementation, so its object must precede the static
+library on the linker command line.

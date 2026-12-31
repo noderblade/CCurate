@@ -1,0 +1,444 @@
+#include "internal.h"
+
+#ifndef _WIN32
+#include <dirent.h>
+#include <sys/statvfs.h>
+
+static int by_name(const void *x, const void *y)
+{
+    const struct cc_placement *const *a = x, *const *b = y;
+    /* Sort descendants immediately after their parent, even before "foo!". */
+    const unsigned char *p = (const unsigned char *)(*a)->dest;
+    const unsigned char *q = (const unsigned char *)(*b)->dest;
+    while (*p && *p == *q) {
+        p++;
+        q++;
+    }
+    int left = *p == '/' ? 1 : (*p ? *p + 1 : 0);
+    int right = *q == '/' ? 1 : (*q ? *q + 1 : 0);
+    return left - right;
+}
+
+static int by_content(const void *x, const void *y)
+{
+    const struct cc_placement *const *a = x, *const *b = y;
+    return cc_key_cmp(&(*a)->origins->entry.key, &(*b)->origins->entry.key);
+}
+
+int cc_check_unique(const struct cc_placement **list, size_t n, struct cc_error *err)
+{
+    qsort(list, n, sizeof(*list), by_content);
+    for (size_t i = 1; i < n; i++) {
+        const struct cc_entry *a = &list[i - 1]->origins->entry;
+        const struct cc_entry *b = &list[i]->origins->entry;
+        if (a->kind == CC_FILE && b->kind == CC_FILE && a->key.size &&
+            !cc_key_cmp(&a->key, &b->key)) {
+            return cc_fail(err, "Repeated nonempty output: %s and %s", list[i - 1]->dest,
+                           list[i]->dest);
+        }
+    }
+    qsort(list, n, sizeof(*list), by_name);
+    for (size_t i = 1; i < n; i++) {
+        size_t len = strlen(list[i - 1]->dest);
+        if (!strncmp(list[i - 1]->dest, list[i]->dest, len) &&
+            (!list[i]->dest[len] ||
+             (list[i]->dest[len] == '/' && list[i - 1]->origins->entry.kind != CC_DIR))) {
+            return cc_fail(err, "Conflicting output paths: %s and %s", list[i - 1]->dest,
+                           list[i]->dest);
+        }
+    }
+    return 0;
+}
+
+struct existing {
+    struct cc_key key;
+    char *path;
+};
+
+struct inventory {
+    struct existing *files;
+    size_t count, cap;
+};
+
+static int compare_file(const void *x, const void *y)
+{
+    const struct existing *a = x, *b = y;
+    return cc_key_cmp(&a->key, &b->key);
+}
+
+static int remember(struct inventory *inv, int fd, char *path, struct cc_error *err)
+{
+    if (inv->count == inv->cap) {
+        size_t cap = inv->cap ? inv->cap * 2 : 128;
+        if (cap <= inv->cap || cap > SIZE_MAX / sizeof(*inv->files)) {
+            return -1;
+        }
+        void *tmp = realloc(inv->files, cap * sizeof(*inv->files));
+        if (!tmp) {
+            return -1;
+        }
+        inv->files = tmp;
+        inv->cap = cap;
+    }
+    struct existing *f = &inv->files[inv->count];
+    if (cc_hash_fd(fd, &f->key, err)) {
+        return -1;
+    }
+    f->path = path;
+    inv->count++;
+    return 0;
+}
+
+/* Walk every user-visible entry, including ones unknown to provenance.
+ * Refuse incomplete coverage, traversal through links, or changing files. */
+static int visit(struct inventory *inv, int fd, const char *prefix, bool control, unsigned depth,
+                 struct cc_error *err)
+{
+    struct stat start, end;
+    int copy = openat(fd, ".", CC_DIR_FLAGS);
+    DIR *dir = copy < 0 ? NULL : fdopendir(copy);
+    if (!dir) {
+        if (copy >= 0) {
+            close(copy);
+        }
+        return cc_fail(err, "Cannot enumerate target directory: %s", prefix);
+    }
+    int rc = -1;
+    if (depth > 512 || fstat(fd, &start)) {
+        cc_fail(err, "Cannot inspect a deep or unreadable directory: %s", prefix);
+        goto done;
+    }
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (cc_cancelled) {
+            cc_fail(err, "Destination inspection cancelled");
+            break;
+        }
+        if (!entry) {
+            if (errno || fstat(fd, &end) || !cc_unchanged(&start, &end)) {
+                cc_fail(err, "Directory incomplete or changed: %s", prefix);
+            } else {
+                rc = 0;
+            }
+            break;
+        }
+        const char *name = entry->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, "..") ||
+            (control && !depth && !strcmp(name, CC_CONTROL))) {
+            continue;
+        }
+        char *path = cc_join(prefix, name);
+        struct stat before, after;
+        if (!path || fstatat(fd, name, &before, AT_SYMLINK_NOFOLLOW) ||
+            !(S_ISDIR(before.st_mode) || S_ISREG(before.st_mode))) {
+            cc_fail(err, "Unverified or unsafe target entry: %s/%s", prefix, name);
+            free(path);
+            break;
+        }
+        int child = openat(fd, name, CC_READ_FLAGS);
+        bool is_dir = S_ISDIR(before.st_mode);
+        bool known = child >= 0 && !fstat(child, &after) && cc_unchanged(&before, &after);
+        int result = -1;
+        if (known) {
+            result = is_dir ? visit(inv, child, path, control, depth + 1, err)
+                            : remember(inv, child, path, err);
+        }
+        bool stable = known && !fstat(child, &after) && cc_unchanged(&before, &after) &&
+                      !fstatat(fd, name, &after, AT_SYMLINK_NOFOLLOW) &&
+                      cc_unchanged(&before, &after);
+        if (child >= 0) {
+            close(child);
+        }
+        if (!stable || (result && !is_dir)) {
+            cc_fail(err, "Unstable or unreadable target: %s", path);
+        }
+        if (result || is_dir) {
+            free(path);
+        }
+        if (!stable || result) {
+            break;
+        }
+    }
+done:
+    closedir(dir);
+    return rc;
+}
+
+int cc_space(int root, uint64_t need, struct cc_error *err)
+{
+    struct statvfs v;
+    if (fstatvfs(root, &v) || !v.f_frsize) {
+        return cc_fail(err, "Cannot determine available destination space");
+    }
+    if (cc_active_job && v.f_bavail <= UINT64_MAX / v.f_frsize) {
+        fprintf(cc_output(),
+                "Payload bytes to write    %" PRIu64 "\nAvailable bytes    %" PRIu64 "\n", need,
+                (uint64_t)v.f_bavail * v.f_frsize);
+        fputs("Allow extra space for metadata, archive records and allocation rounding.\n",
+              cc_output());
+    }
+    if (need / v.f_frsize + !!(need % v.f_frsize) > v.f_bavail) {
+        return cc_fail(err, "Insufficient free space for %" PRIu64 " bytes", need);
+    }
+    return 0;
+}
+
+static int check_path(struct cc_book *book, const struct cc_placement *p,
+                      const struct cc_operation *op, const struct inventory *inv, uint64_t *need,
+                      struct cc_error *err)
+{
+    const struct cc_entry *e = &p->origins->entry;
+    if (e->kind == CC_FILE && e->key.size && inv->count) {
+        struct existing search = {.key = e->key};
+        struct existing *match =
+            bsearch(&search, inv->files, inv->count, sizeof(*match), compare_file);
+        if (match && strcmp(match->path, p->dest)) {
+            return cc_fail(err, "Target already contains these bytes at %s", match->path);
+        }
+    }
+    struct cc_parent parent;
+    struct stat s;
+    int rc = cc_walk_parent(book->root, p->dest, false, &parent);
+    if (!rc) {
+        rc = fstatat(parent.fd, parent.leaf, &s, AT_SYMLINK_NOFOLLOW);
+        if (rc && errno == ENOENT) {
+            rc = 1;
+        }
+        close(parent.fd);
+    }
+    if (rc < 0) {
+        return cc_fail(err, "Destination component conflict: %s", p->dest);
+    }
+    if (rc == 1) {
+        if (op && (op->state == CC_COMPLETE ||
+                   (op->state == CC_READY && !*op->stage && e->kind == CC_FILE))) {
+            return cc_fail(err, "Recorded output is missing: %s", p->dest);
+        }
+        if (e->kind == CC_FILE && !(op && op->state == CC_READY)) {
+            if (*need > UINT64_MAX - e->key.size) {
+                return cc_fail(err, "Requested space overflows");
+            }
+            *need += e->key.size;
+        }
+    } else {
+        if ((e->kind == CC_DIR) != !!S_ISDIR(s.st_mode)) {
+            return cc_fail(err, "Destination type conflict: %s", p->dest);
+        }
+        if (e->kind == CC_DIR && (!op || op->state != CC_COMPLETE)) {
+            int fd = cc_open_input(book->root, p->dest);
+            bool match = fd >= 0 && !cc_metadata(fd, e, false, err);
+            if (fd >= 0) {
+                close(fd);
+            }
+            if (!match) {
+                return cc_fail(err, "Directory metadata conflict: %s", p->dest);
+            }
+        }
+        if (e->kind == CC_FILE) {
+            if (op && op->state == CC_INTENT) {
+                return cc_fail(err, "Unsettled output requires review: %s", p->dest);
+            }
+            int fd = cc_open_input(book->root, p->dest);
+            bool ok = fd >= 0 && !cc_verify_fd(fd, e, err) && !cc_metadata(fd, e, false, err);
+            if (fd >= 0) {
+                close(fd);
+            }
+            if (!ok) {
+                return cc_fail(err, "Target content or metadata conflict: %s", p->dest);
+            }
+        }
+    }
+    if (op && op->state == CC_READY && *op->stage) {
+        int stage = openat(book->control, op->stage, CC_READ_FLAGS);
+        int output = rc == 0 ? cc_open_input(book->root, p->dest) : -1;
+        bool ok = stage >= 0 && !cc_verify_fd(stage, e, err) &&
+                  !cc_metadata(stage, e, false, err) &&
+                  (rc || (output >= 0 && cc_same_object(stage, output)));
+        if (stage >= 0) {
+            close(stage);
+        }
+        if (output >= 0) {
+            close(output);
+        }
+        if (!ok) {
+            return cc_fail(err, "Publication ownership uncertain: %s", p->dest);
+        }
+    }
+    return 0;
+}
+
+static int compare_stage(const void *x, const void *y)
+{
+    const struct cc_operation *const *a = x, *const *b = y;
+    return strcmp((*a)->stage, (*b)->stage);
+}
+
+/* Never treat a foreign file as an internal copy simply because it resides
+ * in the control directory. Retained publication links must refer to the
+ * recorded payload. A crash before READY can require manual reconciliation. */
+static int control_check(const struct cc_book *book, struct cc_error *err)
+{
+    if (book->control < 0) {
+        return 0;
+    }
+    int fd = openat(book->control, ".", CC_DIR_FLAGS);
+    DIR *dir = fd < 0 ? NULL : fdopendir(fd);
+    if (!dir) {
+        if (fd >= 0) {
+            close(fd);
+        }
+        return cc_fail(err, "Cannot inspect destination control directory");
+    }
+    const struct cc_operation **list = NULL;
+    size_t count = 0;
+    int rc = -1;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) {
+            rc = errno ? cc_fail(err, "Incomplete control directory listing") : 0;
+            break;
+        }
+        const char *name = entry->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, "..") || !strcmp(name, CC_LEDGER)) {
+            continue;
+        }
+        if (!list) {
+            list = calloc(book->count + 1, sizeof(*list));
+            if (!list) {
+                cc_fail(err, "Cannot validate staged files");
+                break;
+            }
+            for (size_t i = 0; i < book->count; i++) {
+                if (*book->ops[i].stage) {
+                    list[count++] = &book->ops[i];
+                }
+            }
+            qsort(list, count, sizeof(*list), compare_stage);
+        }
+        const struct cc_operation **found = NULL;
+        if (strlen(name) == 36) {
+            struct cc_operation key = {0};
+            const struct cc_operation *ptr = &key;
+            memcpy(key.stage, name, 37);
+            found = bsearch(&ptr, list, count, sizeof(*list), compare_stage);
+        }
+        if (!found) {
+            cc_fail(err, "Unrecognized control file requires review: %s", name);
+            break;
+        }
+        if ((*found)->state == CC_COMPLETE) {
+            int final = cc_open_input(book->root, (*found)->item.dest);
+            int stage = openat(book->control, name, CC_READ_FLAGS);
+            bool ok = final >= 0 && stage >= 0 && cc_same_object(final, stage);
+            if (final >= 0) {
+                close(final);
+            }
+            if (stage >= 0) {
+                close(stage);
+            }
+            if (!ok) {
+                cc_fail(err, "Uncertain staged file ownership: %s", name);
+                break;
+            }
+        }
+    }
+    free(list);
+    closedir(dir);
+    return rc;
+}
+
+static int inspect(struct cc_book *book, const struct cc_placement *items, size_t n, size_t *ids,
+                   struct inventory *inv, const struct cc_placement **list, struct cc_error *err)
+{
+    uint64_t need = 0;
+    const struct cc_origin *last = NULL;
+    for (size_t i = 0; i < n; i++) {
+        if (!cc_valid_placement(items + i)) {
+            return cc_fail(err, "Unsafe path, unverified file or invalid approved placement");
+        }
+        if (!cc_metadata_supported(&items[i].origins->entry)) {
+            return cc_fail(err, "Unsupported selected metadata: %s", items[i].dest);
+        }
+        list[i] = items + i;
+        ids[i] = SIZE_MAX;
+        for (size_t j = 0; j < items[i].count; j++) {
+            const struct cc_origin *o = items[i].origins + j;
+            if (last && last->root == o->root && last->live == o->live) {
+                continue;
+            }
+            last = o;
+            if (cc_overlap(book->path, o->live) || cc_overlap(book->path, o->root)) {
+                return cc_fail(err, "Destination overlaps source %s", o->uuid);
+            }
+        }
+    }
+    qsort(list, n, sizeof(*list), by_name);
+    size_t total = n;
+    for (size_t i = 0; i < book->count; i++) {
+        struct cc_operation *op = book->ops + i;
+        const struct cc_placement *p = &op->item;
+        const struct cc_placement **match = bsearch(&p, list, n, sizeof(*list), by_name);
+        if (!match) {
+            if (op->state != CC_COMPLETE) {
+                return cc_fail(err, "Resume or reconcile the pending output %s first", p->dest);
+            }
+            list[total++] = p;
+        } else if (!cc_same_approval(*match, p)) {
+            return cc_fail(err, "Prior approval differs for %s", p->dest);
+        } else {
+            ids[*match - items] = i;
+        }
+    }
+    if (cc_check_unique(list, total, err) || control_check(book, err) ||
+        visit(inv, book->root, "", book->db >= 0, 0, err)) {
+        return -1;
+    }
+    if (inv->count) {
+        qsort(inv->files, inv->count, sizeof(*inv->files), compare_file);
+    }
+    for (size_t i = 1; i < inv->count; i++) {
+        struct existing *file = inv->files + i;
+        if (file->key.size && !compare_file(file - 1, file)) {
+            return cc_fail(err, "Existing duplicates on target: %s and %s", file[-1].path,
+                           file->path);
+        }
+    }
+    for (size_t i = 0; i < book->count; i++) {
+        struct cc_operation *op = &book->ops[i];
+        if (check_path(book, &op->item, op, inv, &need, err)) {
+            return -1;
+        }
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (ids[i] == SIZE_MAX && check_path(book, items + i, NULL, inv, &need, err)) {
+            return -1;
+        }
+    }
+    if (cc_space(book->root, need, err) || cc_book_check(book, err)) {
+        return -1;
+    }
+    return cc_cancelled ? cc_fail(err, "Destination inspection cancelled") : 0;
+}
+
+int cc_inspect(struct cc_book *book, const struct cc_placement *items, size_t n, size_t *ids,
+               struct cc_error *err)
+{
+    if (!items || !n || n > SIZE_MAX / sizeof(*items) || n > SIZE_MAX - book->count) {
+        return cc_fail(err, "Missing or invalid transfer plan");
+    }
+    struct inventory inv = {0};
+    const struct cc_placement **list = calloc(n + book->count, sizeof(*list));
+    if (!list) {
+        return cc_fail(err, "Insufficient memory for transfer plan");
+    }
+    int rc = inspect(book, items, n, ids, &inv, list, err);
+    for (size_t i = 0; i < inv.count; i++) {
+        free(inv.files[i].path);
+    }
+    free(inv.files);
+    free(list);
+    return rc;
+}
+#endif

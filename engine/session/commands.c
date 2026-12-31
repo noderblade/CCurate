@@ -1,0 +1,378 @@
+#include "internal.h"
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+/* Each worker owns a complete read snapshot and a bounded lifetime for
+ * all its advisory locks, including early exits and cancelled scans. */
+struct lock_set {
+    int *fds;
+    size_t len, capacity;
+};
+static _Thread_local struct lock_set locks;
+
+static int hold(const char *key, bool exclusive, struct cc_error *err)
+{
+    if (locks.len == locks.capacity) {
+        size_t n = locks.capacity ? 2 * locks.capacity : 8;
+        int *fds = realloc(locks.fds, n * sizeof(*fds));
+        if (!fds)
+            return cc_fail(err, "Unable to allocate lock records");
+        locks.fds = fds;
+        locks.capacity = n;
+    }
+    int fd = cc_guard(key, exclusive, err);
+    if (fd >= 0)
+        locks.fds[locks.len++] = fd;
+    return fd;
+}
+
+static int replace(char **field, const char *value, struct cc_error *err)
+{
+    char *copy = strdup(value);
+    if (!copy)
+        return cc_fail(err, "Out of memory");
+    free(*field);
+    *field = copy;
+    return 0;
+}
+
+static int attach(struct cc_project *p, const char *path, bool scanned, struct cc_error *err)
+{
+    struct cc_catalog *catalog = NULL;
+    if (cc_catalog_open(path, &catalog, err))
+        return -1;
+    const struct cc_info *info = cc_catalog_info(catalog);
+    int id = cc_source_id(p, info->uuid);
+    if (id >= 0) {
+        cc_catalog_close(catalog);
+        return cc_fail(err, "Source already linked. Use locate to move its catalog");
+    }
+    struct cc_source *all = realloc(p->sources, (p->count + 1) * sizeof(*all));
+    if (!all) {
+        cc_catalog_close(catalog);
+        return cc_fail(err, "Out of memory");
+    }
+    p->sources = all;
+    struct cc_source *s = all + p->count++;
+    *s = (struct cc_source){.file = strdup(path),
+                            .uuid = strdup(info->uuid),
+                            .token = strdup(info->token),
+                            .binding = strdup(scanned ? info->root : ""),
+                            .label = strdup(info->label),
+                            .catalog = catalog,
+                            .info = info};
+    if (!s->file || !s->uuid || !s->token || !s->binding || !s->label)
+        return cc_fail(err, "Out of memory");
+    p->approved = false;
+    fprintf(cc_output(), "%s\n", info->uuid);
+    return 0;
+}
+
+static int detach(struct cc_project *p, size_t id, struct cc_error *err)
+{
+    for (size_t i = 0; i < p->n; i++)
+        if (p->items[i].source == id)
+            return cc_fail(err, "Remove dependent placement first: %s", p->items[i].dest);
+    for (size_t i = 0; i < p->n; i++)
+        if (p->items[i].source > id)
+            --p->items[i].source;
+    struct cc_source *s = p->sources + id;
+    free(s->label);
+    free(s->token);
+    free(s->file);
+    free(s->uuid);
+    free(s->binding);
+    if (s->catalog)
+        cc_catalog_close(s->catalog);
+    cc_forget(p);
+    p->count--;
+    memmove(s, s + 1, (p->count - id) * sizeof(*s));
+    p->approved = false;
+    return 0;
+}
+static int check_file(const char *file, struct cc_error *err)
+{
+    struct cc_catalog *c = NULL;
+    struct cc_project p = {0};
+    struct stat st;
+    if (!stat(file, &st) && S_ISDIR(st.st_mode))
+        return cc_archive_verify(file, false, err);
+    int rc;
+    if (!cc_catalog_open(file, &c, NULL)) {
+        rc = cc_catalog_verify(c, err);
+        cc_catalog_close(c);
+    } else {
+        rc = cc_project_read(file, &p, err);
+        cc_project_close(&p);
+    }
+    if (!rc)
+        fputs("Database verified\n", cc_output());
+    return rc;
+}
+static bool intersects(const char *root, const char *path)
+{
+    return cc_under(root, path) || cc_under(path, root);
+}
+
+static int check_root(struct cc_project *p, const char *file, const char *root,
+                      struct cc_error *err)
+{
+    struct stat st;
+    if (!root || lstat(root, &st) || !S_ISDIR(st.st_mode))
+        return cc_fail(err, "Select a mounted directory");
+    if (cc_under(root, file))
+        return cc_fail(err, "Keep the project outside the scanned or target root");
+    for (size_t i = 0; i < p->count; i++)
+        if (cc_under(root, p->sources[i].file))
+            return cc_fail(err, "Keep source catalogs outside scanned or target roots");
+    return 0;
+}
+
+static int command(const char *op, const char *file, struct cc_project *p, int n, char **v,
+                   struct cc_error *err)
+{
+#define is(name) (!strcmp(op, name))
+    if (is("init") && n == 1 && *v[0]) {
+        if (cc_uuid(p->revision, err) || replace(&p->name, v[0], err) ||
+            replace(&p->layout, "", err) || replace(&p->notes, "", err))
+            return -1;
+        return cc_project_store(file, p, true, err);
+    }
+    if (is("init"))
+        return cc_fail(err, "Choose a project name");
+    if (cc_project_read(file, p, err))
+        return -1;
+    if (is("layout-load") && !n) {
+        fprintf(cc_output(), "%s\n", p->layout);
+        return 0;
+    }
+    if (is("layout-save") && n == 1) {
+        if (replace(&p->layout, v[0], err))
+            return -1;
+        return cc_project_store(file, p, false, err);
+    }
+    if (is("locate") && n == 2) {
+        int id = cc_source_id(p, v[0]);
+        char *path = realpath(v[1], NULL);
+        if (id < 0 || !path) {
+            free(path);
+            return cc_fail(err, "Unknown source or catalog");
+        }
+        free(p->sources[id].file);
+        p->sources[id].file = path;
+    }
+    if (cc_open_sources(p, err))
+        return -1;
+    if (cc_active_job->expected && *cc_active_job->expected &&
+        strcmp(p->snapshot, cc_active_job->expected))
+        return cc_fail(err, "Project or catalog changed. Refresh and review the current selection");
+    bool scan = is("scan") || is("refresh") || is("incremental") || is("execute");
+    /* Descriptors intentionally live until the job ends, covering the
+     * final atomic publication and all cleanup paths. */
+    if (scan) {
+        if (hold("scan priority", false, err) < 0)
+            return -1;
+        int guard = -1;
+        for (int i = 0; i < 100 && !cc_cancelled; i++) {
+            guard = hold("scan/manual admission", false, err);
+            if (guard >= 0)
+                break;
+            usleep(50000);
+        }
+        if (guard < 0)
+            return -1;
+        err->message[0] = 0;
+    }
+    int rc = 0;
+    if ((is("scan") && n >= 4) || (is("attach") && n == 1)) {
+        char *path = cc_canonical(v[0]);
+        if (!path)
+            return cc_fail(err, "Unknown catalog directory");
+        if (scan) {
+            char *root = realpath(v[1], NULL);
+            if (check_root(p, file, root, err))
+                rc = -1;
+            else if (!access(path, F_OK) || cc_under(root, path))
+                rc = cc_fail(err, "Choose a new catalog outside the source");
+            for (size_t i = 0; i < p->count && !rc; i++) {
+                const char *leaf = strrchr(path, '/') + 1;
+                if (cc_under(p->sources[i].binding, path))
+                    rc = cc_fail(err, "Cannot write inside a source");
+                if (strlen(leaf) == 40 && !strcmp(leaf + 36, ".cci") &&
+                    !strncmp(leaf, p->sources[i].uuid, 36))
+                    rc = cc_fail(err, "That UUID already belongs to a source");
+            }
+            if (!rc && hold(path, true, err) < 0)
+                rc = -1;
+            if (!rc && !access(path, F_OK))
+                rc = cc_fail(err, "Catalog already exists. Attach it first");
+            if (!rc)
+                rc =
+                    cc_scan(path, root, v[2], v[3], (const char *const *)(v + 4), n - 4, true, err);
+            free(root);
+        }
+        if (!rc)
+            rc = attach(p, path, scan, err);
+        free(path);
+    } else if ((is("undo") || is("redo")) && !n) {
+        rc = cc_plan_swap(p, is("redo"), err);
+    } else if (is("approve") && !n) {
+        rc = cc_plan_run(p, NULL, false, err);
+    } else if ((is("preflight") || is("execute")) && n == 1) {
+        if (!p->approved)
+            return cc_fail(err, "Review and approve the current plan first");
+        char *target = realpath(v[0], NULL);
+        rc = check_root(p, file, target, err);
+        for (size_t i = 0; i < p->count && !rc; i++) {
+            struct cc_source *s = p->sources + i;
+            if (intersects(s->binding, target) || (s->info && intersects(s->info->root, target)))
+                rc = cc_fail(err, "Source and destination overlap");
+            else if (hold(s->file, is("execute"), err) < 0)
+                rc = -1;
+            else {
+                struct cc_catalog *check = NULL;
+                if (cc_catalog_open(s->file, &check, err))
+                    rc = -1;
+                else {
+                    if (strcmp(cc_catalog_info(check)->token, s->token))
+                        rc = cc_fail(err, "Catalog changed. Review first");
+                    cc_catalog_close(check);
+                }
+            }
+        }
+        if (!rc && hold(target, true, err) < 0)
+            rc = -1;
+        char identity[37] = {0};
+        if (!rc) {
+            int known = cc_archive_identity(target, identity, err);
+            if (known < 0)
+                rc = -1;
+            else if (*p->archive && strcmp(p->archive, identity))
+                rc = cc_fail(err,
+                             "Unexpected archive. Mount the original destination before resuming");
+        }
+        if (!rc) {
+            rc = cc_plan_run(p, target, is("execute"), err);
+            if (is("execute") && !*p->archive) {
+                struct cc_error check = {0};
+                if (!cc_archive_identity(target, identity, &check)) {
+                    memcpy(p->archive, identity, sizeof(identity));
+                    if (cc_uuid(p->revision, &check) || cc_project_store(file, p, false, &check))
+                        rc = cc_fail(err, "Check destination. Failed to persist binding: %s",
+                                     check.message);
+                }
+            }
+        }
+        free(target);
+        return rc;
+    } else if ((is("move") && n == 2) || (is("remove") && n == 1)) {
+        rc = cc_plan_edit(p, v[0], n == 2 ? v[1] : NULL, err);
+    } else if (is("locate") && n == 2) {
+        /* cc_open_sources verified the replacement's identity. */
+    } else if ((is("detach") && n == 1) || (is("unbind") && n == 1) || (is("bind") && n == 2) ||
+               (is("describe") && n == 3) || (is("exclude") && n == 2) ||
+               ((is("refresh") || is("incremental")) && n == 1) ||
+               ((is("add") || is("impact")) && n >= 3 && (n % 2))) {
+        int id = cc_source_id(p, v[0]);
+        if (id < 0)
+            return cc_fail(err, "Unknown source UUID");
+        struct cc_source *s = p->sources + id;
+        if (is("detach"))
+            rc = detach(p, id, err);
+        else if (is("unbind"))
+            rc = replace(&s->binding, "", err);
+        else if (is("bind")) {
+            char *root = realpath(v[1], NULL);
+            rc = check_root(p, file, root, err);
+            if (!rc)
+                rc = replace(&s->binding, root, err);
+            free(root);
+        } else if (!s->catalog)
+            return cc_fail(err, "Locate missing catalog first");
+        else if (is("impact"))
+            return cc_plan_batch(p, id, n - 1, v + 1, true, err);
+        else if (is("add"))
+            rc = cc_plan_batch(p, id, n - 1, v + 1, false, err);
+        else {
+            if (hold(s->file, true, err) < 0)
+                return -1;
+            if (is("describe")) {
+                rc = cc_catalog_describe(s->file, v[1], v[2], err);
+                if (!rc)
+                    rc = replace(&s->label, v[1], err);
+            } else if (is("exclude"))
+                rc = cc_exclude(s->file, v[1], err);
+            else if (!s->online)
+                return cc_fail(err, "Mount the source and confirm its binding");
+            else
+                rc = cc_scan(s->file, s->binding, NULL, NULL, NULL, 0, is("refresh"), err);
+            p->approved = false;
+        }
+    } else
+        return query(p, op, n, v, err);
+    if (!rc && cc_uuid(p->revision, err))
+        return -1;
+    return rc ? rc : cc_project_store(file, p, false, err);
+#undef is
+}
+
+static int dispatch(int argc, char **argv, struct cc_error *err)
+{
+    if (argc < 3)
+        return cc_fail(err, "Missing path. Run ccurate --help");
+    const char *op = argv[1], *path = argv[2];
+    if (!strcmp(op, "verify") && argc == 3)
+        return check_file(path, err);
+    if (!strcmp(op, "audit") && argc == 4)
+        return cc_audit_scope(path, argv[3], err);
+    if ((!strcmp(op, "restore") || !strcmp(op, "restore-check")) && argc == 6)
+        return cc_restore_scope(path, argv[3], argv[5], argv[4], !strcmp(op, "restore"), err);
+    if (!strcmp(op, "archive-verify") && argc == 3)
+        return cc_archive_verify(path, false, err);
+    if (!strcmp(op, "audit") && argc == 3)
+        return cc_archive_verify(path, true, err);
+    if (!strcmp(op, "export") && argc == 4)
+        return cc_archive_report(path, cc_output(), argv[3], err);
+    if (!strcmp(op, "export") && argc == 3)
+        return cc_archive_export(path, cc_output(), err);
+    if (!strcmp(op, "restore") && argc == 5)
+        return cc_restore(path, argv[3], argv[4], err);
+    if (!strcmp(op, "restore-check") && argc == 5)
+        return cc_restore_check(path, argv[3], argv[4], err);
+    char *file = cc_canonical(path);
+    if (!file)
+        return cc_fail(err, "Invalid project location");
+    struct cc_project p = {0};
+    const char *reads[] = {"status",   "list",        "compare",    "plan",    "usage",
+                           "search",   "locations",   "scope",      "impact",  "donors",
+                           "exposure", "layout-load", "exclusions", "content", "pair",
+                           "single",   "quality",     "similarity", NULL};
+    bool writer = true;
+    for (size_t i = 0; reads[i]; i++)
+        if (!strcmp(op, reads[i]))
+            writer = false;
+    int rc =
+        writer && hold(file, true, err) < 0 ? -1 : command(op, file, &p, argc - 3, argv + 3, err);
+    cc_project_close(&p);
+    free(file);
+    return rc;
+}
+
+int cc_run(struct cc_job *job, int argc, char **argv, struct cc_error *err)
+{
+    if (!job || cc_active_job)
+        return cc_fail(err, "Invalid nested job");
+    cc_active_job = job;
+    cc_stop_token = job->cancel;
+    int rc = dispatch(argc, argv, err);
+    for (size_t i = 0; i < locks.len; ++i)
+        close(locks.fds[i]);
+    free(locks.fds);
+    locks = (struct lock_set){0};
+    cc_active_job = NULL;
+    cc_stop_token = NULL;
+    return rc;
+}

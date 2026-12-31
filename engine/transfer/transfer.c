@@ -1,0 +1,439 @@
+#include "internal.h"
+
+#ifndef _WIN32
+
+int cc_stage(int dir, char name[37], struct cc_error *err)
+{
+    if (cc_uuid(name, err)) {
+        return -1;
+    }
+    int fd = openat(dir, name, O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC | O_RDWR, 0600);
+    return fd < 0 ? cc_fail(err, "Cannot create private staging file: %s", strerror(errno)) : fd;
+}
+
+/* Unlink only a temporary name still bound to the exact file we created. */
+int cc_discard(int dir, const char *name, int owned)
+{
+    int fd = openat(dir, name, CC_READ_FLAGS);
+    if (fd < 0) {
+        return -1;
+    }
+    bool ours = cc_same_object(fd, owned);
+    close(fd);
+    if (!ours || unlinkat(dir, name, 0) || cc_sync(dir)) {
+        return -1;
+    }
+    return 0;
+}
+
+bool cc_under_parent(int root, const char *path, int fd)
+{
+    struct cc_parent parent;
+    if (cc_walk_parent(root, path, false, &parent)) {
+        return false;
+    }
+    bool ok = cc_same_object(fd, parent.fd);
+    close(parent.fd);
+    return ok;
+}
+
+static int read_donor(struct cc_origin *o, int output, struct cc_error *err)
+{
+    if (!o->live || !o->eligible) {
+        return 2;
+    }
+    int root = open(o->live, CC_DIR_FLAGS);
+    if (root < 0) {
+        return 2;
+    }
+    int input = cc_open_input(root, o->entry.path);
+    if (input < 0) {
+        if (errno == ENOENT && cc_bound(root, o->live)) {
+            o->observed_change = true;
+        }
+        close(root);
+        return 2;
+    }
+    bool changed = false;
+    int rc = cc_stream(input, output, &o->entry, &changed, err);
+    int current = cc_open_input(root, o->entry.path);
+    if (!cc_bound(root, o->live)) {
+        changed = false;
+        rc = rc < 0 ? rc : 2;
+    } else if (current < 0 || !cc_same_object(input, current)) {
+        changed = true;
+        rc = rc < 0 ? rc : 2;
+    }
+    o->observed_change |= changed;
+    if (current >= 0) {
+        close(current);
+    }
+    close(input);
+    close(root);
+    return rc;
+}
+
+static int stage_file(struct cc_book *book, const struct cc_placement *p, size_t id,
+                      struct cc_error *err)
+{
+    const struct cc_entry *approved = &p->origins->entry;
+    char name[37];
+    int stage = -1;
+    bool named = false;
+#if defined(__linux__) && defined(O_TMPFILE) && defined(AT_EMPTY_PATH)
+    /* Interrupted reads leave no ambiguous private file on supporting
+     * filesystems. A verified, synchronized file gets a recovery link. */
+    stage = openat(book->control, ".", O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
+#endif
+    if (stage < 0) {
+        stage = cc_stage(book->control, name, err);
+        if (stage < 0) {
+            return -1;
+        }
+        named = true;
+    }
+    int rc = 2;
+    bool keep = false;
+    for (size_t i = 0; i < p->count; i++) {
+        if (ftruncate(stage, 0) || lseek(stage, 0, SEEK_SET) < 0) {
+            rc = cc_fail(err, "Cannot prepare staged transfer");
+            break;
+        }
+        rc = read_donor(p->origins + i, stage, err);
+        if (rc == 2) {
+            continue;
+        }
+        if (rc < 0) {
+            break;
+        }
+        if (cc_sync(stage) || cc_verify_fd(stage, approved, err)) {
+            rc = cc_fail(err, "Staged bytes failed independent verification: %s", p->dest);
+            break;
+        }
+        if (cc_metadata(stage, approved, true, err)) {
+            rc = -1;
+            break;
+        }
+#if defined(__linux__) && defined(O_TMPFILE) && defined(AT_EMPTY_PATH)
+        if (!named) {
+            if (cc_uuid(name, err) || linkat(stage, "", book->control, name, AT_EMPTY_PATH)) {
+                rc = cc_fail(err, "Cannot create a private recovery link");
+                break;
+            }
+            named = true;
+        }
+#endif
+        if (cc_sync(stage) || cc_sync(book->control)) {
+            rc = cc_fail(err, "Cannot synchronize staged metadata");
+            break;
+        }
+        /* From here on a failed commit may already be visible. Retain the
+         * private link for reconciliation, including ambiguous I/O errors. */
+        keep = true;
+        rc = cc_ready(book, id, (uint32_t)(i + 1), name, err);
+        break;
+    }
+    if (named && !keep && cc_discard(book->control, name, stage)) {
+        rc = cc_fail(err, "Staging file needs review: %s", name);
+    }
+    close(stage);
+    return rc;
+}
+
+static int publish(struct cc_book *book, size_t id, const struct cc_parent *parent,
+                   struct cc_error *err)
+{
+    struct cc_operation *op = book->ops + id;
+    const struct cc_entry *approved = &op->item.origins->entry;
+    const char *path = op->item.dest;
+    int rc = -1, stage = -1, final = -1;
+    if (cc_cancelled || cc_book_check(book, err) ||
+        !cc_under_parent(book->root, path, parent->fd)) {
+        return cc_fail(err, "Interrupted or redirected before publication: %s", path);
+    }
+    if (*op->stage) {
+        stage = openat(book->control, op->stage, CC_READ_FLAGS);
+        if (stage < 0 || cc_verify_fd(stage, approved, err) ||
+            cc_metadata(stage, approved, false, err)) {
+            cc_fail(err, "Staging verification failed: %s", path);
+            goto done;
+        }
+        /* Keep the private link until the durable completion record. A
+         * restarted job can then distinguish its output from a name race. */
+        if (linkat(book->control, op->stage, parent->fd, parent->leaf, 0) && errno != EEXIST) {
+            cc_fail(err, "Exclusive publication failed: %s (%s)", path, strerror(errno));
+            goto done;
+        }
+    }
+    final = cc_open_input(book->root, path);
+    if (final < 0 || (stage >= 0 && !cc_same_object(stage, final)) ||
+        cc_verify_fd(final, approved, err) || cc_metadata(final, approved, false, err) ||
+        cc_sync(parent->fd) || !cc_under_parent(book->root, path, parent->fd)) {
+        cc_fail(err, "Uncertain publication or conflicting name: %s", path);
+        goto done;
+    }
+    if (cc_complete(book, id, err)) {
+        goto done;
+    }
+    if (stage >= 0 && cc_discard(book->control, op->stage, final)) {
+        cc_fail(err, "Published safely, staging cleanup requires review: %s", path);
+        goto done;
+    }
+    rc = 0;
+done:
+    if (stage >= 0) {
+        close(stage);
+    }
+    if (final >= 0) {
+        close(final);
+    }
+    return rc;
+}
+
+static int copy_file(struct cc_book *book, size_t id, const struct cc_placement *p,
+                     struct cc_error *err)
+{
+    struct cc_operation *op = book->ops + id;
+    if (op->state == CC_COMPLETE) {
+        if (*op->stage) {
+            struct stat s;
+            if (!fstatat(book->control, op->stage, &s, AT_SYMLINK_NOFOLLOW)) {
+                int final = cc_open_input(book->root, p->dest);
+                bool ok = final >= 0 && !cc_discard(book->control, op->stage, final);
+                if (final >= 0) {
+                    close(final);
+                }
+                if (!ok) {
+                    return cc_fail(err, "Cannot confirm ownership of %s", op->stage);
+                }
+            } else if (errno != ENOENT) {
+                return cc_fail(err, "Cannot inspect staged output");
+            }
+        }
+        return 0;
+    }
+    if (op->state == CC_INTENT) {
+        int fd = cc_open_input(book->root, p->dest);
+        if (fd >= 0) {
+            const struct cc_entry *e = &p->origins->entry;
+            bool reuse = !cc_verify_fd(fd, e, err) && !cc_metadata(fd, e, false, err);
+            close(fd);
+            if (!reuse || cc_ready(book, id, 0, "", err)) {
+                return -1;
+            }
+        } else {
+            if (errno != ENOENT) {
+                return cc_fail(err, "Destination inaccessible: %s", p->dest);
+            }
+            int rc = stage_file(book, p, id, err);
+            if (rc) {
+                return rc;
+            }
+        }
+    }
+    struct cc_parent parent;
+    if (cc_book_check(book, err) || cc_walk_parent(book->root, p->dest, true, &parent)) {
+        return cc_fail(err, "Cannot create or confirm destination parent: %s", p->dest);
+    }
+    int rc = publish(book, id, &parent, err);
+    close(parent.fd);
+    return rc;
+}
+
+struct new_directory {
+    dev_t device;
+    ino_t inode;
+    size_t id;
+};
+
+static int directory(struct cc_book *book, size_t id, struct new_directory *created, size_t *count,
+                     struct cc_error *err)
+{
+    struct cc_operation *op = &book->ops[id];
+    if (op->state == CC_COMPLETE) {
+        return 0;
+    }
+    if (op->state == CC_INTENT && cc_ready(book, id, 0, "", err)) {
+        return -1;
+    }
+    const char *path = op->item.dest;
+    struct cc_parent parent;
+    if (cc_book_check(book, err) || cc_walk_parent(book->root, path, true, &parent)) {
+        return cc_fail(err, "Cannot create directory parent for %s", path);
+    }
+    bool made = !mkdirat(parent.fd, parent.leaf, 0700);
+    int fd = made || errno == EEXIST ? openat(parent.fd, parent.leaf, CC_DIR_FLAGS) : -1;
+    int rc = -1;
+    struct stat s;
+    if (fd < 0 || !cc_under_parent(book->root, path, parent.fd) || fstat(fd, &s) || cc_sync(fd) ||
+        cc_sync(parent.fd)) {
+        cc_fail(err, "Cannot confirm directory creation: %s", path);
+    } else if (made) {
+        /* No persisted device identity. While this execution owns the new
+         * directories, keep them private until their children are in place. */
+        created[(*count)++] = (struct new_directory){s.st_dev, s.st_ino, id};
+        rc = 0;
+    } else if (!cc_metadata(fd, &op->item.origins->entry, false, err)) {
+        rc = cc_complete(book, id, err);
+    }
+    if (fd >= 0) {
+        close(fd);
+    }
+    close(parent.fd);
+    return rc;
+}
+
+static int finish_directory(struct cc_book *book, const struct new_directory *d,
+                            struct cc_error *err)
+{
+    const struct cc_placement *p = &book->ops[d->id].item;
+    int fd = cc_open_input(book->root, p->dest);
+    struct stat s;
+    if (fd < 0 || cc_book_check(book, err) || fstat(fd, &s) || !S_ISDIR(s.st_mode) ||
+        s.st_dev != d->device || s.st_ino != d->inode ||
+        cc_metadata(fd, &p->origins->entry, true, err) || cc_sync(fd)) {
+        if (fd >= 0) {
+            close(fd);
+        }
+        return cc_fail(err, "Cannot confirm directory or selected metadata: %s", p->dest);
+    }
+    close(fd);
+    return cc_complete(book, d->id, err);
+}
+
+static int directory_order(const void *x, const void *y)
+{
+    const struct cc_placement *const *a = x, *const *b = y;
+    return strcmp((*a)->dest, (*b)->dest);
+}
+
+static int run(const char *target, const struct cc_placement *items, size_t n, bool execute,
+               struct cc_error *err)
+{
+    int rc = -1;
+    const struct cc_placement **dirs = NULL;
+    struct new_directory *created = NULL;
+    size_t num_dirs = 0, made = 0;
+    size_t *ids = calloc(n ? n : 1, sizeof(*ids));
+    if (!ids) {
+        return cc_fail(err, "Insufficient memory for transfer plan");
+    }
+    struct cc_book book;
+    if (cc_book_open(&book, target, execute, err) || cc_inspect(&book, items, n, ids, err)) {
+        goto done;
+    }
+    if (!execute) {
+        rc = 0;
+        goto done;
+    }
+    for (size_t i = 0; i < n; i++) {
+        num_dirs += items[i].origins->entry.kind == CC_DIR;
+    }
+    if (num_dirs) {
+        dirs = calloc(num_dirs, sizeof(*dirs));
+        created = calloc(num_dirs, sizeof(*created));
+        if (!dirs || !created) {
+            cc_fail(err, "Cannot prepare directory metadata");
+            goto done;
+        }
+        for (size_t i = 0, j = 0; i < n; i++) {
+            if (items[i].origins->entry.kind == CC_DIR) {
+                dirs[j++] = items + i;
+            }
+        }
+        qsort(dirs, num_dirs, sizeof(*dirs), directory_order);
+    }
+    if (cc_book_create(&book, err)) {
+        goto done;
+    }
+    for (size_t j = 0; j < num_dirs; j++) {
+        size_t i = (size_t)(dirs[j] - items);
+        if (cc_cancelled) {
+            cc_fail(err, "Copy interrupted while creating directories");
+            goto done;
+        }
+        if ((ids[i] == SIZE_MAX && cc_intent(&book, dirs[j], &ids[i], err)) ||
+            directory(&book, ids[i], created, &made, err)) {
+            goto done;
+        }
+    }
+    size_t waiting = 0, processed = 0;
+    const char *first = NULL;
+    for (size_t i = 0; i < n; i++) {
+        if (cc_cancelled) {
+            cc_fail(err, "Copy interrupted. Revalidate and resume to continue");
+            goto done;
+        }
+        const struct cc_placement *p = items + i;
+        if (p->origins->entry.kind == CC_DIR) {
+            continue;
+        }
+        if (ids[i] == SIZE_MAX && cc_intent(&book, p, &ids[i], err)) {
+            goto done;
+        }
+        ++processed;
+        if (processed == 1 || processed % 100 == 0 || processed == n - num_dirs)
+            cc_progress("Verifying output %zu of %zu. Waiting for %zu.\n", processed, n - num_dirs,
+                        waiting);
+        int result = copy_file(&book, ids[i], p, err);
+        if (result < 0) {
+            goto done;
+        }
+        if (result == 2) {
+            if (!waiting) {
+                first = p->dest;
+            }
+            waiting++;
+        }
+    }
+    while (made) {
+        if (finish_directory(&book, &created[--made], err)) {
+            goto done;
+        }
+    }
+    if (cc_book_check(&book, err)) {
+        goto done;
+    }
+    if (waiting) {
+        cc_fail(err, "Waiting for a verified source for %zu output(s), starting with %s", waiting,
+                first);
+        rc = 2;
+    } else {
+        rc = 0;
+    }
+done:
+    if (cc_cancelled && made) {
+        /* Graceful cancellation can close directories already created in
+         * this run. The initiating error is preserved for the caller. */
+        struct cc_error cleanup = {0};
+        while (made && !finish_directory(&book, &created[--made], &cleanup)) {
+        }
+    }
+    cc_book_close(&book);
+    free(created);
+    free(dirs);
+    free(ids);
+    return rc;
+}
+#else
+static int run(const char *target, const struct cc_placement *items, size_t n, bool execute,
+               struct cc_error *err)
+{
+    (void)target;
+    (void)items;
+    (void)n;
+    (void)execute;
+    return cc_fail(err, "Windows publication guarantees have not been verified");
+}
+#endif
+
+int cc_preflight(const char *target, const struct cc_placement *items, size_t n,
+                 struct cc_error *err)
+{
+    return run(target, items, n, false, err);
+}
+
+int cc_execute(const char *target, const struct cc_placement *items, size_t n, struct cc_error *err)
+{
+    return run(target, items, n, true, err);
+}

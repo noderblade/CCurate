@@ -1,0 +1,196 @@
+#include "ui.h"
+
+GtkWidget *put(GtkWidget *parent, GtkWidget *widget, const char *style)
+{
+    if (style)
+        gtk_widget_add_css_class(widget, style);
+    if (parent)
+        gtk_box_append(GTK_BOX(parent), widget);
+    return widget;
+}
+
+GtkWidget *row(GtkWidget *parent, int spacing)
+{
+    return put(parent, gtk_box_new(GTK_ORIENTATION_HORIZONTAL, spacing), NULL);
+}
+
+GtkWidget *column(GtkWidget *parent, int spacing)
+{
+    return put(parent, gtk_box_new(GTK_ORIENTATION_VERTICAL, spacing), NULL);
+}
+
+GtkWidget *stretch(GtkWidget *widget)
+{
+    gtk_widget_set_hexpand(widget, TRUE);
+    return widget;
+}
+
+GtkWidget *caption(GtkWidget *parent, const char *style, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    g_autofree char *text = g_strdup_vprintf(fmt, ap);
+    va_end(ap);
+    g_autofree char *utf8 = g_utf8_make_valid(text, -1);
+    GtkWidget *widget = put(parent, gtk_label_new(utf8), style);
+    gtk_label_set_xalign(GTK_LABEL(widget), 0);
+    gtk_label_set_ellipsize(GTK_LABEL(widget), PANGO_ELLIPSIZE_END);
+    gtk_widget_set_tooltip_text(widget, utf8);
+    return widget;
+}
+
+GtkWidget *action(GtkWidget *parent, const char *title, const char *style, GCallback fn,
+                  gpointer context)
+{
+    g_autofree char *utf8 = g_utf8_make_valid(title, -1);
+    GtkWidget *button = put(parent, gtk_button_new_with_label(utf8), style);
+    GtkWidget *child = gtk_button_get_child(GTK_BUTTON(button));
+    gtk_label_set_xalign(GTK_LABEL(child), style && g_str_equal(style, "primary") ? .5 : 0);
+    gtk_label_set_ellipsize(GTK_LABEL(child), PANGO_ELLIPSIZE_END);
+    gtk_widget_set_tooltip_text(button, utf8);
+    if (fn)
+        g_signal_connect(button, "clicked", fn, context);
+    return button;
+}
+
+GtkWidget *input(GtkWidget *parent, const char *placeholder, const char *value)
+{
+    GtkWidget *w = put(parent, gtk_entry_new(), NULL);
+    gtk_entry_set_placeholder_text(GTK_ENTRY(w), placeholder);
+    if (value)
+        gtk_editable_set_text(GTK_EDITABLE(w), value);
+    return stretch(w);
+}
+
+GtkWidget *scroll(GtkWidget *parent, GtkWidget *content)
+{
+    GtkWidget *w = stretch(put(parent, gtk_scrolled_window_new(), NULL));
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(w), content);
+    gtk_widget_set_vexpand(w, TRUE);
+    return w;
+}
+
+void clear_box(GtkWidget *box)
+{
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(box)))
+        gtk_box_remove(GTK_BOX(box), child);
+}
+
+void replace(char **dest, const char *value)
+{
+    char *copy = g_strdup(value ? value : "");
+    g_free(*dest);
+    *dest = copy;
+}
+
+char *size_text(const char *value)
+{
+    return g_format_size_full(g_ascii_strtoull(value, NULL, 10), G_FORMAT_SIZE_IEC_UNITS);
+}
+
+char **fields(const char *line, size_t count)
+{
+    char **values = g_strsplit(line, "\t", -1);
+    if (g_strv_length(values) < count) {
+        g_strfreev(values);
+        return NULL;
+    }
+    for (char **v = values; *v; v++) {
+        char *to = *v;
+        for (char *from = *v; *from; from++) {
+            if (*from == '%' && g_ascii_isxdigit(from[1]) && g_ascii_isxdigit(from[2])) {
+                int n = 16 * g_ascii_xdigit_value(from[1]) + g_ascii_xdigit_value(from[2]);
+                if (n) {
+                    *to++ = (char)n;
+                    from += 2;
+                    continue;
+                }
+            }
+            *to++ = *from;
+        }
+        *to = 0;
+    }
+    return values;
+}
+
+char **lookup(struct desk *d, const char *id)
+{
+    for (guint i = 0; i < d->sources->len; i++) {
+        char **s = g_ptr_array_index(d->sources, i);
+        if (!g_strcmp0(s[uuid], id))
+            return s;
+    }
+    return NULL;
+}
+
+void message(struct desk *d, const char *text)
+{
+    g_autofree char *clean = g_utf8_make_valid(text, -1);
+    g_strchomp(clean);
+    g_autoptr(GDateTime) now = g_date_time_new_now_local();
+    g_autofree char *time = g_date_time_format(now, "%T");
+    if (d->log->len > 65536)
+        g_string_truncate(d->log, 0);
+    g_autofree char *line = g_strdup_printf("%s   %s\n", time, clean);
+    g_string_prepend(d->log, line);
+    gtk_label_set_text(GTK_LABEL(d->status), clean);
+    gtk_widget_set_tooltip_text(d->status, clean);
+}
+
+void theme(struct desk *d)
+{
+    const char *dark =
+        "@define-color bg #1b1f25; @define-color surf #20252d; @define-color line #363e49;"
+        "@define-color fg #f2f4f7; @define-color sub #acbacb; @define-color panel #161a20;"
+        "@define-color tab #101319; @define-color blue #8fc4ff; @define-color mint #71daba;"
+        "@define-color gold #ffce75; @define-color hover #263545;";
+    const char *light =
+        "@define-color bg #f6f7fa; @define-color surf #ffffff; @define-color line #d0d5df;"
+        "@define-color fg #192434; @define-color sub #465569; @define-color panel #edf0f5;"
+        "@define-color tab #e0e5ed; @define-color blue #195ea5; @define-color mint #006c55;"
+        "@define-color gold #8b5200; @define-color hover #d8e7fa;";
+    const char *style =
+        "window.cc, .cc notebook, .cc stack {background:@bg;color:@fg;font:14px Sans;}"
+        ".cc * {border-radius:0;box-shadow:none;text-shadow:none;}"
+        ".cc button, .cc entry {border:1px solid transparent;padding:6px 10px;"
+        "min-height:19px;background:transparent;color:@fg;}"
+        ".cc button:hover, .cc .selected {background:@hover;}"
+        ".cc button:focus-visible, .cc entry:focus-within {outline:1px solid @blue;}"
+        ".cc .link, .cc button.link {color:@blue;font-weight:bold;}"
+        ".cc button:disabled {color:@sub;opacity:.6;}"
+        ".cc .title {font-size:26px;font-weight:bold;}"
+        ".cc .brand {font-size:48px;font-weight:bold;}"
+        ".cc .lead {font-size:20px; color:@sub;}"
+        ".cc .strong, .cc button.strong {font-size:16px;font-weight:bold;}"
+        ".cc .sub {color:@sub;} .cc .small {color:@sub;font: bold 12px monospace;}"
+        ".cc .mono {font:13px monospace;}"
+        ".cc .mint {color:@mint;} .cc .gold, .cc button.gold {color:@gold;}"
+        ".cc .accent {color:#ff879d;} .cc .pad {padding:18px;}"
+        ".cc .card {background:@surf;border:1px solid @line;padding:16px;}"
+        ".cc .top, .cc .side {background:@panel;padding:8px;border-bottom:1px solid @line;}"
+        ".cc .side {padding:12px;border-right:1px solid @line;}"
+        ".cc .band {background:@surf;padding:8px 12px;border-bottom:1px solid @line;}"
+        ".cc spinbutton, .cc entry,.cc button.border {background:@tab;border:1px solid "
+        "@line;border-radius:4px;}"
+        ".cc button.primary,.cc .brandbar {background:#ae2145;color:white;font-weight:bold;}"
+        ".cc button.primary {padding:8px 16px;border-radius:4px;}"
+        ".cc button.primary:hover {background:#c82b52;}"
+        ".cc .brandbar {padding:7px 22px;}"
+        ".cc .status {background:@surf;}"
+        ".cc notebook {border:0;} .cc notebook header {background:@tab;border:0;}"
+        ".cc notebook tab {margin:0;padding:2px 6px;min-height:35px;color:@sub;"
+        "border-right:1px solid @line;border-top:3px solid transparent;}"
+        ".cc notebook tab:checked {background:@bg;color:@fg;font-weight:bold;"
+        "border-top-color:#ff8ca3;}"
+        ".cc separator {background:@line;min-width:1px; min-height:1px;}"
+        ".cc progressbar progress {background:@mint;} .cc progressbar trough {background:@line;}"
+        ".cc expander title {padding:6px 2px;} .cc .welcome {padding:55px;}"
+        ".cc .welcome button {font-size:18px;padding:8px 0;}";
+    g_autofree char *css = g_strconcat(d->light ? light : dark, style, NULL);
+#if GTK_CHECK_VERSION(4, 12, 0)
+    gtk_css_provider_load_from_string(d->style, css);
+#else
+    gtk_css_provider_load_from_data(d->style, css, -1);
+#endif
+}

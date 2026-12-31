@@ -1,0 +1,577 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include "private.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+#include <zstd.h>
+
+bool cc_omitted(const struct cc_info *info, const char *rel)
+{
+    for (size_t i = 0; i < info->n_exclude; ++i) {
+        const char *rule = info->exclude[i];
+        size_t n = strlen(rule);
+        if (!strncmp(rule, rel, n) && (!rel[n] || rel[n] == '/')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static int flush_frame(struct cc_builder *b, struct cc_error *err)
+{
+    if (!b->frame_rows) {
+        return 0;
+    }
+    uint8_t d[CC_DESC], *out = malloc(b->length);
+    if (!out) {
+        return cc_fail(err, "Cannot allocate frame buffer");
+    }
+    size_t n = ZSTD_compress(out, b->length, b->frame, b->length, 3);
+    const uint8_t *p = out;
+    if (ZSTD_isError(n) || n >= b->length) {
+        p = b->frame;
+        n = b->length;
+    }
+    off_t pos = ftello(b->dest);
+    cc_put64(d, (uint64_t)pos);
+    cc_put32(d + 8, b->length);
+    cc_put32(d + 12, (uint32_t)n);
+    memcpy(d + 48, b->first_name, CC_PREFIX);
+    int failed = pos < 0 || cc_sha256(p, n, d + 16) || fwrite(p, 1, n, b->dest) != n ||
+                 fwrite(d, 1, sizeof(d), b->desc) != sizeof(d);
+    free(out);
+    if (failed) {
+        return cc_fail(err, "Cannot write directory frame: %s", strerror(errno));
+    }
+    b->disk.section[CC_DATA].count++;
+    b->frame_rows = 0;
+    b->length = 4 * CC_FRAME;
+    memset(b->frame, 0, b->length);
+    return 0;
+}
+
+int cc_builder_push(struct cc_builder *b, const struct cc_entry *e, uint32_t parent,
+                    const char *name, struct cc_error *err)
+{
+    struct cc_info *m = &b->info;
+    uint32_t row = (uint32_t)m->rows;
+    size_t len = strlen(name);
+    if (cc_cancelled) {
+        return cc_fail(err, "Scan cancelled");
+    }
+    if (row + 1 >= CC_LIMIT || b->length + CC_ENTRY_SIZE + len + e->metadata_size > CC_FRAME_MAX) {
+        return cc_fail(err, "Catalog capacity exceeded at %s", name);
+    }
+    if (row == b->capacity) {
+        b->capacity += CC_SORT_COUNT;
+        void *refs = realloc(b->refs, b->capacity * sizeof(*b->refs));
+        if (!refs) {
+            return cc_fail(err, "Cannot grow row table");
+        }
+        b->refs = refs;
+    }
+    if (parent == CC_NONE) {
+        b->disk.root_count++;
+    } else {
+        if (parent >= row) {
+            return cc_fail(err, "Bad parent at %s", name);
+        }
+        if (!b->refs[parent].count++) {
+            b->refs[parent].id = row;
+        }
+    }
+    b->refs[row] = (struct cc_ref){.id = CC_NONE};
+    if (e->kind == CC_DIR) {
+        m->dirs++;
+        b->refs[row].id = row + 1;
+    } else if (e->kind == CC_FILE) {
+        if (e->key.size > UINT64_MAX - m->logical_bytes) {
+            return cc_fail(err, "File size total overflow");
+        }
+        m->files++;
+        m->logical_bytes += e->key.size;
+        if (!e->verified) {
+            m->unverified++;
+        } else if (!e->key.size) {
+            m->empty++;
+        } else if (cc_sort_push(b, &e->key, row, err)) {
+            return -1;
+        }
+    }
+    if (!b->frame_rows) {
+        cc_prefix(b->first_name, name, len);
+    }
+    cc_put32(b->frame + 4 * b->frame_rows, b->length);
+    uint8_t *p = b->frame + b->length;
+    cc_put32(p, parent);
+    cc_put32(p + 4, (uint32_t)e->kind | ((uint32_t)e->verified << 8));
+    cc_put32(p + 8, e->mode);
+    cc_put32(p + 12, e->uid);
+    cc_put32(p + 16, e->gid);
+    cc_put32(p + 20, (uint32_t)e->metadata_size);
+    cc_put64(p + 24, e->key.size);
+    cc_put64(p + 32, (uint64_t)e->mtime_ns);
+    cc_put64(p + 40, (uint64_t)e->atime_ns);
+    cc_put64(p + 48, (uint64_t)e->ctime_ns);
+    cc_put64(p + 56, (uint64_t)e->btime_ns);
+    memcpy(p + CC_ENTRY_SIZE, name, len);
+    if (e->metadata_size) {
+        memcpy(p + CC_ENTRY_SIZE + len, e->metadata, e->metadata_size);
+    }
+    b->length += (uint32_t)(CC_ENTRY_SIZE + len + e->metadata_size);
+    m->rows++;
+    return ++b->frame_rows == CC_FRAME ? flush_frame(b, err) : 0;
+}
+
+int cc_write_section(struct cc_builder *b, FILE *file, unsigned type, struct cc_error *err)
+{
+    uint64_t count = b->disk.section[type].count;
+    unsigned slots = cc_slots(type);
+    if (file && (fflush(file) || fseeko(file, 0, SEEK_SET))) {
+        return cc_fail(err, "Cannot rewind catalog scratch");
+    }
+    for (uint64_t row = 0; row < count; row += slots) {
+        uint8_t page[CC_PAGE] = {0};
+        unsigned n = count - row < slots ? (unsigned)(count - row) : slots;
+        if (type == CC_REF) {
+            for (unsigned j = 0; j < n; ++j) {
+                cc_put32(page + CC_HEADER + j * 8, b->refs[row + j].id);
+                cc_put32(page + CC_HEADER + j * 8 + 4, b->refs[row + j].count);
+            }
+        } else if (fread(page + CC_HEADER, CC_BODY / slots, n, file) != n) {
+            return cc_fail(err, "Cannot read catalog scratch");
+        }
+        if (cc_page_write(b->dest, page, type, row / slots, b->disk.tag, err)) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static const char *field(struct cc_info *m, size_t i)
+{
+    return i == 0 ? m->root : i == 1 ? m->label : i == 2 ? m->note : m->exclude[i - 3];
+}
+
+static int write_strings(struct cc_builder *b, uint8_t *header, struct cc_error *err)
+{
+    struct cc_info *m = &b->info;
+    size_t len = 0;
+    if (m->n_exclude > CC_STRING_MAX / 2) {
+        return cc_fail(err, "Too many exclusions");
+    }
+    for (size_t i = 0; i < m->n_exclude + 3; i++) {
+        const char *s = field(m, i);
+        if (!s || (i >= 3 && !cc_valid_path(s)) || strlen(s) >= CC_STRING_MAX - len) {
+            return cc_fail(err, "Invalid exclusion or oversized text in catalog");
+        }
+        len += strlen(s) + 1;
+    }
+    char *text = malloc(len);
+    if (!text) {
+        return cc_fail(err, "Cannot allocate catalog manifest");
+    }
+    size_t at = 0;
+    for (size_t i = 0; i < m->n_exclude + 3; i++) {
+        const char *s = field(m, i);
+        size_t n = strlen(s) + 1;
+        memcpy(text + at, s, n);
+        at += n;
+    }
+    int failed = fwrite(header, 1, CC_PAGE, b->dest) != CC_PAGE ||
+                 fwrite(text, 1, len, b->dest) != len || cc_sha256(text, len, header + 288);
+    free(text);
+    b->disk.strings = len;
+    return failed ? cc_fail(err, "Cannot write catalog manifest") : 0;
+}
+
+/* Description edits keep compressed rows and logical index addresses
+ * intact. Only absolute frame offsets, publication tags and checksums move.
+ * No source access, random digest gather or sort pass is necessary. */
+static int copy_frames(struct cc_builder *b, struct cc_catalog *old, struct cc_error *err)
+{
+    uint8_t block[65536];
+    uint64_t pos = CC_PAGE + old->disk.strings;
+    while (pos < old->disk.end_frames) {
+        uint64_t left = old->disk.end_frames - pos;
+        size_t n = left < sizeof(block) ? (size_t)left : sizeof(block);
+        if (cc_cancelled || cc_read_at(old->fd, block, n, pos, err) ||
+            fwrite(block, 1, n, b->dest) != n) {
+            return cc_fail(err, "Cannot copy catalog frames");
+        }
+        pos += n;
+    }
+    return 0;
+}
+
+static int copy_sections(struct cc_builder *b, struct cc_catalog *old, struct cc_error *err)
+{
+    b->disk.root_count = old->disk.root_count;
+    for (unsigned t = CC_DATA; t < CC_SECTIONS; ++t) {
+        unsigned slots = cc_slots(t);
+        uint64_t count = old->disk.section[t].count;
+        b->disk.section[t].count = count;
+        for (uint64_t row = 0; row < count; row += slots) {
+            if (cc_cancelled) {
+                return cc_fail(err, "Catalog edit cancelled");
+            }
+            const uint8_t *p = cc_page_read(old, t, row, err);
+            uint8_t page[CC_PAGE];
+            if (!p) {
+                return -1;
+            }
+            memcpy(page + CC_HEADER, p, CC_BODY);
+            if (t == CC_DATA) {
+                for (unsigned j = 0; j < slots && row + j < count; ++j) {
+                    uint8_t *d = page + CC_HEADER + j * CC_DESC;
+                    uint64_t off = cc_get64(d);
+                    if (off < CC_PAGE + old->disk.strings || off >= old->disk.end_frames) {
+                        return cc_fail(err, "Invalid source frame offset");
+                    }
+                    cc_put64(d, off - old->disk.strings + b->disk.strings);
+                }
+            }
+            if (cc_page_write(b->dest, page, t, row / slots, b->disk.tag, err)) {
+                return -1;
+            }
+        }
+    }
+    return 0;
+}
+
+static int finalize(struct cc_builder *b, uint8_t *h, struct cc_catalog *copy, struct cc_error *err)
+{
+    struct cc_info *m = &b->info;
+    if (flush_frame(b, err)) {
+        return -1;
+    }
+    off_t pos = ftello(b->dest);
+    size_t pad = (CC_PAGE - (size_t)pos % CC_PAGE) % CC_PAGE;
+    uint8_t zeros[CC_PAGE] = {0};
+    if (pos < 0 || fwrite(zeros, 1, pad, b->dest) != pad) {
+        return cc_fail(err, "Cannot align catalog");
+    }
+    b->disk.section[CC_REF].count = m->rows;
+    if (copy) {
+        if (copy_sections(b, copy, err)) {
+            return -1;
+        }
+    } else if (cc_write_section(b, b->desc, CC_DATA, err) || cc_sort_build(b, err) ||
+               cc_write_section(b, NULL, CC_REF, err)) {
+        return -1;
+    }
+    memcpy(h + 64, m->uuid, 37);
+    memcpy(h + 101, m->token, 37);
+    cc_put64(h + 144, m->rows);
+    cc_put64(h + 152, m->files);
+    cc_put64(h + 160, m->dirs);
+    cc_put64(h + 168, m->groups);
+    cc_put64(h + 176, m->logical_bytes);
+    cc_put64(h + 184, m->unique_bytes);
+    cc_put64(h + 192, m->unverified);
+    cc_put64(h + 200, m->empty);
+    cc_put64(h + 208, (uint64_t)m->scanned);
+    cc_put32(h + 216, (uint32_t)m->n_exclude);
+    cc_put32(h + 220, b->disk.root_count);
+    cc_put64(h + 224, b->disk.strings);
+    cc_put64(h + 232, (uint64_t)pos);
+    for (unsigned t = CC_DATA; t < CC_SECTIONS; ++t) {
+        cc_put64(h + 240 + 8 * t, b->disk.section[t].count);
+    }
+    if (fseeko(b->dest, 0, SEEK_SET) || cc_page_write(b->dest, h, 0, 0, b->disk.tag, err) ||
+        fflush(b->dest) || fsync(fileno(b->dest))) {
+        return cc_fail(err, "Cannot sync catalog: %s", strerror(errno));
+    }
+    return 0;
+}
+
+static int filter_rows(struct cc_builder *b, struct cc_catalog *old, const char *rel,
+                       struct cc_error *err)
+{
+    struct cc_entry e;
+    int rc = cc_lookup(old, rel, &e, err);
+    if (rc < 0) {
+        return -1;
+    }
+    uint64_t omit = rc ? UINT64_MAX : e.row;
+    cc_entry_clear(&e);
+    uint32_t *map = malloc((old->info.rows + 1) * sizeof(*map));
+    if (!map) {
+        return cc_fail(err, "Cannot allocate directory map");
+    }
+    rc = -1;
+    for (uint32_t i = 0; i < old->info.rows; ++i) {
+        uint32_t parent;
+        if (cc_read_entry(old, i, &e, &parent, err)) {
+            goto done;
+        }
+        map[i] = CC_NONE;
+        if (i != omit && (parent == CC_NONE || map[parent] != CC_NONE)) {
+            map[i] = (uint32_t)b->info.rows;
+            if (e.verified && e.key.size) {
+                struct cc_group g;
+                const uint8_t *ref = cc_page_read(old, CC_REF, i, err);
+                if (!ref || cc_group(old, cc_get32(ref), &g, err) || e.key.size != g.key.size) {
+                    cc_entry_clear(&e);
+                    cc_fail(err, "Invalid source group during exclusion");
+                    goto done;
+                }
+                e.key = g.key;
+            }
+            if (cc_builder_push(b, &e, parent == CC_NONE ? CC_NONE : map[parent], e.path, err)) {
+                cc_entry_clear(&e);
+                goto done;
+            }
+        }
+        cc_entry_clear(&e);
+    }
+    rc = 0;
+done:
+    free(map);
+    return rc;
+}
+
+enum build_mode { build_scan, build_filter, build_description };
+
+static int publish(const char *file, struct cc_builder *b, struct cc_catalog *old,
+                   enum build_mode mode, const char *omit, bool force, struct cc_error *err)
+{
+    int rc = -1, dir = -1;
+    uint8_t header[CC_PAGE] = {0};
+    char *tmp = malloc(strlen(file) + 20), *parent = strdup(file);
+    if (!tmp || !parent) {
+        free(tmp);
+        free(parent);
+        return cc_fail(err, "Cannot allocate catalog path");
+    }
+    char *slash = strrchr(parent, '/');
+    if (slash) {
+        slash[slash == parent] = 0;
+    }
+    char *base = realpath(slash ? parent : ".", NULL);
+    free(parent);
+    *tmp = 0;
+    if (!base) {
+        cc_fail(err, "Catalog directory: %s", strerror(errno));
+        goto done;
+    }
+    size_t len = strlen(b->info.root);
+    if (mode == build_scan && !strncmp(b->info.root, base, len) &&
+        (!base[len] || base[len] == '/' || len == 1)) {
+        cc_fail(err, "Place catalog outside scanned source");
+        goto done;
+    }
+    dir = open(base, O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+    if (dir < 0 || cc_uuid(b->info.token, err)) {
+        cc_fail(err, "Cannot prepare catalog directory");
+        goto done;
+    }
+    memcpy(b->disk.tag, b->info.token, 16);
+    sprintf(tmp, "%s.new.XXXXXX", file);
+    int fd = mkstemp(tmp);
+    if (fd < 0) {
+        *tmp = 0;
+        cc_fail(err, "Cannot create temporary catalog: %s", strerror(errno));
+        goto done;
+    }
+    b->dest = fdopen(fd, "w+b");
+    if (!b->dest) {
+        close(fd);
+        cc_fail(err, "Cannot open temporary catalog");
+        goto done;
+    }
+    if (write_strings(b, header, err)) {
+        goto done;
+    }
+    if (mode == build_description) {
+        if (copy_frames(b, old, err) || finalize(b, header, old, err)) {
+            goto done;
+        }
+    } else {
+        b->desc = tmpfile();
+        b->frame = calloc(1, CC_FRAME_MAX);
+        b->length = 4 * CC_FRAME;
+        if (!b->desc || !b->frame) {
+            cc_fail(err, "Cannot allocate catalog scratch");
+            goto done;
+        }
+        if ((mode == build_filter ? filter_rows(b, old, omit, err)
+                                  : cc_enumerate(b, old, force, err)) ||
+            finalize(b, header, NULL, err)) {
+            goto done;
+        }
+    }
+    int failed = fclose(b->dest);
+    b->dest = NULL;
+    if (failed || cc_cancelled) {
+        cc_fail(err, "Cannot publish catalog: %s", cc_cancelled ? "cancelled" : strerror(errno));
+        goto done;
+    }
+    free(b->refs);
+    b->refs = NULL;
+    free(b->frame);
+    b->frame = NULL;
+    struct cc_catalog *candidate = NULL;
+    if (cc_catalog_open(tmp, &candidate, err) || cc_catalog_verify(candidate, err)) {
+        cc_catalog_close(candidate);
+        goto done;
+    }
+    struct stat expected, current;
+    bool same = !fstat(candidate->fd, &expected) && !lstat(tmp, &current) &&
+                current.st_dev == expected.st_dev && current.st_ino == expected.st_ino &&
+                !strcmp(b->info.token, candidate->info.token);
+    cc_catalog_close(candidate);
+    /* Guard against an external replacement during a long scan, in
+     * addition to the process-level writer lock held by the caller. */
+    if (old) {
+        same = same && !fstat(old->fd, &expected) && !lstat(file, &current) &&
+               current.st_dev == expected.st_dev && current.st_ino == expected.st_ino;
+    } else {
+        same = same && lstat(file, &current) && errno == ENOENT;
+    }
+    if (!same) {
+        cc_fail(err, "Catalog replaced during scan. Refusing to publish");
+        goto done;
+    }
+    if (cc_cancelled || rename(tmp, file)) {
+        cc_fail(err, "Cannot publish catalog: %s", cc_cancelled ? "cancelled" : strerror(errno));
+        goto done;
+    }
+    *tmp = 0;
+    if (fsync(dir)) {
+        cc_fail(err, "Catalog published but directory sync failed: %s", strerror(errno));
+        goto done;
+    }
+    rc = 0;
+done:
+    if (b->dest) {
+        fclose(b->dest);
+    }
+    if (b->desc) {
+        fclose(b->desc);
+    }
+    if (b->sort.file) {
+        fclose(b->sort.file);
+    }
+    if (*tmp) {
+        unlink(tmp);
+    }
+    if (dir >= 0) {
+        close(dir);
+    }
+    free(base);
+    free(b->sort.items);
+    free(b->refs);
+    free(b->frame);
+    free(tmp);
+    return rc;
+}
+
+static bool uuid_filename(const char *file, char id[37])
+{
+    const char *base = strrchr(file, '/');
+    base = base ? base + 1 : file;
+    if (strlen(base) != 40 || strcmp(base + 36, ".cci") || base[14] != '4' ||
+        !strchr("89ab", base[19])) {
+        return false;
+    }
+    for (unsigned i = 0; i < 36; ++i) {
+        bool dash = i == 8 || i == 13 || i == 18 || i == 23;
+        if (dash ? base[i] != '-' : !strchr("0123456789abcdef", base[i])) {
+            return false;
+        }
+    }
+    memcpy(id, base, 36);
+    id[36] = 0;
+    return true;
+}
+
+int cc_scan(const char *file, const char *root, const char *label, const char *note,
+            const char *const *exclude, size_t n, bool force, struct cc_error *err)
+{
+    struct cc_catalog *old = NULL;
+    struct cc_builder b = {0};
+    struct stat st;
+    if (lstat(file, &st) == 0) {
+        if (cc_catalog_open(file, &old, err)) {
+            return -1;
+        }
+        memcpy(b.info.uuid, old->info.uuid, 37);
+    } else if (errno != ENOENT ||
+               (!uuid_filename(file, b.info.uuid) && cc_uuid(b.info.uuid, err))) {
+        return cc_fail(err, "Cannot initialize catalog %s", file);
+    }
+    char *base = realpath(root, NULL);
+    if (!base) {
+        cc_catalog_close(old);
+        return cc_fail(err, "Source %s: %s", root, strerror(errno));
+    }
+    b.info.root = base;
+    b.info.label = label ? label : old ? old->info.label : base;
+    b.info.note = note ? note : old ? old->info.note : "";
+    b.info.exclude = !exclude && old ? old->info.exclude : exclude;
+    b.info.n_exclude = !exclude && old ? old->info.n_exclude : n;
+    b.info.scanned = time(NULL);
+    int rc = publish(file, &b, old, build_scan, NULL, force, err);
+    free(base);
+    cc_catalog_close(old);
+    return rc;
+}
+
+int cc_exclude(const char *file, const char *rel, struct cc_error *err)
+{
+    struct cc_catalog *old;
+    if (!cc_valid_path(rel)) {
+        return cc_fail(err, "Invalid exclusion path");
+    }
+    if (cc_catalog_open(file, &old, err)) {
+        return -1;
+    }
+    if (cc_omitted(&old->info, rel)) {
+        cc_catalog_close(old);
+        return 0;
+    }
+    struct cc_builder b = {0};
+    size_t n = old->info.n_exclude;
+    const char **rules = malloc((n + 1) * sizeof(*rules));
+    if (!rules) {
+        cc_catalog_close(old);
+        return cc_fail(err, "Cannot allocate exclusions");
+    }
+    memcpy(rules, old->info.exclude, n * sizeof(*rules));
+    rules[n] = rel;
+    memcpy(b.info.uuid, old->info.uuid, 37);
+    b.info.root = old->info.root;
+    b.info.label = old->info.label;
+    b.info.note = old->info.note;
+    b.info.scanned = old->info.scanned;
+    b.info.exclude = rules;
+    b.info.n_exclude = n + 1;
+    int rc = publish(file, &b, old, build_filter, rel, false, err);
+    free(rules);
+    cc_catalog_close(old);
+    return rc;
+}
+
+int cc_catalog_describe(const char *file, const char *label, const char *note, struct cc_error *err)
+{
+    struct cc_catalog *old;
+    if (cc_catalog_open(file, &old, err)) {
+        return -1;
+    }
+    struct cc_builder b = {.info = old->info};
+    b.info.label = label ? label : old->info.label;
+    b.info.note = note ? note : old->info.note;
+    int rc = 0;
+    if (strcmp(b.info.label, old->info.label) || strcmp(b.info.note, old->info.note)) {
+        rc = publish(file, &b, old, build_description, NULL, false, err);
+    }
+    cc_catalog_close(old);
+    return rc;
+}
