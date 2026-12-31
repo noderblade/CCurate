@@ -1,6 +1,7 @@
 #include "ui.h"
 #include "attempts.h"
 #include "links.h"
+#include "statistics.h"
 
 static const char *titles[] = {"Overview",         "Files",
                                "Disk Usage",       "Scan",
@@ -1109,6 +1110,7 @@ static void explorer(struct desk *d)
     put(box, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
     GtkWidget *line = row(box, 0);
     stretch(caption(line, "small", "⌄   SOURCES    %u", d->sources->len));
+    cc_statistics_units(d, line);
     link_view(line, d, add_source, NULL, "＋", "link");
     for (guint i = 0; i < d->sources->len; i++) {
         char **s = g_ptr_array_index(d->sources, i);
@@ -1168,7 +1170,7 @@ static void explorer(struct desk *d)
     put(box, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
     link_view(box, d, output, NULL, "  ⇥    Virtual output", "gold");
     link_view(box, d, jobs, NULL, "  ◷    Copy jobs", NULL);
-    link_view(box, d, archive, NULL, "  ☐    Archive", NULL);
+    link_view(box, d, archive, NULL, "  ☐    Physical archive", NULL);
     link_view(box, d, integrity, NULL, "  ◷    Integrity", NULL);
     link_view(box, d, usage, NULL, "  ◫    Disk Usage", NULL);
     link_view(box, d, curation, NULL, "  ◇    Collections and tags", NULL);
@@ -1243,6 +1245,58 @@ static void opening_failed(struct desk *d, const char *error)
     replace(&d->project, "");
 }
 
+static void storage_menu(GtkWidget *popover, gpointer data)
+{
+    struct desk *d = data;
+    GtkWidget *box = column(NULL, 5);
+    caption(box, "strong", "Project storage    /    %s", d->name);
+    if (d->project_bytes) {
+        g_autofree char *size = g_format_size_full(d->project_bytes, G_FORMAT_SIZE_IEC_UNITS);
+        caption(box, "mono", "Project file    %s    /    %" G_GUINT64_FORMAT " bytes", size,
+                d->project_bytes);
+    } else {
+        caption(box, "gold", "Project file size unavailable");
+    }
+    caption(box, "mono", "Planned payload    %" G_GUINT64_FORMAT " bytes", d->planned);
+    caption(box, "small", "CATALOG FILES    /    %u linked", d->sources->len);
+    for (guint i = 0; i < d->sources->len; i++) {
+        char **s = g_ptr_array_index(d->sources, i);
+        const char *bytes = s[catalog_size];
+        if (g_ascii_strtoull(bytes, NULL, 10)) {
+            g_autofree char *size = size_text(bytes);
+            caption(box, "mono", "%s    %s    /    %s bytes", s[label], size, bytes);
+        } else {
+            caption(box, "gold", "%s    Size unavailable", s[label]);
+        }
+        g_autofree char *path = cc_display_path(s[catalog]);
+        caption(box, "sub", "%s", path);
+    }
+    caption(box, "sub", "Check the destination in Copy jobs for free space and ledger growth.");
+    cc_menu_content(popover, box);
+}
+
+static void storage_totals(struct desk *d)
+{
+    guint64 total = 0;
+    guint missing = 0;
+    for (guint i = 0; i < d->sources->len; i++) {
+        char **s = g_ptr_array_index(d->sources, i);
+        guint64 bytes = g_ascii_strtoull(s[catalog_size], NULL, 10);
+        if (!bytes || bytes > G_MAXUINT64 - total) {
+            missing++;
+        } else {
+            total += bytes;
+        }
+    }
+    GtkMenuButton *button = g_object_get_data(G_OBJECT(d->window), "storage");
+    g_autofree char *amount = g_format_size_full(total, G_FORMAT_SIZE_IEC_UNITS);
+    g_autofree char *text = g_strdup_printf("Index %s%s", amount, missing ? " + unknown" : "");
+    gtk_menu_button_set_label(button, text);
+    if (gtk_widget_get_visible(GTK_WIDGET(gtk_menu_button_get_popover(button)))) {
+        storage_menu(GTK_WIDGET(gtk_menu_button_get_popover(button)), d);
+    }
+}
+
 static void status_done(struct desk *d, struct page *p, char **lines, const char *error)
 {
     (void)p;
@@ -1280,6 +1334,7 @@ static void status_done(struct desk *d, struct page *p, char **lines, const char
             g_ptr_array_add(d->sources, g_steal_pointer(&s));
         }
     }
+    storage_totals(d);
     cc_review_synced(d);
     cc_remember_catalog_links(d);
     gtk_label_set_text(GTK_LABEL(d->project_title), d->name);
@@ -1456,6 +1511,9 @@ static void saved(struct desk *d, struct page *p, char **lines, const char *erro
 {
     (void)p;
     (void)lines;
+    if (!error && !d->closing) {
+        storage_totals(d);
+    }
     if (d->pending_name && !error) {
         if (d->pending_layout)
             g_hash_table_replace(d->layouts, g_strdup(d->pending_name),
@@ -2580,6 +2638,38 @@ static void split_controls(struct desk *d, GtkWidget *box)
     }
 }
 
+void cc_toggle_explorer(struct desk *d)
+{
+    remember_layout(d);
+    gboolean visible = !gtk_widget_get_visible(d->tree_scroll);
+    gtk_widget_set_visible(d->tree_scroll, visible);
+    finish_layout(d);
+    message(d, visible ? "Explorer visible. Ctrl+Alt+J focuses the project tree."
+                       : "Explorer hidden. Ctrl+Alt+H shows it again.");
+}
+
+static void explorer_clicked(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    cc_toggle_explorer(data);
+}
+
+static void focus_explorer(struct desk *d)
+{
+    if (!gtk_widget_get_visible(d->tree_scroll)) {
+        cc_toggle_explorer(d);
+    }
+    struct page *p = current(d, d->active);
+    for (GtkWidget *w = gtk_widget_get_first_child(d->tree); p && p->id && w;
+         w = gtk_widget_get_next_sibling(w)) {
+        const char *id = g_object_get_data(G_OBJECT(w), "source-id");
+        if (id && !strcmp(id, p->id) && gtk_widget_grab_focus(w)) {
+            return;
+        }
+    }
+    gtk_widget_child_focus(d->tree, GTK_DIR_TAB_FORWARD);
+}
+
 static void workspace_layout(GtkWidget *button, gpointer data)
 {
     struct desk *d = data;
@@ -2602,9 +2692,7 @@ static void workspace_layout(GtkWidget *button, gpointer data)
         copy_view(p, d->active == side_group ? main_group : side_group);
         finish_layout(d);
     } else if (mode == 3) {
-        remember_layout(d);
-        GtkWidget *tree = d->tree_scroll;
-        gtk_widget_set_visible(tree, !gtk_widget_get_visible(tree));
+        cc_toggle_explorer(d);
     } else {
         remember_layout(d);
         reverse_groups(d, mode == 1);
@@ -3122,6 +3210,8 @@ static void context_help(GtkWidget *popover, gpointer data)
     caption(box, "small", "WORKSPACE    /    Ctrl+Alt+N   Save a named layout");
     caption(box, "sub", "Ctrl+Tab    Recent tab   ·   Ctrl+Alt+P    Pin tab   ·   Ctrl+W    Close");
     caption(box, "sub", "Ctrl+Shift+T    Reopen a closed tab   ·   F9    Type a command");
+    caption(box, "sub", "Ctrl+Alt+I    Show project and catalog sizes");
+    caption(box, "sub", "Ctrl+Alt+H    Show or hide Explorer   ·   Ctrl+Alt+J    Focus Explorer");
     caption(box, "sub", "Ctrl+Alt+Arrow    Split   ·   Ctrl+Alt+Z    Undo layout change");
     caption(box, "sub",
             "Ctrl+Alt+S    Save workspace   ·   F10    Save and exit   ·   F2    Actions");
@@ -3283,6 +3373,15 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
             }
             return TRUE;
         }
+        case GDK_KEY_h:
+            cc_toggle_explorer(d);
+            return TRUE;
+        case GDK_KEY_i:
+            gtk_menu_button_popup(g_object_get_data(G_OBJECT(d->window), "storage"));
+            return TRUE;
+        case GDK_KEY_j:
+            focus_explorer(d);
+            return TRUE;
         case GDK_KEY_e:
             move_explorer(d);
             return TRUE;
@@ -3340,6 +3439,17 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
             reset_arrangement(d);
             return TRUE;
         default:
+            return FALSE;
+        }
+    }
+    /* Do not route a tree navigation key to a file in the background. */
+    if (focus && gtk_widget_is_ancestor(focus, d->tree_scroll) &&
+        !(state & (GDK_CONTROL_MASK | GDK_ALT_MASK))) {
+        if (key == GDK_KEY_Escape) {
+            gtk_widget_grab_focus(d->books[d->active]);
+            return TRUE;
+        }
+        if (key < GDK_KEY_F1 || key > GDK_KEY_F12) {
             return FALSE;
         }
     }
@@ -3654,6 +3764,10 @@ static void activate(GtkApplication *app, gpointer data)
     link_view(rail, d, compare, NULL, "⚯", "strong");
     link_view(rail, d, jobs, NULL, "◷", "strong");
     link_view(rail, d, output, NULL, "⇥", "strong");
+    GtkWidget *tree_toggle = action(rail, "◧", "strong", G_CALLBACK(explorer_clicked), d);
+    gtk_widget_set_tooltip_text(tree_toggle, "Show or hide Explorer    Ctrl+Alt+H");
+    gtk_accessible_update_property(GTK_ACCESSIBLE(tree_toggle), GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   "Show or hide Explorer", -1);
     d->tree = column(NULL, 6);
     gtk_widget_add_css_class(d->tree, "side");
     g_object_add_weak_pointer(G_OBJECT(d->tree), (gpointer *)&d->tree);
@@ -3692,6 +3806,13 @@ static void activate(GtkApplication *app, gpointer data)
     GtkWidget *help = gtk_popover_new();
     g_signal_connect(help, "show", G_CALLBACK(context_help), d);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(d->help_button), help);
+    GtkWidget *storage = put(bar, gtk_menu_button_new(), "small");
+    g_object_set_data(G_OBJECT(win), "storage", storage);
+    gtk_widget_set_tooltip_text(storage, "Project and catalog sizes    Ctrl+Alt+I");
+    GtkWidget *sizes = gtk_popover_new();
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(storage), sizes);
+    g_signal_connect(sizes, "show", G_CALLBACK(storage_menu), d);
+    g_object_bind_property(d->destination_hint, "visible", storage, "visible", G_BINDING_SYNC_CREATE);
     d->rescale = rescale_workspace;
     install_keys(d, win);
     g_signal_connect(win, "close-request", G_CALLBACK(closing), d);

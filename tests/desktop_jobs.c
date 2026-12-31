@@ -1213,6 +1213,13 @@ static void large_workspace(struct desk *d)
     await_widget(current(d, lower_group), "KNOWN LOCATIONS", FALSE);
     await_widget(current(d, side_group), "›   Selected", TRUE);
     gint64 visible = first_paint(d->window);
+    GtkMenuButton *storage = g_object_get_data(G_OBJECT(d->window), "storage");
+    g_assert_true(gtk_widget_get_visible(GTK_WIDGET(storage)));
+    g_assert_cmpuint(d->project_bytes, >, 0);
+    g_assert_true(g_str_has_prefix(gtk_menu_button_get_label(storage), "Index "));
+    gtk_menu_button_popup(storage);
+    g_assert_nonnull(cc_menu_get_content(GTK_WIDGET(gtk_menu_button_get_popover(storage))));
+    gtk_menu_button_popdown(storage);
     for (int i = 0; i < 10; ++i) {
         struct page *chart = restored_tab(d, main_group, i + 10);
         struct page *browser = restored_tab(d, main_group, i);

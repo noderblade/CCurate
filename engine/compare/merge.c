@@ -19,6 +19,30 @@ static int merge_next(struct cursor *c, struct cc_error *err)
     c->valid = c->next < c->s->info->groups;
     return c->valid ? cc_group(c->s->catalog, c->next++, &c->current, err) : 0;
 }
+/* For wide, disjoint catalogs avoid scanning every source twice for
+ * every key. Equal keys leave the heap in checked-source order, preserving
+ * representative paths, directional filters and the pair triangles. */
+static bool before(const struct cursor *c, size_t a, size_t b)
+{
+    int order = cc_key_cmp(&c[a].current.key, &c[b].current.key);
+    return order < 0 || (!order && a < b);
+}
+
+static void sift(const struct cursor *c, size_t *heap, size_t n, size_t i)
+{
+    size_t entry = heap[i];
+    while (i < n / 2) {
+        size_t child = 2 * i + 1;
+        if (child + 1 < n && before(c, heap[child + 1], heap[child]))
+            ++child;
+        if (!before(c, heap[child], entry))
+            break;
+        heap[i] = heap[child];
+        i = child;
+    }
+    heap[i] = entry;
+}
+
 static void add(struct total *sum, uint64_t size)
 {
     sum->groups++;
@@ -268,8 +292,8 @@ static int emit_pairs(const struct cursor *c, const struct total *pairs, size_t 
                 print_pair(c, pairs, count, i, j, exact);
             } else if (pairs[i * count + j].groups) {
                 uint64_t bytes = pairs[i * count + j].bytes;
-                fprintf(cc_output(), "link\t%zu\t%zu\t%" PRIu64 "\t%" PRIu64 "\n", i, j, bytes,
-                        bytes - pairs[j * count + i].bytes);
+                fprintf(cc_output(), "link\t%zu\t%zu\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\n", i,
+                        j, bytes, bytes - pairs[j * count + i].bytes, pairs[i * count + j].groups);
             }
         }
     }
@@ -303,7 +327,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
     struct cc_sets *wide = NULL;
     struct total all = {0}, outside = {0}, only = {0};
     struct frequency *paths = NULL;
-    size_t cap = 0;
+    size_t cap = 0, *heap = NULL, active = 0;
     size_t length = 0, *members = calloc(count + 1, sizeof(*members));
     uint64_t pending = 0, unresolved = 0, examined = 0;
     int rc = -1;
@@ -375,18 +399,30 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
         if (!pairs || !buckets)
             goto oom;
     }
-    for (size_t i = 0; i < count; i++)
+    if (count > set_bits && !(heap = malloc(count * sizeof(*heap))))
+        goto oom;
+    for (size_t i = 0; i < count; i++) {
         if (merge_next(c + i, err))
             goto done;
+        if (heap && c[i].valid)
+            heap[active++] = i;
+    }
+    for (size_t i = active / 2; i > 0; --i)
+        sift(c, heap, active, i - 1);
     for (;;) {
         if (cc_cancelled) {
             cc_fail(err, "Cancelled");
             goto done;
         }
         struct cc_key *min = NULL;
-        for (size_t i = 0; i < count; i++)
-            if (c[i].valid && (!min || cc_key_cmp(&c[i].current.key, min) < 0))
-                min = &c[i].current.key;
+        if (heap) {
+            if (active)
+                min = &c[heap[0]].current.key;
+        } else {
+            for (size_t i = 0; i < count; i++)
+                if (c[i].valid && (!min || cc_key_cmp(&c[i].current.key, min) < 0))
+                    min = &c[i].current.key;
+        }
         if (!min || (listing && !limit))
             break;
         if (cc_active_job && cc_active_job->progress && ((filter && filter->visit) || totals) &&
@@ -396,9 +432,17 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
         struct cc_key key = *min;
         uint64_t occurrences = 0;
         size_t k = 0;
-        for (size_t i = 0; i < count; i++) {
-            if (!c[i].valid || memcmp(c[i].current.key.sha512, key.sha512, 64))
+        for (size_t pos = 0; heap ? active > 0 : pos < count; ++pos) {
+            size_t i = heap ? heap[0] : pos;
+            if (!c[i].valid || memcmp(c[i].current.key.sha512, key.sha512, 64)) {
+                if (heap)
+                    break;
                 continue;
+            }
+            if (k && members[k - 1] >= i && key.size == c[i].current.key.size) {
+                cc_fail(err, "Repeated digest group in the same source");
+                goto done;
+            }
             if (c[i].current.key.size != key.size) {
                 cc_fail(err, "Length mismatch for the same SHA-512");
                 goto done;
@@ -423,6 +467,12 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
             members[k++] = i;
             if (merge_next(c + i, err))
                 goto done;
+            if (heap) {
+                if (!c[i].valid)
+                    heap[0] = heap[--active];
+                if (active)
+                    sift(c, heap, active, 0);
+            }
         }
         if (listing) {
             if (!included(filter, members, k, occurrences))
@@ -614,6 +664,7 @@ done:
         free(paths);
     }
     free(members);
+    free(heap);
     return rc;
 }
 

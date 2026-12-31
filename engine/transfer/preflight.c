@@ -134,6 +134,8 @@ static int remember(struct inventory *inv, int fd, char *path, struct cc_error *
         inv->cap = cap;
     }
     struct existing *f = &inv->files[inv->count];
+    if (!(inv->count % 100))
+        cc_progress("Reading existing destination file %zu.\n", inv->count + 1);
     if (cc_hash_fd(fd, &f->key, err)) {
         return -1;
     }
@@ -278,10 +280,12 @@ static int space_report(const struct cc_book *book, const struct cc_placement *i
                 "Explicit directories    %zu    /    Already complete    %zu\n"
                 "Selected attribute bytes    %" PRIu64 "\n"
                 "Allocation unit    %" PRIu64 " bytes    /    Rounded payload    %" PRIu64 "\n"
+                "Current ledger    %" PRIu64 " bytes\n"
                 "Estimated ledger growth    %" PRIu64 " bytes\n"
                 "Estimated rounded payload and records    %" PRIu64 " bytes\n",
                 budget->files, budget->reuse, budget->staged, budget->dirs, budget->completed,
-                budget->attrs, budget->block, budget->rounded, ledger, budget->rounded + ledger);
+                budget->attrs, budget->block, budget->rounded, book->end, ledger,
+                budget->rounded + ledger);
         fputs("Directory and filesystem metadata costs vary. Target attribute and hard-link "
               "support are confirmed during publication.\n", cc_output());
     }
@@ -627,6 +631,8 @@ static int inspect(struct cc_book *book, const struct cc_placement *items, size_
         }
     }
     for (size_t i = 0; i < n && !cc_cancelled; i++) {
+        if (!(i % 100))
+            cc_progress("Checking planned destination %zu of %zu.\n", i + 1, n);
         struct cc_error problem = {0};
         const char *proposal = NULL;
         const char **offer = cc_active_job && problems < 100 ? &proposal : NULL;

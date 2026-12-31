@@ -93,7 +93,7 @@ struct desk {
     gboolean log_failed;
     char snapshot[65];
     GString *log;
-    guint64 planned, placements;
+    guint64 planned, placements, project_bytes;
     unsigned generation, revision, busy, loading;
     int active;
     guint palette, family;
@@ -209,6 +209,7 @@ void cc_activity_controls(struct page *p, GtkWidget *box);
 void cc_activity_focus(struct page *p, guint key);
 void cc_review_selection(struct page *p, gboolean on);
 void cc_columns(struct page *p, gboolean fit);
+void cc_toggle_explorer(struct desk *d);
 void cc_open_appearance(struct desk *d, const char *control);
 void theme(struct desk *desk);
 void saved_searches(struct page *p, GtkWidget *parent, GtkWidget *entry);

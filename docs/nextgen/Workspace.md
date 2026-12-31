@@ -25,6 +25,9 @@ For example, split a source folder to the right, navigate to a different directo
 | Split the current view at a chosen edge | `Ctrl+Alt+Arrow` |
 | Focus the next or previous occupied group | `Ctrl+Alt+Page Down` or `Ctrl+Alt+Page Up` |
 | Move the current tab to the next group | `Ctrl+M` |
+| Inspect project, catalog and planned payload sizes | Ctrl+Alt+I or Index in the status bar |
+| Show or hide Project Explorer | Ctrl+Alt+H or explorer in the command picker |
+| Focus Project Explorer and return to the active group | Ctrl+Alt+J then Esc |
 | Maximize a docked group or restore its neighbors | `Ctrl+Alt+Space` |
 | Merge a nested group's tabs into its parent group | `Ctrl+Alt+Enter` |
 | Float or dock a non-main group | `Ctrl+Shift+M` |

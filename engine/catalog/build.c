@@ -12,6 +12,9 @@
 #include <time.h>
 #include <unistd.h>
 #include <zstd.h>
+#ifdef _WIN32
+#include <io.h>
+#endif
 
 bool cc_omitted(const struct cc_info *info, const char *rel)
 {
@@ -202,7 +205,7 @@ static const char *field(struct cc_info *m, size_t i)
     return i == 0 ? m->root : i == 1 ? m->label : i == 2 ? m->note : m->exclude[i - 3];
 }
 
-static int write_strings(struct cc_builder *b, uint8_t *header, struct cc_error *err)
+int cc_catalog_start(struct cc_builder *b, uint8_t *header, struct cc_error *err)
 {
     struct cc_info *m = &b->info;
     size_t len = 0;
@@ -234,6 +237,7 @@ static int write_strings(struct cc_builder *b, uint8_t *header, struct cc_error 
     return failed ? cc_fail(err, "Cannot write catalog manifest") : 0;
 }
 
+#ifndef _WIN32
 /* Description edits keep compressed rows and logical index addresses
  * intact. Only absolute frame offsets, publication tags and checksums move.
  * No source access, random digest gather or sort pass is necessary. */
@@ -252,6 +256,8 @@ static int copy_frames(struct cc_builder *b, struct cc_catalog *old, struct cc_e
     }
     return 0;
 }
+
+#endif
 
 static int copy_sections(struct cc_builder *b, struct cc_catalog *old, struct cc_error *err)
 {
@@ -288,7 +294,7 @@ static int copy_sections(struct cc_builder *b, struct cc_catalog *old, struct cc
     return 0;
 }
 
-static int finalize(struct cc_builder *b, uint8_t *h, struct cc_catalog *copy, struct cc_error *err)
+int cc_catalog_finish(struct cc_builder *b, uint8_t *h, struct cc_catalog *copy, struct cc_error *err)
 {
     struct cc_info *m = &b->info;
     if (flush_frame(b, err)) {
@@ -330,12 +336,20 @@ static int finalize(struct cc_builder *b, uint8_t *h, struct cc_catalog *copy, s
         cc_put64(h + 240 + 8 * t, b->disk.section[t].count);
     }
     if (fseeko(b->dest, 0, SEEK_SET) || cc_page_write(b->dest, h, 0, 0, b->disk.tag, err) ||
-        fflush(b->dest) || fsync(fileno(b->dest))) {
+        fflush(b->dest) ||
+#ifdef _WIN32
+        _commit(fileno(b->dest))) {
+#else
+        fsync(fileno(b->dest))) {
+#endif
         return cc_fail(err, "Cannot sync catalog: %s", strerror(errno));
     }
     return 0;
 }
 
+#ifndef _WIN32
+/* Native Windows publication uses an exclusive handle and a no-replace
+ * rename. The manifest, row encoder, merge and verifier are shared. */
 static int filter_rows(struct cc_builder *b, struct cc_catalog *old, const char *rel,
                        struct cc_error *err)
 {
@@ -420,11 +434,11 @@ static int publish(const char *file, struct cc_builder *b, struct cc_catalog *ol
         cc_fail(err, "Cannot open temporary catalog");
         goto done;
     }
-    if (write_strings(b, header, err)) {
+    if (cc_catalog_start(b, header, err)) {
         goto done;
     }
     if (mode == build_description) {
-        if (copy_frames(b, old, err) || finalize(b, header, old, err)) {
+        if (copy_frames(b, old, err) || cc_catalog_finish(b, header, old, err)) {
             goto done;
         }
     } else {
@@ -437,7 +451,7 @@ static int publish(const char *file, struct cc_builder *b, struct cc_catalog *ol
         }
         if ((mode == build_filter ? filter_rows(b, old, omit, err)
                                   : cc_enumerate(b, old, force, err)) ||
-            finalize(b, header, NULL, err)) {
+            cc_catalog_finish(b, header, NULL, err)) {
             goto done;
         }
     }
@@ -709,3 +723,4 @@ int cc_apply_corrections(const char *file, struct cc_catalog *old, struct cc_upd
     }
     return rc;
 }
+#endif

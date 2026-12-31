@@ -414,6 +414,7 @@ void cc_sample_finish(struct cc_sample *s, struct cc_entry *e, uint8_t hint)
     append(e, t.bytes, t.size + 5);
 }
 
+#ifndef _WIN32
 void cc_reuse_fields(const struct cc_entry *prior, struct cc_entry *e, int fd)
 {
     if (!extractor(prior->format_hint))
@@ -442,3 +443,4 @@ void cc_reuse_fields(const struct cc_entry *prior, struct cc_entry *e, int fd)
     cc_sample_finish(&sample, e, prior->format_hint);
     free(sample.bytes);
 }
+#endif

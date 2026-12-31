@@ -407,14 +407,81 @@ static void source_metric(GtkWidget *button, gpointer data)
     render(p);
 }
 
+enum { BOTH, SIZES, COUNTS };
+
+/* Changing units does not launch a comparison or rebuild the tree. Each
+ * metric retains its original source and action, including while loading. */
+static void display_units(GtkWidget *button, guint units)
+{
+    const char *name = g_object_get_data(G_OBJECT(button), "measure");
+    if (!name)
+        return;
+    const char *size = g_object_get_data(G_OBJECT(button), "size-text");
+    const char *count = g_object_get_data(G_OBJECT(button), "count-text");
+    const char *key = g_object_get_data(G_OBJECT(button), "metric");
+    gboolean grouped =
+        !strcmp(key, "distinct") || !strcmp(key, "shared") || !strcmp(key, "exclusive");
+    gboolean one = count && !strcmp(count, "1");
+    const char *unit = grouped ? (one ? "group" : "groups") : (one ? "path" : "paths");
+    g_autofree char *full = g_strdup_printf("%s    %s %s    /    %s", name, count ? count : "…",
+                                            count ? unit : "", size ? size : "…");
+    g_autofree char *shorter = NULL;
+    if (units == SIZES)
+        shorter = g_strdup_printf("%s    %s", name, size ? size : "…");
+    if (units == COUNTS)
+        shorter = g_strdup_printf("%s    %s %s", name, count ? count : "…", count ? unit : "");
+    gtk_button_set_label(GTK_BUTTON(button), shorter ? shorter : full);
+    GtkWidget *label_widget = gtk_button_get_child(GTK_BUTTON(button));
+    gtk_label_set_xalign(GTK_LABEL(label_widget), 0);
+    gtk_label_set_ellipsize(GTK_LABEL(label_widget), PANGO_ELLIPSIZE_END);
+    gtk_widget_set_tooltip_text(button, full);
+}
+
+static void switch_units(GObject *control, GParamSpec *spec, gpointer data)
+{
+    (void)spec;
+    struct desk *d = data;
+    guint units = gtk_drop_down_get_selected(GTK_DROP_DOWN(control));
+    g_object_set_data(G_OBJECT(d->tree), "source-units", GUINT_TO_POINTER(units));
+    GHashTableIter iter;
+    gpointer parent;
+    g_hash_table_iter_init(&iter, d->stats);
+    while (g_hash_table_iter_next(&iter, NULL, &parent)) {
+        for (GtkWidget *child = gtk_widget_get_first_child(parent); child;
+             child = gtk_widget_get_next_sibling(child))
+            display_units(child, units);
+    }
+}
+
+void cc_statistics_units(struct desk *d, GtkWidget *line)
+{
+    gboolean partial = d->unavailable;
+    for (guint i = 0; i < d->sources->len && !partial; ++i) {
+        char **s = g_ptr_array_index(d->sources, i);
+        partial = strcmp(s[pending], "0") != 0;
+    }
+    g_object_set_data(G_OBJECT(d->tree), "partial", GINT_TO_POINTER(partial));
+    const char *choices[] = {"Both", "Sizes", "Counts", NULL};
+    GtkWidget *control = put(line, gtk_drop_down_new_from_strings(choices), "branch");
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(control), GPOINTER_TO_UINT(g_object_get_data(
+                                                           G_OBJECT(d->tree), "source-units")));
+    gtk_widget_set_tooltip_text(control, "Source statistics    /    Sizes, counts or both");
+    gtk_accessible_update_property(GTK_ACCESSIBLE(control), GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   "Source statistics units", -1);
+    g_object_set_data(G_OBJECT(d->tree), "source-units-control", control);
+    g_signal_connect(control, "notify::selected", G_CALLBACK(switch_units), d);
+}
+
 static void source_link(GtkWidget *parent, struct desk *d, const char *id, const char *key,
                         const char *name, const char *count, const char *size)
 {
-    g_autofree char *desc =
-        g_strdup_printf("%s    %s    /    %s", name, count ? count : "…", size ? size : "…");
-    GtkWidget *button = action(parent, desc, "link", G_CALLBACK(source_metric), d);
+    GtkWidget *button = action(parent, name, "link", G_CALLBACK(source_metric), d);
     g_object_set_data_full(G_OBJECT(button), "uuid", g_strdup(id), g_free);
     g_object_set_data(G_OBJECT(button), "metric", (char *)key);
+    g_object_set_data(G_OBJECT(button), "measure", (char *)name);
+    g_object_set_data_full(G_OBJECT(button), "count-text", g_strdup(count), g_free);
+    g_object_set_data_full(G_OBJECT(button), "size-text", g_strdup(size), g_free);
+    display_units(button, GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(d->tree), "source-units")));
 }
 
 void cc_statistics_overlap(struct desk *d, char **s, char **shared)
@@ -456,16 +523,20 @@ void cc_statistics_overlap(struct desk *d, char **s, char **shared)
         g_format_size_full(bytes - unique - unknown, G_FORMAT_SIZE_IEC_UNITS);
     g_autofree char *pending_size = g_format_size_full(unknown, G_FORMAT_SIZE_IEC_UNITS);
     g_autofree char *all = size_text(s[logical]);
+    gint64 stamp = g_ascii_strtoll(s[scan_timestamp], NULL, 10);
+    g_autoptr(GDateTime) scanned = stamp > 0 ? g_date_time_new_from_unix_local(stamp) : NULL;
+    g_autofree char *when = scanned ? g_date_time_format(scanned, "%Y-%m-%d %H:%M") : NULL;
+    if (when)
+        caption(box, "sub", "Full scan    %s", when);
+    caption(box, unresolved ? "gold" : "sub", "Verified    %" G_GUINT64_FORMAT " of %s files",
+            paths - unresolved, s[n_files]);
+    caption(box, "small", "PROJECT    /    %u %s", d->sources->len,
+            d->sources->len == 1 ? "SOURCE" : "SOURCES");
     source_link(box, d, s[uuid], "summary", "Statistics", s[n_files], all);
     source_link(box, d, s[uuid], "distinct", "Distinct", s[groups], distinct_size);
     source_link(box, d, s[uuid], "repeats", "Extra paths", n, known ? repeat_size : NULL);
     source_link(box, d, s[uuid], "shared", "Shared", shared ? shared[2] : NULL, common);
-    gboolean partial = d->unavailable;
-    for (guint i = 0; i < d->sources->len && !partial; ++i) {
-        char **row_data = g_ptr_array_index(d->sources, i);
-        partial = strcmp(row_data[pending], "0") != 0;
-    }
-    if (partial)
+    if (g_object_get_data(G_OBJECT(d->tree), "partial"))
         caption(box, "gold", "Exclusive coverage unknown");
     else
         source_link(box, d, s[uuid], "exclusive", "Only here", only, local);

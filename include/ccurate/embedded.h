@@ -28,6 +28,8 @@ size_t cc_attribute_size(const struct cc_entry *e);
 bool cc_next_attribute(const struct cc_entry *e, size_t *at, struct cc_field *field);
 bool cc_embedded_valid(const struct cc_entry *e);
 bool cc_next_field(const struct cc_entry *e, size_t *at, struct cc_field *field);
+const char *cc_read_problem(const struct cc_entry *e);
+const char *cc_attribute_problem(const struct cc_entry *e);
 const char *cc_header_problem(const struct cc_entry *e);
 
 /* A scan may observe early hash input without reopening the source or

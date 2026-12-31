@@ -106,6 +106,12 @@ static void check_pager(GtkWidget *box, struct page *p, char **run)
         gtk_widget_set_sensitive(b, strcmp(check_filter(p), filters[i]) != 0);
     }
     GtkWidget *pager = row(box, 8);
+    GtkWidget *upcoming = schedule_button(pager, p, "Upcoming", "filter");
+    g_object_set_data(G_OBJECT(upcoming), "filter", "upcoming");
+    if (!strcmp(check_filter(p), "upcoming")) {
+        gtk_widget_set_sensitive(upcoming, FALSE);
+        caption(box, "sub", "Upcoming checks in deadline order. Earliest first.");
+    }
     guint64 n = g_ascii_strtoull(run[9], NULL, 10);
     if (p->offset)
         schedule_button(pager, p, "Previous", "back");
@@ -129,7 +135,7 @@ static void checks(struct desk *d, struct page *p, char **lines, const char *err
     if (error)
         caption(box, "gold", "%s", error);
     g_auto(GStrv) h = lines && *lines ? fields(*lines, 9) : NULL;
-    g_auto(GStrv) run = h && lines[1] ? fields(lines[1], 13) : NULL;
+    g_auto(GStrv) run = h && lines[1] ? fields(lines[1], 15) : NULL;
     if (!h || strcmp(h[0], "schedule") || !run || strcmp(run[0], "run"))
         return;
     g_autofree char *scope = cc_display_path(h[3]);
@@ -152,7 +158,13 @@ static void checks(struct desk *d, struct page *p, char **lines, const char *err
     g_autofree char *oldest = local_timestamp(run[12]);
     caption(box, "sub", "Previously verified %s of %s    /    Oldest success %s    /    Next deadline %s",
             run[11], h[4], oldest, next);
+    g_autofree char *full_success = local_timestamp(run[13]);
+    g_autofree char *full_read = local_timestamp(run[14]);
+    caption(box, "sub", "Last full-scope success %s    /    Last full payload read %s",
+            full_success, full_read);
     caption(box, "sub", "Recorded outcomes only. Run a check to confirm current bytes and metadata.");
+    if (problem)
+        caption(box, "gold", "For an unavailable archive, locate it or defer until it returns.");
     check_pager(box, p, run);
     for (guint i = 2; lines[i] && i < 102; ++i) {
         g_auto(GStrv) f = fields(lines[i], 10);
@@ -186,6 +198,15 @@ static void schedule_command(GtkWidget *button, gpointer data)
         ((run || create) && !g_path_is_absolute(target))) {
         message(d, "Wait for the current job. Choose an absolute schedule path and a mounted "
                    "archive for new checks.");
+        return;
+    }
+    if (!strcmp(op, "defer")) {
+        ++p->serial;
+        GtkWidget *results = g_object_get_data(G_OBJECT(p->box), "checks");
+        clear_box(results);
+        caption(results, "sub", "Check deferred. Deadlines and results stay unchanged.");
+        caption(results, "sub", "Use Offline status to review outstanding checks. "
+                                "Choose Run due when the archive is available.");
         return;
     }
     if (!strcmp(op, "filter"))
@@ -237,6 +258,7 @@ void integrity_page(struct page *p)
     line = row(box, 6);
     GtkWidget *target = input(line, "Mounted archive root", p->desk->target);
     choose(line, target, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
+    gtk_button_set_label(GTK_BUTTON(gtk_widget_get_last_child(line)), "Locate archive…");
     g_object_set_data(G_OBJECT(p->box), "schedule-root", target);
     line = row(box, 6);
     GtkWidget *scope = input(line, "Optional subtree for a new schedule", NULL);
@@ -251,6 +273,7 @@ void integrity_page(struct page *p)
     line = row(box, 6);
     schedule_button(line, p, "Run due", "due");
     schedule_button(line, p, "Recheck all", "all");
+    schedule_button(line, p, "Defer check", "defer");
     g_object_set_data(G_OBJECT(p->box), "checks", column(box, 6));
     g_signal_connect(p->entry, "changed", G_CALLBACK(clear_checks), p);
     g_signal_connect(target, "changed", G_CALLBACK(clear_checks), p);

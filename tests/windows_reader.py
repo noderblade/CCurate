@@ -121,7 +121,55 @@ def check_project(reader, directory):
     print("Detached project, virtual folders, origins, source totals and decisions passed.")
 
 
+def check_native_scan(reader):
+    with tempfile.TemporaryDirectory() as work:
+        source = Path(work) / "Źródło"
+        (source / "Żaba").mkdir(parents=True)
+        (source / "skip").mkdir()
+        (source / "skip" / "ignored").write_bytes(payload)
+        (source / "Żaba" / "100%.jpg").write_bytes(payload)
+        (source / "busy").write_bytes(b"busy")
+        (source / "alias").write_bytes(payload)
+        (source / "empty").touch()
+        (source / ".hidden").mkdir()
+        for i in range(260):
+            (source / ".hidden" / f"part-{i:03d}").write_bytes(bytes([i % 256]))
+        target = Path(work) / "nowy katalog.cci"
+        run(reader, "scan", target, source, "Żaba", "", fail=True)
+        run(reader, "scan", source / "invalid.cci", source, "Żaba", "", "--whole", fail=True)
+        run(reader, "scan", target, source, "Żaba", "", "--exclude", "../outside", fail=True)
+        run(reader, "scan", str(target) + ":candidate", source, "Żaba", "", "--whole", fail=True)
+        assert not target.exists() and not (source / "invalid.cci").exists()
+        scope = run(reader, "scope", source, ".", "0")
+        assert ["folder", "skip", "visible"] in scope
+        assert run(reader, "scope", source, ".hidden", "0")[-1] == ["next", "128"]
+        assert len(run(reader, "scope", source, ".hidden", "256")) == 4
+        with (source / "busy").open("r+b"):
+            result = run(reader, "scan", target, source, "Żaba", "Test", "--exclude", "skip")
+        assert result[0][0:2] == ["scan", "264"] and result[0][3] == "1", result
+        data = target.read_bytes()
+        run(reader, "scan", target, source, "Existing", "", "--whole", fail=True)
+        assert data == target.read_bytes()
+        run(reader, "verify", target)
+        info = dict(run(reader, "info", target))
+        assert info["files"] == "264" and info["unverified"] == "1", info
+        assert info["excluded"] == "skip" and info["empty"] == "1"
+        assert unquote_to_bytes(info["label"]).decode() == "Żaba"
+        record = run(reader, "show", target, "Żaba/100%25.jpg")
+        assert record[0][4] == digest and dict(record[1:])["owner_policy"] == "local"
+        assert "Locked" in dict(run(reader, "show", target, "busy")[1:])["verification"]
+        run(reader, "show", target, "skip/ignored", fail=True)
+        second = Path(work) / "full.cci"
+        run(reader, "scan", second, source, "All", "", "--whole")
+        run(reader, "verify", second)
+        assert dict(run(reader, "info", second))["unverified"] == "0"
+        assert len(list(Path(work).iterdir())) == 3
+        print("Native source scan, exact exclusions, busy paths and no-replace publication passed.")
+
+
 def check(reader, directory):
+    if os.name == "nt":
+        check_native_scan(reader)
     check_project(reader, directory)
     with tempfile.TemporaryDirectory() as work:
         catalog = Path(work) / "Źródło Świnoujście 🗂.cci"

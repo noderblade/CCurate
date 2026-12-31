@@ -22,6 +22,7 @@ struct operation {
     guint serial, generation, token;
     enum view origin;
     int result;
+    guint64 project_bytes;
     char **args, *text, *error;
     gboolean mutation, hint, advance;
     GSubprocess *helper;
@@ -277,6 +278,30 @@ static void record_progress(void *data, const char *line)
 }
 #endif
 
+static void cancel_check(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    struct operation *op = p->directory_request;
+    if (op && op->target && op->serial == p->serial) {
+        atomic_store(&op->cancelled, 1);
+        gtk_button_set_label(GTK_BUTTON(button), "Cancelling…");
+        gtk_widget_set_sensitive(button, FALSE);
+    }
+}
+
+static void check_started(struct page *p)
+{
+    GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
+    clear_box(box);
+    GtkWidget *bar = row(box, 6);
+    GtkWidget *status = caption(bar, "sub", "%s", p->type == archive
+                              ? "Checking original paths and archive data…"
+                              : "Checking the destination and approved paths…");
+    stretch(status);
+    g_object_set_data(G_OBJECT(bar), "check-progress", status);
+    action(bar, "Cancel check", "border", G_CALLBACK(cancel_check), p);
+}
+
 static gboolean progress_tick(gpointer data)
 {
     struct operation *op = data;
@@ -315,6 +340,11 @@ static gboolean progress_tick(gpointer data)
         struct page *p = widget ? g_object_get_data(widget, "page") : NULL;
         if (p && p->directory_request == op && p->serial == op->serial) {
             GtkWidget *status = g_object_get_data(G_OBJECT(p->header), "directory-progress");
+            if (op->target) {
+                GtkWidget *box = g_object_get_data(widget, "report");
+                GtkWidget *first = box ? gtk_widget_get_first_child(box) : NULL;
+                status = first ? g_object_get_data(G_OBJECT(first), "check-progress") : NULL;
+            }
             if (status)
                 gtk_label_set_text(GTK_LABEL(status), g_strchomp(line));
         }
@@ -375,6 +405,10 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
             g_object_set_data_full(widget, "directory-cache", g_steal_pointer(&op->directory),
                                    release_directory);
     }
+    /* A click after the worker finishes, before this callback, still
+     * cancels the review. Never expose a confirmation from such a race. */
+    if (op->target && !op->mutation && atomic_load(&op->cancelled))
+        replace(&op->error, "Check cancelled. No files written.");
     release_directory(op->directory);
     if (op->timer)
         g_source_remove(op->timer);
@@ -415,6 +449,10 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
             show_locations_hint(d, GTK_WIDGET(widget), lines);
         }
     } else if (d->generation == op->generation && (current || op->done == changed)) {
+        if (!op->error && (!strcmp(op->args[1], "status") ||
+                           !strcmp(op->args[1], "layout-save"))) {
+            d->project_bytes = op->project_bytes;
+        }
         if (op->done == changed && !op->error) {
             cc_review_edit(d, current && op->advance ? p : NULL, op->args);
         }
@@ -595,6 +633,13 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                     rc = cc_fail(&err, "Cannot publish a new report. Check the name and the "
                                        "destination's hard-link support.");
                 unlink(stage);
+            }
+            if (!rc && (!strcmp(op->args[1], "status") ||
+                        !strcmp(op->args[1], "layout-save"))) {
+                GStatBuf file;
+                if (!g_stat(op->args[2], &file) && file.st_size > 0) {
+                    op->project_bytes = file.st_size;
+                }
             }
             op->result = rc;
             if (rc)
@@ -784,9 +829,13 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         p->directory_request = op;
         op->timer = g_timeout_add(200, progress_tick, op);
     }
-    if (observer) {
+    if (observer || (p && op->target)) {
         stop_directory(p);
         p->directory_request = op;
+        if (op->target) {
+            check_started(p);
+            op->timer = g_timeout_add(200, progress_tick, op);
+        }
     }
     if (p)
         op->serial = ++p->serial;

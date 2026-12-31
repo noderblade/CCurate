@@ -41,8 +41,9 @@ def check_state():
     assert rows('audit-status', 'calendar', '1', '1') == [planned[0], planned[2]]
     assert rows('audit-status', 'calendar', '0', '0') == planned[:1]
     initial = rows('audit-status', 'calendar', '1', '1', 'attention')
-    assert initial[1][:2] == ['run', 'configured'] and initial[1][9:] == ['2', '0', '0', '0']
+    assert initial[1][:2] == ['run', 'configured'] and initial[1][9:] == ['2', '0', '0', '0', '0', '0']
     assert initial[2][1:3] == ['photos2/two', 'due']
+    assert len(rows('audit-status', 'calendar', '0', '100', 'upcoming')) == 2
     prior = Path('calendar').read_bytes()
     run('audit-status', 'calendar', '0', '10', 'unknown', expected=1)
     for invalid in ('photos', '../outside', 'missing', ''):
@@ -61,7 +62,12 @@ def check_state():
     assert verified[0][4:] == ['2', '0', '0', '0', '2']
     assert verified[1][2] == 'verified' and verified[1][3] == verified[1][4]
     assert int(verified[1][5]) == int(verified[1][3]) + 7 * 86400
+    complete = rows('audit-status', 'calendar', '0', '100', 'all')[1]
+    assert int(complete[3]) > 0 and complete[13:] == [complete[3], complete[3]]
     assert rows('audit-run', 'calendar', 'out', 'due') == verified
+    upcoming = rows('audit-status', 'calendar', '0', '100', 'upcoming')
+    assert upcoming[1][13:] == complete[13:] and upcoming[1][4] == '0'
+    assert [r[:7] for r in upcoming[2:]] == verified[1:]
     scoped = rows('audit-plan', 'subset', 'out', '2', 'photos')
     assert len(scoped) == 2 and scoped[0][3:5] == ['photos', '1']
     changed = rows('audit-plan', 'calendar', 'out', '1')
@@ -78,7 +84,9 @@ def check_state():
     assert len(detail) == 3 and detail[0] == result[0]
     assert detail[1][:2] == ['run', 'all']
     assert detail[1][4:10] == ['2', '2', '1', '0', '0', '1']
-    assert detail[1][10:] == [result[2][5], '2', min(result[1][3], result[2][3])]
+    assert detail[1][10:13] == [result[2][5], '2', min(result[1][3], result[2][3])]
+    assert detail[1][13:] == complete[13:]
+    assert rows('audit-status', 'calendar', '0', '100', 'upcoming')[2][1] == 'photos2/two'
     assert detail[2][:7] == result[1] and detail[2][7:9] == ['content', verified[1][3]]
     assert rows('audit-status', 'calendar', '0', '100', 'verified')[2][:7] == result[2]
     assert path.read_bytes() == b'4321' and ledger.read_bytes() == original
@@ -102,6 +110,12 @@ def check_state():
     Path('away').rename(path)
     retry = rows('audit-run', 'calendar', 'out', 'path', 'photos/one%')
     assert retry[1][2] == 'verified' and retry[2] == result[2]
+    # A partial retry can make all individual items current, but cannot
+    # claim another successful pass over the entire scope.
+    upcoming = rows('audit-status', 'calendar', '0', '100', 'upcoming')
+    assert upcoming[1][13:] == complete[13:]
+    assert upcoming[2:] == sorted(upcoming[2:], key=lambda r: (int(r[5]), int(r[9])))
+    assert rows('audit-status', 'calendar', '1', '1', 'upcoming')[2:] == upcoming[3:]
     # Appending archive operations must retain previous observations.
     run('add', 'p', source, 'third', 'extra')
     run('approve', 'p')
@@ -110,6 +124,15 @@ def check_state():
     assert extended[0][4:] == ['3', '0', '0', '0', '3']
     assert extended[1:3] == retry[1:]
     assert extended[3][1:3] == ['extra', 'verified']
+    assert rows('audit-status', 'calendar', '0', '0', 'all')[1][13:] == ['0', '0']
+    path.chmod(st.st_mode ^ 0o100)
+    rows('audit-run', 'calendar', 'out', 'all', expected=2)
+    read = rows('audit-status', 'calendar', '0', '0', 'all')[1]
+    assert read[13] == '0' and read[14] == read[3] and int(read[14]) > 0
+    path.chmod(st.st_mode)
+    rows('audit-run', 'calendar', 'out', 'all')
+    read = rows('audit-status', 'calendar', '0', '0', 'all')[1]
+    assert read[13:] == [read[3], read[3]]
     assert rows('audit-run', 'subset', 'out')[0][4:] == ['1', '0', '0', '0', '1']
     Path('alias').symlink_to('calendar')
     run('audit-plan', 'alias', 'out', '2', expected=1)

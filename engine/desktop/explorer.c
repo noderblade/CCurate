@@ -256,10 +256,16 @@ void cc_capture_folders(struct desk *d, GKeyFile *key)
         }
     }
     g_key_file_set_integer(key, "folders", "count", n);
+    if (d->tree)
+        g_key_file_set_integer(
+            key, "ui", "source-units",
+            GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(d->tree), "source-units")));
 }
 
 void cc_restore_folders(struct desk *d, GKeyFile *key)
 {
+    guint units = g_key_file_get_integer(key, "ui", "source-units", NULL);
+    g_object_set_data(G_OBJECT(d->tree), "source-units", GUINT_TO_POINTER(units < 3 ? units : 0));
     int count = g_key_file_get_integer(key, "folders", "count", NULL);
     for (int i = 0; i < count; ++i) {
         g_autofree char *name = g_strdup_printf("path%d", i);

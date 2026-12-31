@@ -376,6 +376,13 @@ def exercise_commands(root, bin_dir):
         key("Return")
         execute("scale 400")
         assert save()["ui"].getfloat("scale") == 400
+        key("ctrl+alt+h")
+        assert save()["ui"].getboolean("tree-hidden")
+        key("ctrl+alt+j")
+        key("Escape")
+        assert not save()["ui"].getboolean("tree-hidden")
+        execute("explorer")
+        assert save()["ui"].getboolean("tree-hidden")
         key("Home")
         for _ in range(3):
             key("Insert")

@@ -1,11 +1,12 @@
-# A read-only executable built from the production catalog and project readers.
+# Share the production catalog and project readers, and the native Windows writer.
 # The POSIX build also runs the exact same command and fixture tests.
 reader_sources := engine/base/base.c engine/base/embedded.c engine/base/format.c engine/catalog/read.c engine/catalog/wire.c \
                   engine/catalog/verify.c engine/project/codec.c engine/project/index.c \
                   engine/windows/reader.c engine/windows/project.c
 reader_program := $(OUT)/ccurate-reader
 ifeq ($(OS),Windows_NT)
-reader_sources += engine/windows/input.c
+reader_sources += engine/windows/input.c engine/windows/scan.c engine/windows/publish.c \
+                  engine/catalog/build.c engine/catalog/sort.c engine/catalog/fields.c
 reader_program := $(reader_program).exe
 reader_flags := -municode
 endif

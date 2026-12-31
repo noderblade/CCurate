@@ -78,6 +78,9 @@ struct cc_builder {
     struct cc_info info;
     struct cc_disk disk;
     FILE *dest, *desc;
+#ifdef _WIN32
+    const wchar_t *scratch_dir;
+#endif
     struct cc_ref *refs;
     uint32_t capacity;
     struct cc_sort sort;
@@ -131,6 +134,18 @@ static inline unsigned cc_slots(unsigned section)
     return slots[section];
 }
 
+#ifdef _WIN32
+FILE *cc_catalog_scratch(const struct cc_builder *b);
+#else
+static inline FILE *cc_catalog_scratch(const struct cc_builder *b)
+{
+    (void)b;
+    return tmpfile();
+}
+#endif
+int cc_catalog_start(struct cc_builder *b, uint8_t *header, struct cc_error *err);
+int cc_catalog_finish(struct cc_builder *b, uint8_t *header, struct cc_catalog *copy,
+                      struct cc_error *err);
 int cc_verify_body(struct cc_catalog *c, struct cc_error *err);
 int cc_read_at(int fd, void *data, size_t n, uint64_t off, struct cc_error *err);
 int cc_page_write(FILE *fp, uint8_t *data, unsigned type, uint64_t index, const uint8_t tag[16],

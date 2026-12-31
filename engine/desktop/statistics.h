@@ -16,6 +16,7 @@ enum subject {
     N_SUBJECTS
 };
 
+void cc_statistics_units(struct desk *d, GtkWidget *line);
 void cc_statistics_overlap(struct desk *d, char **source, char **shared);
 void cc_statistics_display(struct desk *d, struct page *p, char **lines, const char *error);
 void cc_statistics_entry(GtkWidget *button, gpointer data);

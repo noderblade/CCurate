@@ -9,7 +9,7 @@
  * intact so non-UTF-8 POSIX names survive a round trip through GTK. */
 enum reader_op {
     reader_info, reader_list, reader_show, reader_locations, reader_verify,
-    reader_find, reader_repeats, reader_sources, reader_decisions
+    reader_find, reader_repeats, reader_sources, reader_decisions, reader_scope, reader_scan
 };
 
 struct catalog_view {
@@ -20,6 +20,11 @@ struct catalog_view {
     enum reader_op op;
     GSubprocess *child;
     gboolean stopped, project;
+    GtkWidget *scan, *root_path, *new_catalog, *name, *comment, *whole, *restricted;
+    GtkWidget *tree, *branch, *review, *confirm, *open, *more;
+    GHashTable *rules, *checks;
+    GDataInputStream *progress;
+    gboolean changing, reviewed;
 };
 
 static char *reader_executable(void)
@@ -48,6 +53,9 @@ static void free_catalog_view(gpointer data)
     if (v->child)
         g_subprocess_force_exit(v->child);
     g_clear_object(&v->child);
+    g_clear_object(&v->progress);
+    g_hash_table_unref(v->rules);
+    g_hash_table_unref(v->checks);
     g_free(v->reader);
     g_free(v->file);
     g_free(v->token);
@@ -198,9 +206,17 @@ static void show_file(struct catalog_view *v, char **lines)
     property(box, "Reader path", v->item);
     property(box, "Kind", f[0]);
     property(box, "Bytes", f[2]);
-    property(box, "Mode", f[5]);
-    property(box, "UID", f[6]);
-    property(box, "GID", f[7]);
+    gboolean windows_source = FALSE;
+    for (guint i = 1; lines[i]; ++i) {
+        windows_source |= g_str_has_prefix(lines[i], "windows_attributes\t");
+    }
+    property(box, windows_source ? "Projected mode" : "Mode", f[5]);
+    if (windows_source) {
+        property(box, "Ownership", "Local owner. Windows ACLs and alternate streams excluded.");
+    } else {
+        property(box, "UID", f[6]);
+        property(box, "GID", f[7]);
+    }
     property(box, "Modified (ns)", f[8]);
     if (atoi(f[3])) {
         property(box, "SHA-512", f[4]);
@@ -363,6 +379,8 @@ static void show_page(struct catalog_view *v, char **lines)
     }
 }
 
+static void show_scope(struct catalog_view *v, char **lines);
+
 static void reader_complete(GObject *source, GAsyncResult *result, gpointer data)
 {
     GWeakRef *ref = data;
@@ -372,16 +390,23 @@ static void reader_complete(GObject *source, GAsyncResult *result, gpointer data
     g_autoptr(GError) error = NULL;
     g_autofree char *response = NULL, *diagnostic_text = NULL;
     GSubprocess *child = G_SUBPROCESS(source);
-    gboolean ok =
-        g_subprocess_communicate_utf8_finish(child, result, &response, &diagnostic_text, &error);
     struct catalog_view *v = home ? g_object_get_data(home, "catalog-view") : NULL;
-    if (!v || child != v->child)
+    if (!v || child != v->child) {
         return;
+    }
+    gboolean ok = v->op == reader_scan
+                      ? g_subprocess_wait_finish(child, result, &error)
+                      : g_subprocess_communicate_utf8_finish(child, result, &response,
+                                                             &diagnostic_text, &error);
+    g_clear_object(&v->progress);
     g_clear_object(&v->child);
     gtk_spinner_stop(GTK_SPINNER(v->spinner));
     gtk_widget_set_sensitive(v->body, TRUE);
     gtk_widget_set_sensitive(v->cancel, FALSE);
     if (!ok || v->stopped || !g_subprocess_get_successful(child)) {
+        if (v->op == reader_scan && !v->stopped && !error) {
+            return;
+        }
         const char *failure = v->stopped                            ? "Cancelled"
                               : error                               ? error->message
                               : diagnostic_text && *diagnostic_text ? diagnostic_text
@@ -389,11 +414,21 @@ static void reader_complete(GObject *source, GAsyncResult *result, gpointer data
         gtk_label_set_text(GTK_LABEL(v->status), failure);
         return;
     }
+    if (v->op == reader_scan) {
+        gtk_expander_set_expanded(GTK_EXPANDER(v->scan), FALSE);
+        gtk_editable_set_text(GTK_EDITABLE(v->entry), gtk_editable_get_text(GTK_EDITABLE(v->new_catalog)));
+        g_signal_emit_by_name(v->open, "clicked");
+        return;
+    }
     g_auto(GStrv) lines = g_strsplit(response, "\n", -1);
     for (guint i = 0; lines[i]; ++i) {
         size_t n = strlen(lines[i]);
         if (n && lines[i][n - 1] == '\r')
             lines[i][n - 1] = 0;
+    }
+    if (v->op == reader_scope) {
+        show_scope(v, lines);
+        return;
     }
     if (v->op == reader_info) {
         show_summary(v, lines);
@@ -430,6 +465,58 @@ static void reader_complete(GObject *source, GAsyncResult *result, gpointer data
     gtk_label_set_text(GTK_LABEL(v->status), status);
 }
 
+static void scan_line(GObject *source, GAsyncResult *result, gpointer data)
+{
+    GWeakRef *ref = data;
+    g_autoptr(GObject) home = g_weak_ref_get(ref);
+    struct catalog_view *v = home ? g_object_get_data(home, "catalog-view") : NULL;
+    GDataInputStream *stream = G_DATA_INPUT_STREAM(source);
+    g_autofree char *line = g_data_input_stream_read_line_finish(stream, result, NULL, NULL);
+    if (!v || stream != v->progress) {
+        g_weak_ref_clear(ref);
+        g_free(ref);
+        return;
+    }
+    if (!line) {
+        g_subprocess_wait_async(v->child, NULL, reader_complete, ref);
+        return;
+    }
+    g_autofree char *text = g_utf8_make_valid(g_strchomp(line), -1);
+    gtk_label_set_text(GTK_LABEL(v->status), text);
+    g_data_input_stream_read_line_async(stream, G_PRIORITY_DEFAULT, NULL, scan_line, ref);
+}
+
+static void launch_reader(struct catalog_view *v, const char *const *args, enum reader_op op)
+{
+    v->op = op;
+    v->stopped = FALSE;
+    g_autoptr(GError) error = NULL;
+    if (v->reader)
+        v->child = g_subprocess_newv(args, G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+                                         (op == reader_scan ? G_SUBPROCESS_FLAGS_STDERR_MERGE
+                                                            : G_SUBPROCESS_FLAGS_STDERR_PIPE), &error);
+    if (!v->child) {
+        gtk_label_set_text(GTK_LABEL(v->status),
+                           error ? error->message : "Cannot locate the offline reader.");
+        return;
+    }
+    gtk_widget_set_sensitive(v->cancel, TRUE);
+    gtk_widget_grab_focus(v->cancel);
+    gtk_widget_set_sensitive(v->body, FALSE);
+    gtk_spinner_start(GTK_SPINNER(v->spinner));
+    gtk_label_set_text(GTK_LABEL(v->status),
+                       op == reader_verify ? "Checking the file…" : "Reading…");
+    GWeakRef *ref = g_new(GWeakRef, 1);
+    g_weak_ref_init(ref, G_OBJECT(gtk_widget_get_parent(v->body)));
+    if (op == reader_scan) {
+        v->progress = g_data_input_stream_new(g_subprocess_get_stdout_pipe(v->child));
+        gtk_label_set_text(GTK_LABEL(v->status), "Scanning the reviewed scope…");
+        g_data_input_stream_read_line_async(v->progress, G_PRIORITY_DEFAULT, NULL, scan_line, ref);
+    } else {
+        g_subprocess_communicate_utf8_async(v->child, NULL, NULL, reader_complete, ref);
+    }
+}
+
 static void read_catalog(struct catalog_view *v, enum reader_op op)
 {
     static const char *verbs[] = {"info", "list", "show", "locations", "verify",
@@ -456,30 +543,255 @@ static void read_catalog(struct catalog_view *v, enum reader_op op)
         args[i++] = offset;
         args[i++] = "100";
     }
-    v->op = op;
-    v->stopped = FALSE;
     if (paged)
         clear_box(v->table);
     if (op == reader_list || op == reader_show)
         clear_box(v->properties);
-    g_autoptr(GError) error = NULL;
-    if (v->reader)
-        v->child = g_subprocess_newv(
-            args, G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE, &error);
-    if (!v->child) {
-        gtk_label_set_text(GTK_LABEL(v->status),
-                           error ? error->message : "Cannot locate the offline reader.");
+    launch_reader(v, args, op);
+}
+
+static void invalidate_scan(GtkWidget *widget, gpointer data)
+{
+    struct catalog_view *v = data;
+    v->reviewed = FALSE;
+    gtk_button_set_label(GTK_BUTTON(v->confirm), "Review scan");
+    gtk_label_set_text(GTK_LABEL(v->review), "");
+    if (widget == v->root_path) {
+        if (v->child && v->op == reader_scope) {
+            cancel_reader(v->cancel, v);
+        }
+        g_hash_table_remove_all(v->checks);
+        g_hash_table_remove_all(v->rules);
+        clear_box(v->tree);
+        GtkWidget *expand = g_object_get_data(G_OBJECT(v->tree), "expand");
+        gtk_button_set_label(GTK_BUTTON(expand), "Browse scope");
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(v->whole), FALSE);
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(v->restricted), FALSE);
+    }
+}
+
+static gboolean descendant(const char *parent, const char *path)
+{
+    return g_str_has_prefix(path, parent) && path[strlen(parent)] == '/';
+}
+
+static void paint_scope(struct catalog_view *v)
+{
+    GHashTableIter entries;
+    gpointer key, widget;
+    v->changing = TRUE;
+    g_hash_table_iter_init(&entries, v->checks);
+    while (g_hash_table_iter_next(&entries, &key, &widget)) {
+        GHashTableIter rules;
+        gpointer rule;
+        gboolean inherited = FALSE, mixed = FALSE;
+        g_hash_table_iter_init(&rules, v->rules);
+        while (g_hash_table_iter_next(&rules, &rule, NULL)) {
+            inherited |= descendant(rule, key);
+            mixed |= descendant(key, rule);
+        }
+        gboolean included = !inherited && !g_hash_table_contains(v->rules, key);
+        gtk_check_button_set_active(widget, included);
+        gtk_check_button_set_inconsistent(widget, included && mixed);
+        gtk_widget_set_sensitive(widget, !inherited);
+        gtk_widget_set_tooltip_text(widget, inherited ? "Excluded by parent"
+                                     : mixed ? "Contains excluded entries" : key);
+        GtkWidget *expand = g_object_get_data(widget, "expand");
+        if (expand) {
+            gtk_widget_set_sensitive(expand, included);
+        }
+    }
+    v->changing = FALSE;
+}
+
+static void scope_toggle(GtkCheckButton *button, gpointer data)
+{
+    struct catalog_view *v = data;
+    if (v->changing) {
         return;
     }
-    gtk_widget_set_sensitive(v->cancel, TRUE);
-    gtk_widget_grab_focus(v->cancel);
-    gtk_widget_set_sensitive(v->body, FALSE);
-    gtk_spinner_start(GTK_SPINNER(v->spinner));
-    gtk_label_set_text(GTK_LABEL(v->status),
-                       op == reader_verify ? "Checking the file…" : "Reading…");
-    GWeakRef *ref = g_new(GWeakRef, 1);
-    g_weak_ref_init(ref, G_OBJECT(gtk_widget_get_parent(v->body)));
-    g_subprocess_communicate_utf8_async(v->child, NULL, NULL, reader_complete, ref);
+    invalidate_scan(NULL, v);
+    if (GTK_WIDGET(button) == v->whole) {
+        if (gtk_check_button_get_active(button)) {
+            g_hash_table_remove_all(v->rules);
+        }
+    } else if (GTK_WIDGET(button) != v->restricted) {
+        const char *path = g_object_get_data(G_OBJECT(button), "relative");
+        GHashTableIter rules;
+        gpointer rule;
+        g_hash_table_iter_init(&rules, v->rules);
+        while (g_hash_table_iter_next(&rules, &rule, NULL)) {
+            if (!strcmp(path, rule) || descendant(path, rule)) {
+                g_hash_table_iter_remove(&rules);
+            }
+        }
+        if (!gtk_check_button_get_active(button)) {
+            g_hash_table_add(v->rules, g_strdup(path));
+        }
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(v->restricted), TRUE);
+    }
+    paint_scope(v);
+}
+
+static void expand_scope(GtkWidget *button, gpointer data)
+{
+    struct catalog_view *v = data;
+    if (v->child) {
+        return;
+    }
+    const char *base = gtk_editable_get_text(GTK_EDITABLE(v->root_path));
+    if (!g_path_is_absolute(base)) {
+        gtk_label_set_text(GTK_LABEL(v->status), "Choose a source folder first.");
+        return;
+    }
+    v->branch = g_object_get_data(G_OBJECT(button), "branch");
+    const char *offset = g_object_get_data(G_OBJECT(button), "offset");
+    if (!offset && gtk_widget_get_first_child(v->branch)) {
+        gboolean reveal = !gtk_widget_get_visible(v->branch);
+        gtk_widget_set_visible(v->branch, reveal);
+        gtk_button_set_label(GTK_BUTTON(button), reveal ? "Collapse" : "Expand");
+        return;
+    }
+    const char *path = g_object_get_data(G_OBJECT(v->branch), "relative");
+    const char *args[] = {v->reader, "scope", base, path ? path : ".", offset ? offset : "0", NULL};
+    v->more = offset ? button : NULL;
+    g_object_set_data(G_OBJECT(v->branch), "trigger", button);
+    launch_reader(v, args, reader_scope);
+}
+
+static void show_scope(struct catalog_view *v, char **lines)
+{
+    const char *base = g_object_get_data(G_OBJECT(v->branch), "relative");
+    if (v->more) {
+        gtk_box_remove(GTK_BOX(v->branch), v->more);
+        v->more = NULL;
+    } else {
+        GtkButton *button = g_object_get_data(G_OBJECT(v->branch), "trigger");
+        gtk_button_set_label(button, "Collapse");
+    }
+    for (guint i = 0; lines[i]; ++i) {
+        g_auto(GStrv) entry = fields(lines[i], 2);
+        if (!entry) {
+            continue;
+        }
+        if (!strcmp(entry[0], "next")) {
+            GtkWidget *more = action(v->branch, "Show more", "link", G_CALLBACK(expand_scope), v);
+            g_object_set_data(G_OBJECT(more), "branch", v->branch);
+            g_object_set_data_full(G_OBJECT(more), "offset", g_strdup(entry[1]), g_free);
+            continue;
+        }
+        g_autofree char *path = base ? g_strconcat(base, "/", entry[1], NULL) : g_strdup(entry[1]);
+        if (g_hash_table_contains(v->checks, path)) {
+            continue;
+        }
+        GtkWidget *line = row(v->branch, 6);
+        GtkWidget *toggle = stretch(put(line, gtk_check_button_new_with_label(entry[1]), NULL));
+        g_hash_table_insert(v->checks, g_strdup(path), toggle);
+        g_object_set_data_full(G_OBJECT(toggle), "relative", g_strdup(path), g_free);
+        g_signal_connect(toggle, "toggled", G_CALLBACK(scope_toggle), v);
+        if (entry[2] && !strcmp(entry[2], "hidden")) {
+            caption(line, "small", "Hidden");
+        }
+        if (!strcmp(entry[0], "folder")) {
+            GtkWidget *open = action(line, "Expand", "link", G_CALLBACK(expand_scope), v);
+            GtkWidget *branch = column(v->branch, 3);
+            gtk_widget_set_margin_start(branch, 18);
+            g_object_set_data_full(G_OBJECT(branch), "relative", g_strdup(path), g_free);
+            g_object_set_data(G_OBJECT(toggle), "expand", open);
+            g_object_set_data(G_OBJECT(open), "branch", branch);
+        } else if (!strcmp(entry[0], "special")) {
+            caption(line, "gold", "Metadata only");
+        }
+    }
+    if (!gtk_widget_get_first_child(v->branch)) {
+        caption(v->branch, "sub", "Empty folder");
+    }
+    paint_scope(v);
+    gtk_label_set_text(GTK_LABEL(v->status), "Unchecked paths and their descendants are excluded.");
+}
+
+static void review_scan(GtkWidget *button, gpointer data)
+{
+    struct catalog_view *v = data;
+    const char *base = gtk_editable_get_text(GTK_EDITABLE(v->root_path));
+    const char *target = gtk_editable_get_text(GTK_EDITABLE(v->new_catalog));
+    const char *title = gtk_editable_get_text(GTK_EDITABLE(v->name));
+    const char *comment = gtk_editable_get_text(GTK_EDITABLE(v->comment));
+    gboolean whole = gtk_check_button_get_active(GTK_CHECK_BUTTON(v->whole));
+    gboolean restricted = gtk_check_button_get_active(GTK_CHECK_BUTTON(v->restricted));
+    if (!g_path_is_absolute(base) || !g_path_is_absolute(target) || !*title ||
+        (!whole && (!restricted || !g_hash_table_size(v->rules)))) {
+        gtk_label_set_text(GTK_LABEL(v->status),
+                           "Choose both paths, a source name and either the whole root or exclusions.");
+        return;
+    }
+    g_autoptr(GList) paths = g_list_sort(g_hash_table_get_keys(v->rules), (GCompareFunc)g_strcmp0);
+    if (!v->reviewed) {
+        g_autoptr(GString) summary = g_string_new(NULL);
+        g_string_append_printf(summary, "%s    /    %s\n%s    →    %s\n%s", title, comment,
+                               base, target, whole ? "Whole root" : "Exclude");
+        for (GList *p = paths; p; p = p->next) {
+            g_string_append_printf(summary, "\n%s", (char *)p->data);
+        }
+        gtk_label_set_text(GTK_LABEL(v->review), summary->str);
+        gtk_button_set_label(GTK_BUTTON(button), "Confirm scan");
+        v->reviewed = TRUE;
+        return;
+    }
+    g_autoptr(GPtrArray) args = g_ptr_array_new();
+    const char *prefix[] = {v->reader, "scan", target, base, title, comment,
+                            whole ? "--whole" : "--exclude"};
+    for (size_t i = 0; i < G_N_ELEMENTS(prefix); ++i) {
+        g_ptr_array_add(args, (gpointer)prefix[i]);
+    }
+    for (GList *p = paths; p; p = p->next) {
+        g_ptr_array_add(args, p->data);
+    }
+    g_ptr_array_add(args, NULL);
+    invalidate_scan(NULL, v);
+    launch_reader(v, (const char *const *)args->pdata, reader_scan);
+}
+
+static void scan_form(struct catalog_view *v)
+{
+    v->rules = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    v->checks = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    v->scan = put(v->body, gtk_expander_new("Scan a source into a new catalog"), NULL);
+    GtkWidget *form = column(NULL, 5);
+    gtk_expander_set_child(GTK_EXPANDER(v->scan), form);
+    GtkWidget *file_row = row(form, 6);
+    v->root_path = input(file_row, "Source folder", "");
+    choose(file_row, v->root_path, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
+    v->new_catalog = input(file_row, "Unused .cci outside the source", "");
+    choose(file_row, v->new_catalog, GTK_FILE_CHOOSER_ACTION_SAVE);
+    GtkWidget *names = row(form, 6);
+    v->name = input(names, "Source name", "");
+    v->comment = input(names, "Comment (optional)", "");
+    GtkWidget *scope = row(form, 8);
+    v->whole = put(scope, gtk_check_button_new_with_label("Whole root"), NULL);
+    v->restricted = put(scope, gtk_check_button_new_with_label("Exclude selected paths"), NULL);
+    gtk_check_button_set_group(GTK_CHECK_BUTTON(v->restricted), GTK_CHECK_BUTTON(v->whole));
+    GtkWidget *expand = action(scope, "Browse scope", "link", G_CALLBACK(expand_scope), v);
+    v->confirm = action(scope, "Review scan", "primary", G_CALLBACK(review_scan), v);
+    GtkWidget *columns = row(form, 8);
+    v->tree = column(NULL, 4);
+    g_object_set_data(G_OBJECT(expand), "branch", v->tree);
+    g_object_set_data(G_OBJECT(v->tree), "expand", expand);
+    gtk_widget_set_size_request(scroll(columns, v->tree), 270, 125);
+    v->review = caption(NULL, "mono", "%s", "");
+    gtk_label_set_ellipsize(GTK_LABEL(v->review), PANGO_ELLIPSIZE_NONE);
+    gtk_label_set_wrap(GTK_LABEL(v->review), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(v->review), PANGO_WRAP_WORD_CHAR);
+    gtk_label_set_selectable(GTK_LABEL(v->review), TRUE);
+    gtk_widget_set_size_request(scroll(columns, v->review), 270, 125);
+    caption(form, "sub", "Primary data only. Reparse points are recorded without traversal. "
+                         "Windows ACLs and alternate streams are excluded. Modes are projected.");
+    GtkWidget *edits[] = {v->root_path, v->new_catalog, v->name, v->comment};
+    for (guint i = 0; i < G_N_ELEMENTS(edits); ++i) {
+        g_signal_connect(edits[i], "changed", G_CALLBACK(invalidate_scan), v);
+    }
+    g_signal_connect(v->whole, "toggled", G_CALLBACK(scope_toggle), v);
+    g_signal_connect(v->restricted, "toggled", G_CALLBACK(scope_toggle), v);
 }
 
 void win_catalog_home(struct desk *d)
@@ -490,16 +802,17 @@ void win_catalog_home(struct desk *d)
     v->body = column(d->home, 12);
     gtk_widget_set_vexpand(v->body, TRUE);
     gtk_widget_add_css_class(v->body, "pad");
-    caption(v->body, "title", "CCurate    /    Offline workspace");
+    caption(v->body, "title", "CCurate    /    Source catalogs");
     caption(v->body, "sub",
-            "Browse a saved project or source catalog. Scanning, project edits and copying are "
-            "unavailable in this Windows build.");
+            "Create a verified catalog or browse saved catalogs and projects. "
+            "Project edits and copying are unavailable in this Windows build.");
     GtkWidget *line = row(v->body, 8);
     v->entry = input(line, "Project (.ccp) or source catalog (.cci)", "");
     choose(line, v->entry, GTK_FILE_CHOOSER_ACTION_OPEN);
-    GtkWidget *open = reader_button(v, line, "Open catalog", reader_info, NULL);
+    GtkWidget *open = v->open = reader_button(v, line, "Open catalog", reader_info, NULL);
     GtkWidget *open_project = reader_button(v, line, "Open project", reader_info, NULL);
     g_object_set_data(G_OBJECT(open_project), "project", GINT_TO_POINTER(1));
+    scan_form(v);
     v->controls = row(v->body, 6);
     GtkWidget *columns = row(v->body, 12);
     gtk_widget_set_vexpand(columns, TRUE);

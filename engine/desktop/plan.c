@@ -285,6 +285,7 @@ static void root_edited(GtkEditable *entry, gpointer data)
     (void)entry;
     struct page *p = data;
     ++p->serial;
+    stop_directory(p);
     if (p->type == archive) {
         clear_restore_selection(NULL, p);
     }

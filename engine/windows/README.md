@@ -14,6 +14,22 @@ pacman -S --needed mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-zstd ming
 
 The commands below assume a source build. When using the prebuilt archive, omit the `out/` component.
 
+## Scan a Windows source
+
+Open **Scan a source into a new catalog**. Choose an ordinary source folder and an unused catalog filename outside it. Give the source a name and optional comment. Select **Whole root**, or open **Browse scope**, expand individual folders and uncheck names to omit. Unchecked folders exclude their descendants. Mixed folders contain an explicit exclusion. The preview includes hidden items and pages through each requested folder. Review the paths and exclusions, then select **Confirm scan**. The resulting catalog opens for offline browsing.
+
+The Windows command accepts the same scope choices.
+
+~~~powershell
+.\out\ccurate-reader.exe scope D:\Photos . 0
+.\out\ccurate-reader.exe scan C:\Catalogs\photos.cci D:\Photos Camera "First trip" --exclude Private 2024/Skipped
+.\out\ccurate-reader.exe scan C:\Catalogs\all.cci D:\Photos Camera "Full source" --whole
+~~~
+
+Use exact relative names with forward slashes. The source and catalog directory must support stable handle identity and directory observations. The writer refuses existing destinations, builds a private sibling, checks the complete catalog and publishes the verified handle without replacement. Failed or cancelled listings cannot replace an existing catalog. Keep sufficient free space on the catalog volume for the temporary index runs. A filesystem unable to support these operations requires another location.
+
+The scanner checks the primary stream with SHA-512 under a read handle that excludes writers and deletion. It records Windows file attributes, available timestamps at 100 ns precision, projected Linux modes, local destination ownership and bounded embedded fields. Numeric POSIX owners are unavailable. Windows ACLs and alternate streams are excluded. Reparse points and devices are recorded as special entries without following them. A locked or unreadable file stays unverified and shows its last cause in Details. Reconnect or close writers and create another catalog to repeat the scan. Native in-place refresh, individual retries, project editing and transfer writes are unavailable.
+
 ## Browse in GTK
 
 Select **Browse** and choose a source catalog, then **Open catalog**. The first column shows source details, content totals and exclusions. Select **Open folder** to descend into a folder, **Up** to return or **Root** to start over. Pages contain up to 100 entries. Select a name to inspect metadata, permissions and a recorded SHA-512. **Known locations** lists occurrences within this catalog. **Verify catalog** checks the database offline. It cannot verify the current contents of a disconnected source.
@@ -100,4 +116,4 @@ python tests/windows_reader.py check out/ccurate-reader.exe fixture
 make check-reader-gui
 ```
 
-The GTK test opens the same Linux fixture, checks metadata and locations, visits multiple pages and rejects an unexpected publication. A second fixture checks offline projects, placement details, source totals and decisions. Native scanning, project edits and destination writes remain unavailable on Windows.
+The GTK test opens the same Linux fixture, checks metadata and locations, visits multiple pages and rejects an unexpected publication. A second fixture checks offline projects, placement details, source totals and decisions. The Windows job also creates fresh catalogs and tests exclusion previews, Unicode names, busy files, indexed hashes, empty files, no-replace publication and temporary-file cleanup.

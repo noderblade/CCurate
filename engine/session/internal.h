@@ -22,8 +22,6 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
 int cc_locations(struct cc_project *p, int id, struct cc_entry *file, uint64_t offset,
                  uint64_t limit, bool details, struct cc_error *err);
 int cc_statistics(struct cc_project *p, int n, char **args, struct cc_error *err);
-const char *cc_read_problem(const struct cc_entry *e);
-const char *cc_attribute_problem(const struct cc_entry *e);
 int cc_pending_rows(const struct cc_source *s, uint64_t start, bool details,
                     struct cc_error *err);
 int cc_retry_pending(const struct cc_source *s, const char *const *paths, size_t count,

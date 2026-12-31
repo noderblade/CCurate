@@ -77,6 +77,8 @@ static const struct command actions[] = {
     {"scale", "Text scale", "Ctrl+,", "Enter scale 50 to scale 400", anywhere, view_count},
     {"themes", "Color theme", "Ctrl+Alt+T", "Preview before applying", anywhere, view_count},
     {"fonts", "Monospace font", "Ctrl+Alt+F", "Search installed fonts", anywhere, view_count},
+    {"explorer", "Show or hide Project Explorer", "Ctrl+Alt+H", "Toggle the project tree",
+     anywhere, view_count},
     {"layout", "Layout and group sizes", "Ctrl+Alt+L", "Arrange and restore the workspace",
      anywhere, view_count},
     {"legend", "File status legend", "F1", "Symbols, labels and safety", anywhere, view_count},
@@ -217,6 +219,8 @@ static void run_action(GtkListBox *box, GtkListBoxRow *line, gpointer data)
                                                         : "font");
     } else if (!strcmp(name, "help") || !strcmp(name, "legend")) {
         gtk_menu_button_popup(GTK_MENU_BUTTON(d->help_button));
+    } else if (!strcmp(name, "explorer")) {
+        cc_toggle_explorer(d);
     } else if (!strcmp(name, "layout") || !strcmp(name, "sort")) {
         const char *role = !strcmp(name, "sort") ? "folder-sort" : "layout-button";
         gtk_menu_button_popup(g_object_get_data(G_OBJECT(d->window), role));

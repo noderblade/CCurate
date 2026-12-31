@@ -272,6 +272,10 @@ int cc_verify_observation(int root, const char *path, const struct cc_entry *e, 
  * Platform annotations remain in the catalog and in the origin report. */
 static bool recorded_only(const uint8_t *name, size_t n)
 {
+    if (n == sizeof("windows.file_attributes") - 1 &&
+        !memcmp(name, "windows.file_attributes", n)) {
+        return true;
+    }
     if (cc_alternate_stream(name, n))
         return true;
 #ifndef __APPLE__

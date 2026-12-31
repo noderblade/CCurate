@@ -306,7 +306,7 @@ def wide():
                            [(1 << 69) + 1, sum(1 << i for i in (0, 17, 63, 64, 69))])
     assert details[-1] == ['combinations', '72']
     pair_rows = [r for r in details if r[0] == 'pair']
-    links = [['link', str(ids.index(r[1])), str(ids.index(r[2])), r[4], str(int(r[4]) - int(r[6]))]
+    links = [['link', str(ids.index(r[1])), str(ids.index(r[2])), r[4], str(int(r[4]) - int(r[6])), r[3]]
              for r in pair_rows if int(r[3])]
     for y, x in ((0, 0), (0, 60), (60, 0), (60, 60)):
         panel = rows('compare', PROJECT, '--sets', '65', '24', '--panel', str(y), str(x), '12')

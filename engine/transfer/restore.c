@@ -106,6 +106,8 @@ static int plan_restore(struct cc_book *book, const char *uuid, const char *subt
     }
     for (size_t i = 0; i < book->count; i++) {
         const struct cc_operation *op = book->ops + i;
+        if (!(i % 100))
+            cc_progress("Checking restore scope. Archive item %zu of %zu.\n", i + 1, book->count);
         bool checked = false;
         const char *unavailable = NULL;
         for (size_t j = 0; j < op->item.count; j++) {
@@ -342,6 +344,8 @@ static int restore(const char *target, const char *uuid, const char *subtree, co
      * them private until the reverse-order metadata pass. */
     for (size_t i = 0; !rc && execute && i < count; i++) {
         const struct cc_entry *e = items[i].entry;
+        if (!(i % 100))
+            cc_progress("Restoring original path %zu of %zu.\n", i + 1, count);
         struct cc_parent parent;
         if (cc_cancelled || !cc_bound(root, to) || cc_book_check(&book, err) ||
             restore_parent(root, items + i, &parent)) {

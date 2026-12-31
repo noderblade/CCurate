@@ -11,7 +11,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
-static char *argument(const wchar_t *arg)
+char *cc_windows_utf8(const wchar_t *arg)
 {
     int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, arg, -1, NULL, 0, NULL, NULL);
     if (!n)
@@ -32,7 +32,7 @@ int wmain(int argc, wchar_t **wide)
         return EXIT_FAILURE;
     int rc = EXIT_FAILURE;
     for (int i = 0; i < argc; ++i) {
-        args[i] = argument(wide[i]);
+        args[i] = cc_windows_utf8(wide[i]);
         if (!args[i]) {
             fputs("Unable to read a UTF-16 argument.\n", stderr);
             goto done;
@@ -57,13 +57,22 @@ static bool primary_stream(const wchar_t *path)
     return *path && !wcschr(path, L':');
 }
 
-int cc_windows_open(const char *file, struct cc_error *err)
+wchar_t *cc_windows_path(const char *file)
 {
     int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, file, -1, NULL, 0);
     wchar_t *path = n > 0 ? calloc((size_t)n, sizeof(*path)) : NULL;
     if (!path || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, file, -1, path, n) != n ||
         !primary_stream(path)) {
         free(path);
+        return NULL;
+    }
+    return path;
+}
+
+int cc_windows_open(const char *file, struct cc_error *err)
+{
+    wchar_t *path = cc_windows_path(file);
+    if (!path) {
         return cc_fail(err, "Expected a file path without alternate streams");
     }
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,

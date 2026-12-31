@@ -25,10 +25,11 @@ static int compare_items(const void *a, const void *b)
     return cmp ? cmp : (x->row > y->row) - (x->row < y->row);
 }
 
-static int spill(struct cc_sort *s, struct cc_error *err)
+static int spill(struct cc_builder *b, struct cc_error *err)
 {
+    struct cc_sort *s = &b->sort;
     if (!s->file) {
-        s->file = tmpfile();
+        s->file = cc_catalog_scratch(b);
     }
     qsort(s->items, s->n, sizeof(*s->items), compare_items);
     if (!s->file || fwrite(s->items, sizeof(*s->items), s->n, s->file) != s->n) {
@@ -49,7 +50,7 @@ int cc_sort_push(struct cc_builder *b, const struct cc_key *key, uint32_t row, s
     }
     s->items[s->n++] = (struct cc_item){.key = *key, .row = row};
     ++s->total;
-    return s->n == CC_SORT_COUNT ? spill(s, err) : 0;
+    return s->n == CC_SORT_COUNT ? spill(b, err) : 0;
 }
 
 /* cc_retain_begin verified the complete correspondence between the
@@ -245,7 +246,7 @@ int cc_sort_build(struct cc_builder *b, struct cc_error *err)
     if (!s->total && !retained) {
         return 0;
     }
-    if ((s->n && spill(s, err)) || (s->file && fflush(s->file))) {
+    if ((s->n && spill(b, err)) || (s->file && fflush(s->file))) {
         return cc_fail(err, "Cannot flush digest runs");
     }
     free(s->items);
@@ -253,7 +254,8 @@ int cc_sort_build(struct cc_builder *b, struct cc_error *err)
     unsigned n = (unsigned)cc_div_up(s->total, CC_SORT_COUNT);
     struct run *runs = calloc(n + retained, sizeof(*runs));
     struct run **heap = calloc(n + retained, sizeof(*heap));
-    struct merge m = {.fences = tmpfile(), .posts = tmpfile()};
+    struct merge m = {.fences = cc_catalog_scratch(b),
+                      .posts = cc_catalog_scratch(b)};
     int rc = -1;
     if (!runs || !heap || !m.fences || !m.posts) {
         cc_fail(err, "Cannot allocate merge scratch");

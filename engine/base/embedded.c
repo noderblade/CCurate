@@ -114,3 +114,38 @@ bool cc_metadata_valid(const struct cc_entry *e)
     }
     return true;
 }
+
+/* Stable categories can be opened on an OS whose errno values differ.
+ * The observation describes the last publication, not a live check. */
+const char *cc_read_problem(const struct cc_entry *e)
+{
+    switch (e->read_issue) {
+    case CC_READ_DENIED: return "Access denied. Check read permission.";
+    case CC_READ_MISSING: return "Missing at open. Refresh the containing folder.";
+    case CC_READ_OPEN: return "Open failed. Check the source and retry.";
+    case CC_READ_BUSY: return "Locked by another process. Close the writer and retry.";
+    case CC_READ_LOCK: return "Shared lock failed. Check file system locking.";
+    case CC_READ_CHANGED: return "Changed during reading. Wait for writes to finish.";
+    case CC_READ_DATA: return "Read or hashing failed. Check the source and retry.";
+    case CC_READ_LENGTH: return "Read length differs from the observed size.";
+    case CC_READ_STAT: return "Could not recheck file attributes. Check the mount.";
+    default: return e->kind == CC_DIR ? "Folder" : e->verified ? "Verified" : "Unverified";
+    }
+}
+
+const char *cc_attribute_problem(const struct cc_entry *e)
+{
+    if (e->meta_flags & CC_META_NO_XATTR) {
+        return "Extended attributes are unsupported on this source.";
+    }
+    switch (e->attribute_issue) {
+    case CC_ATTR_UNOBSERVED: return "Extended attributes could not be inspected.";
+    case CC_ATTR_DENIED: return "Permission denied reading extended attributes.";
+    case CC_ATTR_LIST: return "Could not list extended attributes.";
+    case CC_ATTR_VALUE: return "Could not read an extended attribute.";
+    case CC_ATTR_LIMIT: return "An extended attribute exceeds the catalog frame limit.";
+    case CC_ATTR_MEMORY: return "Insufficient memory while reading extended attributes.";
+    case CC_ATTR_CHANGED: return "Stable extended attributes could not be confirmed.";
+    default: return e->meta_flags & CC_META_PARTIAL ? "Incomplete extended attributes." : "";
+    }
+}

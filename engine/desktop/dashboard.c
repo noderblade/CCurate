@@ -9,13 +9,16 @@ struct point {
 
 struct edge {
     unsigned a, b;
-    guint64 bytes, elsewhere;
+    guint64 bytes, elsewhere, groups;
 };
 
 struct plot {
     gboolean graph, treemap;
     GtkWidget *canvas, *focus, *minimum, *summary;
-    guint highlighted;
+    guint highlighted, selected;
+    struct point *nodes;
+    int width, height;
+    GtkWidget *selection, *owner;
     guint focus_id;
     double threshold;
     GPtrArray *labels;
@@ -36,6 +39,7 @@ static void free_plot(gpointer data)
     g_array_unref(plot->edges);
     g_ptr_array_unref(plot->labels);
     g_free(plot->text);
+    g_free(plot->nodes);
     g_ptr_array_unref(plot->ids);
     g_clear_pointer(&plot->targets, g_ptr_array_unref);
     g_free(plot->bounds);
@@ -46,6 +50,21 @@ static struct point position(guint i, guint n, double w, double h)
 {
     double angle = ((double)i / n) * 2 * G_PI - G_PI / 2;
     return (struct point){w / 2 + cos(angle) * (w * .36), h / 2 + sin(angle) * (h * .38)};
+}
+
+/* The source order is immutable for a rendered plot. Reuse coordinates
+ * across motion events and repainting instead of computing them per link. */
+static struct point *coordinates(struct plot *plot, int w, int h)
+{
+    if (!plot->nodes || w != plot->width || h != plot->height) {
+        plot->width = w;
+        plot->height = h;
+        if (!plot->nodes)
+            plot->nodes = g_new(struct point, plot->ids->len);
+        for (guint i = 0; i < plot->ids->len; ++i)
+            plot->nodes[i] = position(i, plot->ids->len, w, h);
+    }
+    return plot->nodes;
 }
 
 /* Reserve a clickable segment between two adjacent nodes even when
@@ -126,24 +145,26 @@ static void draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data)
         cairo_arc(cr, w / 2., h / 2., r, 0, 2 * G_PI);
         cairo_stroke(cr);
     }
+    struct point *nodes = plot->graph ? coordinates(plot, w, h) : NULL;
+    guint emphasized = plot->highlighted ? plot->highlighted : plot->selected;
+    double radius = node_radius(n, w, h);
     for (guint i = 0; i < plot->edges->len; i++) {
         struct edge e = g_array_index(plot->edges, struct edge, i);
         const double *c = colors[i % G_N_ELEMENTS(colors)];
         if (!visible_edge(plot, &e))
             continue;
         if (plot->graph) {
-            struct point a = position(e.a, n, w, h);
-            struct point b = position(e.b, n, w, h);
-            if (plot->highlighted == i + 1)
+            struct point a = nodes[e.a];
+            struct point b = nodes[e.b];
+            if (emphasized == i + 1)
                 cairo_set_source_rgb(cr, 1, .79, .43);
             else
                 cairo_set_source_rgba(cr, .48, .72, 1, plot->highlighted ? .25 : .72);
-            cairo_set_line_width(
-                cr, MIN(MAX(1., node_radius(n, w, h)), 1 + sqrt(e.bytes / plot->max) * 8));
+            cairo_set_line_width(cr, MIN(MAX(1., radius), 1 + sqrt(e.bytes / plot->max) * 8));
             cairo_move_to(cr, a.x, a.y);
             cairo_line_to(cr, b.x, b.y);
             cairo_stroke(cr);
-            if (n <= 5 || plot->highlighted == i + 1 || (plot->focus_id && n <= 10)) {
+            if (n <= 5 || emphasized == i + 1 || (plot->focus_id && n <= 10)) {
                 g_autofree char *size = g_format_size_full(e.bytes, G_FORMAT_SIZE_IEC_UNITS);
                 cairo_set_source_rgb(cr, .09, .14, .20);
                 cairo_rectangle(cr, (a.x + b.x) / 2 - 46, (a.y + b.y) / 2 - 11, 92, 22);
@@ -164,10 +185,9 @@ static void draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data)
         text_at(cr, w / 2., h / 2., plot->text, 22);
     } else
         for (guint i = 0; i < n; i++) {
-            struct point a = position(i, n, w, h);
+            struct point a = nodes[i];
             const double *c = colors[i % G_N_ELEMENTS(colors)];
             cairo_set_source_rgb(cr, c[0], c[1], c[2]);
-            double radius = node_radius(n, w, h);
             gboolean focused = plot->focus_id == i + 1;
             cairo_arc(cr, a.x, a.y, focused ? 22. : MAX(.5, radius), 0, G_PI * 2);
             cairo_fill(cr);
@@ -196,7 +216,7 @@ static struct plot *chart(GtkWidget *box, gboolean graph, const char *title)
 
 static void edge(struct plot *plot, guint a, guint b, guint64 bytes)
 {
-    struct edge e = {a, b, bytes, 0};
+    struct edge e = {.a = a, .b = b, .bytes = bytes};
     g_array_append_val(plot->edges, e);
     plot->max = MAX(plot->max, bytes);
     plot->total += bytes;
@@ -245,17 +265,19 @@ static GtkWidget *pair_button(struct desk *d, const char *name, const char *a, c
 static guint hit_edge(struct plot *plot, double x, double y)
 {
     double w = gtk_widget_get_width(plot->canvas), h = gtk_widget_get_height(plot->canvas);
-    double best = 12;
+    struct point *nodes = coordinates(plot, w, h);
+    double best = 12 * 12;
     guint chosen = 0;
     for (guint i = 0; i < plot->edges->len; i++) {
         const struct edge *e = &g_array_index(plot->edges, struct edge, i);
         if (!visible_edge(plot, e))
             continue;
-        struct point a = position(e->a, plot->ids->len, w, h);
-        struct point b = position(e->b, plot->ids->len, w, h);
+        struct point a = nodes[e->a];
+        struct point b = nodes[e->b];
         double dx = b.x - a.x, dy = b.y - a.y;
         double t = ((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy);
-        double dist = hypot(a.x + t * dx - x, a.y + t * dy - y);
+        double ex = a.x + t * dx - x, ey = a.y + t * dy - y;
+        double dist = ex * ex + ey * ey;
         if (t > 0 && t < 1 && dist < best) {
             best = dist;
             chosen = i + 1;
@@ -352,9 +374,60 @@ static void focus_source(GObject *control, GParamSpec *spec, gpointer data)
     graph_filter(GTK_WIDGET(control), data);
 }
 
+/* A chosen pair belongs to the comparison tab. Keep UUIDs across block
+ * changes. A different scope or catalog publication resolves them afresh. */
+static void select_pair(struct plot *plot, const char *pair)
+{
+    plot->selected = 0;
+    clear_box(plot->selection);
+    gtk_widget_set_visible(plot->selection, FALSE);
+    gtk_widget_queue_draw(plot->canvas);
+    if (!pair)
+        return;
+    g_auto(GStrv) ids = g_strsplit(pair, ",", 3);
+    if (g_strv_length(ids) != 2)
+        return;
+    guint a = source_number(plot, ids[0]), b = source_number(plot, ids[1]);
+    if (a >= plot->ids->len || b >= plot->ids->len)
+        return;
+    for (guint i = 0; i < plot->edges->len; ++i) {
+        struct edge e = g_array_index(plot->edges, struct edge, i);
+        if (e.a != MIN(a, b) || e.b != MAX(a, b))
+            continue;
+        char **sa = lookup(plot->desk, ids[0]), **sb = lookup(plot->desk, ids[1]);
+        if (!sa || !sb)
+            return;
+        plot->selected = i + 1;
+        gtk_widget_set_visible(plot->selection, TRUE);
+        g_autofree char *left = coverage_text(e.bytes, sa);
+        g_autofree char *right = coverage_text(e.bytes, sb);
+        g_autofree char *size = g_format_size_full(e.bytes, G_FORMAT_SIZE_IEC_UNITS);
+        g_autofree char *title = g_strdup_printf(
+            "Selected   %s  %s    ↔    %s  %s    /    %" G_GUINT64_FORMAT " groups   ·   %s",
+            sa[label], left, sb[label], right, e.groups, size);
+        g_autofree char *query = group_query(plot, "contains", pair);
+        const char *first = g_ptr_array_index(plot->ids, 0);
+        put(plot->selection, pair_button(plot->desk, title, first, query), NULL);
+        if (e.elsewhere != G_MAXUINT64) {
+            g_autofree char *more = group_query(plot, "extra", pair);
+            g_autofree char *amount = g_format_size_full(e.elsewhere, G_FORMAT_SIZE_IEC_UNITS);
+            g_autofree char *text = g_strdup_printf("Also on others    /    %s", amount);
+            put(plot->selection, pair_button(plot->desk, text, first, more), NULL);
+        }
+        return;
+    }
+}
+
+static void remember_pair(struct plot *plot, const char *pair)
+{
+    g_object_set_data_full(G_OBJECT(plot->owner), "comparison-pair", g_strdup(pair), g_free);
+    select_pair(plot, pair);
+}
+
 static void reset_graph(GtkWidget *control, gpointer data)
 {
     struct plot *plot = data;
+    remember_pair(plot, NULL);
     gtk_drop_down_set_selected(GTK_DROP_DOWN(plot->focus), 0);
     gtk_range_set_value(GTK_RANGE(plot->minimum), 0);
     graph_filter(control, data);
@@ -385,6 +458,7 @@ static void inspect_edge(GtkGestureClick *gesture, gint count, double x, double 
     struct edge chosen = g_array_index(plot->edges, struct edge, hit - 1);
     g_autofree char *pair = g_strdup_printf("%s,%s", (char *)g_ptr_array_index(plot->ids, chosen.a),
                                             (char *)g_ptr_array_index(plot->ids, chosen.b));
+    remember_pair(plot, pair);
     g_autofree char *query = group_query(plot, "contains", pair);
     filter_matches(plot->desk, g_ptr_array_index(plot->ids, 0), query);
 }
@@ -422,6 +496,8 @@ static void graph_controls(GtkWidget *box, struct plot *plot)
     gtk_widget_set_tooltip_text(plot->minimum, "Percentage of the largest verified overlap");
     action(line, "Reset", "border", G_CALLBACK(reset_graph), plot);
     plot->summary = caption(box, "sub", "All links");
+    plot->selection = row(box, 8);
+    select_pair(plot, g_object_get_data(G_OBJECT(plot->owner), "comparison-pair"));
     g_signal_connect(plot->focus, "notify::selected", G_CALLBACK(focus_source), plot);
     g_signal_connect(plot->minimum, "value-changed", G_CALLBACK(graph_filter), plot);
     GtkEventController *motion = gtk_event_controller_motion_new();
@@ -438,6 +514,9 @@ static void open_group(GtkWidget *button, gpointer data)
     struct plot scope = {.ids = g_object_get_data(G_OBJECT(button), "ids")};
     const char *metric = g_object_get_data(G_OBJECT(button), "metric");
     const char *value = g_object_get_data(G_OBJECT(button), "value");
+    struct plot *graph = g_object_get_data(G_OBJECT(button), "comparison");
+    if (graph)
+        remember_pair(graph, value);
     g_autofree char *query = group_query(&scope, metric, value);
     filter_matches(data, g_ptr_array_index(scope.ids, 0), query);
 }
@@ -446,6 +525,8 @@ static GtkWidget *group_button(struct plot *plot, const char *title, const char 
                                const char *value)
 {
     GtkWidget *button = action(NULL, title, "link", G_CALLBACK(open_group), plot->desk);
+    if (plot->graph && !strcmp(metric, "contains") && strchr(value, ','))
+        g_object_set_data(G_OBJECT(button), "comparison", plot);
     g_object_set_data_full(G_OBJECT(button), "ids", g_ptr_array_ref(plot->ids),
                            (GDestroyNotify)g_ptr_array_unref);
     g_object_set_data_full(G_OBJECT(button), "metric", g_strdup(metric), g_free);
@@ -652,6 +733,7 @@ static void compare_rows(struct desk *d, struct page *p, char **lines)
     }
     struct plot *plot = chart(surface, TRUE, NULL);
     plot->desk = d;
+    plot->owner = p->box;
     GtkWidget *area = plot->canvas;
     GtkGesture *press = gtk_gesture_click_new();
     g_signal_connect(press, "released", G_CALLBACK(inspect_edge), plot);
@@ -768,7 +850,7 @@ static void compare_rows(struct desk *d, struct page *p, char **lines)
             remaining_size[index] -= g_ascii_strtoull(entry[3], NULL, 10);
         } else if (!partial && !strcmp(entry[0], "combination")) {
             combination_row(sets, plot, entry);
-        } else if (!strcmp(entry[0], "link") && entry[4]) {
+        } else if (!strcmp(entry[0], "link") && entry[4] && entry[5]) {
             guint a = g_ascii_strtoull(entry[1], NULL, 10);
             guint b = g_ascii_strtoull(entry[2], NULL, 10);
             if (a >= plot->ids->len || b >= plot->ids->len)
@@ -776,6 +858,7 @@ static void compare_rows(struct desk *d, struct page *p, char **lines)
             edge(plot, a, b, g_ascii_strtoull(entry[3], NULL, 10));
             struct edge *current_edge =
                 &g_array_index(plot->edges, struct edge, plot->edges->len - 1);
+            current_edge->groups = g_ascii_strtoull(entry[5], NULL, 10);
             current_edge->elsewhere = partial ? G_MAXUINT64 : g_ascii_strtoull(entry[4], NULL, 10);
         } else if (!strcmp(entry[0], "pair") && entry[4]) {
             guint a = source_number(plot, entry[1]), b = source_number(plot, entry[2]);
@@ -1055,6 +1138,7 @@ static void usage_rows(struct page *p, char **lines)
         caption(item_row, "link", "%s", value);
     }
     g_free(plot->text);
+    g_free(plot->nodes);
     if (grouped)
         plot->bounds = g_new0(cairo_rectangle_t, plot->labels->len);
     plot->text = p->usage_measure == 1
@@ -1466,6 +1550,7 @@ static void compare_scope(GtkWidget *button, gpointer data)
     GtkWidget *checks = g_object_get_data(G_OBJECT(button), "checks");
     p->offset = 0;
     g_hash_table_remove_all(p->omit);
+    g_object_set_data(G_OBJECT(p->box), "comparison-pair", NULL);
     g_object_set_data(G_OBJECT(p->box), "rows", NULL);
     g_object_set_data(G_OBJECT(p->box), "columns", NULL);
     for (GtkWidget *w = gtk_widget_get_first_child(checks); w; w = gtk_widget_get_next_sibling(w)) {

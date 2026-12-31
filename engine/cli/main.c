@@ -142,7 +142,7 @@ static const char help[] =
     "ccurate archive-inspect TARGET [OFFSET LIMIT]\n"
     "ccurate audit TARGET [SUBTREE]\n"
     "ccurate audit-plan STATE TARGET DAYS [SUBTREE]\n"
-    "ccurate audit-status STATE [OFFSET LIMIT [all|due|failed|skipped|verified|attention]]\n"
+    "ccurate audit-status STATE [OFFSET LIMIT [all|upcoming|due|failed|skipped|verified|attention]]\n"
     "ccurate audit-run STATE TARGET [due|all|path RELATIVE_PATH]\n"
     "  Keep audit state outside all source and destination trees. Run checks explicitly.\n"
     "ccurate export TARGET [jsonl|csv|html]\n"

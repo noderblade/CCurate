@@ -54,6 +54,7 @@ with tempfile.TemporaryDirectory() as work:
     revised = run('audit-plan', 'state', 'archive', '3').splitlines()
     assert revised[0].split('\t')[4:] == ['6', '5', '0', '0', '1']
     assert any(line.startswith('check\textra\tverified\t') for line in revised)
+    assert rows('audit-status', 'state', '0', '0', 'all')[1][13:] == ['0', '0']
     run('audit-run', 'state', 'archive', 'all')
     items = export()
     entry = next(r for r in items if r.get('destination') == 'current/sub/two')
@@ -95,6 +96,7 @@ with tempfile.TemporaryDirectory() as work:
     run('audit', 'archive')
     revised = run('audit-plan', 'state', 'archive', '3').splitlines()
     assert revised[0].split('\t')[4:] == ['5', '0', '0', '0', '5']
+    assert rows('audit-status', 'state', '0', '0', 'all')[1][13:] == ['0', '0']
     run('audit-run', 'state', 'archive', 'all')
     run('move', 'project', 'old', 'current')
     run('approve', 'project')

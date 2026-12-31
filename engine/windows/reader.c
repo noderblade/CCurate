@@ -1,6 +1,7 @@
 /* Offline queries shared by the Windows reader and the POSIX test harness.
  * Never open a root, relative path or symbolic link stored in a catalog. */
 #include "reader.h"
+#include "ccurate/embedded.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -17,6 +18,11 @@
 
 static const char help[] =
     "CCurate offline project and catalog reader\n"
+#ifdef _WIN32
+    "ccurate-reader scan NEW_CATALOG ROOT LABEL COMMENT --whole|--exclude PATH [PATH ...]\n"
+    "ccurate-reader scope ROOT RELATIVE_FOLDER OFFSET\n"
+    "Only the primary stream is indexed. Reparse points are never followed.\n"
+#endif
     "ccurate-reader info|verify CATALOG\n"
     "ccurate-reader find CATALOG TEXT [OFFSET LIMIT]\n"
     "ccurate-reader repeats CATALOG [OFFSET LIMIT]\n"
@@ -116,12 +122,30 @@ static void row(const struct cc_entry *entry, bool detail, uint64_t occurrences)
     putchar('\n');
     if (!detail)
         return;
+    size_t at = 0;
+    struct cc_field field;
+    while (cc_next_attribute(entry, &at, &field)) {
+        if (field.name_size == sizeof("windows.file_attributes") - 1 && field.size == 4 &&
+            !memcmp(field.name, "windows.file_attributes", field.name_size)) {
+            printf("windows_attributes\t0x%02x%02x%02x%02x\n", field.data[3], field.data[2],
+                   field.data[1], field.data[0]);
+        }
+    }
+    if (entry->kind == CC_FILE && !entry->verified) {
+        cc_reader_field("verification", cc_read_problem(entry));
+    }
+    if (*cc_attribute_problem(entry)) {
+        cc_reader_field("attributes", cc_attribute_problem(entry));
+    }
+    if (*cc_header_problem(entry)) {
+        cc_reader_field("embedded", cc_header_problem(entry));
+    }
     if (entry->verified && entry->key.size)
         cc_reader_field("format_hint", cc_format_name(entry->format_hint));
     printf("atime_ns\t%" PRId64 "\nctime_ns\t%" PRId64 "\nbtime_ns\t%" PRId64
            "\nmetadata_partial\t%d\nowner_policy\t%s\nmetadata_hex\t",
            entry->atime_ns, entry->ctime_ns, entry->btime_ns,
-           !!(entry->meta_flags & CC_META_PARTIAL),
+           !!(entry->meta_flags & CC_META_INCOMPLETE),
            entry->meta_flags & CC_META_LOCAL_OWNER ? "local" : "numeric");
     for (size_t i = 0; i < entry->metadata_size; ++i)
         printf("%02x", entry->metadata[i]);
@@ -346,6 +370,13 @@ int main(int argc, char **argv)
     }
     struct cc_error err = {0};
     int rc;
+#ifdef _WIN32
+    if (!strcmp(argv[1], "scan") && !publication) {
+        rc = cc_windows_scan(argc - 2, argv + 2, &err);
+    } else if (!strcmp(argv[1], "scope") && argc == 5 && !publication) {
+        rc = cc_windows_scope(argv[2], argv[3], argv[4], &err);
+    } else
+#endif
     if (!strncmp(argv[1], "project-", 8)) {
         rc = cc_read_project(argv[2], publication, argv[1] + 8, argc - 3, argv + 3, &err);
     } else {

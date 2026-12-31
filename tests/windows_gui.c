@@ -132,6 +132,34 @@ int main(int argc, char **argv)
     replace(&v->token, "previous-project");
     reader_click(v, "Verify project");
     g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(v->status)), "publication changed"));
+    gtk_expander_set_expanded(GTK_EXPANDER(v->scan), TRUE);
+    g_autofree char *unused = g_build_filename(folder, "new-source.cci", NULL);
+    gtk_editable_set_text(GTK_EDITABLE(v->root_path), folder);
+    gtk_editable_set_text(GTK_EDITABLE(v->new_catalog), unused);
+    gtk_editable_set_text(GTK_EDITABLE(v->name), "Camera");
+    reader_click(v, "Review scan");
+    g_assert_false(v->reviewed);
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(v->whole), TRUE);
+    reader_click(v, "Review scan");
+    g_assert_true(v->reviewed);
+    gtk_editable_set_text(GTK_EDITABLE(v->comment), "Trip");
+    g_assert_false(v->reviewed);
+#ifdef G_OS_WIN32
+    reader_click(v, "Browse scope");
+#else
+    /* The POSIX reader is read-only. Drive the same Windows selection
+     * callbacks with a bounded direct-child response. */
+    v->branch = v->tree;
+    g_object_set_data(G_OBJECT(v->branch), "trigger", find_control(v->body, "Browse scope", TRUE));
+    char *scope[] = {"file\toffline.ccp\tvisible", "file\toffline.cci\tvisible", NULL};
+    show_scope(v, scope);
+#endif
+    GtkCheckButton *omit = g_hash_table_lookup(v->checks, "offline.ccp");
+    g_assert_nonnull(omit);
+    gtk_check_button_set_active(omit, FALSE);
+    g_assert_cmpuint(g_hash_table_size(v->rules), ==, 1);
+    reader_click(v, "Review scan");
+    g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(v->review)), "offline.ccp"));
     gtk_window_destroy(GTK_WINDOW(d.window));
     g_print("Offline GTK catalog and project, placements, origins, source totals, decisions, "
             "paging, byte escapes and stale publication checks passed.\n");

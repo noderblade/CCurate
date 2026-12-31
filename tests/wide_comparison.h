@@ -94,6 +94,10 @@ static void check_wide_comparison(struct desk *d)
     }
     check_adjacent_edge(graph);
     show(d, compare, NULL, main_group);
+    await_widget(graph, "Selected   Disk 1", TRUE);
+    await_widget(graph, "Also on others    /", TRUE);
+    click(graph, "Show block");
+    await_widget(graph, "Selected   Disk 1", TRUE);
     click(graph, "A  Disk 1   +   70  Disk 70");
     struct page *result = current(d, main_group);
     g_assert_true(g_str_has_prefix(result->path, "@groups:only:"));

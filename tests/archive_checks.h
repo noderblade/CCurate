@@ -1,6 +1,16 @@
 /* Included by desktop_jobs.c after the common widget and event helpers. */
 static void check_integrity(struct page *schedule, const char *target)
 {
+    GtkWidget *scope_history = await_widget(schedule, "Last full-scope success", FALSE);
+    g_assert_null(strstr(gtk_label_get_text(GTK_LABEL(scope_history)), "—"));
+    g_assert_nonnull(find_widget(schedule->content, "Locate archive", TRUE));
+    click(schedule, "Upcoming");
+    await_widget(schedule, "Upcoming checks in deadline order", FALSE);
+    await_widget(schedule, "Showing 1–100 of 101", FALSE);
+    click(schedule, "Defer check");
+    await_widget(schedule, "Check deferred. Deadlines and results stay unchanged.", FALSE);
+    click(schedule, "Offline status");
+    await_widget(schedule, "101 items", FALSE);
     click(schedule, "Needs attention");
     await_widget(schedule, "No matching items", FALSE);
     click(schedule, "Verified");
@@ -40,6 +50,11 @@ static void check_location_proposal(struct page *queue, const char *source_root,
     g_autofree char *other = g_build_filename(target, "found%", NULL);
     g_assert_cmpint(link(source, other), ==, 0);
     click(queue, "Check target");
+    click(queue, "Cancel check");
+    await_widget(queue, "Check cancelled.", FALSE);
+    g_assert_null(g_object_get_data(G_OBJECT(queue->box), "checked-target"));
+    g_assert_null(find_widget(queue->content, "Start or resume copy", TRUE));
+    click(queue, "Check target");
     GtkWidget *notice = await_widget(queue, "Change the planned location", FALSE);
     GtkWidget *line = gtk_widget_get_next_sibling(notice);
     GtkMenuButton *menu = g_object_get_data(G_OBJECT(line), "output-edit");
@@ -77,6 +92,11 @@ static void check_restore(struct page *physical, const char *target_path)
         gtk_editable_get_text(g_object_get_data(page_box, "source")));
     g_assert_cmpint(g_mkdir_with_parents(folder, 0700), ==, 0);
     gtk_editable_set_text(g_object_get_data(page_box, "to"), folder);
+    click(physical, "Check restore");
+    click(physical, "Cancel check");
+    await_widget(physical, "Check cancelled.", FALSE);
+    g_assert_null(g_object_get_data(page_box, "checked-target"));
+    g_assert_null(find_widget(physical->content, "Write original paths", TRUE));
     g_assert_true(g_file_set_contents(leaf, "existing", -1, NULL));
     click(physical, "Check restore");
     await_widget(physical, "Existing or unsafe restore path", FALSE);

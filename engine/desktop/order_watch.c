@@ -212,6 +212,7 @@ void cc_order_mount_changed(struct page *p, const char *path)
     if (on_mount(gtk_editable_get_text(GTK_EDITABLE(p->entry)), path)) {
         dismiss(NULL, w);
         g_object_set_data(owner, "checked-target", NULL);
+        stop_directory(p);
         ++p->serial;
         clear_box(g_object_get_data(owner, "report"));
         caption(w->query.box, "gold", "Destination mount changed. Recheck it before resuming.");
