@@ -1080,6 +1080,7 @@ void dashboard(struct page *p)
             caption(p->content, "gold", "Select at least one source");
             return;
         }
+        report_menu(p, p->header);
         g_ptr_array_add(args, NULL);
         submit(d, p, overview_rows, (const char **)args->pdata);
     } else {

@@ -1307,6 +1307,7 @@ void browse(struct page *p)
                     minimum ? parts[1] + 4 : parts[1]);
         }
         stretch(caption(bar, "sub", "Within    %s", context->str));
+        report_menu(p, bar);
         submit(d, p, listing, (const char **)args->pdata);
     } else if (*p->id) {
         char **a = lookup(d, p->id), **b = lookup(d, p->path);
@@ -1342,6 +1343,7 @@ void browse(struct page *p)
     if (p->type == files) {
         GtkWidget *menu = put(p->review, gtk_menu_button_new(), NULL);
         gtk_menu_button_set_label(GTK_MENU_BUTTON(menu), "Marked paths");
+        report_menu(p, p->review);
         GtkWidget *popover = gtk_popover_new();
         gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);
         g_signal_connect(popover, "show", G_CALLBACK(inspect_marks), p);

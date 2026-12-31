@@ -191,3 +191,21 @@ make out/session-test
 CC_BENCH_PLAN=50000 out/session-test
 CC_BENCH_PLAN=250000 out/session-test
 ~~~
+
+## Project revision 3 integration run
+
+The Linux x86-64 build from `e10c7d8` ran `make bench SCALE=17000000 SOURCES=10` with GCC and optimization level 2 on 31 December 2026. Other tests ran concurrently. The fixture generated records directly on tmpfs and created one CCC2 file.
+
+| Measurement | Result |
+| --- | ---: |
+| Catalog bytes for 17,000,000 rows | 1,565,618,176 |
+| Bytes per row | 92.10 |
+| Build, including publication checks | 99.54 s |
+| Open | 27.4 ms |
+| Separate integrity check | 27.96 s |
+| Digest hit, median / p95 / p99 | 5.58 / 10.36 / 91.10 µs |
+| Digest miss, median / p95 / p99 | 5.29 / 7.04 / 68.41 µs |
+| Full overlap of ten views of this file | 37.67 s |
+| Same aggregate from cache, identical output | 0.268 ms |
+
+Each warm digest run used 100,000 probes. The ten-view merge processed 170,000,000 input groups. The ten views shared storage. See the implementation record for the independent ten-catalog file tests. These measurements do not predict cold drive reads, the size of a catalog with long paths and extensive attributes, or the duration of a physical scan.

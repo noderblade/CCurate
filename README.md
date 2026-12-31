@@ -30,7 +30,7 @@ export LDFLAGS="-L$(brew --prefix openssl@3)/lib -L$(brew --prefix zstd)/lib"
 gmake all
 ~~~
 
-On Windows, the [UCRT64 catalog reader](engine/windows/README.md) can inspect and verify Linux source catalogs and compare an explicit local file with a catalog entry. It has no write commands. The Windows GTK build exercises window startup only.
+On Windows, the [UCRT64 catalog reader](engine/windows/README.md) can inspect and verify Linux source catalogs and compare an explicit local file with a catalog entry. Keep the GUI and reader executables together. The Windows GTK build opens an offline catalog, browses folders, shows checksums and locations, and verifies the catalog. Source scans, project editing and transfer remain unavailable on Windows.
 
 ## First project
 
@@ -52,6 +52,8 @@ The project file now uses [CCPROJ revision 3](engine/project/FORMAT.md). Start a
 - Open **Decisions** on a selected item. **Ctrl+P** toggles review, **F8** rejects a path or subtree in this project and **Shift+F8** restores eligibility. A rejection leaves the source and its catalog intact. Content labels follow all verified aliases. Path labels identify a specific location.
 - Use **Project decisions** to choose a goal, calculate distinct-content coverage and reopen labeled items. Planned, intentionally omitted, reviewed and still unreviewed content are separate. Unverified paths and exclusion rules use different units. Only a migration check can confirm the result on a destination.
 - In **Virtual output**, open **Originals** on a nonempty file. Rank aliases by source, metadata presence, name or path. Changing the selected metadata requires a separate confirmation. This leaves the output path intact and requires a fresh approval. Read [preferred originals](docs/nextgen/Preferred.md) before changing an approved plan.
+- **Report** exports the current comparison scope, all pages of a filtered group or the explicitly marked source paths. CSV, HTML and JSONL exports include a scope description. See [report fields](docs/nextgen/Reports.md). The desktop writes a new file outside the known source and target folders.
+- **Archive → Inspect physical archive** reads current files, checks recorded placements and lists untracked files. Unique matches to missing destinations are possible moves. This operation cannot change the archive. Its paged results use temporary local storage.
 - **Archive → Compare archive** accepts an archive root or detached ledger. The comparison checks recorded evidence. **Integrity** stores a local schedule and per-file check results. **Run due** checks overdue, skipped and failed items when explicitly invoked. No service starts in the background.
 
 ## Working in Files

@@ -68,8 +68,9 @@ static void differences(struct desk *d, struct page *p, char **lines, const char
         else
             caption(line, "mono", "%s    /    %s", entry[1], size);
         if (!strcmp(entry[0], "unknown") && strcmp(entry[1], "0"))
-            caption(box, "gold", "Missing or unverified evidence can leave content or metadata "
-                                "comparisons unresolved.");
+            caption(box, "gold",
+                    "Missing or unverified evidence can leave content or metadata "
+                    "comparisons unresolved.");
     }
     if (total_rows != G_N_ELEMENTS(categories)) {
         caption(box, "gold", "Missing comparison totals. Refresh this view.");

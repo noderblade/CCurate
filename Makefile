@@ -34,7 +34,7 @@ media_pkgs := gio-2.0 gdk-pixbuf-2.0 poppler-glib libarchive libavcodec libavfor
 programs := $(addprefix $(OUT)/,ccurate ccurate-gui ccurate-media)
 .PHONY: all gui cli media clean check check-gui check-fault bench install package
 ifeq ($(OS),Windows_NT)
-# Windows has a native read-only catalog tool and the desktop test build.
+# Windows exposes source catalogs through a native command and a read-only desktop.
 all: gui reader
 else
 all: cli gui media
@@ -102,6 +102,8 @@ check-fault: cli
 	python3 tests/decisions.py $(OUT)/ccurate
 	python3 tests/folders.py $(OUT)/ccurate
 	python3 tests/audit_schedule.py $(OUT)/ccurate
+	python3 tests/archive_inspect.py $(OUT)/ccurate
+	python3 tests/report.py $(OUT)/ccurate
 	python3 tests/preferred.py $(OUT)/ccurate
 	python3 tests/interruption.py $(OUT)/ccurate
 check-gui: all

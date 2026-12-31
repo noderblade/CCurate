@@ -542,6 +542,12 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
     const char *op = argv[1], *path = argv[2];
     if (!strcmp(op, "verify") && argc == 3)
         return check_file(path, err);
+    if (!strcmp(op, "archive-inspect")) {
+        uint64_t offset = 0, limit = 100;
+        if (argc != 3 && (argc != 5 || cc_decimal(argv[3], &offset) || cc_decimal(argv[4], &limit)))
+            return cc_fail(err, "Use archive-inspect TARGET [OFFSET LIMIT]");
+        return cc_archive_inspect(path, offset, limit, err);
+    }
     if (!strcmp(op, "audit") && argc == 4)
         return cc_audit_scope(path, argv[3], err);
     if ((!strcmp(op, "restore") || !strcmp(op, "restore-check")) && argc == 6)
@@ -577,7 +583,8 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
         "usage-groups", "search",          "locations",   "scope",        "impact",
         "donors",       "exposure",        "layout-load", "exclusions",   "content",
         "pair",         "single",          "quality",     "similarity",   "groups",
-        "folder-rank",  "folder-diff",     "originals",   "live-path",    "validate", NULL};
+        "folder-rank",  "folder-diff",     "originals",   "live-path",    "validate",
+        "report",       NULL};
     bool writer = true;
     for (size_t i = 0; reads[i]; i++)
         if (!strcmp(op, reads[i]))

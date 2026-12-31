@@ -1,0 +1,354 @@
+/* Offline project reports describe decisions and catalog evidence. Execution
+ * outcomes belong to the separate, destination-backed archive export. */
+#include "ccurate/report_text.h"
+#include "internal.h"
+#include <inttypes.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+struct report {
+    FILE *out;
+    struct cc_project *p;
+    struct cc_error *err;
+    bool html, json;
+    struct cc_totals total;
+    uint64_t files, logical, unknown, empty;
+};
+
+struct row {
+    const char *type, *name, *uuid, *path, *dest, *state, *filter, *value, *time, *digest;
+    const struct cc_totals *total;
+    uint64_t files, logical, unknown, empty, sources;
+    bool inventory;
+};
+
+static const char *const fields[] = {
+    "type",   "name",           "uuid",          "path",   "destination",   "status",
+    "filter", "value",          "utc",           "sha512", "encoding",      "groups",
+    "bytes",  "covered_groups", "covered_bytes", "files",  "logical_bytes", "unverified",
+    "empty",  "sources",
+};
+
+static int emit(struct report *r, const struct row *row)
+{
+    FILE *out = r->out;
+    const char *text[] = {row->type,  row->name,   row->uuid,  row->path, row->dest,
+                          row->state, row->filter, row->value, row->time, row->digest};
+    size_t strings = sizeof(text) / sizeof(*text);
+    bool raw = true, header = !row->type;
+    if (r->json)
+        for (size_t i = 0; i < strings; i++)
+            if (text[i] && !cc_utf8(text[i]))
+                raw = false;
+    struct cc_totals t = row->total ? *row->total : (struct cc_totals){0};
+    uint64_t numbers[] = {t.groups,     t.bytes,      t.covered_groups, t.covered_bytes, row->files,
+                          row->logical, row->unknown, row->empty,       row->sources};
+    _Static_assert(sizeof(fields) / sizeof(*fields) ==
+                       sizeof(text) / sizeof(*text) + 1 + sizeof(numbers) / sizeof(*numbers),
+                   "Mismatched report schema");
+    if (r->html)
+        fputs("<tr>", out);
+    if (r->json)
+        fputc('{', out);
+    for (size_t i = 0; i < sizeof(fields) / sizeof(*fields); i++) {
+        const char *s = NULL;
+        bool numeric = false;
+        char value[32];
+        if (header)
+            s = fields[i];
+        else if (i < strings)
+            s = text[i];
+        else if (i == strings)
+            s = r->json ? (raw ? "utf8" : "bytes") : "escaped";
+        else {
+            size_t k = i - strings - 1;
+            if (k < 2    ? row->total != NULL
+                : k < 4  ? row->total && strcmp(row->type, "source")
+                : k == 8 ? row->sources > 0
+                         : row->inventory) {
+                snprintf(value, sizeof(value), "%" PRIu64, numbers[k]);
+                numeric = true;
+                s = value;
+            }
+        }
+        if (r->json) {
+            if (!s)
+                continue;
+            fprintf(out, "%s\"%s\":", i ? "," : "", fields[i]);
+            if (numeric)
+                fputs(s, out);
+            else
+                cc_json_string(out, s, raw);
+        } else {
+            if (r->html)
+                fputs(header ? "<th scope=\"col\">" : "<td>", out);
+            else
+                fputs(i ? ",\"" : "\"", out);
+            if (s)
+                cc_table_field(out, s, r->html, !header);
+            fputs(r->html ? (header ? "</th>" : "</td>") : "\"", out);
+        }
+    }
+    fputs(r->html ? "</tr>\n" : r->json ? "}\n" : "\r\n", out);
+    return ferror(out) || cc_cancelled ? cc_fail(r->err, "Report write failed or cancelled") : 0;
+}
+
+static int inventory(struct report *r, uint64_t files, uint64_t logical, uint64_t unknown,
+                     uint64_t empty)
+{
+    if (files > UINT64_MAX - r->files || logical > UINT64_MAX - r->logical)
+        return cc_fail(r->err, "Report exceeds 64-bit totals");
+    r->files += files;
+    r->logical += logical;
+    r->unknown += unknown;
+    r->empty += empty;
+    return 0;
+}
+
+static int file_row(struct report *r, const char *uuid, struct cc_entry *e, uint64_t paths,
+                    size_t sources, bool group)
+{
+    char digest[129];
+    bool verified = e->kind == CC_FILE && e->verified;
+    bool covered = cc_covered(r->p, e, cc_source_id(r->p, uuid));
+    if (verified)
+        cc_hex(e->key.sha512, 64, digest);
+    if (e->kind == CC_FILE &&
+        (e->key.size > UINT64_MAX / paths ||
+         inventory(r, paths, paths * e->key.size, !verified, verified && !e->key.size)))
+        return cc_fail(r->err, "Report size overflow");
+    struct cc_totals t = {1, e->key.size, covered, covered ? e->key.size : 0};
+    struct row row = {.type = group ? "group" : "selection",
+                      .total = group ? &t : NULL,
+                      .uuid = uuid,
+                      .path = e->path,
+                      .state = e->kind == CC_DIR    ? "directory"
+                               : e->kind != CC_FILE ? "special"
+                               : !verified          ? "unverified"
+                               : covered            ? "planned"
+                                                    : "outside",
+                      .digest = verified ? digest : NULL,
+                      .sources = sources,
+                      .inventory = e->kind == CC_FILE,
+                      .files = paths,
+                      .logical = paths * e->key.size,
+                      .unknown = !verified,
+                      .empty = !e->key.size && verified};
+    return emit(r, &row);
+}
+
+static void add_key(struct report *r, const struct cc_key *key)
+{
+    r->total.groups++;
+    r->total.bytes += key->size;
+    struct cc_entry e = {.kind = CC_FILE, .verified = true, .key = *key};
+    if (cc_covered(r->p, &e, 0)) {
+        r->total.covered_groups++;
+        r->total.covered_bytes += key->size;
+    }
+}
+
+static int group_row(const char *uuid, struct cc_entry *e, uint64_t paths, size_t sources,
+                     void *context)
+{
+    struct report *r = context;
+    if (!paths || e->kind != CC_FILE || !e->verified || !e->key.size)
+        return cc_fail(r->err, "Invalid verified group");
+    if (file_row(r, uuid, e, paths, sources, true))
+        return -1;
+    add_key(r, &e->key);
+    return 0;
+}
+
+static int by_name(const void *x, const void *y)
+{
+    return strcmp(*(char *const *)x, *(char *const *)y);
+}
+
+static int by_key(const void *x, const void *y)
+{
+    return cc_key_cmp(x, y);
+}
+
+static int selection(struct report *r, struct cc_source *s, int n, char **paths)
+{
+    struct cc_key *keys = calloc(n, sizeof(*keys));
+    char **sorted = calloc(n, sizeof(*sorted));
+    int rc = -1;
+    if (!keys || !sorted) {
+        cc_fail(r->err, "Cannot allocate selected path list");
+        goto done;
+    }
+    memcpy(sorted, paths, n * sizeof(*paths));
+    qsort(sorted, n, sizeof(*sorted), by_name);
+    int count = 0;
+    for (int i = 0; i < n; i++) {
+        struct cc_entry e = {0};
+        if (!cc_valid_path(sorted[i]) || (i && !strcmp(sorted[i - 1], sorted[i])) ||
+            cc_lookup(s->catalog, sorted[i], &e, r->err)) {
+            cc_entry_clear(&e);
+            cc_fail(r->err, "Choose distinct indexed paths from this source");
+            goto done;
+        }
+        if (e.verified && e.kind == CC_FILE && e.key.size)
+            keys[count++] = e.key;
+        int failed = file_row(r, s->uuid, &e, 1, 1, false);
+        cc_entry_clear(&e);
+        if (failed)
+            goto done;
+    }
+    qsort(keys, count, sizeof(*keys), by_key);
+    for (int i = 0; i < count; i++)
+        if (!i || cc_key_cmp(keys + i, keys + i - 1))
+            add_key(r, keys + i);
+    rc = 0;
+done:
+    free(sorted);
+    free(keys);
+    return rc;
+}
+
+static int plan(struct report *r, const bool *selected)
+{
+    struct cc_project *p = r->p;
+    for (size_t i = 0; i < p->n; i++) {
+        const struct cc_selection *a = p->items + i;
+        if (!selected[a->source])
+            continue;
+        char digest[129];
+        cc_hex(a->key.sha512, 64, digest);
+        struct row row = {.type = "plan",
+                          .uuid = p->sources[a->source].uuid,
+                          .path = a->path,
+                          .dest = a->dest,
+                          .state = p->approved ? "approved decision" : "draft decision",
+                          .digest = a->kind == CC_FILE ? digest : NULL,
+                          .inventory = true,
+                          .files = a->kind == CC_FILE,
+                          .logical = a->key.size,
+                          .empty = a->kind == CC_FILE && !a->key.size};
+        if (emit(r, &row))
+            return -1;
+        for (uint32_t j = 1; j < a->n_facts; j++) {
+            const struct cc_fact *f = a->facts + j;
+            size_t id = p->stamps[f->stamp].source;
+            if (!selected[id])
+                continue;
+            struct row other = {.type = "alias",
+                                .uuid = p->sources[id].uuid,
+                                .path = f->alias,
+                                .dest = a->dest,
+                                .state = "recorded origin",
+                                .digest = digest};
+            if (emit(r, &other))
+                return -1;
+        }
+    }
+    return 0;
+}
+
+int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
+{
+    struct report r = {.p = p,
+                       .out = cc_output(),
+                       .err = err,
+                       .json = !strcmp(args[0], "jsonl"),
+                       .html = !strcmp(args[0], "html")};
+    if (!r.json && !r.html && strcmp(args[0], "csv"))
+        return cc_fail(err, "Expected csv, jsonl or html");
+    bool groups = n > 1 && !strcmp(args[1], "--groups"),
+         paths = n > 1 && !strcmp(args[1], "--paths");
+    if ((groups || paths) && n < 4)
+        return cc_fail(err, "Specify a group filter or selected paths");
+    int ids = paths ? 1 : n - (groups ? 4 : 1);
+    char **scope = args + (paths ? 2 : groups ? 4 : 1);
+    size_t count = ids ? (size_t)ids : p->count;
+    bool *selected = calloc(p->count + 1, sizeof(*selected));
+    if (!selected)
+        return cc_fail(err, "Cannot allocate report scope");
+    int rc = -1;
+    for (size_t i = 0; i < count; i++) {
+        int id = ids ? cc_source_id(p, scope[i]) : (int)i;
+        if (id < 0 || selected[id] || !p->sources[id].info) {
+            cc_fail(err, "Choose distinct sources with available catalogs");
+            goto done;
+        }
+        selected[id] = true;
+    }
+    time_t now = time(NULL);
+    struct tm utc;
+    char date[32];
+    if (!gmtime_r(&now, &utc) || !strftime(date, sizeof(date), "%Y-%m-%dT%H:%M:%SZ", &utc)) {
+        cc_fail(err, "Cannot timestamp report");
+        goto done;
+    }
+    if (r.html)
+        fputs("<!doctype html><meta charset=\"utf-8\"><title>CCurate project report</title>"
+              "<style>body{font:14px "
+              "system-ui;color:#17233a;padding:20px}table{border-collapse:collapse}"
+              "td,th{padding:8px;white-space:pre;border-bottom:1px solid #ddd}"
+              "th{background:#193154;color:white;position:sticky;top:0}</style>"
+              "<h1>CCurate project report</h1><table>\n",
+              r.out);
+    if (!r.json && emit(&r, &(struct row){0}))
+        goto done;
+    struct row intro = {
+        .type = "scope",
+        .name = p->name,
+        .time = date,
+        .sources = count,
+        .filter = groups  ? args[2]
+                  : paths ? "exact paths"
+                  : ids   ? "selected sources"
+                          : "project",
+        .value = groups ? args[3] : NULL,
+        .state = "Bytes. Coverage means planned content. No copies confirmed by this report."};
+    if (emit(&r, &intro))
+        goto done;
+    for (size_t i = 0; i < count; i++) {
+        int id = ids ? cc_source_id(p, scope[i]) : (int)i;
+        const struct cc_info *m = p->sources[id].info;
+        struct cc_totals t = {.groups = m->groups, .bytes = m->unique_bytes};
+        struct row source = {.type = "source",
+                             .uuid = m->uuid,
+                             .name = m->label,
+                             .state = strcmp(m->token, p->sources[id].token) ? "catalog changed"
+                                                                             : "catalog",
+                             .inventory = !paths,
+                             .files = m->files,
+                             .logical = m->logical_bytes,
+                             .total = paths ? NULL : &t,
+                             .unknown = m->unverified,
+                             .empty = m->empty};
+        if (emit(&r, &source) ||
+            (!groups && !paths &&
+             inventory(&r, m->files, m->logical_bytes, m->unverified, m->empty)))
+            goto done;
+    }
+    if (paths) {
+        if (selection(&r, p->sources + cc_source_id(p, scope[0]), n - 3, args + 3))
+            goto done;
+    } else if (groups) {
+        if (cc_filtered_content(p, ids, scope, args[2], args[3], 0, UINT64_MAX, group_row, &r, err))
+            goto done;
+    } else if (cc_scope_totals(p, ids, scope, &r.total, err) || plan(&r, selected))
+        goto done;
+    struct row total = {.type = "total",
+                        .state = "Distinct verified nonempty content",
+                        .inventory = true,
+                        .sources = count,
+                        .files = r.files,
+                        .logical = r.logical,
+                        .unknown = r.unknown,
+                        .empty = r.empty,
+                        .total = &r.total};
+    if (emit(&r, &total))
+        goto done;
+    if (r.html)
+        fputs("</table>\n", r.out);
+    rc = fflush(r.out) || ferror(r.out) ? cc_fail(err, "Failed to flush report") : 0;
+done:
+    free(selected);
+    return rc;
+}

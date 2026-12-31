@@ -22,6 +22,7 @@ static const char help[] =
     "ccurate-reader show CATALOG PATH\n"
     "ccurate-reader locations CATALOG PATH [OFFSET LIMIT]\n"
     "ccurate-reader check-file CATALOG PATH LOCAL_FILE\n"
+    "Prefix any command with --publication TOKEN to require the same publication as info.\n"
     "Use . for the catalog root. Paths inside the catalog use / and %HH byte escapes.\n"
     "Use %25 for a percent sign. Pages default to 100 entries with zero-based offsets.\n"
     "Rows show type, path, length, verification flag, SHA-512, mode, UID, GID and mtime (ns).\n"
@@ -258,6 +259,12 @@ int main(int argc, char **argv)
         fputs(help, stdout);
         return EXIT_SUCCESS;
     }
+    const char *publication = NULL;
+    if (argc >= 3 && !strcmp(argv[1], "--publication")) {
+        publication = argv[2];
+        argv += 2;
+        argc -= 2;
+    }
     if (argc < 3) {
         fputs(help, stderr);
         return EXIT_FAILURE;
@@ -265,6 +272,8 @@ int main(int argc, char **argv)
     struct cc_error err = {0};
     struct cc_catalog *catalog = NULL;
     int rc = cc_catalog_open(argv[2], &catalog, &err);
+    if (!rc && publication && strcmp(publication, cc_catalog_info(catalog)->token))
+        rc = cc_fail(&err, "The catalog publication changed. Open the catalog again.");
     if (!rc)
         rc = query(catalog, argv[1], argc - 3, argv + 3, &err);
     cc_catalog_close(catalog);

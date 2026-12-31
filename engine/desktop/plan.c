@@ -131,6 +131,7 @@ static void root_edited(GtkEditable *entry, gpointer data)
     (void)entry;
     struct page *p = data;
     ++p->serial;
+    g_object_set_data(G_OBJECT(p->box), "inventory", NULL);
     g_object_set_data(G_OBJECT(p->box), "checked-target", NULL);
     clear_box(g_object_get_data(G_OBJECT(p->box), "report"));
 }
@@ -706,6 +707,7 @@ void transfer(struct page *p)
         p->entry = input(line, "Archive root", d->target);
         choose(line, p->entry, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
         archive_comparison(box, p);
+        inventory_button(box, p);
         if (d->approved)
             action(box, "Verify migration", "primary", G_CALLBACK(verify_migration), p);
         else

@@ -4,14 +4,21 @@
 
 ## Run the prebuilt reader
 
-Install the runtime dependencies in MSYS2 UCRT64, then run the extracted executable in the same shell.
+Extract both executables into one directory. Install the runtime dependencies in MSYS2 UCRT64, then start the application from that shell.
 
 ```sh
-pacman -S --needed mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-zstd
+pacman -S --needed mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-zstd mingw-w64-ucrt-x86_64-gtk4
+./ccurate-gui.exe
 ./ccurate-reader.exe --help
 ```
 
 The commands below assume a source build. When using the prebuilt archive, omit the `out/` component.
+
+## Browse in GTK
+
+Select **Browse** and choose a source catalog, then **Open catalog**. The first column shows source details, content totals and exclusions. Select **Open folder** to descend into a folder, **Up** to return or **Root** to start over. Pages contain up to 100 entries. Select a name to inspect metadata, permissions and a recorded SHA-512. **Known locations** lists occurrences within this catalog. **Verify catalog** checks the database offline. It cannot verify the current contents of a disconnected source.
+
+The interface calls the adjacent reader executable asynchronously. Each operation requires the publication opened initially. Reopen the catalog if it was replaced while browsing. File names that GTK cannot display safely appear in the reader's escaped form.
 
 ## Build
 
@@ -21,9 +28,12 @@ In an MSYS2 UCRT64 terminal, from the repository root, run
 pacman -S --needed make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-zstd
 make -j4 reader
 out/ccurate-reader.exe --help
+pacman -S --needed mingw-w64-ucrt-x86_64-gtk4 mingw-w64-ucrt-x86_64-pkgconf
+make -j4 all
+out/ccurate-gui.exe
 ```
 
-The executable uses the UCRT64 runtime and shared libraries. Run it in that environment or put its runtime dependencies on the process search path. GTK and the media helper are unnecessary for these commands.
+The executables use the UCRT64 runtime and shared libraries. Run them in that environment or put the runtime dependencies on the process search path. The CLI alone requires neither GTK nor the media helper.
 
 ## Inspect a catalog
 
@@ -63,6 +73,7 @@ Run the check with native UCRT64 Python on Windows.
 
 ```sh
 python tests/windows_reader.py check out/ccurate-reader.exe fixture
+make check-reader-gui
 ```
 
-This milestone covers offline source inspection and explicit verification. Native scanning, project operations, destination writes and GUI integration on Windows remain separate work.
+The GTK test opens the same Linux fixture, checks metadata and locations, visits multiple pages and rejects an unexpected publication. Native scanning, project operations and destination writes remain unavailable on Windows.

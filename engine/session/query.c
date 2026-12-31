@@ -62,7 +62,9 @@ static int status(struct cc_project *p, struct cc_error *err)
                                    : "offline",
                 s->volume, s->observed.volume);
         escaped(s->binding);
-        fprintf(cc_output(), "\t%s\n", info->token);
+        fprintf(cc_output(), "\t%s\t", info->token);
+        escaped(info->root);
+        fputc('\n', cc_output());
     }
     return 0;
 }
@@ -391,6 +393,8 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
         return cc_donors(p, err);
     if (!strcmp(op, "capacity"))
         return cc_capacity(p, n, args, err);
+    if (!strcmp(op, "report") && n > 0)
+        return cc_report(p, n, args, err);
     if (!strcmp(op, "compare"))
         return cc_compare(p, n, args, err);
     if (!strcmp(op, "originals") && n == 4)

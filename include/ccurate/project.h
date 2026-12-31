@@ -125,6 +125,11 @@ int cc_filtered_content(struct cc_project *p, int n, char **ids, const char *dim
 int cc_content(struct cc_project *p, uint64_t offset, uint64_t limit, cc_match_fn visit,
                void *context, struct cc_error *err);
 int cc_capacity(struct cc_project *p, int n, char **ids, struct cc_error *err);
+struct cc_totals {
+    uint64_t groups, bytes, covered_groups, covered_bytes;
+};
+int cc_scope_totals(struct cc_project *p, int n, char **ids, struct cc_totals *out,
+                    struct cc_error *err);
 int cc_compare(struct cc_project *p, int n, char **ids, struct cc_error *err);
 int cc_matches(struct cc_project *p, const struct cc_key *key, struct cc_placement *item,
                uint64_t *paths, uint64_t *sources, struct cc_error *err);

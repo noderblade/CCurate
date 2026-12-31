@@ -1,3 +1,4 @@
+#include "ccurate/report_text.h"
 #include "internal.h"
 
 #ifndef _WIN32
@@ -65,45 +66,6 @@ int cc_audit_scope(const char *target, const char *subtree, struct cc_error *err
     return verify(target, true, subtree, err);
 }
 
-/* Keep readable UTF-8 on ordinary paths. For invalid byte sequences use
- * byte-for-codepoint escapes throughout this row and mark its encoding. */
-static bool utf8(const char *s)
-{
-    const unsigned char *p = (const unsigned char *)s;
-    while (*p) {
-        unsigned c = *p++;
-        if (c < 128) {
-            continue;
-        }
-        if (c < 0xc2 || c > 0xf4 || (c == 0xe0 && *p < 0xa0) || (c == 0xed && *p >= 0xa0) ||
-            (c == 0xf0 && *p < 0x90) || (c == 0xf4 && *p >= 0x90)) {
-            return false;
-        }
-        unsigned n = c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
-        while (n--) {
-            if ((*p++ & 0xc0) != 0x80) {
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
-static void quoted(FILE *out, const char *s, bool raw)
-{
-    const unsigned char *p = (const unsigned char *)s;
-    fputc('"', out);
-    while (*p) {
-        if (*p == '"' || *p == '\\' || *p < ' ' || (!raw && *p >= 127)) {
-            fprintf(out, "\\u%04x", (unsigned)*p);
-        } else {
-            fputc(*p, out);
-        }
-        p++;
-    }
-    fputc('"', out);
-}
-
 static const char *outcome(const struct cc_operation *op)
 {
     if (op->state == CC_INTENT) {
@@ -123,21 +85,21 @@ static void export_origin(FILE *out, size_t i, const struct cc_operation *op, si
     const struct cc_origin *o = op->item.origins + j;
     const struct cc_entry *e = &o->entry;
     char sha[129];
-    bool raw = utf8(op->item.dest) && utf8(o->label) && utf8(o->root) && utf8(e->path);
+    bool raw = cc_utf8(op->item.dest) && cc_utf8(o->label) && cc_utf8(o->root) && cc_utf8(e->path);
     cc_hex(e->key.sha512, 64, sha);
     fprintf(out,
             "{\"operation\":%zu,\"status\":\"%s\",\"completed\":%" PRIu64
             ",\"encoding\":\"%s\",\"destination\":",
             i, outcome(op), op->completed, raw ? "utf-8" : "posix-bytes-latin1");
-    quoted(out, op->item.dest, raw);
+    cc_json_string(out, op->item.dest, raw);
     fprintf(out, ",\"sha512\":\"%s\",\"size\":%" PRIu64 ",\"kind\":\"%s\"",
             e->kind == CC_FILE ? sha : "", e->key.size, e->kind == CC_FILE ? "file" : "directory");
     fprintf(out, ",\"uuid\":\"%s\",\"label\":", o->uuid);
-    quoted(out, o->label, raw);
+    cc_json_string(out, o->label, raw);
     fputs(",\"root\":", out);
-    quoted(out, o->root, raw);
+    cc_json_string(out, o->root, raw);
     fputs(",\"path\":", out);
-    quoted(out, e->path, raw);
+    cc_json_string(out, e->path, raw);
     fprintf(out, ",\"owner_policy\":\"%s\",\"metadata_partial\":%s",
             e->meta_flags & CC_META_LOCAL_OWNER ? "local" : "numeric",
             e->meta_flags & CC_META_PARTIAL ? "true" : "false");
@@ -185,35 +147,6 @@ static const char *const columns[] = {
     "atime_ns",     "ctime_ns", "btime_ns",  "owner_policy", "metadata_partial",
     "metadata_hex"};
 
-/* The tabular formats use reversible byte escapes. Escape leading formula
- * triggers even inside quoted CSV cells, including after leading spaces. */
-static void field(FILE *out, const char *s, bool html, bool from_user)
-{
-    bool raw = utf8(s);
-    bool prefix = true;
-    const unsigned char *p = (const unsigned char *)s;
-    while (*p) {
-        unsigned char c = *p++;
-        bool formula = !html && from_user && prefix && strchr("=+-@", c);
-        if (formula || c < ' ' || c == 127 || c == '\\' || (!raw && c >= 128)) {
-            fprintf(out, "\\x%02X", (unsigned)c);
-        } else if (html && c == '<') {
-            fputs("&lt;", out);
-        } else if (html && c == '>') {
-            fputs("&gt;", out);
-        } else if (html && c == '&') {
-            fputs("&amp;", out);
-        } else if (html && c == '\'') {
-            fputs("&#39;", out);
-        } else if (c == '"') {
-            fputs(html ? "&quot;" : "\"\"", out);
-        } else {
-            fputc(c, out);
-        }
-        prefix = prefix && c == ' ';
-    }
-}
-
 static void row(FILE *out, bool html, bool header, const char *const *values,
                 const struct cc_entry *entry)
 {
@@ -232,7 +165,7 @@ static void row(FILE *out, bool html, bool header, const char *const *values,
                 fprintf(out, "%02x", (unsigned)entry->metadata[k]);
             }
         } else {
-            field(out, values[i], html, !header && (i == 5 || (i >= 10 && i <= 12)));
+            cc_table_field(out, values[i], html, !header && (i == 5 || (i >= 10 && i <= 12)));
         }
         if (html) {
             fputs(header ? "</th>" : "</td>", out);

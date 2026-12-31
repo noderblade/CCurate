@@ -8,6 +8,7 @@ ccurate execute PROJECT TARGET --interactive
 ccurate job-status PROJECT TARGET
 ccurate archive-verify TARGET
 ccurate audit TARGET
+ccurate archive-inspect TARGET 0 100
 ccurate verify-migration PROJECT TARGET
 ccurate export TARGET > origins.jsonl
 ccurate export TARGET csv > origins.csv
@@ -32,6 +33,26 @@ Once execution has bound a project to the archive UUID, resume with `ccurate exe
 - Database verification reads the checked roots, frame chain, source references and operation transitions without reading payload files. A valid pending operation can pass this check. Audit additionally reads committed payloads and checks the selected metadata for both regular files and explicit directories. It fails on unsettled ledger operations and stops at the first discrepancy. A clean archive audit cannot establish that every planned placement has been copied. Audits leave no new verification history.
 - Export emits one row per origin. Group by operation before summing output bytes. The chosen and supplier fields distinguish planned metadata from the actual byte donor. Status distinguishes reuse, copying, directories and incomplete operations. JSON Lines preserves UTF-8 where valid. A row marked **posix-bytes-latin1** maps each codepoint back to one original byte. CSV and HTML reports use reversible backslash-x hexadecimal escapes for controls, backslashes and invalid byte strings. CSV also escapes leading formula characters.
 - Restore checks original paths, space and archive payloads before writing. It recreates recorded names for one source UUID, including aliases, directories and empty files. It refuses to overwrite a path. Two placements of the same original empty marker or directory restore to one path only if their recorded facts agree. Distinct original names remain separate. Multiple original names can require more space than the archive. Restore can only reconstruct recorded entries. Interrupted restores can leave verified files in the working directory. Inspect these and use a separate empty directory for a fresh attempt.
+
+## Investigating missing and untracked paths
+
+Run `ccurate archive-inspect TARGET [OFFSET LIMIT]` with the destination connected. The project and source catalogs can be offline. Each invocation checks the ledger, walks the visible archive and hashes every regular file. It leaves the recovery links, ledger and payloads untouched. Keep the target idle throughout. A page limit reduces the report size but still requires the full walk.
+
+The first tab-separated row contains `inventory`, the archive UUID and counts of verified, missing, changed, untracked, candidate, ambiguous and pending paths. Candidate and ambiguous counts are subsets of untracked. The expected path stays missing even when a candidate exists. Every subsequent row contains `finding`, the classification, path, possible original destination if applicable and logical bytes. Paths use percent escapes. Recorded rows use expected lengths. Untracked rows use observed lengths. Directories count as zero bytes.
+
+| Classification | Evidence |
+| --- | --- |
+| `missing` | A completed destination path is absent |
+| `type`, `content`, `metadata` | The path is occupied but its type, payload or selected metadata differs or cannot be confirmed. The first applicable finding wins |
+| `pending` | The ledger operation has no completion record |
+| `untracked` | An additional path has no exact match to a completed nonempty payload |
+| `candidate` | One untracked path matches the full SHA-512 and byte count of a missing nonempty payload, with no competing match |
+| `ambiguous` | More than one path matches missing bytes, or the recorded name is occupied by a conflicting object |
+| `duplicate` | An untracked path holds bytes still present at the recorded destination |
+
+An exact match cannot establish who moved a file or whether it was copied independently. Even a single candidate may carry different metadata. Empty files and directories never imply moves. Implicit parent folders are omitted. No finding authorizes moving, deleting, adopting or rewriting a path.
+
+The default page contains up to 100 discrepancies. Recorded findings appear first, followed by untracked paths, each group in destination tree order. Use `0 0` for totals only. Exit 0 indicates agreement with the ledger, 2 reports findings, and 1 means inspection could not complete reliably. Unsafe links, special files, unstable reads and damaged ledger records stop inspection. A job that has yet to record some planned files still needs `verify-migration`.
 
 ## Comparing offline catalogs with archive evidence
 

@@ -280,6 +280,42 @@ static void check_preferences(struct desk *d)
     settle();
 }
 
+static void check_reports(struct page *p)
+{
+    struct desk *d = p->desk;
+    GtkWidget *menu = NULL;
+    for (GtkWidget *w = gtk_widget_get_first_child(p->header); w;
+         w = gtk_widget_get_next_sibling(w))
+        if (GTK_IS_MENU_BUTTON(w) &&
+            !g_strcmp0(gtk_menu_button_get_label(GTK_MENU_BUTTON(w)), "Report"))
+            menu = w;
+    g_assert_nonnull(menu);
+    gtk_menu_button_popup(GTK_MENU_BUTTON(menu));
+    GtkWidget *popover = GTK_WIDGET(gtk_menu_button_get_popover(GTK_MENU_BUTTON(menu)));
+    GtkWidget *export = find_widget(popover, "Export jsonl", TRUE);
+    g_assert_nonnull(export);
+    GtkEditable *file = g_object_get_data(G_OBJECT(export), "file");
+    g_autofree char *path = g_canonicalize_filename("project.jsonl", NULL);
+    gtk_editable_set_text(file, path);
+    g_signal_emit_by_name(export, "clicked");
+    settle();
+    g_autofree char *report = NULL;
+    g_assert_true(g_file_get_contents(path, &report, NULL, NULL));
+    g_assert_nonnull(strstr(report, "total"));
+    const char *args[] = {d->cli, "report", d->project, "html", NULL};
+    project_report(d, path, args);
+    g_assert_false(d->busy);
+    g_autofree char *bad_path = g_canonicalize_filename("one/report.html", NULL);
+    project_report(d, bad_path, args);
+    g_assert_false(d->busy);
+    g_assert_false(g_file_test(bad_path, G_FILE_TEST_EXISTS));
+    g_autofree char *bad = g_canonicalize_filename("invalid.html", NULL);
+    const char *invalid[] = {d->cli, "report", d->project, "html", "missing", NULL};
+    project_report(d, bad, invalid);
+    settle();
+    g_assert_false(g_file_test(bad, G_FILE_TEST_EXISTS));
+}
+
 static gboolean exercise(gpointer data)
 {
     (void)data;
@@ -313,6 +349,7 @@ static gboolean exercise(gpointer data)
     g_assert_true(g_uuid_string_is_valid(live_scan->id));
     g_assert_false(gtk_widget_get_sensitive(live_scan->stop));
     struct page *graph = show(d, compare, NULL, main_group);
+    check_reports(graph);
     check_intersection(graph, "Only these two");
     show(d, compare, NULL, main_group);
     check_intersection(graph, "Exactly 2");
@@ -377,6 +414,24 @@ static gboolean exercise(gpointer data)
     load_diagnostics(d);
     g_assert_nonnull(strstr(d->log->str, "All approved placements verified"));
     struct page *physical = show(d, archive, NULL, main_group);
+    click(physical, "Inspect physical archive");
+    settle();
+    await_widget(physical, "Verified 101", FALSE);
+    for (int i = 0; i < 101; ++i) {
+        g_autofree char *file = g_strdup_printf("%s/unknown-%03d", target, i);
+        g_assert_true(g_file_set_contents(file, "external", 8, NULL));
+    }
+    click(physical, "Inspect physical archive");
+    settle();
+    await_widget(physical, "Untracked 101", FALSE);
+    for (int i = 0; i < 101; ++i) {
+        g_autofree char *file = g_strdup_printf("%s/unknown-%03d", target, i);
+        g_assert_cmpint(remove(file), ==, 0);
+    }
+    click(physical, "Next");
+    await_widget(physical, "unknown-100", FALSE);
+    click(physical, "Previous");
+    await_widget(physical, "unknown-000", FALSE);
     click(physical, "Schedule verification");
     struct page *schedule = current(d, main_group);
     g_assert_cmpint(schedule->type, ==, integrity);

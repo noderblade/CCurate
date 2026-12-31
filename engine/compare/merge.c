@@ -175,13 +175,14 @@ static bool included(const struct group_filter *filter, const size_t *members, s
  * contributed to this key. Unrelated local row positions never line up. */
 static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint64_t limit,
                  cc_match_fn visit, void *context, bool capacity, const struct group_filter *filter,
-                 struct cc_error *err)
+                 struct cc_totals *totals, struct cc_error *err)
 {
     size_t count = n ? (size_t)n : p->count;
     if (count > p->count || count > 4096)
         return cc_fail(err, "Invalid comparison size");
     struct cursor *c = calloc(count + 1, sizeof(*c));
-    struct cc_compare_cache *cache = cc_active_job && !visit ? cc_active_job->comparisons : NULL;
+    struct cc_compare_cache *cache =
+        cc_active_job && !visit && !totals ? cc_active_job->comparisons : NULL;
     struct cc_summary *prior = cache ? cache->last : NULL;
     bool reused = false;
     struct total *pairs = NULL, *buckets = NULL;
@@ -230,7 +231,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
             goto emit;
         }
     }
-    if (!visit) {
+    if (!visit && !totals) {
         pairs = calloc(count * count + 1, sizeof(*pairs));
         buckets = calloc(count + 1, sizeof(*buckets));
         if (!pairs || !buckets)
@@ -274,7 +275,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
                 c[i].remaining -= c[i].current.count * key.size;
             }
             occurrences += c[i].current.count;
-            if (!visit)
+            if (!visit && !totals)
                 for (size_t j = 0; j < k; j++)
                     add(pairs + members[j] * count + i, key.size);
             members[k++] = i;
@@ -305,6 +306,12 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
             goto done;
         }
         add(&all, key.size);
+        if (totals) {
+            struct cc_entry item = {.key = key, .verified = true, .kind = CC_FILE};
+            if (!cc_covered(p, &item, 0))
+                add(&outside, key.size);
+            continue;
+        }
         add(buckets + k, key.size);
         if (record(&paths, &length, &cap, occurrences, key.size))
             goto oom;
@@ -317,6 +324,12 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
         if (k > 1)
             for (size_t j = 0; j < k; j++)
                 add(&pairs[members[j] * (count + 1)], key.size);
+    }
+    if (totals) {
+        *totals = (struct cc_totals){all.groups, all.bytes, all.groups - outside.groups,
+                                     all.bytes - outside.bytes};
+        rc = 0;
+        goto done;
     }
     if (visit) {
         rc = 0;
@@ -401,16 +414,21 @@ done:
 
 int cc_compare(struct cc_project *p, int n, char **ids, struct cc_error *err)
 {
-    return merge(p, n, ids, 0, 0, NULL, NULL, false, NULL, err);
+    return merge(p, n, ids, 0, 0, NULL, NULL, false, NULL, NULL, err);
+}
+int cc_scope_totals(struct cc_project *p, int n, char **ids, struct cc_totals *out,
+                    struct cc_error *err)
+{
+    return merge(p, n, ids, 0, 0, NULL, NULL, false, NULL, out, err);
 }
 int cc_capacity(struct cc_project *p, int n, char **ids, struct cc_error *err)
 {
-    return merge(p, n, ids, 0, 0, NULL, NULL, true, NULL, err);
+    return merge(p, n, ids, 0, 0, NULL, NULL, true, NULL, NULL, err);
 }
 int cc_content(struct cc_project *p, uint64_t offset, uint64_t limit, cc_match_fn visit,
                void *context, struct cc_error *err)
 {
-    return merge(p, 0, NULL, offset, limit, visit, context, false, NULL, err);
+    return merge(p, 0, NULL, offset, limit, visit, context, false, NULL, NULL, err);
 }
 
 int cc_filtered_content(struct cc_project *p, int n, char **ids, const char *dimension,
@@ -460,7 +478,7 @@ int cc_filtered_content(struct cc_project *p, int n, char **ids, const char *dim
         if (!filter.value)
             return cc_fail(err, "Multiplicity must be positive");
     }
-    int rc = merge(p, n, ids, offset, limit, visit, context, false, &filter, err);
+    int rc = merge(p, n, ids, offset, limit, visit, context, false, &filter, NULL, err);
     free(filter.required);
     return rc;
 }

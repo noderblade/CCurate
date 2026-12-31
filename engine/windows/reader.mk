@@ -15,3 +15,16 @@ $(reader_program): $(reader_objects)
 	$(CC) $(LDFLAGS) $(reader_flags) -o $@ $^ -lcrypto -lzstd $(LDLIBS)
 
 -include $(reader_objects:.o=.d)
+
+reader_gui_test := $(OUT)/reader-gui-test
+ifeq ($(OS),Windows_NT)
+reader_gui_test := $(reader_gui_test).exe
+endif
+reader_gui_objects := $(filter-out $(OUT)/engine/desktop/win_catalog.o,$(desktop_test_objects))
+$(reader_gui_test): tests/windows_gui.c $(reader_gui_objects) $(gui_core)
+	$(compile) $(shell $(PKG_CONFIG) --cflags gtk4) $< $(reader_gui_objects) $(gui_core) $(LDFLAGS) -o $@ $(shell $(PKG_CONFIG) --libs gtk4) -lm $(gui_link) $(LDLIBS)
+.PHONY: check-reader-gui
+READER_FIXTURE ?= fixture/offline.cci
+check-reader-gui: reader $(reader_gui_test)
+	GSK_RENDERER=cairo GTK_A11Y=none G_DEBUG=fatal-criticals $(reader_gui_test) "$(READER_FIXTURE)"
+-include $(OUT)/reader-gui-test.d

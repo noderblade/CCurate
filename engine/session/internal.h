@@ -5,6 +5,7 @@
 int print_row(struct cc_project *p, int id, struct cc_entry *e, struct cc_error *err);
 int cc_decimal(const char *s, uint64_t *v);
 int cc_originals(struct cc_project *p, char **args, struct cc_error *err);
+int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err);
 int cc_folders(struct cc_project *p, bool detail, char **args, uint64_t offset, uint64_t limit,
                struct cc_error *err);
 void escaped(const char *s);

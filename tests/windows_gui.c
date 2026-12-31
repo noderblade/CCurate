@@ -1,0 +1,91 @@
+/* Exercise the native offline view with the exact reader used by this build.
+ * The same source can run on Linux via Xvfb without enabling the view there. */
+#define main desktop_entry
+#include "../engine/desktop/main.c"
+#undef main
+#define CC_READER_GUI_TEST
+#include "../engine/desktop/win_catalog.c"
+
+static void wait_reader(struct catalog_view *v)
+{
+    gint64 end = g_get_monotonic_time() + 30 * G_TIME_SPAN_SECOND;
+    while (v->child) {
+        g_assert_true(g_get_monotonic_time() < end);
+        if (!g_main_context_iteration(NULL, FALSE))
+            g_usleep(2000);
+    }
+}
+
+static GtkWidget *find_control(GtkWidget *box, const char *text, gboolean button)
+{
+    if (button && GTK_IS_BUTTON(box) && !g_strcmp0(gtk_button_get_label(GTK_BUTTON(box)), text))
+        return box;
+    if (!button && GTK_IS_LABEL(box) && !strcmp(gtk_label_get_text(GTK_LABEL(box)), text))
+        return box;
+    for (GtkWidget *child = gtk_widget_get_first_child(box); child;
+         child = gtk_widget_get_next_sibling(child)) {
+        GtkWidget *match = find_control(child, text, button);
+        if (match)
+            return match;
+    }
+    return NULL;
+}
+
+static void reader_click(struct catalog_view *v, const char *text)
+{
+    GtkWidget *w = find_control(v->body, text, TRUE);
+    if (!w || !gtk_widget_is_sensitive(w))
+        g_error("Missing or unavailable button %s. Last result %s", text,
+                gtk_label_get_text(GTK_LABEL(v->status)));
+    g_signal_emit_by_name(w, "clicked");
+    wait_reader(v);
+}
+
+int main(int argc, char **argv)
+{
+    g_assert_cmpint(argc, ==, 2);
+    gtk_init();
+    struct desk d = {0};
+    d.window = gtk_window_new();
+    d.home = column(NULL, 0);
+    gtk_window_set_child(GTK_WINDOW(d.window), d.home);
+    gtk_window_set_default_size(GTK_WINDOW(d.window), 1200, 800);
+    win_catalog_home(&d);
+    gtk_window_present(GTK_WINDOW(d.window));
+    struct catalog_view *v = g_object_get_data(G_OBJECT(d.home), "catalog-view");
+    g_autofree char *file = g_canonicalize_filename(argv[1], NULL);
+    gtk_editable_set_text(GTK_EDITABLE(v->entry), file);
+    reader_click(v, "Open catalog");
+    g_assert_nonnull(find_control(v->summary, "Łąka", FALSE));
+    g_assert_nonnull(find_control(v->summary, "skip", FALSE));
+    reader_click(v, "Verify catalog");
+    g_assert_true(g_str_has_prefix(gtk_label_get_text(GTK_LABEL(v->status)), "Catalog verified"));
+    reader_click(v, "Alias.bin");
+    g_assert_nonnull(find_control(v->properties, "SHA-512", FALSE));
+    reader_click(v, "Known locations");
+    reader_click(v, "Family/Żaba:2026.jpg");
+    g_assert_nonnull(find_control(v->properties, "Family/Żaba:2026.jpg", FALSE));
+    reader_click(v, "Root");
+    reader_click(v, "Linux-%FF-%09-%0A-%25");
+    g_assert_nonnull(find_control(v->properties, "Linux-%FF-%09-%0A-%25", FALSE));
+    GtkWidget *dir = find_control(v->table, "dir", TRUE);
+    g_assert_nonnull(dir);
+    GtkWidget *open = find_control(gtk_widget_get_parent(dir), "Open folder", TRUE);
+    g_assert_nonnull(open);
+    g_signal_emit_by_name(open, "clicked");
+    wait_reader(v);
+    reader_click(v, "Next");
+    reader_click(v, "photo-125");
+    g_assert_nonnull(find_control(v->properties, "dir/photo-125", FALSE));
+    reader_click(v, "Next");
+    reader_click(v, "photo-299");
+    reader_click(v, "Previous");
+    reader_click(v, "Up");
+    replace(&v->token, "previous-publication");
+    reader_click(v, "Verify catalog");
+    g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(v->status)), "publication changed"));
+    gtk_window_destroy(GTK_WINDOW(d.window));
+    g_print("Offline GTK reader verification, paging, byte escapes, locations and stale "
+            "publication checks passed.\n");
+    return 0;
+}

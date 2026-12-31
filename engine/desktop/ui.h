@@ -46,7 +46,8 @@ enum field {
     expected_volume,
     observed_volume,
     bound_path,
-    publication_token
+    publication_token,
+    original_root
 };
 
 static inline gboolean binding_conflict(char **source)
@@ -177,6 +178,10 @@ void rank_folder(GtkWidget *button, gpointer data);
 void decisions_page(struct page *p);
 void inspect_decisions(GtkWidget *button, gpointer data);
 void review_action(struct page *p, const char *verb, const char *state);
+void win_catalog_home(struct desk *d);
+void report_menu(struct page *p, GtkWidget *parent);
+void project_report(struct desk *d, const char *path, const char **argv);
+void inventory_button(GtkWidget *box, struct page *p);
 void archive_comparison(GtkWidget *parent, struct page *p);
 void output_tree(struct page *p);
 void output_actions(GtkWidget *parent, struct page *p, const char *path, const char *count);

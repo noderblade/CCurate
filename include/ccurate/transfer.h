@@ -41,6 +41,9 @@ int cc_execute_bound(const char *target, const struct cc_placement *items, size_
                      int (*bind)(const char *uuid, void *ctx, struct cc_error *err), void *ctx,
                      struct cc_error *err);
 int cc_archive_verify(const char *target, bool audit, struct cc_error *err);
+/* Inventory the live archive against the ledger without a project. A matching
+ * untracked file is evidence only. Return 2 for discrepancies, -1 on error. */
+int cc_archive_inspect(const char *target, uint64_t offset, uint64_t limit, struct cc_error *err);
 /* Compare the open source catalogs with a target directory or a detached
  * ledger. No live payload or source is read. No approval is required. */
 struct cc_project;

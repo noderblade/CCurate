@@ -1,0 +1,87 @@
+#include "ui.h"
+
+static void save_report(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    struct desk *d = p->desk;
+    GtkEditable *entry = g_object_get_data(G_OBJECT(button), "file");
+    const char *path = gtk_editable_get_text(entry);
+    g_autoptr(GPtrArray) args = g_ptr_array_new();
+    g_auto(GStrv) parts = NULL;
+    g_ptr_array_add(args, d->cli);
+    g_ptr_array_add(args, "report");
+    g_ptr_array_add(args, d->project);
+    g_ptr_array_add(args, g_object_get_data(G_OBJECT(button), "format"));
+    if (p->type == files) {
+        if (!p->table || !g_hash_table_size(p->marks)) {
+            message(d, "Load the directory and mark at least one path.");
+            return;
+        }
+        g_ptr_array_add(args, "--paths");
+        g_ptr_array_add(args, p->id);
+        g_autoptr(GList) paths =
+            g_list_sort(g_hash_table_get_keys(p->marks), (GCompareFunc)g_strcmp0);
+        for (GList *item = paths; item; item = item->next)
+            g_ptr_array_add(args, item->data);
+    } else if (p->type == search) {
+        parts = g_strsplit(p->path, ":", -1);
+        if (g_strv_length(parts) < 4 || strcmp(parts[0], "@groups")) {
+            message(d, "Reopen the comparison group first.");
+            return;
+        }
+        g_ptr_array_add(args, "--groups");
+        for (guint i = 1; parts[i]; ++i)
+            g_ptr_array_add(args, parts[i]);
+    } else {
+        for (guint i = 0; i < d->sources->len; ++i) {
+            char **s = g_ptr_array_index(d->sources, i);
+            if (!g_hash_table_contains(p->omit, s[uuid]))
+                g_ptr_array_add(args, s[uuid]);
+        }
+        if (args->len == 4) {
+            message(d, "Apply a selection of at least one source first.");
+            return;
+        }
+    }
+    g_ptr_array_add(args, NULL);
+    project_report(d, path, (const char **)args->pdata);
+    if (d->busy)
+        gtk_popover_popdown(GTK_POPOVER(gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER)));
+}
+
+static void report_options(GtkWidget *menu, gpointer data)
+{
+    struct page *p = data;
+    GtkWidget *box = column(NULL, 8);
+    caption(box, "small", "EXPORT REPORT    /    NEW FILE ONLY");
+    if (p->type == files)
+        caption(box, "strong", "%u marked paths, including marks outside this page",
+                g_hash_table_size(p->marks));
+    else if (p->type == search)
+        caption(box, "strong", "All results for this group, across all pages");
+    else
+        caption(box, "strong", "Source inventory and planned paths in the applied scope");
+    caption(box, "sub",
+            "Save outside source and archive folders. Reports can include private paths.");
+    GtkWidget *line = row(box, 6);
+    GtkWidget *entry = input(line, "New report path", NULL);
+    choose(line, entry, GTK_FILE_CHOOSER_ACTION_SAVE);
+    GtkWidget *buttons = row(box, 6);
+    const char *formats[] = {"html", "csv", "jsonl"};
+    for (guint i = 0; i < G_N_ELEMENTS(formats); i++) {
+        g_autofree char *title = g_strdup_printf("Export %s", formats[i]);
+        GtkWidget *b = action(buttons, title, "border", G_CALLBACK(save_report), p);
+        g_object_set_data(G_OBJECT(b), "file", entry);
+        g_object_set_data(G_OBJECT(b), "format", (gpointer)formats[i]);
+    }
+    gtk_popover_set_child(GTK_POPOVER(menu), box);
+}
+
+void report_menu(struct page *p, GtkWidget *parent)
+{
+    GtkWidget *menu = put(parent, gtk_menu_button_new(), NULL);
+    gtk_menu_button_set_label(GTK_MENU_BUTTON(menu), "Report");
+    GtkWidget *popover = gtk_popover_new();
+    g_signal_connect(popover, "show", G_CALLBACK(report_options), p);
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);
+}

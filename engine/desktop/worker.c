@@ -18,7 +18,8 @@ struct operation {
     gboolean mutation;
     GSubprocess *helper;
     atomic_int cancelled;
-    FILE *report;
+    char *report;
+    FILE *inventory;
     char snapshot[65];
     struct cc_review *target;
     struct cc_directory_cache *directory;
@@ -75,7 +76,7 @@ static gboolean owns_job(const struct page *p, const struct operation *op)
         return !strcmp(verb, "audit-run") || !strcmp(verb, "audit-plan");
     if (p->type == archive)
         return !strcmp(verb, "restore") || !strcmp(verb, "audit") ||
-               !strcmp(verb, "compare-archive");
+               !strcmp(verb, "archive-inspect") || !strcmp(verb, "compare-archive");
     if (p->type != scan)
         return FALSE;
     if (!*p->id)
@@ -193,6 +194,11 @@ static gboolean progress_tick(gpointer data)
     return G_SOURCE_CONTINUE;
 }
 
+static void release_inventory(gpointer data)
+{
+    fclose(data);
+}
+
 static void completed(GObject *source, GAsyncResult *result, gpointer data)
 {
     struct operation *op = data;
@@ -237,13 +243,14 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
         }
         const char *text = op->text ? op->text : "";
         lines = g_strsplit(text, "\n", -1);
-        if (!strcmp(op->args[1], "export")) {
+        if (op->report) {
             if (op->error) {
                 g_autofree char *notice =
                     g_strdup_printf("Incomplete report    /    %s", op->error);
                 message(d, notice);
             } else
-                message(d, "Archive report exported");
+                message(d, !strcmp(op->args[1], "report") ? "Project report exported"
+                                                          : "Archive report exported");
         } else if (op->error && !op->mutation && !atomic_load(&op->cancelled)) {
             g_autofree char *status = g_strdup_printf("%s    /    %s", op->args[1], op->error);
             diagnostic(d, "ERROR", status);
@@ -251,6 +258,9 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
         if (p && !op->error && !strcmp(op->args[1], "preflight"))
             g_object_set_data_full(widget, "checked-target", g_steal_pointer(&op->target),
                                    release_review);
+        if (p && current && op->inventory)
+            g_object_set_data_full(G_OBJECT(p->box), "inventory", g_steal_pointer(&op->inventory),
+                                   release_inventory);
         op->done(d, current ? p : NULL, lines, op->error);
     }
     release_review(op->target);
@@ -258,6 +268,9 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
     g_clear_object(&op->helper);
     g_mutex_clear(&op->mutex);
     g_free(op->progress);
+    if (op->inventory)
+        fclose(op->inventory);
+    g_free(op->report);
     g_free(op->text);
     g_free(op->error);
     g_strfreev(op->args);
@@ -282,7 +295,24 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
         struct cc_error err = {0};
         size_t length = 0;
         char *buffer = NULL;
-        FILE *out = op->report ? op->report : open_memstream(&buffer, &length);
+        g_autofree char *stage = NULL;
+        FILE *out = NULL;
+        gboolean inventory = !strcmp(op->args[1], "archive-inspect");
+        if (inventory)
+            out = tmpfile();
+        else if (op->report) {
+            g_autofree char *folder = g_path_get_dirname(op->report);
+            stage = g_build_filename(folder, ".ccurate-report-XXXXXX", NULL);
+            int fd = g_mkstemp_full(stage, O_WRONLY | O_CLOEXEC, 0600);
+            if (fd >= 0) {
+                out = fdopen(fd, "wb");
+                if (!out) {
+                    close(fd);
+                    unlink(stage);
+                }
+            }
+        } else
+            out = open_memstream(&buffer, &length);
         if (out) {
             struct cc_job job = {.target = op->target,
                                  .project_cache = &project_cache,
@@ -303,8 +333,20 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
             int rc = cc_run(&job, g_strv_length(op->args), op->args, &err);
             if (job.comparisons)
                 g_mutex_unlock(&compare_lock);
-            if (fclose(out))
+            if (stage && !rc && (fflush(out) || fsync(fileno(out))))
+                rc = cc_fail(&err, "Cannot synchronize the report");
+            if (inventory && (rc == 0 || rc == 2) && !fflush(out) && !fseeko(out, 0, SEEK_SET))
+                op->inventory = out;
+            else if ((fclose(out) || inventory) && (!rc || rc == 2))
                 rc = cc_fail(&err, "Cannot finish writing results");
+            if (stage) {
+                /* No partial final files and no overwrite even when another
+                 * process created the destination after the file dialog. */
+                if (!rc && link(stage, op->report))
+                    rc = cc_fail(&err, "Cannot publish a new report. Check the name and the "
+                                       "destination's hard-link support.");
+                unlink(stage);
+            }
             op->result = rc;
             if (rc)
                 op->error = g_utf8_make_valid(*err.message ? err.message : "Operation failed", -1);
@@ -313,7 +355,8 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                 free(buffer);
             }
         } else
-            op->error = g_strdup("Cannot allocate the result buffer");
+            op->error = g_strdup(op->report ? "Cannot stage the report in this folder"
+                                            : "Cannot allocate the result buffer");
 #else
         op->error =
             g_strdup("Native file operations are not available in this desktop test build.");
@@ -323,16 +366,15 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
 }
 
 static void launch(struct desk *d, struct page *p, response_fn done, const char **argv,
-                   FILE *report)
+                   const char *report)
 {
     bool manual = !strcmp(argv[1], "quality") || !strcmp(argv[1], "similarity");
     gboolean mutation = done == changed || manual || !strcmp(argv[1], "audit-run") ||
                         !strcmp(argv[1], "audit-plan") || !strcmp(argv[1], "restore") ||
                         !strcmp(argv[1], "layout-save") || !strcmp(argv[1], "verify-migration") ||
-                        !strcmp(argv[1], "audit") || !strcmp(argv[1], "compare-archive");
+                        !strcmp(argv[1], "audit") || !strcmp(argv[1], "archive-inspect") ||
+                        !strcmp(argv[1], "compare-archive");
     if (mutation && d->busy) {
-        if (report)
-            fclose(report);
         message(d, "A project change is in progress. Try again when it finishes.");
         return;
     }
@@ -383,7 +425,7 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
     op->done = done;
     op->mutation = mutation;
     op->args = g_strdupv((char **)argv);
-    op->report = report;
+    op->report = g_strdup(report);
     g_weak_ref_init(&op->page, p ? p->box : NULL);
     g_mutex_init(&op->mutex);
     atomic_init(&op->cancelled, 0);
@@ -429,36 +471,47 @@ void submit(struct desk *d, struct page *p, response_fn done, const char **argv)
     launch(d, p, done, argv, NULL);
 }
 
-void export_report(struct desk *d, const char *path, const char *archive_root, const char *format)
+void project_report(struct desk *d, const char *path, const char **argv)
 {
 #ifdef G_OS_UNIX
-    if (d->busy || !*archive_root || !g_path_is_absolute(path)) {
-        message(d, "Choose the archive and a new report file first.");
+    if (d->busy || d->loading || !g_path_is_absolute(path)) {
+        message(d, "Wait for the project to load and choose an absolute path for a new report.");
         return;
     }
     g_autofree char *selected = cc_canonical(path);
-    g_autofree char *archive_path = realpath(archive_root, NULL);
-    if (!selected || !archive_path || cc_under(archive_path, selected)) {
-        message(d, "Select a report location outside the archive.");
+    if (!selected || g_file_test(path, G_FILE_TEST_EXISTS | G_FILE_TEST_IS_SYMLINK)) {
+        message(d, "Choose an unused report name in an existing folder.");
         return;
     }
-    int fd = g_open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    FILE *out = fd < 0 ? NULL : fdopen(fd, "wb");
-    if (!out) {
-        if (fd >= 0)
-            close(fd);
-        message(d, "Cannot create a new report here. Choose a writable, unused path.");
+    const char *root_path = !strcmp(argv[1], "export") ? argv[2] : d->target;
+    g_autofree char *target_path = root_path && *root_path ? cc_canonical(root_path) : NULL;
+    if ((!strcmp(argv[1], "export") && !target_path) || cc_under(target_path, selected)) {
+        message(d, "Choose a report path outside the archive.");
         return;
     }
-    const char *args[] = {d->cli, "export", archive_root, format, NULL};
-    launch(d, NULL, changed, args, out);
+    for (guint i = 0; i < d->sources->len; ++i) {
+        char **s = g_ptr_array_index(d->sources, i);
+        if ((g_strv_length(s) > original_root && cc_under(s[original_root], selected)) ||
+            cc_under(s[root], selected) ||
+            (g_strv_length(s) > bound_path && cc_under(s[bound_path], selected))) {
+            message(d, "Choose a report path outside the source folders.");
+            return;
+        }
+    }
+    launch(d, NULL, changed, argv, selected);
 #else
     (void)path;
-    (void)archive_root;
-    (void)format;
+    (void)argv;
     message(d, "Report export requires a supported platform.");
 #endif
 }
+
+void export_report(struct desk *d, const char *path, const char *archive_root, const char *format)
+{
+    const char *args[] = {d->cli, "export", archive_root, format, NULL};
+    project_report(d, path, args);
+}
+
 void request(struct desk *d, struct page *p, response_fn done, const char *verb, const char *file,
              ...)
 {

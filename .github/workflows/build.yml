@@ -115,9 +115,12 @@ jobs:
           make -j4 all
           python tests/windows_reader.py check out/ccurate-reader.exe fixture
           GSK_RENDERER=cairo GTK_A11Y=none out/ccurate-gui.exe --smoke
+          GSK_RENDERER=cairo GTK_A11Y=none make check-reader-gui
 
       - uses: actions/upload-artifact@v4
         with:
           name: windows-catalog-reader
-          path: out/ccurate-reader.exe
+          path: |
+            out/ccurate-reader.exe
+            out/ccurate-gui.exe
           if-no-files-found: error

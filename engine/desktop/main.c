@@ -1233,6 +1233,15 @@ static void activate(GtkApplication *app, gpointer data)
     theme(d);
     d->body = column(NULL, 0);
     gtk_window_set_child(GTK_WINDOW(win), d->body);
+#ifdef G_OS_WIN32
+    d->home = column(d->body, 0);
+    gtk_widget_set_vexpand(d->home, TRUE);
+    win_catalog_home(d);
+    if (!strcmp(d->project, "--smoke"))
+        g_timeout_add(350, smoke_done, win);
+    gtk_window_present(GTK_WINDOW(win));
+    return;
+#endif
     GtkWidget *top = row(d->body, 6);
     gtk_widget_add_css_class(top, "top");
     caption(top, "accent", "  ▰");
