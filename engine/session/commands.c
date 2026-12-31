@@ -451,6 +451,10 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
             free(path);
             return cc_fail(err, "Unknown source or catalog");
         }
+        if (hold(path, false, err) < 0) {
+            free(path);
+            return -1;
+        }
         free(p->sources[id].file);
         p->sources[id].file = path;
     }
@@ -695,7 +699,16 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
     } else if ((is("move") && n == 2) || (is("remove") && n == 1)) {
         rc = cc_plan_edit(p, v[0], n == 2 ? v[1] : NULL, err);
     } else if (is("locate") && n == 2) {
-        /* cc_open_sources verified the replacement's identity. */
+        /* Keep the previous approval and publication stamp. A successor
+         * can change a label, lose a donor or carry different metadata.
+         * Verify its entire body before saving the replacement path. */
+        int id = cc_source_id(p, v[0]);
+        if (id < 0 || !p->sources[id].catalog)
+            return cc_fail(err, "The selected source catalog disappeared");
+        struct cc_source *s = p->sources + id;
+        if (cc_catalog_verify(s->catalog, err) || publication(s, before_edit, err) ||
+            replace(&s->label, s->info->label, err))
+            return -1;
     } else if ((is("detach") && n == 1) || (is("unbind") && n == 1) || (is("bind") && n == 2) ||
                (is("describe") && n == 3) || (is("exclude") && n == 2) ||
                (is("refresh-confirmed") && n == 1) || (is("retry") && n >= 2) ||

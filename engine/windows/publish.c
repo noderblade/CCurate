@@ -1,3 +1,4 @@
+#include "reader.h"
 #include "scan.h"
 #include <fcntl.h>
 #include <io.h>
@@ -154,12 +155,119 @@ static int publish(FILE *candidate, const wchar_t *destination, struct cc_error 
     return FlushFileBuffers(h) ? 0 : cc_fail(err, "Published catalog needs a durability check");
 }
 
+/* A successor is a separate verified publication. Keep the prior file
+ * pinned through the rename, without changing any linked project's path
+ * or silently choosing a replacement for an approved observation. */
+struct request {
+    const char *target, *input, *label, *note, *ticket;
+    const char *const *exclude;
+    size_t count;
+    struct cc_catalog *prior;
+    bool review, incremental;
+    uint64_t reused;
+};
+
+/* The optional host volume GUID and root birth time are binding hints,
+ * never a source UUID. No hardware ID or directory number is persisted. */
+static void root_hint(HANDLE root, const FILE_BASIC_INFO *basic, uint8_t *hint)
+{
+    memcpy(hint, "WIN1", 4);
+    cc_put64(hint + 4, (uint64_t)basic->CreationTime.QuadPart);
+    wchar_t *path = resolved(root, VOLUME_NAME_GUID);
+    if (path && !wcsncmp(path, L"\\\\?\\Volume{", 11) && wcslen(path) >= 48 && path[47] == L'}' &&
+        wcsspn(path + 11, L"0123456789abcdefABCDEF-") == 36) {
+        for (size_t i = 0; i < 36; ++i) {
+            hint[12 + i] = (uint8_t)path[11 + i];
+        }
+    }
+    free(path);
+}
+
+static int refresh_review(const struct request *request, const struct cc_info *next,
+                          const FILE_BASIC_INFO *basic, const wchar_t *destination,
+                          const uint8_t *hint, struct cc_error *err)
+{
+    struct cc_catalog *prior = request->prior;
+    uint8_t saved[CC_WIN_BINDING_BYTES];
+    if (cc_read_at(prior->fd, saved, sizeof(saved), CC_WIN_BINDING, err)) {
+        return -1;
+    }
+    if (memcmp(saved, hint, 4) || !cc_get64(saved + 4) || memcmp(saved + 4, hint + 4, 8)) {
+        return cc_fail(err, "Root creation time missing or changed. Check the original source");
+    }
+    bool volume = saved[12] && hint[12];
+    if ((volume && memcmp(saved + 12, hint + 12, 36)) ||
+        (!volume && strcmp(prior->info.root, next->root))) {
+        return cc_fail(err, "The selected root conflicts with this catalog");
+    }
+    if (!volume && request->incremental) {
+        return cc_fail(err,
+                       "Volume evidence unavailable. Review a full rehash at the original root");
+    }
+    /* Bind the review to the checked header, exact chosen paths, observed
+     * root state and requested hashing policy. The archive stays unrelated. */
+    uint8_t evidence[32 * 3 + CC_WIN_BINDING_BYTES + 17], digest[32];
+    uint8_t header[CC_PAGE];
+    if (cc_read_at(prior->fd, header, sizeof(header), 0, err) ||
+        cc_sha256(header, sizeof(header), evidence) ||
+        cc_sha256(next->root, strlen(next->root), evidence + 32) ||
+        cc_sha256(destination, wcslen(destination) * sizeof(*destination), evidence + 64)) {
+        return cc_fail(err, "Unable to bind the catalog review");
+    }
+    memcpy(evidence + 96, hint, CC_WIN_BINDING_BYTES);
+    uint8_t *state = evidence + 96 + CC_WIN_BINDING_BYTES;
+    cc_put64(state, (uint64_t)basic->ChangeTime.QuadPart);
+    cc_put64(state + 8, (uint64_t)basic->LastWriteTime.QuadPart);
+    state[16] = request->incremental;
+    if (cc_sha256(evidence, sizeof(evidence), digest)) {
+        return cc_fail(err, "Cannot check the refresh review");
+    }
+    char token[65];
+    cc_hex(digest, sizeof(digest), token);
+    if (!request->review) {
+        return request->ticket && !strcmp(token, request->ticket)
+                   ? 0
+                   : cc_fail(err, "The root or refresh request changed. Review it again");
+    }
+    cc_reader_field("Source", prior->info.uuid);
+    cc_reader_field("Label", prior->info.label);
+    cc_reader_field("Comment", prior->info.note);
+    cc_reader_field("Prior root", prior->info.root);
+    cc_reader_field("Selected root", next->root);
+    cc_reader_field("Binding",
+                    volume ? "Volume and creation time match" : "Path and creation time match");
+    cc_reader_field("Operation", request->incremental ? "Reuse stable verified observations"
+                                                      : "Rehash every regular file");
+    cc_reader_field("New catalog", request->target);
+    cc_reader_field("Scope", next->n_exclude ? "Keep the following exclusions" : "Whole root");
+    for (size_t i = 0; i < next->n_exclude; ++i) {
+        cc_reader_field("Exclude", next->exclude[i]);
+    }
+    cc_reader_field("review", token);
+    return 0;
+}
+
 static int write_catalog(struct cc_builder *b, HANDLE root, HANDLE parent, const wchar_t *base,
-                         const wchar_t *destination, struct cc_error *err)
+                         const wchar_t *destination, struct request *request, struct cc_error *err)
 {
     uint8_t header[CC_PAGE] = {0};
+    FILE_BASIC_INFO before, after;
+    if (!GetFileInformationByHandleEx(root, FileBasicInfo, &before, sizeof(before))) {
+        return cc_fail(err, "Cannot inspect the source root");
+    }
+    root_hint(root, &before, header + CC_WIN_BINDING);
+    if (request->prior) {
+        memcpy(b->info.uuid, request->prior->info.uuid, sizeof(b->info.uuid));
+        int rc =
+            refresh_review(request, &b->info, &before, destination, header + CC_WIN_BINDING, err);
+        if (rc || request->review) {
+            return rc;
+        }
+    } else if (cc_uuid(b->info.uuid, err)) {
+        return -1;
+    }
     b->info.scanned = time(NULL);
-    if (cc_uuid(b->info.uuid, err) || cc_uuid(b->info.token, err)) {
+    if (cc_uuid(b->info.token, err)) {
         return -1;
     }
     memcpy(b->disk.tag, b->info.token, 16);
@@ -170,13 +278,14 @@ static int write_catalog(struct cc_builder *b, HANDLE root, HANDLE parent, const
     if (!b->dest || !b->desc || !b->frame) {
         return cc_fail(err, "Cannot create private catalog scratch on that filesystem");
     }
-    FILE_BASIC_INFO before, after;
-    if (!GetFileInformationByHandleEx(root, FileBasicInfo, &before, sizeof(before))) {
-        return cc_fail(err, "Cannot inspect the source root");
-    }
-    if (cc_catalog_start(b, header, err) || cc_windows_inventory(b, root, base, err) ||
+    struct cc_catalog *reuse = request->incremental ? request->prior : NULL;
+    if (cc_catalog_start(b, header, err) ||
+        cc_windows_inventory(b, root, base, reuse, &request->reused, err) ||
         cc_catalog_finish(b, header, NULL, err)) {
         return -1;
+    }
+    if (request->prior && request->prior->info.files && !b->info.files) {
+        return cc_fail(err, "The root appears empty. Check the mount and scan again");
     }
     /* The verifier duplicates this exact, still exclusive handle. */
     struct cc_catalog candidate = {.fd = fileno(b->dest), .info = b->info};
@@ -194,20 +303,11 @@ static int write_catalog(struct cc_builder *b, HANDLE root, HANDLE parent, const
     return publish(b->dest, destination, err);
 }
 
-int cc_windows_scan(int n, char **args, struct cc_error *err)
+static int create_catalog(struct request *request, struct cc_error *err)
 {
-    if (n < 5 || !*args[2] ||
-        (n == 5 ? strcmp(args[4], "--whole") : strcmp(args[4], "--exclude"))) {
-        return cc_fail(err, "Choose a new catalog, root, label, comment and explicit scope");
-    }
-    for (int i = 5; i < n; ++i) {
-        if (!cc_valid_path(args[i]) || strpbrk(args[i], "\\:")) {
-            return cc_fail(err, "Enter exact exclusions relative to the root, using /");
-        }
-    }
     int rc = -1;
     struct cc_builder b = {0};
-    wchar_t *input = cc_windows_path(args[1]), *output = cc_windows_path(args[0]);
+    wchar_t *input = cc_windows_path(request->input), *output = cc_windows_path(request->target);
     wchar_t *full = calloc(32768, sizeof(*full)), *leaf = NULL, *destination = NULL;
     wchar_t *base = NULL, *parent = NULL;
     char *source = NULL;
@@ -240,11 +340,15 @@ int cc_windows_scan(int n, char **args, struct cc_error *err)
     }
     b.scratch_dir = parent;
     b.info.root = source;
-    b.info.label = args[2];
-    b.info.note = args[3];
-    b.info.n_exclude = (size_t)n - 5;
-    b.info.exclude = (const char *const *)(args + 5);
-    rc = write_catalog(&b, root, folder, base, destination, err);
+    if (request->prior && !separate(root, (HANDLE)_get_osfhandle(request->prior->fd))) {
+        cc_fail(err, "Move the existing catalog outside the source before refreshing");
+        goto done;
+    }
+    b.info.label = request->label;
+    b.info.note = request->note;
+    b.info.n_exclude = request->count;
+    b.info.exclude = request->exclude;
+    rc = write_catalog(&b, root, folder, base, destination, request, err);
 done:
     if (b.desc) {
         fclose(b.desc);
@@ -271,9 +375,59 @@ done:
     free(full);
     free(output);
     free(input);
-    if (!rc) {
-        printf("scan\t%llu\t%llu\t%llu\n", (unsigned long long)b.info.files,
-               (unsigned long long)b.info.logical_bytes, (unsigned long long)b.info.unverified);
+    if (!rc && !request->review) {
+        printf("scan\t%llu\t%llu\t%llu\t%llu\n", (unsigned long long)b.info.files,
+               (unsigned long long)b.info.logical_bytes, (unsigned long long)b.info.unverified,
+               (unsigned long long)request->reused);
     }
     return rc;
+}
+
+int cc_windows_scan(int n, char **args, struct cc_error *err)
+{
+    if (n < 5 || !*args[2] ||
+        (n == 5 ? strcmp(args[4], "--whole") : strcmp(args[4], "--exclude"))) {
+        return cc_fail(err, "Choose a new catalog, root, label, comment and explicit scope");
+    }
+    for (int i = 5; i < n; ++i) {
+        if (!cc_valid_path(args[i]) || strpbrk(args[i], "\\:")) {
+            return cc_fail(err, "Enter exact exclusions relative to the root, using /");
+        }
+    }
+    struct request request = {.target = args[0],
+                              .input = args[1],
+                              .label = args[2],
+                              .note = args[3],
+                              .count = (size_t)n - 5,
+                              .exclude = (const char *const *)(args + 5)};
+    return create_catalog(&request, err);
+}
+
+int cc_windows_refresh(struct cc_catalog *catalog, bool review, int n, char **args,
+                       struct cc_error *err)
+{
+    if (n != (review ? 3 : 4) ||
+        (strcmp(args[2], "--incremental") && strcmp(args[2], "--rehash"))) {
+        return cc_fail(err, "Choose a root, unused catalog, hashing policy and review token");
+    }
+    if (cc_catalog_verify(catalog, err)) {
+        return -1;
+    }
+    const struct cc_info *prior = &catalog->info;
+    for (size_t i = 0; i < prior->n_exclude; ++i) {
+        if (strpbrk(prior->exclude[i], "\\:")) {
+            return cc_fail(err, "The saved exclusions cannot be applied to a Windows source");
+        }
+    }
+    struct request request = {.target = args[1],
+                              .input = args[0],
+                              .label = prior->label,
+                              .note = prior->note,
+                              .count = prior->n_exclude,
+                              .exclude = prior->exclude,
+                              .review = review,
+                              .prior = catalog,
+                              .ticket = review ? NULL : args[3],
+                              .incremental = !strcmp(args[2], "--incremental")};
+    return create_catalog(&request, err);
 }

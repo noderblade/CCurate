@@ -1,4 +1,5 @@
 #include "ccurate/project.h"
+#include "members.h"
 #include "sets.h"
 #include <inttypes.h>
 #include <stdlib.h>
@@ -191,6 +192,7 @@ static int coverage(struct cc_project *p, struct cc_summary *s, struct cursor *c
  * membership using only current, full-length keys from the merge. */
 struct group_filter {
     cc_group_fn visit;
+    cc_member_fn member;
     bool pair, single, explorer;
     size_t top, left, side;
     uint64_t value;
@@ -314,7 +316,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
                  cc_match_fn visit, void *context, bool capacity, const struct group_filter *filter,
                  struct cc_totals *totals, struct cc_error *err)
 {
-    bool listing = visit || (filter && filter->visit);
+    bool listing = visit || (filter && (filter->visit || filter->member));
     size_t count = n ? (size_t)n : p->count;
     if (count > p->count || count > 4096)
         return cc_fail(err, "Invalid comparison size");
@@ -425,8 +427,8 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
         }
         if (!min || (listing && !limit))
             break;
-        if (cc_active_job && cc_active_job->progress && ((filter && filter->visit) || totals) &&
-            !(++examined & 65535))
+        if (cc_active_job && cc_active_job->progress &&
+            ((filter && (filter->visit || filter->member)) || totals) && !(++examined & 65535))
             cc_progress("Comparing content    /    %" PRIu64 " distinct groups", examined);
         struct cc_group first = {0};
         struct cc_key key = *min;
@@ -473,6 +475,14 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
                 if (active)
                     sift(c, heap, active, 0);
             }
+        }
+        if (filter && filter->member) {
+            for (size_t j = 0; j < k; ++j) {
+                size_t id = members[j];
+                if (filter->member(context, &key, id, c[id].ordinal, !j, k, err))
+                    goto done;
+            }
+            continue;
         }
         if (listing) {
             if (!included(filter, members, k, occurrences))
@@ -712,6 +722,12 @@ int cc_combinations(struct cc_project *p, int n, char **ids, uint64_t offset, ui
     }
     return merge(p, n, ids, offset, limit, NULL, NULL, false, NULL, NULL, err);
 }
+int cc_visit_members(struct cc_project *p, cc_member_fn visit, void *ctx, struct cc_error *err)
+{
+    struct group_filter filter = {.member = visit};
+    return merge(p, 0, NULL, 0, UINT64_MAX, NULL, ctx, false, &filter, NULL, err);
+}
+
 int cc_scope_totals(struct cc_project *p, int n, char **ids, struct cc_totals *out,
                     struct cc_error *err)
 {

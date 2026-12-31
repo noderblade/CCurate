@@ -656,6 +656,34 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
         cc_search_close(q);
         return result;
     }
+    if (!strcmp(op, "usage-groups") && (n == 3 || (n >= 5 && n <= 10))) {
+        if (n >= 5 && (cc_decimal(args[3], &offset) || cc_decimal(args[4], &limit)))
+            goto bad;
+        bool eligible = n >= 7 && !strcmp(args[5], "--eligible-report");
+        if (n >= 7 && !eligible && strcmp(args[5], "--report"))
+            goto bad;
+        int source = -1;
+        if (!strcmp(args[0], "--all")) {
+            if (*args[1])
+                goto bad;
+        } else {
+            source = cc_source_id(p, args[0]);
+            if (source < 0 || !p->sources[source].catalog)
+                return cc_fail(err, "Locate the source catalog first");
+            uint64_t start, length;
+            if (cc_children(p->sources[source].catalog, args[1], &start, &length, err))
+                return cc_fail(err, "Cannot read directory");
+        }
+        const char *child = NULL;
+        if (n >= 9) {
+            if (source < 0 || strcmp(args[7], "--children"))
+                goto bad;
+            child = args[8];
+        }
+        const char *filter = n == 10 || n == 8 || n == 6 ? args[n - 1] : NULL;
+        return cc_usage_groups(p, source, args[1], args[2], offset, limit, filter,
+                               n >= 7 ? args[6] : NULL, eligible, child, err);
+    }
     if (n < 1)
         goto bad;
     int id = cc_source_id(p, args[0]);
@@ -786,15 +814,6 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
         if (n == 3 && cc_decimal(args[2], &limit))
             goto bad;
         return usage(c, first, count, limit, err);
-    }
-    if (!strcmp(op, "usage-groups") && (n == 3 || (n >= 5 && n <= 8))) {
-        if (n >= 5 && (cc_decimal(args[3], &offset) || cc_decimal(args[4], &limit)))
-            goto bad;
-        if (n >= 7 && strcmp(args[5], "--report"))
-            goto bad;
-        const char *filter = n == 8 ? args[7] : n == 6 ? args[5] : NULL;
-        return cc_usage_groups(p, id, args[1], args[2], offset, limit, filter,
-                               n >= 7 ? args[6] : NULL, err);
     }
     if (!strcmp(op, "list") && (n == 2 || n == 4)) {
         if (n == 4 && (cc_decimal(args[2], &offset) || cc_decimal(args[3], &limit)))

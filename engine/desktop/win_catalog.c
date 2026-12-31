@@ -9,7 +9,8 @@
  * intact so non-UTF-8 POSIX names survive a round trip through GTK. */
 enum reader_op {
     reader_info, reader_list, reader_show, reader_locations, reader_verify,
-    reader_find, reader_repeats, reader_sources, reader_decisions, reader_scope, reader_scan
+    reader_find, reader_repeats, reader_sources, reader_decisions, reader_scope, reader_scan,
+    reader_refresh_review
 };
 
 struct catalog_view {
@@ -22,6 +23,8 @@ struct catalog_view {
     gboolean stopped, project, ledger;
     GtkWidget *scan, *root_path, *new_catalog, *name, *comment, *whole, *restricted;
     GtkWidget *tree, *branch, *review, *confirm, *open, *more;
+    GtkWidget *refresh, *incremental, *identity_fields, *scope_fields, *tree_scroll;
+    char *ticket;
     GHashTable *rules, *checks;
     GDataInputStream *progress;
     gboolean changing, reviewed;
@@ -59,6 +62,7 @@ static void free_catalog_view(gpointer data)
     g_free(v->reader);
     g_free(v->file);
     g_free(v->token);
+    g_free(v->ticket);
     g_free(v->directory);
     g_free(v->item);
     g_free(v->pattern);
@@ -84,6 +88,8 @@ static void reset_catalog(GtkEditable *entry, gpointer data)
     if (v->child)
         cancel_reader(v->cancel, v);
     g_clear_pointer(&v->token, g_free);
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(v->refresh), FALSE);
+    gtk_widget_set_sensitive(v->refresh, FALSE);
     clear_box(v->summary);
     clear_box(v->table);
     clear_box(v->properties);
@@ -432,6 +438,32 @@ static void show_page(struct catalog_view *v, char **lines)
 
 static void show_scope(struct catalog_view *v, char **lines);
 
+static void show_refresh(struct catalog_view *v, char **lines)
+{
+    g_autoptr(GString) summary = g_string_new(NULL);
+    for (guint i = 0; lines[i]; ++i) {
+        g_auto(GStrv) entry = fields(lines[i], 2);
+        if (!entry)
+            continue;
+        if (!strcmp(entry[0], "review")) {
+            replace(&v->ticket, entry[1]);
+            continue;
+        }
+        g_autofree char *display = cc_display_path(entry[1]);
+        g_string_append_printf(summary, "%s    %s\n", entry[0], display);
+    }
+    if (!v->ticket || !*v->ticket) {
+        g_clear_pointer(&v->ticket, g_free);
+        gtk_label_set_text(GTK_LABEL(v->status), "The reader did not confirm the refresh scope.");
+        return;
+    }
+    g_string_append(summary, "The old catalog and linked projects will stay unchanged. "
+                             "Use Locate in each project after inspecting the new catalog.");
+    gtk_label_set_text(GTK_LABEL(v->review), summary->str);
+    gtk_button_set_label(GTK_BUTTON(v->confirm), "Confirm refresh");
+    gtk_label_set_text(GTK_LABEL(v->status), "Review the root, scope and destination before scanning.");
+}
+
 static void reader_complete(GObject *source, GAsyncResult *result, gpointer data)
 {
     GWeakRef *ref = data;
@@ -481,12 +513,17 @@ static void reader_complete(GObject *source, GAsyncResult *result, gpointer data
         show_scope(v, lines);
         return;
     }
+    if (v->op == reader_refresh_review) {
+        show_refresh(v, lines);
+        return;
+    }
     if (v->op == reader_info) {
         show_summary(v, lines);
         if (!v->token || !*v->token) {
             gtk_label_set_text(GTK_LABEL(v->status), "This file did not supply a publication.");
             return;
         }
+        gtk_widget_set_sensitive(v->refresh, !v->project && !v->ledger);
         GtkWidget *nav = row(v->controls, 6);
         reader_button(v, nav, v->ledger ? "Archive index" : v->project ? "Virtual output" : "Root",
                       reader_list, ".");
@@ -613,8 +650,16 @@ static void read_catalog(struct catalog_view *v, enum reader_op op)
 static void invalidate_scan(GtkWidget *widget, gpointer data)
 {
     struct catalog_view *v = data;
+    if (v->child && v->op == reader_refresh_review)
+        cancel_reader(v->cancel, v);
     v->reviewed = FALSE;
-    gtk_button_set_label(GTK_BUTTON(v->confirm), "Review scan");
+    g_clear_pointer(&v->ticket, g_free);
+    gboolean refresh = gtk_check_button_get_active(GTK_CHECK_BUTTON(v->refresh));
+    gtk_widget_set_visible(v->identity_fields, !refresh);
+    gtk_widget_set_visible(v->scope_fields, !refresh);
+    gtk_widget_set_visible(v->tree_scroll, !refresh);
+    gtk_widget_set_visible(v->incremental, refresh);
+    gtk_button_set_label(GTK_BUTTON(v->confirm), refresh ? "Review refresh" : "Review scan");
     gtk_label_set_text(GTK_LABEL(v->review), "");
     if (widget == v->root_path) {
         if (v->child && v->op == reader_scope) {
@@ -779,6 +824,24 @@ static void review_scan(GtkWidget *button, gpointer data)
     const char *comment = gtk_editable_get_text(GTK_EDITABLE(v->comment));
     gboolean whole = gtk_check_button_get_active(GTK_CHECK_BUTTON(v->whole));
     gboolean restricted = gtk_check_button_get_active(GTK_CHECK_BUTTON(v->restricted));
+    if (gtk_check_button_get_active(GTK_CHECK_BUTTON(v->refresh))) {
+        if (!v->file || !v->token || v->project || v->ledger ||
+            !g_path_is_absolute(base) || !g_path_is_absolute(target)) {
+            gtk_label_set_text(GTK_LABEL(v->status),
+                               "Open a catalog and choose the source root and a new catalog path.");
+            return;
+        }
+        const char *mode = gtk_check_button_get_active(GTK_CHECK_BUTTON(v->incremental))
+                               ? "--incremental" : "--rehash";
+        gboolean approved = v->ticket != NULL;
+        const char *args[] = {v->reader, "--publication", v->token,
+                              approved ? "refresh" : "review-refresh", v->file, base, target,
+                              mode, v->ticket, NULL};
+        launch_reader(v, args, approved ? reader_scan : reader_refresh_review);
+        if (approved)
+            invalidate_scan(NULL, v);
+        return;
+    }
     if (!g_path_is_absolute(base) || !g_path_is_absolute(target) || !*title ||
         (!whole && (!restricted || !g_hash_table_size(v->rules)))) {
         gtk_label_set_text(GTK_LABEL(v->status),
@@ -816,28 +879,35 @@ static void scan_form(struct catalog_view *v)
 {
     v->rules = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     v->checks = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-    v->scan = put(v->body, gtk_expander_new("Scan a source into a new catalog"), NULL);
+    v->scan = put(v->body, gtk_expander_new("Scan or refresh a source into a new catalog"), NULL);
     GtkWidget *form = column(NULL, 5);
     gtk_expander_set_child(GTK_EXPANDER(v->scan), form);
+    GtkWidget *mode = row(form, 8);
+    v->refresh = put(mode, gtk_check_button_new_with_label("Refresh open catalog"), NULL);
+    gtk_widget_set_sensitive(v->refresh, FALSE);
+    v->incremental = put(mode, gtk_check_button_new_with_label(
+        "Reuse unchanged verified hashes instead of rehashing all files"), NULL);
     GtkWidget *file_row = row(form, 6);
     v->root_path = input(file_row, "Source folder", "");
     choose(file_row, v->root_path, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
     v->new_catalog = input(file_row, "Unused .cci outside the source", "");
     choose(file_row, v->new_catalog, GTK_FILE_CHOOSER_ACTION_SAVE);
-    GtkWidget *names = row(form, 6);
+    GtkWidget *names = v->identity_fields = row(form, 6);
     v->name = input(names, "Source name", "");
     v->comment = input(names, "Comment (optional)", "");
-    GtkWidget *scope = row(form, 8);
+    GtkWidget *controls = row(form, 8);
+    GtkWidget *scope = v->scope_fields = row(controls, 8);
     v->whole = put(scope, gtk_check_button_new_with_label("Whole root"), NULL);
     v->restricted = put(scope, gtk_check_button_new_with_label("Exclude selected paths"), NULL);
     gtk_check_button_set_group(GTK_CHECK_BUTTON(v->restricted), GTK_CHECK_BUTTON(v->whole));
     GtkWidget *expand = action(scope, "Browse scope", "link", G_CALLBACK(expand_scope), v);
-    v->confirm = action(scope, "Review scan", "primary", G_CALLBACK(review_scan), v);
+    v->confirm = action(controls, "Review scan", "primary", G_CALLBACK(review_scan), v);
     GtkWidget *columns = row(form, 8);
     v->tree = column(NULL, 4);
     g_object_set_data(G_OBJECT(expand), "branch", v->tree);
     g_object_set_data(G_OBJECT(v->tree), "expand", expand);
-    gtk_widget_set_size_request(scroll(columns, v->tree), 270, 125);
+    v->tree_scroll = scroll(columns, v->tree);
+    gtk_widget_set_size_request(v->tree_scroll, 270, 125);
     v->review = caption(NULL, "mono", "%s", "");
     gtk_label_set_ellipsize(GTK_LABEL(v->review), PANGO_ELLIPSIZE_NONE);
     gtk_label_set_wrap(GTK_LABEL(v->review), TRUE);
@@ -852,6 +922,9 @@ static void scan_form(struct catalog_view *v)
     }
     g_signal_connect(v->whole, "toggled", G_CALLBACK(scope_toggle), v);
     g_signal_connect(v->restricted, "toggled", G_CALLBACK(scope_toggle), v);
+    g_signal_connect(v->refresh, "toggled", G_CALLBACK(invalidate_scan), v);
+    g_signal_connect(v->incremental, "toggled", G_CALLBACK(invalidate_scan), v);
+    invalidate_scan(NULL, v);
 }
 
 void win_catalog_home(struct desk *d)

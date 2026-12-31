@@ -21,6 +21,9 @@ static const char help[] =
 #ifdef _WIN32
     "ccurate-reader scan NEW_CATALOG ROOT LABEL COMMENT --whole|--exclude PATH [PATH ...]\n"
     "ccurate-reader scope ROOT RELATIVE_FOLDER OFFSET\n"
+    "ccurate-reader --publication TOKEN review-refresh CATALOG ROOT NEW_CATALOG MODE\n"
+    "ccurate-reader --publication TOKEN refresh CATALOG ROOT NEW_CATALOG MODE REVIEW\n"
+    "Use --incremental or --rehash for MODE. The new path must be unused.\n"
     "Only the primary stream is indexed. Reparse points are never followed.\n"
 #endif
     "ccurate-reader info|verify CATALOG\n"
@@ -35,6 +38,8 @@ static const char help[] =
     "ccurate-reader archive-find LEDGER TEXT [OFFSET LIMIT]\n"
     "ccurate-reader archive-repeats|archive-sources|archive-events LEDGER [OFFSET LIMIT]\n"
     "ccurate-reader archive-show LEDGER DESTINATION\n"
+    "ccurate-reader archive-payload LEDGER DESTINATION ARCHIVE_ROOT\n"
+    "ccurate-reader archive-payloads LEDGER ARCHIVE_ROOT\n"
     "ccurate-reader archive-origins LEDGER DESTINATION [OFFSET LIMIT]\n"
     "ccurate-reader project-info|project-verify PROJECT\n"
     "ccurate-reader project-plan PROJECT [DIRECTORY [OFFSET LIMIT]]\n"
@@ -47,7 +52,8 @@ static const char help[] =
     "Use . for the catalog root. Paths inside the catalog use / and %HH byte escapes.\n"
     "Use %25 for a percent sign. Pages default to 100 entries with zero-based offsets.\n"
     "Rows show type, path, length, verification flag, SHA-512, mode, UID, GID and mtime (ns).\n"
-    "verify checks the index. Only check-file reads a separately supplied file.\n";
+    "verify checks the index. check-file reads a separately supplied file.\n"
+    "archive-payload and archive-payloads compare bytes only under a matching live root.\n";
 
 void cc_reader_escape(const char *text)
 {
@@ -392,8 +398,16 @@ int main(int argc, char **argv)
         rc = cc_catalog_open(argv[2], &catalog, &err);
         if (!rc && publication && strcmp(publication, cc_catalog_info(catalog)->token))
             rc = cc_fail(&err, "The catalog publication changed. Open the catalog again.");
-        if (!rc)
+#ifdef _WIN32
+        if (!rc && publication &&
+            (!strcmp(argv[1], "review-refresh") || !strcmp(argv[1], "refresh"))) {
+            rc = cc_windows_refresh(catalog, !strcmp(argv[1], "review-refresh"), argc - 3,
+                                    argv + 3, &err);
+        } else
+#endif
+        if (!rc) {
             rc = query(catalog, argv[1], argc - 3, argv + 3, &err);
+        }
         cc_catalog_close(catalog);
     }
     if (rc)

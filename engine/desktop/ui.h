@@ -96,7 +96,8 @@ struct desk {
     guint64 planned, placements, project_bytes;
     unsigned generation, revision, busy, loading;
     int active;
-    guint palette, family;
+    guint palette, family, font_weight;
+    PangoStyle font_style;
     double scale;
     void (*rescale)(struct desk *d);
     char *custom_font;

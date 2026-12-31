@@ -25,6 +25,8 @@ struct directory {
 
 struct scan {
     struct cc_builder *builder;
+    struct cc_catalog *previous;
+    uint64_t reused;
     struct directory *head, *tail;
     const wchar_t *base;
     ULONGLONG started, reported;
@@ -295,6 +297,31 @@ static int read_file(struct scan *s, const struct child *child, struct cc_entry 
         e->read_issue = CC_READ_CHANGED;
         return 0;
     }
+    if (s->previous && !retry) {
+        struct cc_entry prior = {0};
+        int found = cc_lookup(s->previous, e->path, &prior, err);
+        if (found < 0) {
+            CloseHandle(h);
+            return -1;
+        }
+        bool reuse = !found && prior.kind == CC_FILE && prior.verified &&
+                     !(prior.meta_flags & CC_META_INCOMPLETE) && prior.key.size == e->key.size &&
+                     prior.mtime_ns == e->mtime_ns && prior.ctime_ns == e->ctime_ns &&
+                     prior.btime_ns == e->btime_ns && prior.mode == e->mode &&
+                     stable(h, &child->identity, &e->key.size);
+        if (reuse) {
+            cc_reuse_fields(&prior, e, -1);
+            e->key = prior.key;
+            e->format_hint = prior.format_hint;
+            e->verified = true;
+            ++s->reused;
+        }
+        cc_entry_clear(&prior);
+        if (reuse) {
+            CloseHandle(h);
+            return 0;
+        }
+    }
     int fd = _open_osfhandle((intptr_t)h, _O_BINARY | _O_RDONLY | _O_NOINHERIT);
     if (fd < 0) {
         CloseHandle(h);
@@ -338,7 +365,41 @@ static int enqueue(struct scan *s, const struct identity *id, const char *path, 
     return 0;
 }
 
-static int observe(struct scan *s, const struct child *child, struct cc_error *err)
+/* NTFS can cache an older child folder timestamp in its parent's name
+ * index. Confirm the enumerated volume and file number, then take all
+ * timestamps from the directory itself. A subsequent visit must match
+ * this handle observation both before and after the listing. */
+static int observe_directory(struct scan *s, struct child *child, const char *relative,
+                             struct cc_error *err)
+{
+    wchar_t *path = live_path(s, relative);
+    HANDLE h = path ? cc_windows_directory(path) : INVALID_HANDLE_VALUE;
+    DWORD code = GetLastError();
+    free(path);
+    if (h == INVALID_HANDLE_VALUE)
+        return cc_fail(err, "Cannot open folder %s (Windows error %lu)", relative,
+                       (unsigned long)code);
+    struct identity id;
+    FILE_BASIC_INFO basic;
+    int rc = 0;
+    if (!identify(h, &id, NULL, true) ||
+        !GetFileInformationByHandleEx(h, FileBasicInfo, &basic, sizeof(basic))) {
+        rc = cc_fail(err, "Cannot read folder metadata at %s", relative);
+    } else if (id.id != child->identity.id || id.volume != child->identity.volume) {
+        rc = cc_fail(err, "Folder volume or file number changed at %s", relative);
+    } else if (id.modified != basic.LastWriteTime.QuadPart || id.changed != basic.ChangeTime.QuadPart) {
+        rc = cc_fail(err, "Folder changed while reading metadata at %s", relative);
+    } else {
+        child->identity = id;
+        child->attributes = basic.FileAttributes;
+        child->accessed = basic.LastAccessTime.QuadPart;
+        child->created = basic.CreationTime.QuadPart;
+    }
+    CloseHandle(h);
+    return rc;
+}
+
+static int observe(struct scan *s, struct child *child, struct cc_error *err)
 {
     struct cc_entry e = {.path = cc_join(s->head->relative, child->name)};
     if (!e.path) {
@@ -348,8 +409,12 @@ static int observe(struct scan *s, const struct child *child, struct cc_error *e
         cc_entry_clear(&e);
         return 0;
     }
-    int rc = metadata(child, &e, err);
     DWORD attributes = child->attributes;
+    bool folder = (attributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                  !(attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE));
+    int rc = folder ? observe_directory(s, child, e.path, err) : 0;
+    if (!rc)
+        rc = metadata(child, &e, err);
     if (!rc && (attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE))) {
         e.kind = CC_SPECIAL;
     } else if (!rc && (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
@@ -404,9 +469,9 @@ static int visit(struct scan *s, HANDLE folder, struct cc_error *err)
 }
 
 int cc_windows_inventory(struct cc_builder *b, HANDLE root, const wchar_t *base,
-                         struct cc_error *err)
+                         struct cc_catalog *previous, uint64_t *reused, struct cc_error *err)
 {
-    struct scan s = {.builder = b, .base = base, .started = GetTickCount64()};
+    struct scan s = {.builder = b, .base = base, .previous = previous, .started = GetTickCount64()};
     struct identity id;
     if (!identify(root, &id, NULL, true)) {
         return cc_fail(err, "Cannot establish source identity");
@@ -428,6 +493,7 @@ int cc_windows_inventory(struct cc_builder *b, HANDLE root, const wchar_t *base,
         free(d->relative);
         free(d);
     }
+    *reused = s.reused;
     return rc;
 }
 

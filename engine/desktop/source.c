@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "folder_picker.h"
 #include "attempts.h"
 #include "links.h"
 
@@ -64,8 +65,23 @@ static void pick(GtkWidget *button, gpointer data)
 
 #endif
 
+void cc_browse_folder(GtkWidget *entry)
+{
+    cc_show_picker(entry, G_CALLBACK(pick));
+}
+
+static void browse_clicked(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    cc_browse_folder(data);
+}
+
 void choose(GtkWidget *parent, GtkWidget *entry, GtkFileChooserAction mode)
 {
+    if (mode == GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER) {
+        action(parent, "Browse…", "border", G_CALLBACK(browse_clicked), entry);
+        return;
+    }
     GtkWidget *button = action(parent, "Browse…", "border", G_CALLBACK(pick), entry);
     g_object_set_data(G_OBJECT(button), "mode", GINT_TO_POINTER(mode));
 }
@@ -225,6 +241,8 @@ static void show_form(GtkWidget *button, gpointer data)
     gtk_label_set_max_width_chars(GTK_LABEL(status), 50);
     gtk_label_set_ellipsize(GTK_LABEL(status), PANGO_ELLIPSIZE_NONE);
     g_object_set_data(G_OBJECT(d->home), "form-status", status);
+    g_object_set_data(G_OBJECT(d->home), "home-location", subject);
+    g_object_set_data(G_OBJECT(d->home), "home-mode", (gpointer)mode);
     g_object_set_data(G_OBJECT(run), "status", status);
     g_object_set_data(G_OBJECT(run), "file", file);
     g_object_set_data(G_OBJECT(run), "name", name);
@@ -250,6 +268,8 @@ static void resume(GtkWidget *button, gpointer data)
 void home_screen(struct desk *d)
 {
     g_object_set_data(G_OBJECT(d->home), "form-status", NULL);
+    g_object_set_data(G_OBJECT(d->home), "home-location", NULL);
+    g_object_set_data(G_OBJECT(d->home), "home-mode", NULL);
     gtk_widget_set_sensitive(d->home, TRUE);
     gtk_widget_set_visible(d->destination_hint, FALSE);
     gtk_label_set_text(GTK_LABEL(d->project_title), "CCURATE");
@@ -303,6 +323,7 @@ void home_screen(struct desk *d)
         g_autofree char *hint_text = g_strdup_printf("%s    Ctrl+%u", titles[i], i + 1);
         gtk_widget_set_tooltip_text(quick, hint_text);
     }
+    caption(left, "sub", "Alt+S    Browse a source    ·    Alt+D    Browse an archive");
     put(columns, gtk_separator_new(GTK_ORIENTATION_VERTICAL), NULL);
     GtkWidget *right = column(columns, 15);
     gtk_widget_set_size_request(right, 420, -1);
@@ -1284,6 +1305,7 @@ static void source_information(struct page *p, char **s)
 
 void edit_source(struct page *p)
 {
+    g_object_set_data(G_OBJECT(p->box), "mounted-folder", NULL);
     if (p->type == source_details) {
         source_information(p, lookup(p->desk, p->id));
         return;
@@ -1386,6 +1408,7 @@ void edit_source(struct page *p)
         }
         GtkWidget *mount =
             location(box, "MOUNTED ROOT", review_root(s), GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
+        g_object_set_data(G_OBJECT(p->box), "mounted-folder", mount);
         GtkWidget *line = row(box, 5);
         command(line, p, "Bind root", "bind", mount);
         command(line, p, "Disconnect", "unbind", NULL);
@@ -1413,6 +1436,7 @@ void edit_source(struct page *p)
     const char *initial = g_object_get_data(G_OBJECT(d->home), "--source");
     GtkWidget *folder =
         location(box, "MOUNTED ROOT", initial, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
+    g_object_set_data(G_OBJECT(p->box), "mounted-folder", folder);
     g_autofree char *initial_name = initial ? g_path_get_basename(initial) : NULL;
     GtkWidget *name = input(box, "Readable name", initial_name);
     GtkWidget *comment = input(box, "Comment", NULL);

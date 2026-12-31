@@ -642,10 +642,22 @@ static GtkWidget *home_form(struct desk *d, const char *title, const char *submi
     return submit_button;
 }
 
+static GtkWidget *folder_dialog(void);
+
 static void check_home_shortcuts(struct desk *d, const char *target)
 {
     home_clicked(NULL, d);
     settle();
+    const guint keys[] = {GDK_KEY_s, GDK_KEY_d};
+    const char *modes[] = {"--source", "--archive"};
+    for (guint i = 0; i < G_N_ELEMENTS(keys); ++i) {
+        g_assert_true(home_key(d, keys[i], GDK_ALT_MASK));
+        g_autoptr(GtkWidget) chooser = folder_dialog();
+        g_assert_cmpstr(g_object_get_data(G_OBJECT(d->home), "home-mode"), ==, modes[i]);
+        g_signal_emit_by_name(find_widget(chooser, "Cancel", TRUE), "clicked");
+        g_assert_true(gtk_widget_get_visible(d->home));
+        g_assert_false(d->busy);
+    }
     GtkWidget *open = home_form(d, "Open archive", "Inspect archive", target, NULL);
     g_signal_emit_by_name(open, "clicked");
     struct page *physical = current(d, d->active);
@@ -1363,6 +1375,7 @@ static gboolean exercise(gpointer data)
     g_assert_true(d->approved);
     struct page *queue = show(d, jobs, NULL, main_group);
     gtk_editable_set_text(GTK_EDITABLE(queue->entry), target);
+    check_folder_picker(queue, target);
     click(queue, "Verify project database");
     await_widget(queue, "Project database verified", FALSE);
     check_location_proposal(queue, a, target);

@@ -315,7 +315,49 @@ def portable_catalog_links():
     assert rows('status', 'colleague')[0][2] == '1'
     assert 'work/file' in run('locations', 'colleague', uid, 'work/file')
     run('attach', 'primary', 'shelf/renamed.cci', expected=1)
-    print('Shared exclusions review and verified offline catalog relocation passed')
+    # Even a catalog with a matching UUID and publication can carry a
+    # corrupt body. Locating it must leave the entire project intact.
+    saved = Path('primary').read_bytes()
+    damaged = bytearray(before)
+    damaged[-1] ^= 1
+    Path('shelf/damaged.cci').write_bytes(damaged)
+    run('locate', 'primary', uid, 'shelf/damaged.cci', expected=1)
+    assert Path('primary').read_bytes() == saved
+
+    # A successor from another scanner retains the UUID. Reuse an approved
+    # donor only while the bytes match, and keep the original approved mode.
+    Path('disconnected').rename('drive')
+    source = Path('drive/work/file')
+    prior_mode = source.stat().st_mode & 0o777
+    successor = Path('shelf/successor.cci')
+    # Offline description edits must carry native Windows root evidence
+    # through a POSIX rewrite. A new POSIX observation replaces it.
+    native = bytearray(before)
+    evidence = b'WIN1' + (123456789).to_bytes(8, 'little') + uid.encode('ascii')
+    native[336:384] = evidence
+    native[:32] = hashlib.sha256(native[32:4096]).digest()
+    successor.write_bytes(native)
+    assert run('init', 'scanner', 'Independent scanner', '--catalog', successor) == uid
+    run('describe', 'scanner', uid, 'Scanner copy', 'Rechecked')
+    assert successor.read_bytes()[336:384] == evidence
+    run('bind', 'scanner', uid, 'drive')
+    source.chmod(prior_mode ^ 0o040)
+    run('incremental', 'scanner', uid)
+    assert successor.read_bytes()[336:384] == bytes(48)
+    run('attach', 'primary', successor, expected=1)
+    run('locate', 'primary', uid, successor)
+    status = rows('status', 'primary')
+    assert status[0][2] == '1' and status[1][13] == 'changed', status
+    Path('copy').mkdir()
+    first_copy('primary', 'copy')
+    assert Path('copy/preserve').stat().st_mode & 0o777 == prior_mode
+    source.write_bytes(b'changed content')
+    run('incremental', 'scanner', uid)
+    run('locate', 'colleague', uid, successor)
+    assert rows('status', 'colleague')[0][2] == '0'
+    assert rows('plan', 'colleague')[0][2] == str(len(b'portable bytes'))
+    assert Path('shelf/renamed.cci').read_bytes() == before
+    print('Verified offline relocation and same-source successors preserve approved facts')
 
 
 def path_coverage():

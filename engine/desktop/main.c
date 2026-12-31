@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "folder_picker.h"
 #include "attempts.h"
 #include "links.h"
 #include "statistics.h"
@@ -91,6 +92,7 @@ static void highlight_source(struct desk *d, struct page *p)
     }
     if (!d->loading && current(d, d->active) == p) {
         cc_statistics_follow(p);
+        cc_usage_follow(p);
     }
 }
 
@@ -1079,10 +1081,6 @@ void render(struct page *p)
     }
     if (current(d, d->active) == p) {
         highlight_source(d, p);
-    }
-    if (!d->restoring && !d->loading && current(d, d->active) == p &&
-        (p->type == files || p->type == search || p->type == compare || p->type == output)) {
-        cc_usage_follow(p);
     }
 }
 
@@ -3207,6 +3205,7 @@ static void context_help(GtkWidget *popover, gpointer data)
         caption(box, "sub",
                 "Ctrl+R    Incremental source scan   ·   Ctrl+Shift+R    Rehash source");
     }
+    caption(box, "sub", "Alt+S    Choose source folder    ·    Alt+D    Archive or copy target");
     caption(box, "small", "WORKSPACE    /    Ctrl+Alt+N   Save a named layout");
     caption(box, "sub", "Ctrl+Tab    Recent tab   ·   Ctrl+Alt+P    Pin tab   ·   Ctrl+W    Close");
     caption(box, "sub", "Ctrl+Shift+T    Reopen a closed tab   ·   F9    Type a command");
@@ -3234,6 +3233,18 @@ static gboolean home_key(struct desk *d, guint key, GdkModifierType state)
 {
     if (!gtk_widget_get_visible(d->home) || !gtk_widget_is_sensitive(d->home)) {
         return FALSE;
+    }
+    guint lower = gdk_keyval_to_lower(key);
+    if ((state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SHIFT_MASK)) == GDK_ALT_MASK &&
+        (lower == GDK_KEY_s || lower == GDK_KEY_d)) {
+        GObject *home = G_OBJECT(d->home);
+        const char *mode = lower == GDK_KEY_s ? "--source" : "--archive";
+        if (g_strcmp0(g_object_get_data(home, "home-mode"), mode)) {
+            const char *id = lower == GDK_KEY_s ? "home-1" : "home-3";
+            g_signal_emit_by_name(g_object_get_data(home, id), "clicked");
+        }
+        cc_browse_folder(g_object_get_data(home, "home-location"));
+        return TRUE;
     }
     if (key == GDK_KEY_Escape && g_object_get_data(G_OBJECT(d->home), "form-status")) {
         home_screen(d);
@@ -3457,6 +3468,31 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
     gboolean editing = GTK_IS_EDITABLE(focus) || GTK_IS_TEXT_VIEW(focus);
     guint lower = gdk_keyval_to_lower(key);
     GdkModifierType modifiers = state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SHIFT_MASK);
+    if (modifiers == GDK_ALT_MASK && lower == GDK_KEY_s && *d->project) {
+        if (!p || (p->type != scan && p->type != add_source))
+            p = show(d, add_source, NULL, main_group);
+        GtkWidget *folder = g_object_get_data(G_OBJECT(p->box), "mounted-folder");
+        if (folder)
+            cc_browse_folder(folder);
+        else
+            message(d, "Locate the source catalog before selecting its mounted folder.");
+        return TRUE;
+    }
+    if (modifiers == GDK_ALT_MASK && lower == GDK_KEY_d) {
+        if (!p || (p->type != archive && p->type != integrity &&
+                   (p->type != jobs || !p->entry)))
+            p = show(d, d->approved ? jobs : archive, NULL, main_group);
+        GtkWidget *entry = p->entry;
+        if (p->type == integrity)
+            entry = g_object_get_data(G_OBJECT(p->box), "schedule-root");
+        if (p->type == archive) {
+            GtkWidget *to = g_object_get_data(G_OBJECT(p->box), "to");
+            if (to && focus && (focus == to || gtk_widget_is_ancestor(focus, to)))
+                entry = to;
+        }
+        cc_browse_folder(entry);
+        return TRUE;
+    }
     if (*d->project && modifiers == (GDK_CONTROL_MASK | GDK_SHIFT_MASK) && lower == GDK_KEY_t) {
         reopen_tab(NULL, d);
         return TRUE;

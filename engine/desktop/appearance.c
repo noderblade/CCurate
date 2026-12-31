@@ -19,31 +19,187 @@ static gboolean safe_family(const char *name)
     return TRUE;
 }
 
-static GtkWidget *font_menu(GtkWidget *box, struct desk *d)
+static void apply_appearance(GtkWidget *button, gpointer data);
+
+static void append_font(GtkListBox *list, const char *family, const char *face, guint weight,
+                        PangoStyle style, PangoFontDescription *description, struct desk *d,
+                        GtkListBoxRow **active)
 {
-    g_autoptr(GtkStringList) names = gtk_string_list_new(families);
+    GtkWidget *item = gtk_list_box_row_new();
+    g_autofree char *title = face ? g_strdup_printf("%s    %s", family, face) : g_strdup(family);
+    GtkWidget *text = gtk_label_new(title);
+    gtk_label_set_xalign(GTK_LABEL(text), 0);
+    gtk_label_set_ellipsize(GTK_LABEL(text), PANGO_ELLIPSIZE_END);
+    gtk_widget_set_tooltip_text(text, title);
+    g_autoptr(PangoAttrList) attrs = pango_attr_list_new();
+    if (description) {
+        pango_attr_list_insert(attrs, pango_attr_font_desc_new(description));
+    } else {
+        pango_attr_list_insert(attrs, pango_attr_family_new(family));
+    }
+    gtk_label_set_attributes(GTK_LABEL(text), attrs);
+    GObject *obj = G_OBJECT(item);
+    g_object_set_data_full(obj, "family", g_strdup(family), g_free);
+    g_object_set_data_full(obj, "search", g_utf8_casefold(title, -1), g_free);
+    g_object_set_data(obj, "weight", GUINT_TO_POINTER(weight));
+    g_object_set_data(obj, "style", GINT_TO_POINTER(style));
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(item), text);
+    gtk_list_box_append(list, item);
+    const char *current = d->custom_font ? d->custom_font : families[d->family];
+    if (!strcmp(family, current) &&
+        (!*active || (weight == d->font_weight && style == d->font_style))) {
+        *active = GTK_LIST_BOX_ROW(item);
+    }
+}
+
+static void fill_fonts(GtkListBox *list, struct desk *d)
+{
     PangoContext *context = gtk_widget_get_pango_context(d->window);
     PangoFontFamily **fonts = NULL;
     int count = 0;
+    GtkListBoxRow *active = NULL;
+    g_object_set_data(G_OBJECT(list), "loading", GINT_TO_POINTER(1));
+    GtkWidget *child;
+    while ((child = GTK_WIDGET(gtk_list_box_get_row_at_index(list, 0)))) {
+        gtk_list_box_remove(list, child);
+    }
+    for (guint i = 0; families[i]; ++i) {
+        append_font(list, families[i], NULL, 0, PANGO_STYLE_NORMAL, NULL, d, &active);
+    }
     pango_context_list_families(context, &fonts, &count);
-    guint active = d->family;
     for (int i = 0; i < count; ++i) {
         const char *name = pango_font_family_get_name(fonts[i]);
-        if (!pango_font_family_is_monospace(fonts[i]) || !safe_family(name) ||
-            g_strv_contains(families, name)) {
+        if (!pango_font_family_is_monospace(fonts[i]) || !safe_family(name)) {
             continue;
         }
-        if (!g_strcmp0(d->custom_font, name)) {
-            active = g_list_model_get_n_items(G_LIST_MODEL(names));
+        PangoFontFace **faces = NULL;
+        int n = 0;
+        pango_font_family_list_faces(fonts[i], &faces, &n);
+        for (int j = 0; j < n; ++j) {
+            g_autoptr(PangoFontDescription) desc = pango_font_face_describe(faces[j]);
+            guint weight = pango_font_description_get_weight(desc);
+            PangoStyle style = pango_font_description_get_style(desc);
+            if (weight == PANGO_WEIGHT_NORMAL && style == PANGO_STYLE_NORMAL &&
+                g_strv_contains(families, name)) {
+                continue;
+            }
+            append_font(list, name, pango_font_face_get_face_name(faces[j]), weight, style, desc, d,
+                        &active);
         }
-        gtk_string_list_append(names, name);
+        g_free(faces);
     }
     g_free(fonts);
-    GtkWidget *menu =
-        put(box, gtk_drop_down_new(G_LIST_MODEL(g_steal_pointer(&names)), NULL), NULL);
-    gtk_drop_down_set_enable_search(GTK_DROP_DOWN(menu), TRUE);
-    gtk_drop_down_set_selected(GTK_DROP_DOWN(menu), active);
-    return menu;
+    gtk_list_box_select_row(list, active ? active : gtk_list_box_get_row_at_index(list, 1));
+    g_object_set_data(G_OBJECT(list), "loading", NULL);
+}
+
+static gboolean font_visible(GtkListBoxRow *item, gpointer data)
+{
+    const char *term = g_object_get_data(G_OBJECT(data), "term");
+    return !term || strstr(g_object_get_data(G_OBJECT(item), "search"), term) != NULL;
+}
+
+static void font_filter(GtkEditable *entry, gpointer data)
+{
+    GtkListBox *list = data;
+    g_object_set_data_full(G_OBJECT(list), "term",
+                           g_utf8_casefold(gtk_editable_get_text(entry), -1), g_free);
+    gtk_list_box_invalidate_filter(list);
+}
+
+static void refresh_fonts(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    GtkListBox *list = data;
+    struct desk *d = g_object_get_data(G_OBJECT(list), "desk");
+    PangoContext *context = gtk_widget_get_pango_context(d->window);
+    pango_font_map_changed(pango_context_get_font_map(context));
+    fill_fonts(list, d);
+}
+
+static void font_confirm(GtkListBox *list, GtkListBoxRow *item, gpointer data)
+{
+    if (item && gtk_widget_get_child_visible(GTK_WIDGET(item))) {
+        gtk_list_box_select_row(list, item);
+        GtkWidget *apply = data;
+        apply_appearance(apply, g_object_get_data(G_OBJECT(apply), "desk"));
+    }
+}
+
+static gboolean font_key(GtkEventControllerKey *keys, guint key, guint code, GdkModifierType state,
+                         gpointer data)
+{
+    (void)keys;
+    (void)code;
+    GtkListBox *list = data;
+    GtkEditable *entry = g_object_get_data(G_OBJECT(list), "entry");
+    if (key == GDK_KEY_F5) {
+        refresh_fonts(NULL, list);
+        return TRUE;
+    }
+    if ((state & GDK_CONTROL_MASK) && gdk_keyval_to_lower(key) == GDK_KEY_u) {
+        gtk_editable_set_text(entry, "");
+        gtk_widget_grab_focus(GTK_WIDGET(entry));
+        return TRUE;
+    }
+    if (key != GDK_KEY_Down && key != GDK_KEY_Up && key != GDK_KEY_Return &&
+        key != GDK_KEY_KP_Enter) {
+        return FALSE;
+    }
+    GtkListBoxRow *selected = gtk_list_box_get_selected_row(list);
+    gboolean enter = key == GDK_KEY_Return || key == GDK_KEY_KP_Enter;
+    int step = key == GDK_KEY_Up ? -1 : 1;
+    GtkWidget *target = GTK_WIDGET(selected);
+    if (!target || !gtk_widget_get_child_visible(target)) {
+        target = step > 0 ? gtk_widget_get_first_child(GTK_WIDGET(list))
+                          : gtk_widget_get_last_child(GTK_WIDGET(list));
+    } else if (!enter) {
+        target =
+            step > 0 ? gtk_widget_get_next_sibling(target) : gtk_widget_get_prev_sibling(target);
+    }
+    for (; target; target = step > 0 ? gtk_widget_get_next_sibling(target)
+                                     : gtk_widget_get_prev_sibling(target)) {
+        if (!GTK_IS_LIST_BOX_ROW(target) || !gtk_widget_get_child_visible(target)) {
+            continue;
+        }
+        gtk_list_box_select_row(list, GTK_LIST_BOX_ROW(target));
+        GtkScrolledWindow *frame = g_object_get_data(G_OBJECT(list), "frame");
+        GtkAdjustment *pos = gtk_scrolled_window_get_vadjustment(frame);
+        graphene_rect_t bounds;
+        if (gtk_widget_compute_bounds(target, GTK_WIDGET(list), &bounds)) {
+            gtk_adjustment_clamp_page(pos, bounds.origin.y, bounds.origin.y + bounds.size.height);
+        }
+        if (enter) {
+            g_signal_emit_by_name(list, "row-activated", target);
+        }
+        break;
+    }
+    return TRUE;
+}
+
+static GtkWidget *font_menu(GtkWidget *box, struct desk *d)
+{
+    GtkWidget *section = column(box, 4);
+    GtkWidget *bar = row(section, 4);
+    GtkWidget *entry = input(bar, "Filter families and styles", "");
+    GtkWidget *list = gtk_list_box_new();
+    gtk_list_box_set_activate_on_single_click(GTK_LIST_BOX(list), FALSE);
+    gtk_list_box_set_placeholder(GTK_LIST_BOX(list),
+                                 gtk_label_new("No matching fonts. Ctrl+U clears the filter."));
+    GtkWidget *frame = scroll(section, list);
+    gtk_widget_set_size_request(frame, 260, 104);
+    g_object_set_data(G_OBJECT(list), "frame", frame);
+    g_object_set_data(G_OBJECT(list), "entry", entry);
+    g_object_set_data(G_OBJECT(list), "desk", d);
+    fill_fonts(GTK_LIST_BOX(list), d);
+    gtk_list_box_set_filter_func(GTK_LIST_BOX(list), font_visible, list, NULL);
+    action(bar, "Refresh    F5", "border", G_CALLBACK(refresh_fonts), list);
+    g_signal_connect_object(entry, "changed", G_CALLBACK(font_filter), list, 0);
+    GtkEventController *keys = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(font_key), list);
+    gtk_widget_add_controller(section, keys);
+    return list;
 }
 
 void restore_appearance(struct desk *d, GKeyFile *key)
@@ -57,6 +213,13 @@ void restore_appearance(struct desk *d, GKeyFile *key)
     d->family = g_key_file_get_integer(key, "ui", "font", NULL);
     if (d->family >= G_N_ELEMENTS(families) - 1)
         d->family = 0;
+    d->font_weight = g_key_file_get_integer(key, "ui", "font-weight", NULL);
+    if (d->font_weight > 1000 || d->font_weight < 100)
+        d->font_weight = 0;
+    int style = g_key_file_get_integer(key, "ui", "font-style", NULL);
+    d->font_style = style == PANGO_STYLE_ITALIC || style == PANGO_STYLE_OBLIQUE
+                        ? (PangoStyle)style
+                        : PANGO_STYLE_NORMAL;
     g_clear_pointer(&d->custom_font, g_free);
     g_autofree char *name = g_key_file_get_string(key, "ui", "font-name", NULL);
     if (safe_family(name)) {
@@ -70,6 +233,8 @@ void save_appearance(const struct desk *d, GKeyFile *key)
 {
     g_key_file_set_integer(key, "ui", "palette", d->palette);
     g_key_file_set_integer(key, "ui", "font", d->family);
+    g_key_file_set_integer(key, "ui", "font-weight", d->font_weight);
+    g_key_file_set_integer(key, "ui", "font-style", d->font_style);
     if (d->custom_font) {
         g_key_file_set_string(key, "ui", "font-name", d->custom_font);
     }
@@ -88,8 +253,18 @@ char *appearance_css(struct desk *d)
         d->scale = 100;
     g_autoptr(GString) css = g_string_new(NULL);
     if (d->family)
-        g_string_append_printf(css, ".cc, .cc * {font-family:\"%s\",monospace;}",
+        g_string_append_printf(css,
+                               "window.cc, .cc notebook, .cc stack, .cc *, .cc .mono, .cc .small "
+                               "{font-family:\"%s\",monospace;}",
                                d->custom_font ? d->custom_font : families[d->family]);
+    if (d->font_weight) {
+        const char *style = d->font_style == PANGO_STYLE_ITALIC    ? "italic"
+                            : d->font_style == PANGO_STYLE_OBLIQUE ? "oblique"
+                                                                   : "normal";
+        g_string_append_printf(
+            css, "window.cc, .cc notebook, .cc stack, .cc .mono {font-weight:%u;font-style:%s;}",
+            d->font_weight, style);
+    }
     if (d->scale != 100) {
         g_string_append_printf(
             css,
@@ -103,8 +278,8 @@ char *appearance_css(struct desk *d)
     }
     if (d->scale >= 250)
         g_string_append(css, ".cc .pad,.cc .card,.cc .band,.cc .side {padding:2px 3px;}"
-                            ".cc button,.cc button.primary,.cc entry {padding:1px 5px;}"
-                            ".cc notebook tab {padding:0 2px;}");
+                             ".cc button,.cc button.primary,.cc entry {padding:1px 5px;}"
+                             ".cc notebook tab {padding:0 2px;}");
     if (d->compact)
         g_string_append(
             css, ".cc button, .cc entry, .cc button.primary {padding:2px 6px;min-height:16px;}"
@@ -131,15 +306,20 @@ static void read_controls(GtkWidget *button, gpointer data)
 {
     struct desk *d = data;
     GObject *obj = G_OBJECT(button);
-    GtkDropDown *font = g_object_get_data(obj, "family");
-    d->family = gtk_drop_down_get_selected(font);
-    g_clear_pointer(&d->custom_font, g_free);
-    if (d->family >= G_N_ELEMENTS(families) - 1) {
-        GtkStringObject *name = gtk_drop_down_get_selected_item(font);
-        if (name) {
-            d->custom_font = g_strdup(gtk_string_object_get_string(name));
-        }
+    GtkListBox *font = g_object_get_data(obj, "family");
+    GtkListBoxRow *chosen = gtk_list_box_get_selected_row(font);
+    if (chosen) {
+        GObject *item = G_OBJECT(chosen);
+        const char *name = g_object_get_data(item, "family");
+        d->font_weight = GPOINTER_TO_UINT(g_object_get_data(item, "weight"));
+        d->font_style = GPOINTER_TO_INT(g_object_get_data(item, "style"));
+        g_clear_pointer(&d->custom_font, g_free);
         d->family = 1;
+        if (!d->font_weight) {
+            d->family = gtk_list_box_row_get_index(chosen);
+        } else {
+            d->custom_font = g_strdup(name);
+        }
     }
     d->palette = gtk_drop_down_get_selected(g_object_get_data(obj, "palette"));
     d->scale = gtk_spin_button_get_value(g_object_get_data(obj, "scale"));
@@ -154,6 +334,13 @@ static void preview_controls(GObject *control, GParamSpec *prop, gpointer data)
     GtkWidget *apply = data;
     if (gtk_widget_get_mapped(apply)) {
         read_controls(apply, g_object_get_data(G_OBJECT(apply), "desk"));
+    }
+}
+
+static void font_preview(GtkListBox *list, GtkListBoxRow *item, gpointer data)
+{
+    if (item && !g_object_get_data(G_OBJECT(list), "loading")) {
+        preview_controls(G_OBJECT(list), NULL, data);
     }
 }
 
@@ -195,7 +382,7 @@ static void appearance_menu(GtkWidget *popover, gpointer data)
         "Solarized dark", "Solarized light", "Forest", "Paper",         NULL};
     GtkWidget *palette = put(box, gtk_drop_down_new_from_strings(options), NULL);
     gtk_drop_down_set_selected(GTK_DROP_DOWN(palette), d->palette);
-    caption(box, "small", "TYPEFACE");
+    caption(box, "small", "TYPEFACE    /    Ctrl+U clears the filter");
     GtkWidget *family = font_menu(box, d);
     GtkWidget *line = row(box, 8);
     stretch(caption(line, "strong", "Text scale"));
@@ -221,11 +408,16 @@ static void appearance_menu(GtkWidget *popover, gpointer data)
     g_object_set_data(G_OBJECT(apply), "scale", scale);
     g_object_set_data(G_OBJECT(apply), "compact", compact);
     g_object_set_data(G_OBJECT(apply), "desk", d);
-    g_object_set_data(G_OBJECT(popover), "font", family);
+    g_object_set_data(G_OBJECT(popover), "font", g_object_get_data(G_OBJECT(family), "entry"));
+    g_object_set_data(G_OBJECT(popover), "typefaces", family);
+    GtkWidget *cancel = put(box, gtk_button_new_with_label("Cancel"), "border");
+    g_signal_connect_object(cancel, "clicked", G_CALLBACK(gtk_popover_popdown), popover,
+                            G_CONNECT_SWAPPED);
     g_object_set_data(G_OBJECT(popover), "palette", palette);
     g_object_set_data(G_OBJECT(popover), "scale", scale);
     cc_menu_content(popover, box);
-    g_signal_connect_object(family, "notify::selected", G_CALLBACK(preview_controls), apply, 0);
+    g_signal_connect_object(family, "row-selected", G_CALLBACK(font_preview), apply, 0);
+    g_signal_connect_object(family, "row-activated", G_CALLBACK(font_confirm), apply, 0);
     g_signal_connect_object(palette, "notify::selected", G_CALLBACK(preview_controls), apply, 0);
     g_signal_connect_object(scale, "notify::value", G_CALLBACK(preview_controls), apply, 0);
     g_signal_connect_object(compact, "notify::active", G_CALLBACK(preview_controls), apply, 0);

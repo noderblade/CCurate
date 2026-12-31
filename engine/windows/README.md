@@ -16,7 +16,7 @@ The commands below assume a source build. When using the prebuilt archive, omit 
 
 ## Scan a Windows source
 
-Open **Scan a source into a new catalog**. Choose an ordinary source folder and an unused catalog filename outside it. Give the source a name and optional comment. Select **Whole root**, or open **Browse scope**, expand individual folders and uncheck names to omit. Unchecked folders exclude their descendants. Mixed folders contain an explicit exclusion. The preview includes hidden items and pages through each requested folder. Review the paths and exclusions, then select **Confirm scan**. The resulting catalog opens for offline browsing.
+Open **Scan or refresh a source into a new catalog**. Choose an ordinary source folder and an unused catalog filename outside it. Give the source a name and optional comment. Select **Whole root**, or open **Browse scope**, expand individual folders and uncheck names to omit. Unchecked folders exclude their descendants. Mixed folders contain an explicit exclusion. The preview includes hidden items and pages through each requested folder. Review the paths and exclusions, then select **Confirm scan**. The resulting catalog opens for offline browsing.
 
 The Windows command accepts the same scope choices.
 
@@ -28,7 +28,23 @@ The Windows command accepts the same scope choices.
 
 Use exact relative names with forward slashes. The source and catalog directory must support stable handle identity and directory observations. The writer refuses existing destinations, builds a private sibling, checks the complete catalog and publishes the verified handle without replacement. Failed or cancelled listings cannot replace an existing catalog. Keep sufficient free space on the catalog volume for the temporary index runs. A filesystem unable to support these operations requires another location.
 
-The scanner checks the primary stream with SHA-512 under a read handle that excludes writers and deletion. It records Windows file attributes, available timestamps at 100 ns precision, projected Linux modes, local destination ownership and bounded embedded fields. Numeric POSIX owners are unavailable. Windows ACLs and alternate streams are excluded. Reparse points and devices are recorded as special entries without following them. A locked or unreadable file stays unverified and shows its last cause in Details. Reconnect or close writers and create another catalog to repeat the scan. Native in-place refresh, individual retries, project editing and transfer writes are unavailable.
+The scanner checks the primary stream with SHA-512 under a read handle that excludes writers and deletion. It records Windows file attributes, available timestamps at 100 ns precision, projected Linux modes, local destination ownership and bounded embedded fields. Numeric POSIX owners are unavailable. Windows ACLs and alternate streams are excluded. Reparse points and devices are recorded as special entries without following them. A locked or unreadable file stays unverified and shows its last cause in Details. Reconnect or close writers, then refresh to retry these observations. Native in-place updates, individual retries, project editing and transfer writes are unavailable.
+
+## Refresh a Windows catalog
+
+Open the original Windows catalog. Expand **Scan or refresh a source into a new catalog**, check **Refresh open catalog**, select the current source folder and enter a different, unused catalog filename. The default rehashes every regular file. The optional incremental mode reuses verified hashes when the available volume evidence matches and the stable file observations agree. Unverified or incomplete files are retried. **Review refresh** checks the original publication and displays the saved and selected roots, source UUID, scope, exclusions and output path. Confirm only after checking those details.
+
+Each refresh keeps the source UUID, name, comment and exact exclusions. It creates a new publication in a separate catalog. The original file and projects stay unchanged. Inspect the new file before using **Locate catalog** in each linked project on Linux. An invalid original catalog, mismatched root creation time or conflicting volume evidence prevents refresh. When a volume GUID is unavailable, the original path and full rehash are required. A previously populated root that now appears empty cannot be published using this operation.
+
+For the CLI, read the publication from the first command. Substitute it for TOKEN in both following commands and use the exact review value from the second command for REVIEW. To request incremental processing, use <code>--incremental</code> in both commands.
+
+~~~powershell
+.\out\ccurate-reader.exe info C:\Catalogs\photos.cci
+.\out\ccurate-reader.exe --publication TOKEN review-refresh C:\Catalogs\photos.cci D:\Photos C:\Catalogs\refreshed.cci --rehash
+.\out\ccurate-reader.exe --publication TOKEN refresh C:\Catalogs\photos.cci D:\Photos C:\Catalogs\refreshed.cci --rehash REVIEW
+~~~
+
+The scan result lists file count, logical bytes, unverified files and reused hashes. The request and review must agree on the prior publication, observed root state, destination and hashing mode.
 
 ## Browse in GTK
 

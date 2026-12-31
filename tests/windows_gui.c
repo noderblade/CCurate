@@ -1,5 +1,6 @@
 /* Exercise the native offline view with the exact reader used by this build.
  * The same source can run on Linux via Xvfb without enabling the view there. */
+#include <glib/gstdio.h>
 #define main desktop_entry
 #include "../engine/desktop/main.c"
 #undef main
@@ -57,6 +58,20 @@ int main(int argc, char **argv)
     gtk_editable_set_text(GTK_EDITABLE(v->entry), file);
     reader_click(v, "Open catalog");
     g_assert_nonnull(find_control(v->summary, "Łąka", FALSE));
+    g_assert_true(gtk_widget_get_sensitive(v->refresh));
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(v->refresh), TRUE);
+    g_assert_false(gtk_widget_get_visible(v->tree_scroll));
+    g_assert_true(gtk_widget_get_visible(v->incremental));
+    g_assert_false(gtk_check_button_get_active(GTK_CHECK_BUTTON(v->incremental)));
+    char *review[] = {"Exclude\tskip", "review\tbinding", NULL};
+    show_refresh(v, review);
+    g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(v->review)), "skip"));
+    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(v->confirm)), ==, "Confirm refresh");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(v->incremental), TRUE);
+    g_assert_null(v->ticket);
+    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(v->confirm)), ==, "Review refresh");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(v->incremental), FALSE);
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(v->refresh), FALSE);
     g_assert_nonnull(find_control(v->summary, "skip", FALSE));
     reader_click(v, "Verify catalog");
     g_assert_true(g_str_has_prefix(gtk_label_get_text(GTK_LABEL(v->status)), "Catalog verified"));
@@ -136,6 +151,7 @@ int main(int argc, char **argv)
     gtk_editable_set_text(GTK_EDITABLE(v->entry), ledger);
     reader_click(v, "Open ledger");
     g_assert_true(v->ledger && !v->project);
+    g_assert_false(gtk_widget_get_sensitive(v->refresh));
     reader_click(v, "Verify ledger");
     g_assert_true(g_str_has_prefix(gtk_label_get_text(GTK_LABEL(v->status)), "Ledger verified"));
     reader_click(v, "Pictures");
@@ -185,6 +201,35 @@ int main(int argc, char **argv)
     g_assert_cmpuint(g_hash_table_size(v->rules), ==, 1);
     reader_click(v, "Review scan");
     g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(v->review)), "offline.ccp"));
+#ifdef G_OS_WIN32
+    g_autofree char *source = g_dir_make_tmp("ccurate-scan-XXXXXX", NULL);
+    g_assert_nonnull(source);
+    g_autofree char *photo = g_build_filename(source, "photo", NULL);
+    g_autofree char *initial = g_strconcat(source, ".cci", NULL);
+    g_autofree char *updated = g_strconcat(source, ".updated.cci", NULL);
+    g_assert_true(g_file_set_contents(photo, "sample", -1, NULL));
+    gtk_editable_set_text(GTK_EDITABLE(v->root_path), source);
+    gtk_editable_set_text(GTK_EDITABLE(v->new_catalog), initial);
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(v->whole), TRUE);
+    reader_click(v, "Review scan");
+    reader_click(v, "Confirm scan");
+    g_assert_nonnull(find_control(v->table, "photo", TRUE));
+    g_autofree char *before = g_strdup(v->token);
+    gtk_expander_set_expanded(GTK_EXPANDER(v->scan), TRUE);
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(v->refresh), TRUE);
+    gtk_editable_set_text(GTK_EDITABLE(v->new_catalog), updated);
+    reader_click(v, "Review refresh");
+    reader_click(v, "Confirm refresh");
+    g_assert_nonnull(find_control(v->table, "photo", TRUE));
+    g_assert_cmpstr(v->file, ==, updated);
+    g_assert_cmpstr(before, !=, v->token);
+    reader_click(v, "Verify catalog");
+    g_assert_true(g_str_has_prefix(gtk_label_get_text(GTK_LABEL(v->status)), "Catalog verified"));
+    g_assert_cmpint(g_remove(updated), ==, 0);
+    g_assert_cmpint(g_remove(initial), ==, 0);
+    g_assert_cmpint(g_remove(photo), ==, 0);
+    g_assert_cmpint(g_rmdir(source), ==, 0);
+#endif
     gtk_window_destroy(GTK_WINDOW(d.window));
     g_print("Offline GTK catalog, project and ledger, mappings, placements, origins, source totals, decisions, "
             "paging, byte escapes and stale publication checks passed.\n");

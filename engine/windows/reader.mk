@@ -2,19 +2,21 @@
 # The POSIX build also runs the exact same command and fixture tests.
 reader_sources := engine/base/base.c engine/base/embedded.c engine/base/format.c engine/catalog/read.c engine/catalog/wire.c \
                   engine/catalog/verify.c engine/project/codec.c engine/project/index.c \
-                  engine/windows/reader.c engine/windows/project.c engine/windows/archive.c engine/transfer/ledger.c
+                  engine/windows/reader.c engine/windows/project.c engine/windows/archive.c \
+                  engine/windows/payload.c engine/transfer/ledger.c
 reader_program := $(OUT)/ccurate-reader
 ifeq ($(OS),Windows_NT)
 reader_sources += engine/windows/input.c engine/windows/scan.c engine/windows/publish.c \
                   engine/catalog/build.c engine/catalog/sort.c engine/catalog/fields.c
 reader_program := $(reader_program).exe
 reader_flags := -municode
+reader_system := -lntdll
 endif
 reader_objects := $(call objects,$(reader_sources))
 .PHONY: reader
 reader: $(reader_program)
 $(reader_program): $(reader_objects)
-	$(CC) $(LDFLAGS) $(reader_flags) -o $@ $^ -lcrypto -lzstd $(LDLIBS)
+	$(CC) $(LDFLAGS) $(reader_flags) -o $@ $^ -lcrypto -lzstd $(reader_system) $(LDLIBS)
 
 -include $(reader_objects:.o=.d)
 

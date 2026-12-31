@@ -33,6 +33,12 @@ The 64-bit counters at 320 and 328 record rows with incomplete metadata
 and the union of those rows and unverified files. A row is counted once
 in the union even when several independent observations failed.
 
+Windows publications can store a root hint at offset 336. The four bytes
+"WIN1" precede an unsigned 64-bit root creation FILETIME and 36 ASCII
+volume GUID characters (all zeroes if unavailable). These values help
+check a selected root during a reviewed refresh. They do not define the
+source UUID. File numbers are used only for checks on live handles.
+
 A 64-byte descriptor records absolute frame offset, 32-bit decoded and
 stored lengths, the stored bytes' SHA-256, and the first 16 bytes of the
 first basename in the frame, padded with zeroes. Equal lengths indicate raw

@@ -360,6 +360,22 @@ def exercise_commands(root, bin_dir):
 
     try:
         focus_app(proc)
+        key("ctrl+alt+f")
+        command("xdotool", "type", "--delay", "45", "MissingTypeface")
+        key("ctrl+u")
+        key("F5")
+        command("xdotool", "type", "--delay", "45", "Monospace")
+        key("Down")
+        key("Escape")
+        assert save()["ui"].getint("font") == 0
+        key("ctrl+alt+f")
+        command("xdotool", "type", "--delay", "45", "Monospace")
+        key("Return")
+        assert save()["ui"].getint("font") == 1
+        key("ctrl+alt+f")
+        command("xdotool", "type", "--delay", "45", "Sans")
+        key("Return")
+        assert save()["ui"].getint("font") == 0
         execute("scale 112.5")
         assert save()["ui"].getfloat("scale") == 112.5
         execute("scale 405")
@@ -396,7 +412,7 @@ def exercise_commands(root, bin_dir):
         key("ctrl+0")
         key("F10")
         assert proc.wait(timeout=10) == 0
-        print("Action search, command validation, sorting, fit and 400% keyboard review passed.")
+        print("Font refresh, filter, preview and cancel, commands, sorting, fit and 400% keyboard review passed.")
     finally:
         if proc.poll() is None:
             proc.terminate()

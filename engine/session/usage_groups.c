@@ -1,3 +1,4 @@
+#include "../compare/members.h"
 #include "internal.h"
 #include "search.h"
 #include <inttypes.h>
@@ -5,10 +6,20 @@
 #include <string.h>
 #include <time.h>
 
-enum dimension { extension, modified, created, size_band, copies, status, format_hint };
+enum dimension {
+    extension,
+    modified,
+    created,
+    size_band,
+    copies,
+    status,
+    format_hint,
+    by_source,
+    by_folder
+};
 struct bucket {
     const char *name;
-    uint64_t bytes, files, distinct, pending, growth;
+    uint64_t bytes, files, distinct, pending, growth, stamp;
     uint32_t next;
 };
 
@@ -61,64 +72,37 @@ static uint32_t intern(struct usage_table *t, const char *name)
     return t->head[h] = t->count;
 }
 
-/* Traverse the sorted SHA-512 tables once, matching the complete keys.
- * The output array is indexed by the current catalog's group references. */
-static int source_counts(struct cc_project *p, int id, uint32_t *counts, struct cc_error *err)
+static const char *classify(enum dimension mode, const struct cc_entry *e, size_t sources,
+                            bool covered, const char *uuid, char *buf, char **copy)
 {
-    struct cursor {
-        uint64_t next;
-        struct cc_group current;
-        bool valid;
-    } *r = calloc(p->count, sizeof(*r));
-    if (!r)
-        return cc_fail(err, "Cannot allocate usage cursors");
-    int rc = 0;
-    struct cc_source *s = p->sources + id;
-    for (uint64_t i = 0; i < s->info->groups && !rc; ++i) {
-        struct cc_group g;
-        if (!(i % 100000))
-            cc_progress("Counting known sources    %" PRIu64 " of %" PRIu64 "\n", i,
-                        s->info->groups);
-        if (cc_cancelled || cc_group(s->catalog, i, &g, err)) {
-            rc = cc_cancelled ? cc_fail(err, "Cancelled") : -1;
-            break;
-        }
-        counts[i] = 1;
-        for (size_t j = 0; j < p->count; ++j) {
-            if (j == (size_t)id)
-                continue;
-            struct cc_source *other = p->sources + j;
-            struct cursor *c = r + j;
-            while ((!c->valid || cc_key_cmp(&c->current.key, &g.key) < 0) &&
-                   c->next < other->info->groups) {
-                if (cc_cancelled || cc_group(other->catalog, c->next++, &c->current, err)) {
-                    rc = cc_cancelled ? cc_fail(err, "Cancelled") : -1;
-                    break;
-                }
-                c->valid = true;
-            }
-            if (rc)
-                break;
-            counts[i] += c->valid && !cc_key_cmp(&c->current.key, &g.key);
-        }
+    if (mode == by_folder) {
+        const char *end = strrchr(e->path, '/');
+        size_t bytes = end ? (size_t)(end - e->path) : 0;
+        size_t id = strlen(uuid);
+        *copy = malloc(id + 2 + bytes);
+        if (!*copy)
+            return NULL;
+        memcpy(*copy, uuid, id);
+        (*copy)[id] = '/';
+        memcpy(*copy + id + 1, e->path, bytes);
+        (*copy)[id + 1 + bytes] = 0;
+        return *copy;
     }
-    free(r);
-    return rc;
-}
-
-static const char *classify(struct cc_project *p, int id, enum dimension mode, struct cc_entry *e,
-                            uint32_t sources, char *buf)
-{
+    if (mode == by_source)
+        return uuid;
     if (mode == extension) {
         const char *name = strrchr(e->path, '/');
         name = name ? name + 1 : e->path;
         char *dot = strrchr(name, '.');
         if (!dot || dot == name || !dot[1])
             return "No extension";
-        for (char *q = dot; *q; ++q)
+        *copy = strdup(dot);
+        if (!*copy)
+            return NULL;
+        for (char *q = *copy; *q; ++q)
             if (*q >= 'A' && *q <= 'Z')
                 *q += 'a' - 'A';
-        return dot;
+        return *copy;
     }
     if (mode == modified || mode == created) {
         int64_t ns = mode == modified ? e->mtime_ns : e->btime_ns;
@@ -144,10 +128,10 @@ static const char *classify(struct cc_project *p, int id, enum dimension mode, s
     if (mode == copies) {
         if (!e->key.size)
             return "Empty files";
-        snprintf(buf, 32, "%u source%s", sources, sources == 1 ? "" : "s");
+        snprintf(buf, 32, "%zu source%s", sources, sources == 1 ? "" : "s");
         return buf;
     }
-    return cc_covered(p, e, id) ? "Verified and planned" : "Verified outside plan";
+    return covered ? "Verified and planned" : "Verified outside plan";
 }
 
 static int by_usage(const void *x, const void *y)
@@ -162,51 +146,239 @@ static int by_pair(const void *x, const void *y)
     return a < b ? -1 : a > b;
 }
 
-/* A query is evaluated against the whole project so source counts and plan
- * predicates retain exactly the same meaning as in Find. Only the requested
- * source needs a bit set per catalog row for the aggregation pass. */
-struct matches {
-    size_t source;
-    unsigned char *bits;
+/* A catalog group can contribute to multiple labels. Retain one 32-bit
+ * label per group in a participating catalog and only allocate additional
+ * (group,label) pairs for aliases that cross a bucket boundary. */
+struct projection {
+    uint32_t *first;
+    uint64_t *pairs;
+    size_t used, capacity, at;
 };
 
-static int remember(void *data, size_t source, const struct cc_entry *row, uint64_t paths,
-                    size_t sources, bool covered, struct cc_error *err)
+struct report {
+    struct cc_project *p;
+    int id;
+    const char *dir, *filter, *child;
+    enum dimension mode;
+    struct usage_table table;
+    struct projection *labels;
+    struct bucket total;
+    uint64_t unknown, offset, limit, serial;
+    bool extended, eligible;
+};
+
+static int remember(struct projection *v, uint64_t groups, uint32_t group, uint32_t label,
+                    struct cc_error *err)
 {
-    (void)paths;
-    (void)sources;
-    (void)covered;
-    (void)err;
-    struct matches *set = data;
-    if (source == set->source && row->kind == CC_FILE) {
-        set->bits[row->row / 8] |= 1u << (row->row % 8);
+    if (!v->first)
+        v->first = calloc(groups, sizeof(*v->first));
+    if (!v->first || group >= groups)
+        return cc_fail(err, "Cannot index the usage group");
+    if (!v->first[group])
+        v->first[group] = label;
+    else if (v->first[group] != label) {
+        if (v->used == v->capacity) {
+            if (v->capacity > SIZE_MAX / 2 / sizeof(*v->pairs))
+                return cc_fail(err, "Too many usage aliases");
+            size_t cap = v->capacity ? 2 * v->capacity : 64;
+            uint64_t *pairs = realloc(v->pairs, cap * sizeof(*pairs));
+            if (!pairs)
+                return cc_fail(err, "Cannot allocate alias index");
+            v->pairs = pairs;
+            v->capacity = cap;
+        }
+        v->pairs[v->used++] = ((uint64_t)group << 32) | label;
     }
     return 0;
 }
 
-static int matching_rows(struct cc_project *p, int id, const char *expression, struct matches *set,
-                         struct cc_error *err)
+static void add_path(struct bucket *b, const struct cc_entry *row)
 {
-    set->source = (size_t)id;
-    set->bits = calloc(1 + p->sources[id].info->rows / 8, 1);
-    if (!set->bits) {
-        return cc_fail(err, "Cannot allocate a usage filter");
+    b->files++;
+    b->bytes += row->key.size;
+    if (!row->verified)
+        b->pending += row->key.size;
+}
+
+static int measure(void *data, size_t source, const struct cc_entry *row, uint64_t paths,
+                   size_t sources, bool covered, struct cc_error *err)
+{
+    (void)paths;
+    struct report *r = data;
+    if (row->kind != CC_FILE || (r->id >= 0 && (size_t)r->id != source) ||
+        (r->filter && !r->limit) || (*r->dir && !cc_under(r->dir, row->path)) ||
+        (r->eligible && cc_rejected(r->p, source, row->path)))
+        return 0;
+    if (r->child) {
+        /* Files filters match the immediate child. Include that child's entire
+         * subtree without testing the names of descendants independently. */
+        const char *component = row->path + (*r->dir ? strlen(r->dir) + 1 : 0);
+        const char *match = strstr(component, r->child);
+        if (!match || (size_t)(match - component) + strlen(r->child) > strcspn(component, "/"))
+            return 0;
     }
-    struct cc_search *q = cc_search_open(p, expression, err);
-    if (!q) {
+    const struct cc_source *s = r->p->sources + source;
+    char buf[32], *copy = NULL;
+    const char *name = classify(r->mode, row, sources, covered, s->uuid, buf, &copy);
+    if (!name)
+        return cc_fail(err, "Cannot copy usage label");
+    if (r->filter) {
+        if (!strcmp(r->filter, name)) {
+            if (r->offset)
+                --r->offset;
+            else {
+                --r->limit;
+                fprintf(cc_output(), "match\t%s\t", s->uuid);
+                escaped(row->path);
+                fprintf(cc_output(), "\t%" PRIu64 "\n", row->key.size);
+            }
+        }
+        free(copy);
+        return 0;
+    }
+    uint32_t label = intern(&r->table, name);
+    free(copy);
+    if (!label)
+        return cc_fail(err, "Cannot allocate usage bucket");
+    if (UINT64_MAX - r->total.bytes < row->key.size)
+        return cc_fail(err, "Usage exceeds 64-bit totals");
+    add_path(&r->total, row);
+    add_path(&r->table.rows[label - 1], row);
+    r->unknown += !row->verified;
+    if (!row->verified || !row->key.size)
+        return 0;
+    uint32_t group;
+    if (cc_group_ref(s->catalog, row->row, &group, err))
         return -1;
+    return remember(r->labels + source, s->info->groups, group, label, err);
+}
+
+static void add_distinct(struct bucket *b, uint64_t serial, uint64_t bytes, bool outside)
+{
+    if (b->stamp != serial) {
+        b->stamp = serial;
+        b->distinct += bytes;
+        if (outside)
+            b->growth += bytes;
     }
-    int rc = cc_search_collect(q, false, false, false, remember, set, err);
-    cc_search_close(q);
-    return rc;
+}
+
+/* A new serial represents one verified length and SHA-512. Identical bytes
+ * may appear on several disks under the same extension or year. Each label
+ * gets at most one contribution, regardless of the number of source paths. */
+static int account(void *data, const struct cc_key *key, size_t source, uint64_t group, bool first,
+                   size_t count, struct cc_error *err)
+{
+    (void)count;
+    (void)err;
+    struct report *r = data;
+    struct projection *v = r->labels + source;
+    if (first)
+        ++r->serial;
+    if (!v->first || !v->first[group])
+        return 0;
+    struct cc_entry e = {.kind = CC_FILE, .verified = true, .key = *key};
+    bool outside = r->extended && !cc_covered(r->p, &e, source);
+    add_distinct(&r->total, r->serial, key->size, outside);
+    add_distinct(&r->table.rows[v->first[group] - 1], r->serial, key->size, outside);
+    while (v->at < v->used && (v->pairs[v->at] >> 32) == group) {
+        uint32_t label = v->pairs[v->at++];
+        add_distinct(&r->table.rows[label - 1], r->serial, key->size, outside);
+    }
+    return 0;
+}
+
+static int distinct(struct report *r, struct cc_error *err)
+{
+    bool any = false;
+    for (size_t i = 0; i < r->p->count; ++i) {
+        struct projection *v = r->labels + i;
+        any |= v->first != NULL;
+        if (v->used)
+            qsort(v->pairs, v->used, sizeof(*v->pairs), by_pair);
+    }
+    if (!any)
+        return 0;
+    if (r->id < 0)
+        return cc_visit_members(r->p, account, r, err);
+    struct cc_source *s = r->p->sources + r->id;
+    for (uint64_t i = 0; i < s->info->groups; ++i) {
+        if (cc_cancelled)
+            return cc_fail(err, "Cancelled");
+        if (!r->labels[r->id].first[i])
+            continue;
+        struct cc_group g;
+        if (cc_group(s->catalog, i, &g, err) || account(r, &g.key, r->id, i, true, 1, err))
+            return -1;
+    }
+    return 0;
+}
+
+static int collect(struct report *r, const char *expression, struct cc_error *err)
+{
+    /* Literal local reports can work even while another catalog is missing.
+     * Find predicates and source frequencies always retain project semantics. */
+    if (r->id < 0 || (expression && *expression) || r->mode == copies) {
+        char local[64];
+        if (r->id >= 0 && (!expression || !*expression)) {
+            snprintf(local, sizeof(local), "? source:%s", r->p->sources[r->id].uuid);
+            expression = local;
+        }
+        struct cc_search *q = cc_search_open(r->p, expression ? expression : "", err);
+        if (!q)
+            return -1;
+        int rc = cc_search_collect(q, false, r->mode == copies, r->mode == status, measure, r, err);
+        cc_search_close(q);
+        return rc;
+    }
+    struct cc_source *s = r->p->sources + r->id;
+    for (uint64_t i = 0; i < s->info->rows && (!r->filter || r->limit); ++i) {
+        struct cc_entry e;
+        if (cc_cancelled)
+            return cc_fail(err, "Cancelled");
+        if (!(i % 100000))
+            cc_progress("Disk usage    %" PRIu64 " of %" PRIu64 "\n", i, s->info->rows);
+        if ((r->mode == status ? cc_row : cc_row_meta)(s->catalog, i, &e, err))
+            return -1;
+        int rc = measure(r, r->id, &e, 0, 0, r->mode == status && cc_covered(r->p, &e, r->id), err);
+        cc_entry_clear(&e);
+        if (rc)
+            return rc;
+    }
+    return 0;
+}
+
+static void output(const struct report *r)
+{
+    const struct usage_table *t = &r->table;
+    if (t->count)
+        qsort(t->rows, t->count, sizeof(*t->rows), by_usage);
+    const struct bucket *all = &r->total;
+    fprintf(cc_output(), "totals\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%zu\t%" PRIu64, all->bytes,
+            all->files, all->distinct, t->count, r->unknown);
+    if (r->extended)
+        fprintf(cc_output(), "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64,
+                all->bytes - all->distinct - all->pending, all->growth, all->pending);
+    fputc('\n', cc_output());
+    for (uint64_t i = r->offset; i < t->count && i - r->offset < r->limit; ++i) {
+        const struct bucket *b = t->rows + i;
+        fputs("bucket\t", cc_output());
+        escaped(b->name);
+        fprintf(cc_output(), "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64, b->bytes, b->files,
+                b->distinct);
+        if (r->extended)
+            fprintf(cc_output(), "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64,
+                    b->bytes - b->distinct - b->pending, b->growth, b->pending);
+        fputc('\n', cc_output());
+    }
 }
 
 int cc_usage_groups(struct cc_project *p, int id, const char *dir, const char *mode_name,
                     uint64_t offset, uint64_t limit, const char *filter, const char *expression,
-                    struct cc_error *err)
+                    bool eligible, const char *child, struct cc_error *err)
 {
-    const char *names[] = {"extension", "year",   "created", "size",
-                           "copies",    "status", "format",  NULL};
+    const char *names[] = {"extension", "year",   "created", "size",   "copies",
+                           "status",    "format", "source",  "folder", NULL};
     enum dimension mode = 0;
     while (names[mode] && strcmp(names[mode], mode_name))
         ++mode;
@@ -214,148 +386,30 @@ int cc_usage_groups(struct cc_project *p, int id, const char *dir, const char *m
         return cc_fail(err, "Invalid disk usage grouping");
     if (mode == copies && p->missing)
         return cc_fail(err, "Locate all catalogs before counting sources");
-    struct cc_source *s = p->sources + id;
-    struct usage_table table = {0};
-    uint64_t groups = s->info->groups, *aliases = NULL;
-    uint64_t files = 0, bytes = 0, distinct = 0, unknown = 0, pending = 0, growth = 0;
-    struct matches matches = {0};
-    bool report = expression != NULL;
-    size_t used = 0, cap = 0;
-    uint32_t *first = !filter ? calloc(groups + 1, sizeof(*first)) : NULL;
-    uint32_t *counts = mode == copies ? calloc(groups + 1, sizeof(*counts)) : NULL;
-    int rc = 0;
-    if ((!filter && !first) || (mode == copies && !counts))
-        rc = cc_fail(err, "Cannot allocate usage index");
-    if (!rc && report && *expression)
-        rc = matching_rows(p, id, expression, &matches, err);
-    if (!rc && counts)
-        rc = source_counts(p, id, counts, err);
-    for (uint64_t i = 0; !rc && i < s->info->rows && (!filter || limit); ++i) {
-        struct cc_entry e;
-        if (matches.bits && !(matches.bits[i / 8] & (1u << (i % 8))) && !cc_cancelled)
-            continue;
-        bool key_needed = mode == status || (report && p->n && !filter);
-        if (cc_cancelled || (key_needed ? cc_row : cc_row_meta)(s->catalog, i, &e, err)) {
-            rc = cc_cancelled ? cc_fail(err, "Cancelled") : -1;
-            break;
-        }
-        if (!(i % 100000))
-            cc_progress("Disk usage    %" PRIu64 " of %" PRIu64 "\n", i, s->info->rows);
-        if (e.kind == CC_FILE && (!*dir || cc_under(dir, e.path))) {
-            uint32_t group = 0;
-            bool keyed = e.verified && e.key.size;
-            if (keyed && (!filter || counts) && cc_group_ref(s->catalog, i, &group, err)) {
-                cc_entry_clear(&e);
-                rc = -1;
-                break;
-            }
-            char buf[32];
-            char *path = filter && mode == extension ? strdup(e.path) : NULL;
-            const char *name = classify(p, id, mode, &e, counts ? counts[group] : 0, buf);
-            if (filter) {
-                if (!path && mode == extension)
-                    rc = cc_fail(err, "Cannot copy path");
-                else if (!strcmp(filter, name)) {
-                    if (offset)
-                        --offset;
-                    else {
-                        --limit;
-                        fprintf(cc_output(), "match\t%s\t", s->uuid);
-                        escaped(path ? path : e.path);
-                        fprintf(cc_output(), "\t%" PRIu64 "\n", e.key.size);
-                    }
-                }
-                free(path);
-            } else {
-                uint32_t k = intern(&table, name);
-                if (!k) {
-                    cc_entry_clear(&e);
-                    rc = cc_fail(err, "Cannot allocate usage bucket");
-                    break;
-                }
-                struct bucket *b = table.rows + k - 1;
-                b->files++;
-                b->bytes += e.key.size;
-                files++;
-                bytes += e.key.size;
-                unknown += !e.verified;
-                if (!e.verified) {
-                    pending += e.key.size;
-                    b->pending += e.key.size;
-                }
-                if (keyed && !first[group]) {
-                    first[group] = k;
-                    b->distinct += e.key.size;
-                    distinct += e.key.size;
-                    if (report && !cc_covered(p, &e, id)) {
-                        b->growth += e.key.size;
-                        growth += e.key.size;
-                    }
-                } else if (keyed && first[group] != k) {
-                    if (used == cap) {
-                        size_t next = cap ? cap * 2 : 64;
-                        uint64_t *a = realloc(aliases, next * sizeof(*a));
-                        if (!a) {
-                            cc_entry_clear(&e);
-                            rc = cc_fail(err, "Cannot allocate alias index");
-                            break;
-                        }
-                        aliases = a;
-                        cap = next;
-                    }
-                    aliases[used++] = ((uint64_t)group << 32) | k;
-                }
-            }
-        }
-        cc_entry_clear(&e);
+    struct report r = {.p = p,
+                       .id = id,
+                       .dir = dir,
+                       .mode = mode,
+                       .offset = offset,
+                       .limit = limit,
+                       .filter = filter,
+                       .extended = expression != NULL,
+                       .eligible = eligible,
+                       .child = child};
+    r.labels = calloc(p->count + 1, sizeof(*r.labels));
+    if (!r.labels)
+        return cc_fail(err, "Cannot allocate usage index");
+    int rc = collect(&r, expression, err);
+    if (!rc && !filter && !(rc = distinct(&r, err)))
+        output(&r);
+    for (size_t i = 0; i < r.table.count; ++i)
+        free((char *)r.table.rows[i].name);
+    free(r.table.rows);
+    free(r.table.head);
+    for (size_t i = 0; i < p->count; ++i) {
+        free(r.labels[i].first);
+        free(r.labels[i].pairs);
     }
-    /* Digest identity can span arbitrary labels. Account once per additional
-     * label without inflating the distinct total for this folder. */
-    if (!rc && used) {
-        qsort(aliases, used, sizeof(*aliases), by_pair);
-        for (size_t i = 0; i < used; ++i) {
-            if (i && aliases[i] == aliases[i - 1])
-                continue;
-            struct cc_group g;
-            if (cc_cancelled || cc_group(s->catalog, aliases[i] >> 32, &g, err)) {
-                rc = cc_cancelled ? cc_fail(err, "Cancelled") : -1;
-                break;
-            }
-            struct bucket *b = table.rows + (uint32_t)aliases[i] - 1;
-            b->distinct += g.key.size;
-            struct cc_entry item = {.key = g.key, .verified = true, .kind = CC_FILE};
-            if (report && !cc_covered(p, &item, id))
-                b->growth += g.key.size;
-        }
-    }
-    if (!rc && !filter) {
-        if (table.count)
-            qsort(table.rows, table.count, sizeof(*table.rows), by_usage);
-        fprintf(cc_output(), "totals\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%zu\t%" PRIu64, bytes,
-                files, distinct, table.count, unknown);
-        if (report)
-            fprintf(cc_output(), "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64, bytes - distinct - pending,
-                    growth, pending);
-        fputc('\n', cc_output());
-        for (uint64_t i = offset; i < table.count && i - offset < limit; ++i) {
-            struct bucket *b = table.rows + i;
-            fputs("bucket\t", cc_output());
-            escaped(b->name);
-            fprintf(cc_output(), "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64, b->bytes, b->files,
-                    b->distinct);
-            if (report)
-                fprintf(cc_output(), "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64,
-                        b->bytes - b->distinct - b->pending, b->growth, b->pending);
-            fputc('\n', cc_output());
-        }
-    }
-    for (size_t i = 0; i < table.count; ++i)
-        free((char *)table.rows[i].name);
-    free(table.rows);
-    free(table.head);
-    free(matches.bits);
-    free(aliases);
-    free(counts);
-    free(first);
+    free(r.labels);
     return rc;
 }

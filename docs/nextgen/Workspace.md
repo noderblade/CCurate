@@ -6,6 +6,8 @@ Each project starts with three groups. Sources normally open in the main group, 
 
 On Home, press **Ctrl+N** for a new project or **Ctrl+O** to open one. Use **Ctrl+1** to index a mounted source, **Ctrl+2** for a catalog or **Ctrl+3** for an archive. Press **Enter** to move to the next field and to submit the final field. **Esc** dismisses the form. **Ctrl+W** closes a standalone archive.
 
+**Alt+S** browses for a mounted source. **Alt+D** browses for an archive or the copy destination. To select a separate restore folder, focus the Restore folder field first. Type an absolute path and press **Enter** to list its subfolders, including hidden ones. **Up** moves to the parent folder. **Ctrl+Enter** checks the current folder and fills the field. **Esc** cancels. Selecting a folder never starts a scan, copy or restore.
+
 Choose **File** to return Home. Use **Reopen project** for the last project or choose an existing project file. Three additional entry points work from a fresh start.
 
 - **Index a mounted source** checks the selected root and your chosen new project file before creating a workspace. Review the catalog location and exclusion tree before starting the scan.
@@ -25,6 +27,7 @@ For example, split a source folder to the right, navigate to a different directo
 | Split the current view at a chosen edge | `Ctrl+Alt+Arrow` |
 | Focus the next or previous occupied group | `Ctrl+Alt+Page Down` or `Ctrl+Alt+Page Up` |
 | Move the current tab to the next group | `Ctrl+M` |
+| Search installed monospace families and faces | Ctrl+Alt+F, then type to filter. Ctrl+U clears, F5 refreshes and arrows preview the choice. Enter or double-click to apply, Esc to cancel. |
 | Inspect project, catalog and planned payload sizes | `Ctrl+Alt+I` or Index in the status bar |
 | Show or hide Project Explorer | `Ctrl+Alt+H` or `explorer` in the command picker |
 | Focus Project Explorer and return to the active group | `Ctrl+Alt+J` then `Esc` |

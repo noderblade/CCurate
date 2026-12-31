@@ -434,6 +434,12 @@ static int publish(const char *file, struct cc_builder *b, struct cc_catalog *ol
         cc_fail(err, "Cannot open temporary catalog");
         goto done;
     }
+    /* An offline description or filter may edit a native Windows
+     * publication. Preserve its checked root evidence until a live scan. */
+    if (mode != build_scan && old &&
+        cc_read_at(old->fd, header + CC_WIN_BINDING, CC_WIN_BINDING_BYTES, CC_WIN_BINDING, err)) {
+        goto done;
+    }
     if (cc_catalog_start(b, header, err)) {
         goto done;
     }

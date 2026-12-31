@@ -1,5 +1,5 @@
-/* Detached ledger evidence. Only the caller's explicit .ccr file is opened.
- * No check here can certify the live payloads, issue a write or resume a job. */
+/* Ledger browsing never opens recorded names. Only the explicit payload
+ * commands can use a separate user-selected root. No operation writes. */
 #include "reader.h"
 #include "../transfer/internal.h"
 #ifdef _WIN32
@@ -7,6 +7,21 @@
 #include <io.h>
 #else
 #include <sys/file.h>
+#endif
+
+#ifndef _WIN32
+static bool same_publication(int fd, const struct stat *before)
+{
+    struct stat after;
+    if (fstat(fd, &after) || after.st_size != before->st_size)
+        return false;
+#ifdef __APPLE__
+    struct timespec a = before->st_ctimespec, b = after.st_ctimespec;
+#else
+    struct timespec a = before->st_ctim, b = after.st_ctim;
+#endif
+    return a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec;
+}
 #endif
 
 struct page {
@@ -251,6 +266,13 @@ static int query(const struct cc_book *book, const char *token, const char *op, 
         summary(book, token);
         return 0;
     }
+    if (!strcmp(op, "payload") && n == 2) {
+        if (cc_reader_path(args[0], err) || !cc_safe_dest(args[0]))
+            return cc_fail(err, "Choose a recorded archive file");
+        return cc_read_payloads(book, args[0], args[1], err);
+    }
+    if (!strcmp(op, "payloads") && n == 1)
+        return cc_read_payloads(book, NULL, args[0], err);
     const char *folder = NULL, *text = NULL;
     bool show = !strcmp(op, "show"), aliases = !strcmp(op, "origins");
     if (show || aliases || !strcmp(op, "list")) {
@@ -333,12 +355,9 @@ int cc_read_archive(const char *file, const char *publication, const char *op, i
     struct cc_book book = {.root = -1, .control = -1, .db = fd};
     int rc = cc_read_ledger(&book, size, err);
 #ifndef _WIN32
-    struct stat after;
-    if (!rc && (fstat(fd, &after) || after.st_size != st.st_size ||
-                after.st_mtime != st.st_mtime || after.st_ctime != st.st_ctime))
+    if (!rc && !same_publication(fd, &st))
         rc = cc_fail(err, "Archive changed during validation");
 #endif
-    close(fd);
     if (!rc) {
         uint8_t input[36 + 32], digest[32];
         char token[65];
@@ -353,6 +372,11 @@ int cc_read_archive(const char *file, const char *publication, const char *op, i
                      : query(&book, token, op, n, args, err);
         }
     }
+#ifndef _WIN32
+    if (!rc && !same_publication(fd, &st))
+        rc = cc_fail(err, "Archive changed during inspection");
+#endif
+    close(fd);
     cc_release_ledger(&book);
     return rc;
 }

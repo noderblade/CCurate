@@ -18,6 +18,8 @@
 #define CC_PREFIX 16u
 #define CC_ENTRY_SIZE 64u
 #define CC_ROW_NONE UINT32_MAX
+#define CC_WIN_BINDING 336u
+#define CC_WIN_BINDING_BYTES 48u
 #define CC_LIMIT (1u << 30)
 #define CC_DATA 1u
 #define CC_DIGEST 2u

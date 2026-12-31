@@ -188,6 +188,79 @@ def check_archive(reader, directory):
     print("Detached ledger decoding, mapping history and byte-exact aliases passed.")
 
 
+def check_payloads(reader, directory):
+    ledger = directory / "offline.ccr"
+    info = dict(run(reader, "archive-info", ledger))
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work) / "Archive 🌷"
+        control = root / ".ccurate"
+        control.mkdir(parents=True)
+        pictures = root / "Pictures"
+        chosen = pictures / "Chosen"
+        chosen.mkdir(parents=True)
+        item = pictures / "100%.jpg"
+        item.write_bytes(payload)
+        marker = root / "marker"
+        marker.touch()
+        active = control / "archive.ccr"
+        one = ["archive-payload", ledger, "Pictures/100%25.jpg", root]
+        run(reader, *one, fail=True)
+        shutil.copyfile(ledger, control / "unchecked.ccr")
+        run(reader, *one, fail=True)
+        (control / "unchecked.ccr").rename(active)
+        run(reader, "--publication", "0" * 64, *one, fail=True)
+        result = dict(run(reader, "--publication", info["publication"], *one))
+        assert result["archive"] == info["archive"] and result["matched"] == "1"
+        assert result["destination"] == "Pictures/100%25.jpg" and "bytes only" in result["evidence"]
+        run(reader, "archive-payload", ledger, "marker", root)
+        run(reader, "archive-payload", ledger, "Blank", root, fail=True)
+        run(reader, "archive-payload", ledger, "%2E%2E/outside", root, fail=True)
+        run(reader, "archive-payload", ledger, "Pictures/Chosen/photo-299", root, fail=True)
+        item.write_bytes(b"!" + payload[1:])
+        assert dict(run(reader, *one, fail=True))["failed"] == "1"
+        item.write_bytes(payload[:-1])
+        run(reader, *one, fail=True)
+        item.write_bytes(payload)
+        if os.name == "nt":
+            with item.open("r+b"):
+                run(reader, *one, fail=True)
+        archive = Path(work) / "outside"
+        pictures.rename(archive)
+        if os.name == "nt":
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", "Pictures", "..\\outside"],
+                           cwd=root, check=True, stdout=subprocess.PIPE)
+            run(reader, *one, fail=True)
+            pictures.rmdir()
+        else:
+            pictures.symlink_to(archive)
+            run(reader, *one, fail=True)
+            pictures.unlink()
+        archive.rename(pictures)
+        for i in range(300):
+            name = "renamed-photo" if i == 299 else f"photo-{i:03d}"
+            (chosen / name).write_bytes(str(i).encode("ascii"))
+        run(reader, "archive-payload", ledger, "Pictures/Chosen/renamed-photo", root)
+        all_files = ["archive-payloads", ledger, root]
+        report = dict(run(reader, *all_files, fail=True))
+        assert report["matched"] == "302" and report["failed"] == "1", report
+        assert unquote_to_bytes(report["first_failure"]) == raw_path
+        if os.name != "nt":
+            with open(os.path.join(os.fsencode(root), raw_path), "xb") as stream:
+                stream.write(b"POSIX only")
+            assert dict(run(reader, *all_files))["matched"] == "303"
+            item.unlink()
+            item.symlink_to(marker)
+            run(reader, *one, fail=True)
+            item.unlink()
+            item.write_bytes(payload)
+        assert ledger.read_bytes() == active.read_bytes()
+        damaged = bytearray(active.read_bytes())
+        damaged[len(damaged) // 2] ^= 1
+        active.write_bytes(damaged)
+        run(reader, *one, fail=True)
+    print("Explicit live-root payload checks, exact ledger, remaps and link refusal passed.")
+
+
 def check_native_scan(reader):
     with tempfile.TemporaryDirectory() as work:
         source = Path(work) / "Źródło"
@@ -231,7 +304,44 @@ def check_native_scan(reader):
         run(reader, "verify", second)
         assert dict(run(reader, "info", second))["unverified"] == "0"
         assert len(list(Path(work).iterdir())) == 3
-        print("Native source scan, exact exclusions, busy paths and no-replace publication passed.")
+        updated = Path(work) / "updated.cci"
+        checked = Path(work) / "checked.cci"
+        prefix = ["--publication", info["publication"]]
+        run(reader, "review-refresh", target, source, updated, "--rehash", fail=True)
+        run(reader, *prefix, "review-refresh", target, source, target, "--rehash", fail=True)
+        run(reader, *prefix, "review-refresh", second, source, updated, "--rehash", fail=True)
+        run(reader, *prefix, "review-refresh", target, source, source / "bad", "--rehash",
+            fail=True)
+        review = dict(run(reader, *prefix, "review-refresh", target, source, updated, "--rehash"))
+        assert review["Exclude"] == "skip" and review["Source"] == info["source"]
+        run(reader, *prefix, "refresh", target, source, updated, "--incremental",
+            review["review"], fail=True)
+        run(reader, *prefix, "refresh", target, source, checked, "--rehash",
+            review["review"], fail=True)
+        run(reader, *prefix, "refresh", target, source, updated, "--rehash", "0" * 64, fail=True)
+        assert not checked.exists() and not updated.exists()
+        (source / "alias").write_bytes(b"fresh")
+        mode = "--incremental" if review["Binding"].startswith("Volume") else "--rehash"
+        review = dict(run(reader, *prefix, "review-refresh", target, source, updated, mode))
+        result = run(reader, *prefix, "refresh", target, source, updated, mode, review["review"])
+        assert result[0][3] == "0" and (int(result[0][4]) > 0) == (mode == "--incremental"), result
+        new = dict(run(reader, "info", updated))
+        assert new["publication"] != info["publication"]
+        for field in ("source", "label", "comment", "excluded", "files"):
+            assert new[field] == info[field], field
+        run(reader, "verify", updated)
+        assert run(reader, "show", updated, "alias")[0][4] == hashlib.sha512(b"fresh").hexdigest()
+        assert run(reader, "show", updated, "busy")[0][4] == hashlib.sha512(b"busy").hexdigest()
+        run(reader, "show", updated, "skip/ignored", fail=True)
+        prefix = ["--publication", new["publication"]]
+        review = dict(run(reader, *prefix, "review-refresh", updated, source, checked, "--rehash"))
+        result = run(reader, *prefix, "refresh", updated, source, checked, "--rehash",
+                     review["review"])
+        assert result[0][3:] == ["0", "0"], result
+        assert dict(run(reader, "info", checked))["source"] == info["source"]
+        run(reader, "verify", checked)
+        assert target.read_bytes() == data and len(list(Path(work).iterdir())) == 5
+        print("Native scan, refresh, rehash, busy file retry and no-replace publication passed.")
 
 
 def check(reader, directory):
@@ -239,6 +349,7 @@ def check(reader, directory):
         check_native_scan(reader)
     check_project(reader, directory)
     check_archive(reader, directory)
+    check_payloads(reader, directory)
     with tempfile.TemporaryDirectory() as work:
         catalog = Path(work) / "Źródło Świnoujście 🗂.cci"
         local = Path(work) / "Kopia 🐸.dat"

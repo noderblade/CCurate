@@ -1,4 +1,54 @@
 /* Included by desktop_jobs.c after the common widget and event helpers. */
+static GtkWidget *folder_dialog(void)
+{
+    GListModel *windows = gtk_window_get_toplevels();
+    for (guint i = 0; i < g_list_model_get_n_items(windows); ++i) {
+        GtkWidget *item = g_list_model_get_item(windows, i);
+        if (g_object_get_data(G_OBJECT(item), "picker") && gtk_widget_get_visible(item))
+            return item;
+        g_object_unref(item);
+    }
+    g_error("The mounted folder chooser did not open.");
+}
+
+static void check_folder_picker(struct page *queue, const char *target_path)
+{
+    GtkEditable *entry = GTK_EDITABLE(queue->entry);
+    g_autofree char *group = g_strconcat(target_path, "-picker", NULL);
+    g_autofree char *hidden = g_build_filename(group, ".hidden", NULL);
+    g_assert_cmpint(g_mkdir_with_parents(hidden, 0700), ==, 0);
+    cc_browse_folder(queue->entry);
+    g_autoptr(GtkWidget) dialog = folder_dialog();
+    GtkEditable *field = g_object_get_data(G_OBJECT(dialog), "folder-path");
+    gtk_editable_set_text(field, "relative");
+    g_signal_emit_by_name(field, "activate");
+    g_assert_nonnull(find_widget(dialog, "Enter an absolute path", FALSE));
+    gtk_editable_set_text(field, group);
+    g_signal_emit_by_name(field, "activate");
+    GtkWidget *child;
+    while (!(child = find_widget(dialog, ".hidden", TRUE)))
+        pump("hidden folder");
+    g_signal_emit_by_name(child, "clicked");
+    g_assert_cmpstr(gtk_editable_get_text(field), ==, hidden);
+    g_assert_cmpstr(gtk_editable_get_text(entry), ==, target_path);
+    gboolean handled = FALSE;
+    g_signal_emit_by_name(g_object_get_data(G_OBJECT(dialog), "folder-keys"), "key-pressed",
+                          GDK_KEY_Return, 0, GDK_CONTROL_MASK, &handled);
+    g_assert_true(handled);
+    while (gtk_widget_get_visible(dialog))
+        pump("folder confirmation");
+    g_assert_cmpstr(gtk_editable_get_text(entry), ==, hidden);
+    g_assert_false(queue->desk->busy);
+    gtk_editable_set_text(entry, target_path);
+    cc_browse_folder(queue->entry);
+    g_autoptr(GtkWidget) cancel = folder_dialog();
+    g_signal_emit_by_name(g_object_get_data(G_OBJECT(cancel), "folder-keys"), "key-pressed",
+                          GDK_KEY_Escape, 0, 0, &handled);
+    g_assert_true(handled);
+    g_assert_false(gtk_widget_get_visible(cancel));
+    g_assert_cmpstr(gtk_editable_get_text(entry), ==, target_path);
+}
+
 static void check_integrity(struct page *schedule, const char *target)
 {
     GtkWidget *scope_history = await_widget(schedule, "Last full-scope success", FALSE);

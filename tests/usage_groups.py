@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory() as temp:
     Path('a/outside.txt').write_bytes(b'outside')
     run('init', 'p', 'Collection')
     a, = run('scan', 'p', 'a.cci', 'a', 'A', '')
-    run('scan', 'p', 'b.cci', 'b', 'B', '')
+    b, = run('scan', 'p', 'b.cci', 'b', 'B', '')
     run('add', 'p', a, 'tree/photo.JPG', 'one')
     Path('a').rename('offline')
     Path('b').rename('detached')
@@ -74,7 +74,47 @@ with tempfile.TemporaryDirectory() as temp:
         'totals\t0\t0\t0\t0\t0\t0\t0\t0']
     usage('year', '0', '10', '--report', '? year:invalid', expected=1)
     usage('bogus', expected=1)
+    def project(mode, expression='', *bucket, flag='--report', expected=0):
+        return run('usage-groups', 'p', '--all', '', mode, '0', '10', flag, expression,
+                   *bucket, expected=expected)
+
+    assert project('extension') == [
+        'totals\t32\t8\t16\t3\t0\t16\t12\t0', 'bucket\t.txt\t15\t3\t11\t4\t7\t0',
+        'bucket\tNo extension\t9\t3\t9\t0\t5\t0', 'bucket\t.jpg\t8\t2\t4\t4\t0\t0']
+    assert project('extension', '', '.jpg') == photos
+    assert f'match\t{b}\tshared\t4' in project('extension', '', 'No extension')
+    shared = '? year:2000 sources:2 plan:in'
+    assert project('year', shared) == [
+        'totals\t20\t5\t4\t1\t0\t16\t0\t0', 'bucket\t2000\t20\t5\t4\t16\t0\t0']
+    assert project('source', shared) == [
+        'totals\t20\t5\t4\t2\t0\t16\t0\t0', f'bucket\t{a}\t16\t4\t4\t12\t0\t0',
+        f'bucket\t{b}\t4\t1\t4\t0\t0\t0']
+    assert project('source', shared, b) == [f'match\t{b}\tshared\t4']
+    alone = '? year:1999 sources:1 plan:out'
+    assert project('copies', alone) == [
+        'totals\t5\t1\t5\t1\t0\t0\t5\t0', 'bucket\t1 source\t5\t1\t5\t0\t5\t0']
+    assert project('copies', alone, '1 source') == [f'match\t{a}\ttree/sub/.hidden\t5']
+    assert project('folder', shared) == [
+        'totals\t20\t5\t4\t3\t0\t16\t0\t0', f'bucket\t{a}/tree\t12\t3\t4\t8\t0\t0',
+        *sorted([f'bucket\t{a}/tree/sub\t4\t1\t4\t0\t0\t0', f'bucket\t{b}/\t4\t1\t4\t0\t0\t0'])]
+    assert project('folder', shared, f'{b}/') == [f'match\t{b}\tshared\t4']
+    child = ('extension', '0', '10', '--report', '', '--children')
+    assert usage(*child, 'ub')[0] == 'totals\t9\t2\t9\t2\t0\t0\t5\t0'
+    assert usage(*child, 'ub', '.jpg') == [f'match\t{a}\ttree/sub/photo.jpg\t4']
+    assert usage(*child, 'photo', '.jpg') == [f'match\t{a}\ttree/photo.JPG\t4']
+    run('reject', 'p', a, 'tree/sub', 'on')
+    assert project('copies', alone, flag='--eligible-report') == [
+        'totals\t0\t0\t0\t0\t0\t0\t0\t0']
+    assert project('extension', shared, '.jpg', flag='--eligible-report') == [
+        f'match\t{a}\ttree/photo.JPG\t4']
+    assert usage('extension', '0', '10', '--eligible-report', shared, '.jpg') == [
+        f'match\t{a}\ttree/photo.JPG\t4']
+    assert project('status', shared)[1:] == [
+        'bucket\tVerified and planned\t20\t5\t4\t16\t0\t0']
+    project('year', '? year:invalid', expected=1)
+    run('usage-groups', 'p', '--all', 'tree', 'source', expected=1)
     Path('b.cci').rename('tucked-away')
     usage('copies', expected=1)
+    project('source', expected=1)
     assert usage('extension')[0] == totals
     print('Offline grouped usage, distinct totals and paginated drill-down passed.')
