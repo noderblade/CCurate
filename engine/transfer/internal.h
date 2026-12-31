@@ -20,14 +20,22 @@
 #define CC_DIR_FLAGS (O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)
 #define CC_READ_FLAGS (O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
 
-enum cc_record_kind { CC_INTENT = 1, CC_READY, CC_COMPLETE };
+enum cc_record_kind { CC_INTENT = 1, CC_READY, CC_COMPLETE, CC_MAPPING };
 struct cc_operation {
     struct cc_placement item;
     uint32_t supplier; /* one-based. Zero means reuse or no payload */
     enum cc_record_kind state;
     char stage[37];
     bool borrowed;
-    uint64_t completed;
+    uint64_t completed, serial;
+    char *executed;
+};
+
+struct cc_event {
+    struct cc_event *next;
+    char *from, *to;
+    uint64_t when, end;
+    struct cc_operation retired;
 };
 
 struct cc_book_source {
@@ -48,6 +56,8 @@ struct cc_book {
     struct cc_book_source *sources;
     size_t nsources;
     struct cc_operation *ops;
+    struct cc_event *events, *last_event;
+    uint64_t next_serial;
     size_t count, cap;
 };
 
@@ -68,6 +78,7 @@ int cc_open_input(int root, const char *rel);
 int cc_verify_fd(int fd, const struct cc_entry *entry, struct cc_error *err);
 int cc_verify_path(int root, const char *path, const struct cc_entry *entry, bool metadata,
                    struct cc_error *err);
+int cc_parent_time(struct cc_book *book, int parent, const char *path, struct cc_error *err);
 int cc_metadata(int fd, const struct cc_entry *entry, bool apply, struct cc_error *err);
 int cc_sync(int fd);
 bool cc_log_only(const struct cc_entry *e);
@@ -77,7 +88,12 @@ int cc_book_open(struct cc_book *book, const char *target, bool exclusive, struc
 int cc_book_snapshot(struct cc_book *book, const char *target, struct cc_error *err);
 int cc_snapshot_check(const struct cc_book *book, struct cc_error *err);
 int cc_book_create(struct cc_book *book, struct cc_error *err);
+int cc_map_event(struct cc_book *book, const char *from, const char *to, uint64_t when,
+                 struct cc_error *err);
+int cc_publish_event(struct cc_book *book, struct cc_error *err);
 void cc_book_close(struct cc_book *book);
+int cc_ledger_growth(const struct cc_book *book, const struct cc_placement *items, size_t n,
+                     const size_t *ids, size_t reuse, uint64_t *growth, struct cc_error *err);
 int cc_book_check(const struct cc_book *book, struct cc_error *err);
 /* Keep the placement and its source strings alive until cc_book_close(). */
 int cc_intent(struct cc_book *book, const struct cc_placement *item, size_t *id,

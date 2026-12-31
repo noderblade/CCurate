@@ -1,0 +1,209 @@
+#include "ccurate/manual.h"
+#include <inttypes.h>
+#include <openssl/evp.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+struct subject {
+    int id;
+    const char *path;
+};
+
+struct scope {
+    uint64_t files, bytes, incomplete, offline, readable;
+    cc_manual_fn visit;
+    void *context;
+};
+
+static int compare_subject(const void *x, const void *y)
+{
+    const struct subject *a = x, *b = y;
+    return a->id == b->id ? cc_path_order(a->path, b->path) : a->id < b->id ? -1 : 1;
+}
+
+int cc_manual_priority(struct cc_error *err)
+{
+    if (cc_cancelled) {
+        return cc_fail(err, "Cancelled. Partial results are incomplete");
+    }
+    int fd = cc_guard("scan priority", true, err);
+    if (fd < 0) {
+        return cc_fail(err, "Scan requested. Analysis incomplete. Review scope to run again");
+    }
+    close(fd);
+    return 0;
+}
+
+static int account(struct scope *scope, struct cc_source *s, struct cc_entry *e,
+                   struct cc_error *err)
+{
+    if (e->kind != CC_FILE) {
+        return 0;
+    }
+    if (e->key.size > UINT64_MAX - scope->bytes) {
+        return cc_fail(err, "Selected files exceed 64-bit totals");
+    }
+    scope->files++;
+    scope->bytes += e->key.size;
+    scope->incomplete += !e->verified;
+    scope->offline += !s->online;
+    scope->readable += s->online && e->verified && e->key.size;
+    return scope->visit ? scope->visit(scope->context, s, e, err) : 0;
+}
+
+/* The review token covers the publication, current bindings, chosen tool and
+ * byte-exact scope. A changed filter or a different tool needs a new review. */
+static int token_for(const struct cc_project *p, const char *tool, int n, char **args,
+                     char token[65], struct cc_error *err)
+{
+    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    unsigned char digest[32];
+    int ok = ctx && EVP_DigestInit_ex(ctx, EVP_sha256(), NULL) &&
+             EVP_DigestUpdate(ctx, p->snapshot, sizeof(p->snapshot)) &&
+             EVP_DigestUpdate(ctx, tool, strlen(tool) + 1);
+    for (int i = 0; ok && i < n; ++i) {
+        ok = EVP_DigestUpdate(ctx, args[i], strlen(args[i]) + 1);
+    }
+    ok = ok && EVP_DigestFinal_ex(ctx, digest, NULL);
+    EVP_MD_CTX_free(ctx);
+    if (!ok) {
+        return cc_fail(err, "Cannot identify the selected scope");
+    }
+    cc_hex(digest, sizeof(digest), token);
+    return 0;
+}
+
+/* Traverse only the selected directory ranges. The work queue stores range
+ * boundaries, never a copy of the selected file list or file data. */
+static int visit_root(struct scope *scope, struct cc_source *s, const char *path,
+                      struct cc_error *err)
+{
+    if (*path) {
+        struct cc_entry e = {0};
+        if (cc_lookup(s->catalog, path, &e, err)) {
+            return cc_fail(err, "Selected path is unavailable in the current catalog");
+        }
+        bool directory = e.kind == CC_DIR;
+        int rc = directory || e.kind == CC_FILE ? account(scope, s, &e, err)
+                                                : cc_fail(err, "Choose files or folders");
+        cc_entry_clear(&e);
+        if (!directory || rc) {
+            return rc;
+        }
+    }
+    struct frame {
+        uint64_t row, count;
+    };
+    size_t size = 32, depth = 1;
+    struct frame *stack = calloc(size, sizeof(*stack));
+    if (!stack) {
+        return cc_fail(err, "Cannot allocate the scope walk");
+    }
+    int rc = cc_children(s->catalog, path, &stack->row, &stack->count, err);
+    uint64_t steps = 0;
+    while (!rc && depth) {
+        struct frame *frame = stack + depth - 1;
+        if (cc_cancelled || (scope->visit && !(steps++ % 32) && cc_manual_priority(err))) {
+            rc = cc_cancelled ? cc_fail(err, "Cancelled. Partial results are incomplete") : -1;
+            break;
+        }
+        if (!frame->count) {
+            --depth;
+            continue;
+        }
+        struct cc_entry e = {0};
+        frame->count--;
+        rc = scope->visit ? cc_row(s->catalog, frame->row++, &e, err)
+                          : cc_row_meta(s->catalog, frame->row++, &e, err);
+        if (!rc && e.kind == CC_DIR) {
+            if (depth == size) {
+                struct frame *next = size <= SIZE_MAX / 2 / sizeof(*next)
+                                         ? realloc(stack, 2 * size * sizeof(*next))
+                                         : NULL;
+                if (!next) {
+                    cc_entry_clear(&e);
+                    rc = cc_fail(err, "Cannot extend the scope walk");
+                    break;
+                }
+                stack = next;
+                size *= 2;
+            }
+            rc = cc_children(s->catalog, e.path, &stack[depth].row, &stack[depth].count, err);
+            ++depth;
+        } else if (!rc) {
+            rc = account(scope, s, &e, err);
+        }
+        cc_entry_clear(&e);
+    }
+    free(stack);
+    return rc;
+}
+
+int cc_manual_walk(struct cc_project *p, const char *tool, int n, char **args, const char *review,
+                   cc_manual_fn visit, void *ctx, struct cc_error *err)
+{
+    if (n < 2 || n % 2 || (strcmp(tool, "similarity") && strcmp(tool, "quality"))) {
+        return cc_fail(err, "Choose one manual check and source/path pairs");
+    }
+    char token[65];
+    if (token_for(p, tool, n, args, token, err)) {
+        return -1;
+    }
+    if (review && strcmp(review, token)) {
+        return cc_fail(err, "Scope or project changed. Review it before starting");
+    }
+    struct subject *items = calloc(n / 2, sizeof(*items));
+    if (!items) {
+        return cc_fail(err, "Cannot allocate reviewed scope");
+    }
+    int rc = -1;
+    for (int i = 0; i < n; i += 2) {
+        int id = cc_source_id(p, args[i]);
+        if (id < 0 || !p->sources[id].catalog || (*args[i + 1] && !cc_valid_path(args[i + 1]))) {
+            cc_fail(err, "Choose an available catalog and a relative folder or file");
+            goto done;
+        }
+        items[i / 2] = (struct subject){id, args[i + 1]};
+    }
+    qsort(items, n / 2, sizeof(*items), compare_subject);
+    struct scope scope = {.visit = visit, .context = ctx};
+    const struct subject *last = NULL;
+    int lock = -1;
+    for (int i = 0; i < n / 2; ++i) {
+        const struct subject *item = items + i;
+        bool same = last && item->id == last->id;
+        if (same && (!*last->path || cc_under(last->path, item->path))) {
+            continue;
+        }
+        struct cc_source *s = p->sources + item->id;
+        if (visit && !same) {
+            if (lock >= 0) {
+                close(lock);
+            }
+            lock = cc_guard(s->file, false, err);
+            if (lock < 0) {
+                goto done;
+            }
+        }
+        last = item;
+        if ((visit && cc_manual_priority(err)) || visit_root(&scope, s, item->path, err)) {
+            if (lock >= 0) {
+                close(lock);
+            }
+            goto done;
+        }
+    }
+    if (lock >= 0) {
+        close(lock);
+    }
+    if (!visit) {
+        fprintf(cc_output(),
+                "manual\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%s\n",
+                scope.files, scope.bytes, scope.incomplete, scope.offline, scope.readable, token);
+    }
+    rc = 0;
+done:
+    free(items);
+    return rc;
+}

@@ -249,6 +249,44 @@ static void mutate_source(void *context, const char *message)
     }
 }
 
+static void change_during_read(void *context, const char *text)
+{
+    int *state = context;
+    if (!*state && !strncmp(text, "Reading ", 8)) {
+        check(strstr(text, "large") && strstr(text, "MiB/s"));
+        write_file("disk/large", "changed");
+        ++*state;
+    } else if (*state == 1 && strstr(text, "Retrying large")) {
+        ++*state;
+    } else if (*state == 2 && strstr(text, "Traversal complete")) {
+        check(strstr(text, "verified=1") && strstr(text, "retries=1"));
+        ++*state;
+    }
+}
+
+static void test_unstable_retry(void)
+{
+    check(!mkdir("disk", 0700));
+    int fd = open("disk/large", O_CREAT | O_WRONLY, 0600);
+    check(fd >= 0 && !ftruncate(fd, 2097152) && !close(fd));
+    int state = 0;
+    struct cc_job job = {.progress = change_during_read, .context = &state};
+    cc_active_job = &job;
+    check(!cc_scan("source.ccs", "disk", NULL, NULL, NULL, 0, true, &problem));
+    cc_active_job = NULL;
+    check(state == 3);
+    struct cc_catalog *c = catalog();
+    struct cc_entry e = {0};
+    check(!cc_lookup(c, "large", &e, &problem) && e.verified && e.key.size == 7);
+    fd = open("disk/large", O_RDONLY);
+    struct cc_key key = {0};
+    check(fd >= 0 && !cc_hash_fd(fd, &key, &problem) && !close(fd));
+    check(!cc_key_cmp(&key, &e.key));
+    cc_entry_clear(&e);
+    cc_catalog_close(c);
+    check(!unlink("disk/large") && !rmdir("disk") && !unlink("source.ccs"));
+}
+
 static void test_publication_guard(void)
 {
     check(!mkdir("disk", 0700) && !mkdir("disk/n", 0700));
@@ -385,6 +423,7 @@ int main(int argc, char **argv)
     check(temp && mkdtemp(temp) && !chdir(temp));
     test_lifecycle();
     test_publication_guard();
+    test_unstable_retry();
     test_correction();
     test_name_boundaries();
     test_large(argc == 2 ? (unsigned)strtoul(argv[1], NULL, 10) : 4096);

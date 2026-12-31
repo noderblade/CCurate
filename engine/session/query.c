@@ -1,4 +1,5 @@
 #include "directory.h"
+#include "ccurate/manual.h"
 #include "internal.h"
 #include "search.h"
 #include <errno.h>
@@ -448,6 +449,9 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
     uint64_t offset = 0, limit = 500;
     if (!strcmp(op, "usage") && n && !strcmp(args[0], "--tree")) {
         return cc_usage_tree(p, n - 1, args + 1, err);
+    }
+    if (!strcmp(op, "scope") && n >= 2 && !strcmp(args[0], "--analysis")) {
+        return cc_manual_walk(p, args[1], n - 2, args + 2, NULL, NULL, NULL, err);
     }
     if (!strcmp(op, "status") && !n)
         return status(p, err);

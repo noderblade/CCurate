@@ -3,6 +3,9 @@
 #define main desktop_entry
 #include "../engine/desktop/main.c"
 #undef main
+#ifdef G_OS_UNIX
+#include <sys/file.h>
+#endif
 
 static struct desk *desktop;
 static gint64 deadline;
@@ -396,6 +399,24 @@ static void check_project_notes(struct desk *d)
     gtk_popover_popdown(GTK_POPOVER(d->project_menu));
 }
 
+static void check_unallocated_dock(void)
+{
+    g_autoptr(GtkWidget) dock = g_object_ref_sink(gtk_paned_new(GTK_ORIENTATION_VERTICAL));
+    g_assert_cmpint(gtk_widget_get_width(dock), ==, 0);
+    int width, height;
+    dock_size(dock, 1600, 900, &width, &height);
+    g_assert_cmpint(width, >, 0);
+    g_assert_cmpint(height, >, 0);
+    double x = dock_scale(1600, 1220, 880);
+    double y = dock_scale(900, 730, 640);
+    remember_extent(dock, 880 * x, 640 * y);
+    dock_size(dock, 1600, 900, &width, &height);
+    g_assert_cmpint(width, ==, 1260);
+    g_assert_cmpint(height, ==, 810);
+    g_assert_cmpfloat_with_epsilon((440 * x) / width, 0.5, 0.0001);
+    g_assert_cmpfloat_with_epsilon((320 * y) / height, 0.5, 0.0001);
+}
+
 static void check_explorer(struct desk *d)
 {
     char **second = g_ptr_array_index(d->sources, 1);
@@ -455,6 +476,57 @@ static void check_edge_drop(struct desk *d)
     g_assert_true(GTK_WIDGET(from) != gtk_widget_get_ancestor(moving->box, GTK_TYPE_NOTEBOOK));
     undo_layout(d);
     g_assert_true(GTK_WIDGET(from) == gtk_widget_get_ancestor(moving->box, GTK_TYPE_NOTEBOOK));
+}
+
+static void check_scan_exclusion(struct desk *d)
+{
+    char **second = g_ptr_array_index(d->sources, 1);
+    g_autofree char *id = g_strdup(second[uuid]);
+    struct page *tab = show(d, scan, id, main_group);
+    await_widget(tab, "Review exclusion", TRUE);
+    gtk_editable_set_text(GTK_EDITABLE(tab->entry), "refresh-test");
+    click(tab, "Review exclusion");
+    await_widget(tab, "Confirm exclusion", TRUE);
+    g_assert_nonnull(find_widget(tab->summary, "3 paths", FALSE));
+    gtk_editable_set_text(GTK_EDITABLE(tab->entry), "refresh-test/arrival");
+    g_assert_null(find_widget(tab->content, "Confirm exclusion", TRUE));
+    click(tab, "Review exclusion");
+    click(tab, "Confirm exclusion");
+    settle();
+    await_widget(tab, "Remove rule", TRUE);
+    GtkWidget *remove = NULL;
+    for (GtkWidget *line = gtk_widget_get_first_child(tab->content); line;
+         line = gtk_widget_get_next_sibling(line)) {
+        GtkWidget *button = find_widget(line, "Remove rule", TRUE);
+        if (button &&
+            !g_strcmp0(g_object_get_data(G_OBJECT(button), "rule"), "refresh-test/arrival")) {
+            remove = button;
+            break;
+        }
+    }
+    g_assert_nonnull(remove);
+    g_signal_emit_by_name(remove, "clicked");
+    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(remove)), ==, "Confirm removal");
+    g_signal_emit_by_name(remove, "clicked");
+    settle();
+    await_widget(tab, "Scan required", FALSE);
+    g_assert_cmpstr(lookup(d, id)[scan_timestamp], ==, "0");
+    click(tab, "Incremental");
+    settle();
+    g_assert_cmpstr(lookup(d, id)[scan_timestamp], !=, "0");
+#ifdef G_OS_UNIX
+    FILE *locked = fopen("two/refresh-test/arrival", "rb");
+    g_assert_nonnull(locked);
+    g_assert_cmpint(flock(fileno(locked), LOCK_EX), ==, 0);
+    click(tab, "Refresh");
+    settle();
+    g_assert_cmpstr(lookup(d, id)[pending], ==, "1");
+    await_widget(tab, "Retry file", TRUE);
+    g_assert_cmpint(fclose(locked), ==, 0);
+    click(tab, "Retry file");
+    settle();
+    g_assert_cmpstr(lookup(d, id)[pending], ==, "0");
+#endif
 }
 
 static void check_preferences(struct desk *d)
@@ -692,6 +764,16 @@ static void check_folder_updates(struct desk *d, const char *id)
     GtkLabel *result = g_object_get_data(G_OBJECT(source->header), "child-check-label");
     while (!strstr(gtk_label_get_text(result), "1 added    /    0 missing"))
         pump("immediate children check");
+    GtkCheckButton *watch = g_object_get_data(G_OBJECT(menu), "periodic-check");
+    g_assert_nonnull(watch);
+    guint serial = source->serial;
+    gtk_check_button_set_active(watch, TRUE);
+    while (!strstr(gtk_label_get_text(result), "Checked at")) {
+        pump("background folder check");
+    }
+    g_assert_cmpuint(source->serial, ==, serial);
+    g_assert_true(gtk_widget_has_css_class(menu, "gold"));
+    gtk_check_button_set_active(watch, FALSE);
     g_autofree char *after = NULL;
     gsize size = 0;
     g_assert_true(g_file_get_contents("second.cci", &after, &size, NULL));
@@ -856,6 +938,8 @@ static gboolean exercise(gpointer data)
     click(queue, "Verify migration");
     settle();
     await_widget(queue, "Migration incomplete or unconfirmed", FALSE);
+    click(queue, "Offline progress");
+    await_widget(queue, "0 of 101 placements recorded", FALSE);
     click(queue, "Order remaining reads");
     await_widget(queue, "101 OUTPUTS", FALSE);
     click(queue, "Primary");
@@ -877,6 +961,8 @@ static gboolean exercise(gpointer data)
     click(queue, "Verify migration");
     settle();
     await_widget(queue, "All approved placements verified", FALSE);
+    click(queue, "Offline progress");
+    await_widget(queue, "101 copied    /    0 reused", FALSE);
     click(queue, "Order remaining reads");
     await_widget(queue, "0 OUTPUTS", FALSE);
     gtk_drop_down_set_selected(GTK_DROP_DOWN(queue->log_filter), 1);
@@ -888,6 +974,20 @@ static gboolean exercise(gpointer data)
     click(physical, "Inspect physical archive");
     settle();
     await_widget(physical, "Verified 101", FALSE);
+    g_assert_false(cc_archive_key(physical, GDK_KEY_Delete, GDK_CONTROL_MASK));
+    gtk_expander_set_expanded(g_object_get_data(G_OBJECT(physical->box), "manage"), TRUE);
+    GtkEditable *recorded = g_object_get_data(G_OBJECT(physical->box), "recorded");
+    gtk_editable_set_text(recorded, "Sorted/result-000");
+    g_assert_true(cc_archive_key(physical, GDK_KEY_Delete, GDK_CONTROL_MASK));
+    settle();
+    GtkWidget *guard = g_object_get_data(G_OBJECT(physical->box), "maintenance-review");
+    g_assert_nonnull(find_widget(guard, "Remove physical copy", TRUE));
+    GtkWidget *cancel_remove = find_widget(guard, "Cancel", TRUE);
+    g_assert_nonnull(cancel_remove);
+    g_assert_true(gtk_root_get_focus(gtk_widget_get_root(cancel_remove)) == cancel_remove);
+    g_signal_emit_by_name(cancel_remove, "clicked");
+    g_assert_null(find_widget(guard, "Remove physical copy", TRUE));
+    gtk_expander_set_expanded(g_object_get_data(G_OBJECT(physical->box), "manage"), FALSE);
     for (int i = 0; i < 101; ++i) {
         g_autofree char *file = g_strdup_printf("%s/unknown-%03d", target, i);
         g_assert_true(g_file_set_contents(file, "external", 8, NULL));
@@ -949,8 +1049,10 @@ static gboolean exercise(gpointer data)
     settle();
     check_pinned_previews(d);
     check_preferences(d);
+    check_unallocated_dock();
     check_explorer(d);
     check_edge_drop(d);
+    check_scan_exclusion(d);
     gtk_window_destroy(GTK_WINDOW(d->window));
     return G_SOURCE_REMOVE;
 }

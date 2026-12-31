@@ -241,8 +241,95 @@ int cc_space(int root, uint64_t need, struct cc_error *err)
     return 0;
 }
 
+struct budget {
+    uint64_t payload, rounded, block, attrs;
+    size_t files, reuse, staged, dirs, completed;
+};
+
+static int missing(struct budget *budget, const struct cc_entry *e, struct cc_error *err)
+{
+    uint64_t padding = e->key.size % budget->block;
+    if (padding) {
+        padding = budget->block - padding;
+    }
+    if (e->key.size > UINT64_MAX - padding ||
+        e->key.size + padding > UINT64_MAX - budget->rounded) {
+        return cc_fail(err, "Requested space overflows");
+    }
+    budget->files++;
+    budget->payload += e->key.size;
+    budget->rounded += e->key.size + padding;
+    return 0;
+}
+
+static int space_report(const struct cc_book *book, const struct cc_placement *items, size_t n,
+                        const size_t *ids, const struct budget *budget, struct cc_error *err)
+{
+    uint64_t ledger;
+    if (cc_ledger_growth(book, items, n, ids, budget->reuse, &ledger, err)) {
+        return -1;
+    }
+    if (budget->rounded > UINT64_MAX - ledger) {
+        return cc_fail(err, "Requested space overflows");
+    }
+    if (cc_active_job) {
+        fprintf(cc_output(),
+                "New files    %zu    /    Existing file matches    %zu    /    Staged    %zu\n"
+                "Explicit directories    %zu    /    Already complete    %zu\n"
+                "Selected attribute bytes    %" PRIu64 "\n"
+                "Allocation unit    %" PRIu64 " bytes    /    Rounded payload    %" PRIu64 "\n"
+                "Estimated ledger growth    %" PRIu64 " bytes\n"
+                "Estimated rounded payload and records    %" PRIu64 " bytes\n",
+                budget->files, budget->reuse, budget->staged, budget->dirs, budget->completed,
+                budget->attrs, budget->block, budget->rounded, ledger, budget->rounded + ledger);
+        fputs("Directory and filesystem metadata costs vary. Target attribute and hard-link "
+              "support are confirmed during publication.\n", cc_output());
+    }
+    if (cc_space(book->root, budget->payload, err)) {
+        return -1;
+    }
+    struct statvfs v;
+    if (fstatvfs(book->root, &v) || !v.f_frsize || v.f_frsize != budget->block) {
+        return cc_fail(err, "Review destination allocation size again");
+    }
+    uint64_t total = budget->rounded + ledger;
+    if (total / v.f_frsize + !!(total % v.f_frsize) > v.f_bavail) {
+        return cc_fail(err, "Insufficient space for estimated payload allocation and archive records");
+    }
+    return 0;
+}
+
+static void field(const char *text)
+{
+    while (*text) {
+        unsigned char ch = *text++;
+        if (ch < 32 || ch >= 127 || ch == '%') {
+            fprintf(cc_output(), "%%%02X", ch);
+        } else {
+            fputc(ch, cc_output());
+        }
+    }
+}
+
+/* Collect independent path conflicts only after the inventory is complete.
+ * A failed structural, identity or integrity check still stops immediately. */
+static void blocker(size_t *count, const char *path, const struct cc_error *problem,
+                    struct cc_error *err)
+{
+    if (!(*count)++) {
+        cc_fail(err, "%s", problem->message);
+    }
+    if (cc_active_job && *count <= 100) {
+        fputs("blocked\t", cc_output());
+        field(path);
+        fputc('\t', cc_output());
+        field(problem->message);
+        fputc('\n', cc_output());
+    }
+}
+
 static int check_path(struct cc_book *book, const struct cc_placement *p,
-                      const struct cc_operation *op, const struct inventory *inv, uint64_t *need,
+                      const struct cc_operation *op, const struct inventory *inv, struct budget *budget,
                       struct cc_error *err)
 {
     const struct cc_entry *e = &p->origins->entry;
@@ -280,11 +367,8 @@ static int check_path(struct cc_book *book, const struct cc_placement *p,
                    (op->state == CC_READY && !*op->stage && e->kind == CC_FILE))) {
             return cc_fail(err, "Recorded output is missing: %s", p->dest);
         }
-        if (e->kind == CC_FILE && !(op && op->state == CC_READY)) {
-            if (*need > UINT64_MAX - e->key.size) {
-                return cc_fail(err, "Requested space overflows");
-            }
-            *need += e->key.size;
+        if (e->kind == CC_FILE && !(op && op->state == CC_READY) && missing(budget, e, err)) {
+            return -1;
         }
     } else {
         if ((e->kind == CC_DIR) != !!S_ISDIR(s.st_mode)) {
@@ -313,6 +397,7 @@ static int check_path(struct cc_book *book, const struct cc_placement *p,
             if (!ok) {
                 return cc_fail(err, "Target content or metadata conflict: %s", p->dest);
             }
+            budget->reuse += !op;
         }
     }
     if (e->kind == CC_FILE && op && op->state == CC_READY && *op->stage) {
@@ -426,7 +511,11 @@ int cc_walk_target(struct cc_book *book, cc_observe_fn observe, void *ctx, struc
 static int inspect(struct cc_book *book, const struct cc_placement *items, size_t n, size_t *ids,
                    struct inventory *inv, const struct cc_placement **list, struct cc_error *err)
 {
-    uint64_t need = 0;
+    struct statvfs v;
+    if (fstatvfs(book->root, &v) || !v.f_frsize || (v.f_flag & ST_RDONLY)) {
+        return cc_fail(err, "Cannot inspect available space or destination is read-only");
+    }
+    struct budget budget = {.block = v.f_frsize};
     const struct cc_origin *last = NULL;
     size_t local_owners = 0, log_only = 0, folders = 0;
     for (size_t i = 0; i < n; i++) {
@@ -444,6 +533,11 @@ static int inspect(struct cc_book *book, const struct cc_placement *items, size_
         if (!cc_metadata_supported(selected))
             return cc_fail(err, "Unsupported selected mode or extended attributes: %s",
                            items[i].dest);
+        if (selected->metadata_size > UINT64_MAX - budget.attrs) {
+            return cc_fail(err, "Selected metadata total overflows");
+        }
+        budget.attrs += selected->metadata_size;
+        budget.dirs += selected->kind == CC_DIR;
         log_only += cc_log_only(selected);
         list[i] = items + i;
         ids[i] = SIZE_MAX;
@@ -482,6 +576,9 @@ static int inspect(struct cc_book *book, const struct cc_placement *items, size_
             return cc_fail(err, "Prior approval differs for %s", p->dest);
         } else {
             ids[*match - items] = i;
+            budget.completed += op->state == CC_COMPLETE;
+            budget.staged += op->state == CC_READY && op->item.origins->entry.kind == CC_FILE &&
+                             *op->stage;
         }
     }
     if (cc_check_unique(list, total, err) || cc_check_originals(list, total, err) ||
@@ -491,25 +588,38 @@ static int inspect(struct cc_book *book, const struct cc_placement *items, size_
     if (inv->count) {
         qsort(inv->files, inv->count, sizeof(*inv->files), compare_file);
     }
+    size_t problems = 0;
     for (size_t i = 1; i < inv->count; i++) {
         struct existing *file = inv->files + i;
         if (file->key.size && !compare_file(file - 1, file)) {
-            return cc_fail(err, "Existing duplicates on target: %s and %s", file[-1].path,
-                           file->path);
+            struct cc_error problem = {0};
+            cc_fail(&problem, "Existing duplicates on target: %s and %s", file[-1].path, file->path);
+            blocker(&problems, file->path, &problem, err);
         }
     }
-    for (size_t i = 0; i < book->count; i++) {
+    for (size_t i = 0; i < book->count && !cc_cancelled; i++) {
         struct cc_operation *op = &book->ops[i];
-        if (check_path(book, &op->item, op, inv, &need, err)) {
-            return -1;
+        struct cc_error problem = {0};
+        if (check_path(book, &op->item, op, inv, &budget, &problem)) {
+            blocker(&problems, op->item.dest, &problem, err);
         }
     }
-    for (size_t i = 0; i < n; i++) {
-        if (ids[i] == SIZE_MAX && check_path(book, items + i, NULL, inv, &need, err)) {
-            return -1;
+    for (size_t i = 0; i < n && !cc_cancelled; i++) {
+        struct cc_error problem = {0};
+        if (ids[i] == SIZE_MAX && check_path(book, items + i, NULL, inv, &budget, &problem)) {
+            blocker(&problems, items[i].dest, &problem, err);
         }
     }
-    if (cc_space(book->root, need, err) || cc_book_check(book, err)) {
+    if (cc_cancelled) {
+        return cc_fail(err, "Destination inspection cancelled");
+    }
+    if (problems) {
+        if (cc_active_job) {
+            fprintf(cc_output(), "conflicts\t%zu\n", problems);
+        }
+        return -1;
+    }
+    if (space_report(book, items, n, ids, &budget, err) || cc_book_check(book, err)) {
         return -1;
     }
     return cc_cancelled ? cc_fail(err, "Destination inspection cancelled") : 0;

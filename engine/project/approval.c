@@ -36,14 +36,19 @@ static int intern(struct cc_project *p, const struct cc_origin *o, uint32_t *id,
     if (!list)
         return cc_fail(err, "Cannot allocate approval references");
     p->stamps = list;
-    *id = p->n_stamps++;
+    *id = p->n_stamps;
     struct cc_stamp *stamp = list + *id;
     *stamp = (struct cc_stamp){.source = source,
                                .token = strdup(token),
                                .label = strdup(o->label),
                                .root = strdup(o->root)};
-    if (!stamp->token || !stamp->label || !stamp->root)
+    if (!stamp->token || !stamp->label || !stamp->root) {
+        free(stamp->token);
+        free(stamp->label);
+        free(stamp->root);
         return cc_fail(err, "Cannot retain approved source information");
+    }
+    p->n_stamps++;
     return 0;
 }
 

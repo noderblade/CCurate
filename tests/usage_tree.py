@@ -6,7 +6,7 @@ import random
 import subprocess
 import sys
 import tempfile
-from urllib.parse import unquote
+from urllib.parse import unquote_to_bytes
 
 exe = Path(sys.argv[1]).resolve()
 
@@ -20,7 +20,7 @@ def run(*args, expected=0):
 def tree(scope, source='-', path='', *args, depth=5, order='bytes', after='-', eligible=False):
     lines = run('usage', 'p', '--tree', str(depth), order, 'eligible' if eligible else 'all',
                 after, scope, source, path, *args)
-    result = [[unquote(x) for x in line.split('\t')] for line in lines]
+    result = [[os.fsdecode(unquote_to_bytes(x)) for x in line.split('\t')] for line in lines]
     head = result[0]
     assert head[0] == 'balance' and len(head) == 13
     assert int(head[1]) == sum(map(int, head[3:6]))
@@ -85,6 +85,20 @@ with tempfile.TemporaryDirectory() as temp:
                             b, 'two/also', a, 'one', a, 'one/item.jpg')
     assert result[:9] == totals(marked)
     check_nodes(nodes, marked)
+    for depth in (1, 2, 5):
+        marks = [(a, 'one/look/again'), (a, 'one/item.jpg'), (a, 'one/look/here'),
+                 (b, 'two/also'), (b, 'one/zero'), (a, 'one/look/again')]
+        wanted = {k: v for k, v in paths.items() if any(
+            k[0] == src and (k[1] == item or k[1].startswith(item + '/')) for src, item in marks)}
+        args = sum((list(pair) for pair in marks), [])
+        result, nodes, _ = tree('selection', '-', '', *args, depth=depth)
+        assert result[:9] == totals(wanted)
+        check_nodes(nodes, wanted)
+        for folder in ('one', 'one/look', 'one/look/here', 'one/look/here/plus'):
+            local = {k: v for k, v in wanted.items() if k[0] == a and k[1].startswith(folder + '/')}
+            result, nodes, _ = tree('selection', a, folder, *args, depth=depth)
+            assert result[:9] == totals(local)
+            check_nodes(nodes, local)
     matches = {k: v for k, v in paths.items() if k[1].endswith('.jpg')}
     result, nodes, _ = tree('search', '-', '', '? ext:jpg')
     assert result[:9] == totals(matches)
@@ -123,4 +137,32 @@ with tempfile.TemporaryDirectory() as temp:
         assert tree('source', d)[0][:9] == [6, 1, 0, 0, 6, 1, 0, 0, 0]
     for depth in ('0', '6'):
         run('usage', 'p', '--tree', depth, 'bytes', 'all', '-', 'source', a, '', expected=1)
-    print('Nested usage, overlap, cursor paging, offline plans and byte accounting passed')
+    # Raw non-UTF-8 paths, tabs, line breaks, percent escapes and colons in every
+    # cursor. Deep ancestors and xattrs must leave path identity and totals intact.
+    raw = os.fsdecode(b'odd/\xff:\n\t%41:')
+    names = {raw + str(i).zfill(3): f'payload{i}'.encode() for i in range(70)}
+    deepest = 'tree/' * 145 + 'leaf'
+    names[deepest] = b'one'
+    for name, body in names.items():
+        dest = Path('hostile', name)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(body)
+    if hasattr(os, 'setxattr'):
+        try:
+            os.setxattr(Path('hostile', deepest), 'user.usage-fixture', bytes(range(256)) * 6)
+        except OSError:
+            pass
+    h, = run('scan', 'p', 'hostile.cci', 'hostile', 'Hostile paths', '')
+    Path('hostile').rename('hostile-offline')
+    listed = []
+    cursor = '-'
+    while cursor:
+        _, nodes, cursor = tree('source', h, 'odd', order='name', after=cursor)
+        listed.extend(r[4] for r in nodes)
+        assert len(listed) <= 70
+    assert listed == sorted(k for k in names if k.startswith('odd/'))
+    for name in (listed[0], listed[32], listed[-1], deepest):
+        summary, nodes, _ = tree('selection', '-', '', h, name)
+        assert summary[:9] == totals({(h, name): names[name]})
+        assert any(r[4] == name for r in nodes) or name == deepest
+    print('Nested usage, overlap, hostile paths, cursor paging and offline plans passed')

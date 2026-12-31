@@ -356,6 +356,56 @@ static void encode(struct cc_book *book, struct stream *b, const struct cc_place
     }
 }
 
+/* Use the writer's measuring pass against a private registry. The exact
+ * placement that first interns a source can change with donor availability,
+ * so the resulting block framing remains an estimate until publication. */
+int cc_ledger_growth(const struct cc_book *book, const struct cc_placement *items, size_t n,
+                     const size_t *ids, size_t reuse, uint64_t *growth, struct cc_error *err)
+{
+    struct cc_book scratch = {.nsources = book->nsources};
+    if (scratch.nsources) {
+        size_t bytes = scratch.nsources * sizeof(*scratch.sources);
+        scratch.sources = malloc(bytes);
+        if (!scratch.sources) {
+            return cc_fail(err, "Cannot estimate archive source records");
+        }
+        memcpy(scratch.sources, book->sources, bytes);
+    }
+    uint64_t bytes = book->db < 0 ? HEADER : 0;
+    for (size_t i = 0; i < n; i++) {
+        const struct cc_operation *op = ids[i] == SIZE_MAX ? NULL : &book->ops[ids[i]];
+        if (op && op->state == CC_COMPLETE) {
+            continue;
+        }
+        if (!op) {
+            struct stream b = {0};
+            encode(&scratch, &b, items + i, scratch.nsources);
+            if (b.bad || !fits(b.remaining, UINT64_MAX - bytes)) {
+                free(scratch.sources);
+                return cc_fail(err, "Cannot measure new archive records");
+            }
+            bytes += b.remaining + OVERHEAD * (1 + (b.remaining - 1) / PAYLOAD);
+        }
+        /* READY stores supplier plus length-prefixed stage UUID. A matching
+         * existing file has no stage. COMPLETE stores the completion time. */
+        uint64_t tail = OVERHEAD + 8;
+        if (!op || op->state == CC_INTENT) {
+            tail += OVERHEAD + 8 + 36;
+        }
+        if (cc_cancelled || bytes > UINT64_MAX - tail) {
+            free(scratch.sources);
+            return cc_fail(err, "Archive estimate interrupted or too large");
+        }
+        bytes += tail;
+    }
+    free(scratch.sources);
+    if (reuse > bytes / 36) {
+        return cc_fail(err, "Inconsistent archive reuse count");
+    }
+    *growth = bytes - reuse * 36;
+    return 0;
+}
+
 static int decode(struct cc_book *book, struct stream *b, struct cc_placement *p)
 {
     p->dest = text(b);
@@ -451,6 +501,7 @@ static struct cc_operation *new_operation(struct cc_book *book)
     }
     struct cc_operation *op = book->ops + book->count++;
     memset(op, 0, sizeof(*op));
+    op->serial = book->next_serial++;
     return op;
 }
 
@@ -467,10 +518,95 @@ static bool valid_stage(const struct cc_operation *op, uint32_t supplier, const 
                        op->item.origins->entry.kind == CC_FILE));
 }
 
+static bool beneath(const char *parent, const char *path)
+{
+    size_t n = strlen(parent);
+    return !strncmp(parent, path, n) && (path[n] == '/' || !path[n]);
+}
+
+/* A mapping event changes the current destination only. Transfer facts and
+ * the first executed path remain immutable, including after a later recopy.
+ * Stream indices refer to the active array at that point in the history. */
+int cc_map_event(struct cc_book *book, const char *from, const char *to, uint64_t when,
+                 struct cc_error *err)
+{
+    if (!from || !to || !cc_safe_dest(from) || !when || when > INT64_MAX ||
+        (*to && (!cc_safe_dest(to) || beneath(from, to) || beneath(to, from)))) {
+        return cc_fail(err, "Invalid archive mapping");
+    }
+    struct cc_event *event = calloc(1, sizeof(*event));
+    if (!event) {
+        return cc_fail(err, "Cannot allocate archive history");
+    }
+    if (book->last_event) {
+        book->last_event->next = event;
+    } else {
+        book->events = event;
+    }
+    book->last_event = event;
+    event->when = when;
+    event->from = strdup(from);
+    event->to = strdup(to);
+    if (!event->from || !event->to) {
+        return cc_fail(err, "Cannot retain archive history");
+    }
+    size_t matches = 0, length = strlen(from);
+    for (size_t i = 0; i < book->count; ++i) {
+        struct cc_operation *op = book->ops + i;
+        char *old = op->item.dest;
+        if (!beneath(from, old)) {
+            continue;
+        }
+        if (op->state != CC_COMPLETE) {
+            return cc_fail(err, "Cannot edit a pending transfer");
+        }
+        ++matches;
+        if (!*to) {
+            if (strcmp(from, old) || op->item.origins->entry.kind != CC_FILE) {
+                return cc_fail(err, "Select a single recorded file");
+            }
+            event->retired = *op;
+            --book->count;
+            memmove(op, op + 1, (book->count - i) * sizeof(*op));
+            break;
+        }
+        char *name = cc_join(to, old + length + (old[length] == '/'));
+        if (!name || !cc_safe_dest(name)) {
+            free(name);
+            return cc_fail(err, "Cannot map archive destination");
+        }
+        if (!op->executed) {
+            op->executed = old;
+        } else {
+            free(old);
+        }
+        op->item.dest = name;
+        if (!op->item.count) {
+            op->item.origins->entry.path = name;
+        }
+    }
+    if (!matches) {
+        return cc_fail(err, "No completed archive entries at this path");
+    }
+    return 0;
+}
+
 static int replay(struct cc_book *book, struct stream *b)
 {
     uint64_t id = b->id;
     unsigned kind = b->kind;
+    if (kind == CC_MAPPING) {
+        uint64_t when = value(b, 8);
+        char *from = text(b);
+        char *to = text(b);
+        int rc = id || b->bad || b->remaining || cc_map_event(book, from, to, when, NULL);
+        if (!rc) {
+            book->last_event->end = b->offset;
+        }
+        free(from);
+        free(to);
+        return rc ? -1 : 0;
+    }
     if (kind == CC_INTENT) {
         struct cc_operation *op = id == book->count ? new_operation(book) : NULL;
         if (!op) {
@@ -679,6 +815,19 @@ int cc_book_create(struct cc_book *book, struct cc_error *err)
     return cc_book_check(book, err);
 }
 
+static void release_operation(struct cc_operation *op)
+{
+    if (op->borrowed) {
+        return;
+    }
+    for (size_t i = 0; i < op->item.count; ++i) {
+        cc_entry_clear(&op->item.origins[i].entry);
+    }
+    free(op->item.origins);
+    free(op->item.dest);
+    free(op->executed);
+}
+
 void cc_book_close(struct cc_book *book)
 {
     if (book->root >= 0) {
@@ -691,15 +840,15 @@ void cc_book_close(struct cc_book *book)
         close(book->db);
     }
     for (size_t i = 0; i < book->count; i++) {
-        if (book->ops[i].borrowed) {
-            continue;
-        }
-        struct cc_placement *p = &book->ops[i].item;
-        for (size_t j = 0; j < p->count; j++) {
-            cc_entry_clear(&p->origins[j].entry);
-        }
-        free(p->origins);
-        free(p->dest);
+        release_operation(&book->ops[i]);
+    }
+    while (book->events) {
+        struct cc_event *event = book->events;
+        book->events = event->next;
+        release_operation(&event->retired);
+        free(event->from);
+        free(event->to);
+        free(event);
     }
     for (size_t i = 0; i < book->nsources; i++) {
         if (book->sources[i].borrowed) {
@@ -711,6 +860,76 @@ void cc_book_close(struct cc_book *book)
     free(book->block);
     free(book->sources);
     free(book->ops);
+}
+
+static void encode_event(struct stream *b, const struct cc_event *event)
+{
+    number(b, event->when, 8);
+    string(b, event->from);
+    string(b, event->to);
+}
+
+/* Publish maintenance on an independent synchronized ledger image. An
+ * interrupted copy must leave the previous committed file readable. */
+int cc_publish_event(struct cc_book *book, struct cc_error *err)
+{
+    struct cc_event *event = book->last_event;
+    char name[37];
+    if (!event || event->end || cc_uuid(name, err) || cc_book_check(book, err)) {
+        return cc_fail(err, "Archive changed before publication");
+    }
+    struct stream out = {.offset = book->end, .kind = CC_MAPPING};
+    encode_event(&out, event);
+    if (out.bad || !fits(out.remaining, INT64_MAX - book->end)) {
+        return cc_fail(err, "Archive mapping is too large");
+    }
+    struct cc_book stage = *book;
+    stage.db = openat(book->control, name, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (stage.db < 0) {
+        return cc_fail(err, "Cannot stage an updated ledger");
+    }
+    int rc = -1;
+    for (uint64_t pos = 0; pos < book->end;) {
+        size_t n = book->end - pos > PAYLOAD ? PAYLOAD : (size_t)(book->end - pos);
+        if (cc_cancelled || io_at(book->db, book->block, n, pos, false) ||
+            io_at(stage.db, book->block, n, pos, true)) {
+            goto done;
+        }
+        pos += n;
+    }
+    out.book = &stage;
+    memcpy(out.chain, book->digest, CHECK);
+    encode_event(&out, event);
+    if (out.bad || out.pos != out.remaining || (out.pos && write_block(&out))) {
+        goto done;
+    }
+    stage.end = out.offset;
+    ++stage.sequence;
+    memcpy(stage.digest, out.chain, CHECK);
+    if (save_root(&stage, stage.sequence & 1) || cc_sync(stage.db) || cc_cancelled ||
+        cc_book_check(book, err)) {
+        goto done;
+    }
+    int pinned = openat(book->control, name, CC_READ_FLAGS);
+    bool same = pinned >= 0 && cc_same_object(pinned, stage.db);
+    if (pinned >= 0) {
+        close(pinned);
+    }
+    if (!same || renameat(book->control, name, book->control, CC_LEDGER)) {
+        goto done;
+    }
+    *name = 0;
+    if (!cc_sync(book->control) && !fstat(stage.db, &stage.publication) &&
+        !cc_book_check(&stage, err)) {
+        event->end = stage.end;
+        rc = 0;
+    }
+done:
+    if (*name) {
+        unlinkat(book->control, name, 0);
+    }
+    close(stage.db);
+    return rc ? cc_fail(err, "Archive update incomplete. Reopen and inspect the archive") : 0;
 }
 
 static void encode_operation(struct cc_book *book, struct stream *b, size_t seen)

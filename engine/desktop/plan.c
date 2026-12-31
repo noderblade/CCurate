@@ -28,6 +28,60 @@ static void verify_project(GtkWidget *button, gpointer data)
 
 enum { job_page = 100 };
 
+static void preflight(GtkWidget *button, gpointer data);
+
+static void local_evidence(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    (void)d;
+    GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
+    clear_box(box);
+    g_auto(GStrv) result = !error && lines[0] ? fields(lines[0], 12) : NULL;
+    if (!result || strcmp(result[0], "history")) {
+        caption(box, "gold", "%s", error ? error : "No local copy evidence.");
+        return;
+    }
+    g_autoptr(GDateTime) stamp = g_date_time_new_from_unix_local(g_ascii_strtoll(result[2], NULL, 10));
+    g_autofree char *when = stamp ? g_date_time_format(stamp, "%Y-%m-%d %H:%M:%S %Z") : NULL;
+    caption(box, "small", "LAST LOCAL COPY RECORD    /    %s", when ? when : "Unknown date");
+    caption(box, "mono", "Archive    %s    /    %s", result[1], result[4]);
+    if (strcmp(result[3], "same-revision")) {
+        caption(box, "gold", "These totals belong to an earlier project revision.");
+    }
+    guint64 planned = g_ascii_strtoull(result[5], NULL, 10);
+    guint64 count = g_ascii_strtoull(result[7], NULL, 10) + g_ascii_strtoull(result[9], NULL, 10) +
+                    g_ascii_strtoull(result[11], NULL, 10);
+    guint64 bytes = g_ascii_strtoull(result[6], NULL, 10);
+    guint64 recorded = g_ascii_strtoull(result[8], NULL, 10) + g_ascii_strtoull(result[10], NULL, 10);
+    caption(box, "strong", "%" G_GUINT64_FORMAT " of %" G_GUINT64_FORMAT " placements recorded",
+            count, planned);
+    caption(box, "sub", "%s copied    /    %s reused    /    %s folders", result[7], result[9], result[11]);
+    caption(box, "sub", "%" G_GUINT64_FORMAT " unfinished    /    %" G_GUINT64_FORMAT " bytes remaining",
+            planned - count, bytes - recorded);
+    caption(box, "gold", "Historical counts only. Reconnect and verify the current migration.");
+}
+
+static void read_local(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct page *p = data;
+    if (p->desk->busy || p->desk->loading) {
+        message(p->desk, "Wait for the current operation to finish first.");
+        return;
+    }
+    g_object_set_data(G_OBJECT(p->box), "checked-target", NULL);
+    clear_box(g_object_get_data(G_OBJECT(p->box), "report"));
+    request(p->desk, p, local_evidence, "job-progress", p->desk->project, NULL);
+}
+
+static void defer_queue(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct page *p = data;
+    GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
+    clear_box(box);
+    caption(box, "sub", "Paused. Reconnect a source and check the target to continue.");
+}
+
 static void check_queue(GtkWidget *button, gpointer data);
 
 static void queue_result(struct desk *d, struct page *p, char **lines, const char *error)
@@ -51,6 +105,8 @@ static void queue_result(struct desk *d, struct page *p, char **lines, const cha
     }
     guint64 total = g_ascii_strtoull(result[5], NULL, 10) + g_ascii_strtoull(result[7], NULL, 10);
     gboolean suppliers = FALSE;
+    char **next_source = NULL;
+    guint64 most = 0;
     for (guint i = 1; lines[i]; ++i) {
         g_auto(GStrv) entry = fields(lines[i], 4);
         if (!entry || strcmp(entry[0], "supplier"))
@@ -68,6 +124,25 @@ static void queue_result(struct desk *d, struct page *p, char **lines, const cha
             stretch(caption(line, "mono", "%s", entry[1]));
         caption(line, "sub", "%s    /    %s items    /    %s", s && *s[root] ? "Bound" : "Offline",
                 entry[2], size);
+        if (s && !*s[root]) {
+            link_view(line, d, scan, s[uuid], "Locate", "link");
+            if (*s[note]) {
+                caption(box, "sub", "%s", s[note]);
+            }
+            guint64 available = g_ascii_strtoull(entry[3], NULL, 10);
+            if (!next_source || available > most) {
+                next_source = s;
+                most = available;
+            }
+        }
+    }
+    if (next_source) {
+        caption(box, "strong", "Most pending bytes on an offline source    /    %s", next_source[label]);
+        caption(box, "sub", "Retry and Work on available files both check the target before copying.");
+        GtkWidget *line = row(box, 6);
+        action(line, "Retry", "border", G_CALLBACK(preflight), p);
+        action(line, "Work on available files", "border", G_CALLBACK(preflight), p);
+        action(line, "Pause", "border", G_CALLBACK(defer_queue), p);
     }
     if (!total)
         return;
@@ -273,15 +348,60 @@ static void approve_reviewed(GtkWidget *button, gpointer data)
     request(d, NULL, changed, "approve", d->project, NULL);
 }
 
+static void show_validation(struct page *p, GtkWidget *box, char **lines)
+{
+    struct desk *d = p->desk;
+    for (; lines && *lines; lines++) {
+        g_auto(GStrv) entry = fields(*lines, 2);
+        if (!entry) {
+            continue;
+        }
+        guint n = g_strv_length(entry);
+        if (!strcmp(entry[0], "validation") && n == 11) {
+            caption(box, "strong", "%s valid    /    %s issues    /    %s original paths",
+                    entry[1], entry[2], entry[6]);
+            caption(box, "sub", "%s folders including %s new    /    %s empty files",
+                    entry[3], entry[4], entry[5]);
+            caption(box, "sub", "%s recorded attribute bytes    /    %s incomplete aliases",
+                    entry[7], entry[8]);
+            caption(box, "sub", "%s files with alternate sources    /    %s without a bound reader",
+                    entry[10], entry[9]);
+        } else if (!strcmp(entry[0], "dependency") && n == 5) {
+            char **s = lookup(d, entry[1]);
+            caption(box, "mono", "%s    /    %s    /    %s selected    /    %s eligible payloads",
+                    s ? s[label] : entry[1], entry[4], entry[2], entry[3]);
+        } else if (!strcmp(entry[0], "invalid") && n == 6) {
+            char **s = lookup(d, entry[2]);
+            caption(box, "gold", "%s", entry[4]);
+            caption(box, "mono", "%s / %s    →    /%s", s ? s[label] : entry[2], entry[3], entry[1]);
+            GtkWidget *actions = row(box, 6);
+            output_actions(actions, p, entry[1], NULL);
+            if (!strcmp(entry[5], "file")) {
+                GtkWidget *b = action(actions, "Review originals", "border", G_CALLBACK(inspect_originals), p);
+                g_object_set_data_full(G_OBJECT(b), "dest", g_strdup(entry[1]), g_free);
+            }
+        } else if (!strcmp(entry[0], "missing")) {
+            char **s = lookup(d, entry[1]);
+            caption(box, "gold", "Missing catalog    /    %s", s ? s[label] : entry[1]);
+            if (s) {
+                link_view(box, d, scan, entry[1], "Locate catalog", "link");
+            }
+        }
+    }
+}
+
 static void validated(struct desk *d, struct page *p, char **lines, const char *error)
 {
-    (void)lines;
     GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "validation");
     clear_box(box);
     if (error) {
         caption(box, "gold", "%s", error);
+        show_validation(p, box, lines);
         return;
     }
+    show_validation(p, box, lines);
+    caption(box, "sub", "Catalog review only. Payload verification occurs during copying.");
+    caption(box, "sub", "Check target space, permissions and existing paths before writing.");
     g_autofree char *size = g_format_size_full(d->planned, G_FORMAT_SIZE_IEC_UNITS);
     caption(box, "mint", "Validated    /    %" G_GUINT64_FORMAT " placements    /    %s",
             d->placements, size);
@@ -518,7 +638,7 @@ static void plan_rows(struct desk *d, struct page *p, char **lines, const char *
         caption(box, "gold", "%s", error);
         return;
     }
-    if (!d->approved && !d->unavailable)
+    if (!d->approved)
         gtk_widget_set_sensitive(g_object_get_data(G_OBJECT(p->box), "validate"), TRUE);
     for (char **item = lines; *item; item++) {
         g_auto(GStrv) entry = fields(*item, 6);
@@ -621,6 +741,22 @@ static void cancel_review(GtkWidget *button, gpointer data)
 static void checked(struct desk *d, struct page *p, char **lines, const char *error)
 {
     report(d, p, lines, error);
+    if (error) {
+        GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
+        caption(box, "sub", "No target changes made. Resolve the issues and check again.");
+        for (char **line = lines; line && *line; ++line) {
+            g_auto(GStrv) entry = fields(*line, 2);
+            if (entry && !strcmp(entry[0], "blocked") && entry[2]) {
+                caption(box, "mono", "/%s", entry[1]);
+                caption(box, "gold", "%s", entry[2]);
+            } else if (entry && !strcmp(entry[0], "conflicts")) {
+                caption(box, "strong", "%s conflicts    /    up to 100 shown", entry[1]);
+                link_view(box, d, output, NULL, "Review planned paths", "link");
+                link_view(box, d, archive, NULL, "Inspect existing archive", "link");
+            }
+        }
+        return;
+    }
     if (!error) {
         GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
         caption(box, "strong", "Write the approved plan to %s?", d->target);
@@ -645,6 +781,7 @@ static void preflight(GtkWidget *button, gpointer data)
         message(d, "Wait for the current job before checking a destination.");
         return;
     }
+    g_object_set_data(G_OBJECT(p->box), "checked-target", NULL);
     clear_box(g_object_get_data(G_OBJECT(p->box), "report"));
     replace(&d->target, path);
     request(d, p, checked, "preflight", d->project, d->target, NULL);
@@ -734,16 +871,21 @@ void transfer(struct page *p)
         GtkWidget *line = row(box, 6);
         p->entry = input(line, "Archive root", d->target);
         choose(line, p->entry, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
-        archive_comparison(box, p);
         inventory_button(box, p);
-        if (d->approved)
-            action(box, "Verify migration", "primary", G_CALLBACK(verify_migration), p);
-        else
-            caption(box, "gold", "Approve a plan to check migration completeness.");
+        if (d->project && *d->project) {
+            archive_comparison(box, p);
+            cc_archive_management(box, p);
+            if (d->approved) {
+                action(box, "Verify migration", "primary", G_CALLBACK(verify_migration), p);
+            } else {
+                caption(box, "gold", "Approve a plan to check migration completeness.");
+            }
+        }
         command(box, p, "Verify archive database", "archive-verify");
         GtkWidget *limit = input(box, "Optional archive-relative path for payload audit", NULL);
         g_object_set_data(G_OBJECT(p->box), "audit-scope", limit);
-        command(box, p, "Audit recorded outputs", "audit");
+        GtkWidget *audit = command(box, p, "Audit recorded outputs", "audit");
+        g_object_set_data(G_OBJECT(p->box), "audit-action", audit);
         action(box, "Schedule verification", "border", G_CALLBACK(open_schedule), p);
         caption(box, "sub", "Audit covers only recorded operations within the selected scope.");
         g_object_set_data(G_OBJECT(p->box), "report", column(box, 6));
@@ -796,6 +938,7 @@ void transfer(struct page *p)
         }
         caption(box, "sub",
                 "If a source is missing, reconnect it, refresh sources and check again.");
+        action(box, "Offline progress    /    Last copy record", "border", G_CALLBACK(read_local), p);
         action(box, "Verify project database", "border", G_CALLBACK(verify_project), p);
         g_object_set_data(G_OBJECT(p->box), "report", column(box, 6));
         if (p->entry)

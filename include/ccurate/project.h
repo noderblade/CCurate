@@ -137,6 +137,8 @@ const struct cc_selection *cc_destination(const struct cc_project *p, const char
 int cc_prefer_many(struct cc_project *p, size_t n, char **args, struct cc_error *err);
 int cc_prefer(struct cc_project *p, const char *dest, const char *uuid, const char *path,
               struct cc_error *err);
+int cc_manage_archive(struct cc_project *p, const char *target, int n, char **args,
+                      struct cc_error *err);
 int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err);
 int cc_donors(struct cc_project *p, struct cc_error *err);
 int cc_plan_mkdir(struct cc_project *p, const char *path, struct cc_error *err);
@@ -146,7 +148,9 @@ struct cc_target {
     int fd;
     bool execute;
 };
+int cc_prepare_selection(struct cc_project *p, struct cc_selection *a, struct cc_error *err);
 int cc_plan_run(struct cc_project *p, const struct cc_target *target, struct cc_error *err);
+int cc_job_history(const char *file, const struct cc_project *p, struct cc_error *err);
 int cc_plan_status(struct cc_project *p, const char *target, int fd, uint64_t offset,
                    uint64_t limit, struct cc_error *err);
 int cc_plan_verify(struct cc_project *p, const char *target, int fd, struct cc_migration *report,

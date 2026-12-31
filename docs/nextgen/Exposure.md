@@ -12,7 +12,7 @@ ccurate donors PROJECT
 
 The default simulation uses only the source catalogs. In Analysis, choose **Read archived files and simulate loss** or use the second command to re-read every completed nonempty payload in the project’s bound archive. The ledger identity, current bytes and digest must agree. Missing or changed bytes stop the report. Pending records are excluded. This can take as long as a full content audit.
 
-The extra rows give the archive UUID, check time in Unix seconds and number of pending records. The row \`verified-lost\` counts source losses covered by verified archive data. The row \`lost-after-verified\` gives the remaining exposure. The current draft can differ from the archive. This is a measurement during the run, without a metadata or restore guarantee.
+The extra rows give the archive UUID, check time in Unix seconds and number of pending records. The row `verified-lost` counts source losses covered by verified archive data. The row `lost-after-verified` gives the remaining exposure. The current draft can differ from the archive. This is a measurement during the run, without a metadata or restore guarantee.
 
 ## Simulating loss
 
@@ -37,4 +37,4 @@ The **planned** count divides into **available** through some currently bound so
 
 Each **donor** row lists the UUID, online flag, sole count and bytes, replaceable count and bytes, suggested rank, and additional count and bytes at that rank. For each step the heuristic favors online sources, then indispensable sources, then the most remaining bytes and groups. It removes all groups supplied at that step before calculating the next recommendation. A zero rank means no extra connection is needed if earlier reads succeed. Sum the additional bytes for a deduplicated workload. Repeat the command after changing bindings or refreshing catalogs.
 
-Both reports label archive coverage **unknown**. An archive UUID in a project cannot establish which payloads have been verified. Donor suggestions therefore cover the plan in full and may include work completed on a disconnected archive. Use the [archive audit](Archive.md) to check archived payloads.
+Without an explicit live check both reports label archive coverage **unknown**. An archive UUID in a project cannot establish which payloads have been verified. Donor suggestions therefore cover the plan in full and may include work completed on a disconnected archive. Use the [archive audit](Archive.md) to check archived payloads.

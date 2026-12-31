@@ -106,3 +106,57 @@ with tempfile.TemporaryDirectory() as work:
         assert inspect("sample.mp4", 1)[1] != initial
         inspect("sample.mp4", 2, 1)
     print("Independent PDF pages, boundary checks and audio preview passed")
+
+
+def tagged_jpeg(*dates):
+    # Minimal EXIF header for quality checks. No image decoder is used here.
+    tiff = b'II*\0' + struct.pack('<IH', 8, len(dates))
+    fields = b''
+    offset = 14 + 12 * len(dates)
+    for tag, text in dates:
+        tiff += struct.pack('<HHII', tag, 2, 20, offset + len(fields))
+        fields += text.encode('ascii') + b'\0'
+    exif = b'Exif\0\0' + tiff + b'\0' * 4 + fields
+    return b'\xff\xd8\xff\xe1' + struct.pack('>H', len(exif) + 2) + exif + b'\xff\xd9'
+
+
+with tempfile.TemporaryDirectory() as work:
+    os.chdir(work)
+    Path('A/gallery').mkdir(parents=True)
+    Path('B').mkdir()
+    for i in range(47):
+        Path(f'A/gallery/{i:02}.png').write_bytes(png(48 + i))
+    Path('A/empty').touch()
+    Path('A/missing.jpg').write_bytes(tagged_jpeg())
+    Path('A/truncated.jpg').write_bytes(b'\xff\xd8\xff\xe1\xff\xff')
+    Path('A/conflict.jpg').write_bytes(tagged_jpeg((0x9003, '2020:03:04 12:00:00'),
+                                                  (0x9004, '2010:03:04 12:00:00')))
+    Path('A/future.jpg').write_bytes(tagged_jpeg((0x9003, '2999:03:04 12:00:00')))
+    Path('B/resized.png').write_bytes(png(120))
+    Path('B/exact.png').write_bytes(png(48))
+    run('init', 'session', 'Cross-source manual review')
+    a, b = [scan('session', disk) for disk in ('A', 'B')]
+    before = [Path(name).read_bytes() for name in ('session', 'A.ccs', 'B.ccs')]
+    pair = [a, 'gallery/00.png', b, 'resized.png', a, 'gallery/00.png']
+    scope = run('scope', 'session', '--analysis', 'similarity', *pair).split('\t')
+    assert scope[:2] == ['manual', '2'] and scope[3:6] == ['0', '0', '2'], scope
+    result = run('similarity', 'session', '--review', scope[-1], *pair)
+    assert 'candidate\tgallery/00.png\tresized.png\t' in result and f'\t{a}\t{b}' in result
+    assert 'candidate' not in run('similarity', 'session', a, 'gallery/00.png', b, 'exact.png')
+    run('quality', 'session', '--review', scope[-1], *pair, expected=1)
+    run('similarity', 'session', '--review', scope[-1], a, '', expected=1)
+    all_pairs = run('similarity', 'session', a, 'gallery', a, 'gallery/10.png')
+    assert all_pairs.count('candidate\t') == 47 * 46 // 2, all_pairs[-150:]
+    assert 'examined\t47\tfindings\t1081' in all_pairs
+    findings = run('quality', 'session', a, '')
+    assert 'review\tmissing.jpg\tMissing capture date' in findings
+    assert 'review\tconflict.jpg\tConflicting dates' in findings
+    assert 'review\tfuture.jpg\tImplausible DateTimeOriginal' in findings
+    assert 'review\ttruncated.jpg\tEmbedded dates unavailable' in findings
+    assert 'truncated.jpg\tMissing' not in findings
+    assert before == [Path(name).read_bytes() for name in ('session', 'A.ccs', 'B.ccs')]
+    Path('B').rename('B-offline')
+    run('similarity', 'session', '--review', scope[-1], *pair, expected=1)
+    assert 'skipped\tresized.png\tSource offline' in run('similarity', 'session', *pair)
+    assert 'unavailable' in run('quality', 'session', b, 'exact.png')
+    print('Manual scopes, review tokens, evidence boundaries and 1081 image pairs passed')

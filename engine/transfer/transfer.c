@@ -5,6 +5,7 @@ struct destination_binding {
     int target_fd;
     int (*bind)(const char *uuid, void *ctx, struct cc_error *err);
     void *ctx;
+    cc_checkpoint_fn record;
 };
 
 #ifndef _WIN32
@@ -263,6 +264,12 @@ static int copy_file(struct cc_book *book, size_t id, const struct cc_placement 
         return cc_fail(err, "Cannot create or confirm destination parent: %s", p->dest);
     }
     int rc = publish(book, id, &parent, err);
+    for (const struct cc_event *event = book->events; !rc && event; event = event->next) {
+        if (!*event->to && !strcmp(event->from, p->dest)) {
+            rc = cc_parent_time(book, parent.fd, p->dest, err);
+            break;
+        }
+    }
     close(parent.fd);
     return rc;
 }
@@ -439,6 +446,34 @@ static void defer_parents(struct new_directory *created, size_t count, const cha
     }
 }
 
+static void count_record(struct cc_checkpoint *t, const struct cc_operation *op)
+{
+    const struct cc_entry *e = &op->item.origins->entry;
+    if (e->kind == CC_DIR) {
+        t->folders++;
+    } else if (op->supplier) {
+        t->copied++;
+        t->copied_bytes += e->key.size;
+    } else {
+        t->reused++;
+        t->reused_bytes += e->key.size;
+    }
+}
+
+static bool complete(const struct cc_book *book, size_t id)
+{
+    return id < book->count && book->ops[id].state == CC_COMPLETE;
+}
+
+static void record_new(const struct destination_binding *binding, struct cc_checkpoint *t,
+                       const struct cc_book *book, size_t id, bool prior)
+{
+    if (binding && binding->record && !prior && complete(book, id)) {
+        count_record(t, book->ops + id);
+        binding->record(t, binding->ctx);
+    }
+}
+
 static int run(const char *target, const struct cc_placement *items, size_t n, bool execute,
                const struct destination_binding *binding, struct cc_error *err)
 {
@@ -446,6 +481,8 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
     const struct cc_placement **dirs = NULL;
     struct new_directory *created = NULL;
     size_t num_dirs = 0, made = 0;
+    struct cc_checkpoint tally = {.phase = CC_COPYING};
+    bool tracking = false;
     size_t *ids = calloc(n ? n : 1, sizeof(*ids));
     if (!ids) {
         return cc_fail(err, "Insufficient memory for transfer plan");
@@ -493,16 +530,27 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
     if (binding && (binding->bind(book.uuid, binding->ctx, err) || cc_book_check(&book, err))) {
         goto done;
     }
+    if (binding && binding->record) {
+        tracking = true;
+        for (size_t i = 0; i < n; ++i) {
+            if (complete(&book, ids[i])) {
+                count_record(&tally, book.ops + ids[i]);
+            }
+        }
+        binding->record(&tally, binding->ctx);
+    }
     for (size_t j = 0; j < num_dirs; j++) {
         size_t i = (size_t)(dirs[j] - items);
         if (cc_cancelled) {
             cc_fail(err, "Copy interrupted while creating directories");
             goto done;
         }
+        bool prior = complete(&book, ids[i]);
         if ((ids[i] == SIZE_MAX && cc_intent(&book, dirs[j], &ids[i], err)) ||
             directory(&book, ids[i], created, &made, err)) {
             goto done;
         }
+        record_new(binding, &tally, &book, ids[i], prior);
     }
     size_t waiting = 0, processed = 0;
     const char *first = NULL;
@@ -519,7 +567,10 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
         if (processed == 1 || processed % 100 == 0 || processed == n - num_dirs)
             cc_progress("Verifying output %zu of %zu. Waiting for %zu.\n", processed, n - num_dirs,
                         waiting);
+        size_t id = ids[i] == SIZE_MAX ? book.count : ids[i];
+        bool prior = complete(&book, id);
         int result = copy_file(&book, ids[i], p, err);
+        record_new(binding, &tally, &book, id, prior);
         p->origins->waiting = result == 2;
         if (result < 0) {
             goto done;
@@ -538,8 +589,12 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
             cc_fail(err, "Copy interrupted while finalizing directories");
             goto done;
         }
-        if (!d->waiting && finish_directory(&book, d, err)) {
-            goto done;
+        if (!d->waiting) {
+            bool prior = complete(&book, d->id);
+            if (finish_directory(&book, d, err)) {
+                goto done;
+            }
+            record_new(binding, &tally, &book, d->id, prior);
         }
     }
     if (cc_book_check(&book, err)) {
@@ -553,6 +608,11 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
         rc = 0;
     }
 done:
+    if (tracking) {
+        tally.phase = !rc ? CC_RECORDED : rc == 2 ? CC_WAITING :
+                      cc_cancelled ? CC_PAUSED : CC_ATTENTION;
+        binding->record(&tally, binding->ctx);
+    }
     /* A cancelled run keeps its private directories pending for the next
      * invocation, even when some children have already been published. */
     cc_book_close(&book);
@@ -590,9 +650,17 @@ int cc_execute_bound(const char *target, const struct cc_placement *items, size_
                      int (*bind)(const char *uuid, void *ctx, struct cc_error *err), void *ctx,
                      struct cc_error *err)
 {
+    return cc_execute_tracked(target, items, n, expected, target_fd, bind, NULL, ctx, err);
+}
+
+int cc_execute_tracked(const char *target, const struct cc_placement *items, size_t n,
+                       const char *expected, int target_fd,
+                       int (*bind)(const char *uuid, void *ctx, struct cc_error *err),
+                       cc_checkpoint_fn record, void *ctx, struct cc_error *err)
+{
     if (!expected || !bind || target_fd < -1) {
         return cc_fail(err, "Missing destination binding");
     }
-    const struct destination_binding binding = {expected, target_fd, bind, ctx};
+    const struct destination_binding binding = {expected, target_fd, bind, ctx, record};
     return run(target, items, n, true, &binding, err);
 }

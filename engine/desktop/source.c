@@ -414,20 +414,175 @@ static void start_scan(GtkWidget *button, gpointer data)
     submit(d, NULL, changed, (const char **)args->pdata);
 }
 
-static void review_details(struct desk *d, struct page *p, char **lines, const char *error)
+static void scan_warning(GtkWidget *box, const char *style, const char *text);
+
+static void clear_exclusion_review(GtkEditable *edit, gpointer data)
+{
+    (void)edit;
+    struct page *p = data;
+    g_object_set_data(G_OBJECT(p->apply), "confirm", NULL);
+    gtk_button_set_label(GTK_BUTTON(p->apply), "Review exclusion");
+    clear_box(p->summary);
+}
+
+static void exclusion_reviewed(struct desk *d, struct page *p, char **lines, const char *error)
 {
     (void)d;
+    clear_exclusion_review(NULL, p);
+    g_auto(GStrv) entry = !error && lines[0] ? fields(lines[0], 7) : NULL;
+    if (!entry || strcmp(entry[0], "impact")) {
+        scan_warning(p->summary, "gold", error ? error : "Cannot review the current scope.");
+        return;
+    }
+    if (strcmp(entry[6], gtk_editable_get_text(GTK_EDITABLE(p->entry)))) {
+        return;
+    }
+    g_autofree char *size = size_text(entry[3]);
+    caption(p->summary, "strong", "%s paths    /    %s files    /    %s    /    %s content groups",
+            entry[1], entry[2], size, entry[4]);
+    caption(p->summary, "gold", "%s affected placements in this project", entry[5]);
+    scan_warning(p->summary, "sub",
+                 "All projects sharing this catalog lose matching entries. Other projects are "
+                 "checked when reopened. Originals and completed copies stay intact.");
+    g_object_set_data_full(G_OBJECT(p->apply), "confirm", g_strdup(entry[6]), g_free);
+    gtk_button_set_label(GTK_BUTTON(p->apply), "Confirm exclusion");
+}
+
+static void include_again(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    if (!g_object_get_data(G_OBJECT(button), "confirm")) {
+        g_object_set_data(G_OBJECT(button), "confirm", GINT_TO_POINTER(1));
+        gtk_button_set_label(GTK_BUTTON(button), "Confirm removal");
+        message(p->desk, "Removing this rule requires a new source scan. Other rules still apply.");
+        return;
+    }
+    const char *path = g_object_get_data(G_OBJECT(button), "rule");
+    request(p->desk, NULL, changed, "include", p->desk->project, p->id, path, NULL);
+}
+
+static void retry_files(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    struct desk *d = p->desk;
+    const char *one = g_object_get_data(G_OBJECT(button), "path");
+    g_autoptr(GPtrArray) args = g_ptr_array_new();
+    g_ptr_array_add(args, d->cli);
+    g_ptr_array_add(args, "retry");
+    g_ptr_array_add(args, d->project);
+    g_ptr_array_add(args, p->id);
+    for (GtkWidget *line = gtk_widget_get_first_child(p->table); line;
+         line = gtk_widget_get_next_sibling(line)) {
+        char *path = g_object_get_data(G_OBJECT(line), "pending-path");
+        if (path && (!one || !strcmp(one, path))) {
+            g_ptr_array_add(args, path);
+        }
+    }
+    if (args->len > 4) {
+        g_ptr_array_add(args, NULL);
+        submit(d, NULL, changed, (const char **)args->pdata);
+    }
+}
+
+static void load_pending(GtkWidget *button, gpointer data);
+
+static void pending_loaded(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    clear_box(p->table);
+    gtk_widget_set_sensitive(p->apply, TRUE);
+    if (error) {
+        scan_warning(p->table, "gold", error);
+        return;
+    }
+    char **s = lookup(d, p->id);
+    if (!s) {
+        return;
+    }
+    gboolean online = *s[root] && !binding_conflict(s) && strcmp(s[field_count], "changed");
+    guint count = 0;
+    guint64 next = 0;
+    GtkWidget *toolbar = row(p->table, 5);
+    stretch(caption(toolbar, "small", "UNVERIFIED FILES"));
+    scan_warning(
+        p->table, "sub",
+        online ? "Locked, unreadable or changing files stay here until a stable read."
+               : "Reconnect the same source and refresh any changed catalog before retrying.");
+    for (char **line = lines; *line; ++line) {
+        g_auto(GStrv) record = fields(*line, 2);
+        if (!record) {
+            continue;
+        }
+        if (!strcmp(record[0], "next")) {
+            next = g_ascii_strtoull(record[1], NULL, 10);
+            continue;
+        }
+        if (strcmp(record[0], "pending") || !record[2]) {
+            continue;
+        }
+        GtkWidget *item = row(p->table, 4);
+        g_autofree char *size = size_text(record[1]);
+        GtkWidget *name = stretch(caption(item, "mono", "%s", record[2]));
+        gtk_widget_set_tooltip_text(name, gtk_label_get_text(GTK_LABEL(name)));
+        caption(item, "sub", "%s", size);
+        GtkWidget *retry = action(item, "Retry file", "border", G_CALLBACK(retry_files), p);
+        gtk_widget_set_sensitive(retry, online);
+        g_object_set_data_full(G_OBJECT(item), "pending-path", g_strdup(record[2]), g_free);
+        g_object_set_data_full(G_OBJECT(retry), "path", g_strdup(record[2]), g_free);
+        ++count;
+    }
+    if (count > 1) {
+        GtkWidget *retry = action(toolbar, "Retry page", "border", G_CALLBACK(retry_files), p);
+        gtk_widget_set_sensitive(retry, online);
+    }
+    if (p->offset) {
+        action(toolbar, "First page", "link", G_CALLBACK(load_pending), p);
+    }
+    if (next) {
+        GtkWidget *more = action(toolbar, "Next page", "link", G_CALLBACK(load_pending), p);
+        g_object_set_data_full(G_OBJECT(more), "offset",
+                               g_strdup_printf("%" G_GUINT64_FORMAT, next), g_free);
+    }
+    if (!count) {
+        caption(p->table, "sub", "No unverified files in this part of the catalog.");
+    }
+}
+
+static void load_pending(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    const char *offset = button ? g_object_get_data(G_OBJECT(button), "offset") : NULL;
+    p->offset = offset ? g_ascii_strtoull(offset, NULL, 10) : 0;
+    gtk_widget_set_sensitive(p->apply, FALSE);
+    request(p->desk, p, pending_loaded, "unverified", p->desk->project, p->id,
+            offset ? offset : "0", NULL);
+    clear_box(p->table);
+    caption(p->table, "sub", "Loading unverified files…");
+}
+
+static void review_details(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    gtk_widget_set_sensitive(p->apply, TRUE);
     if (error) {
         caption(p->content, "gold", "%s", error);
         return;
     }
     caption(p->content, "small", "SAVED EXCLUSIONS");
-    if (!lines[0] || !*lines[0])
+    if (!lines[0] || !*lines[0]) {
         caption(p->content, "sub", "No exclusions");
-    for (char **line = lines; *line; line++) {
+    }
+    for (char **line = lines; *line; ++line) {
         g_auto(GStrv) entry = fields(*line, 2);
-        if (entry)
-            caption(p->content, "mono", "%s", entry[1]);
+        if (entry && !strcmp(entry[0], "exclude")) {
+            GtkWidget *item = row(p->content, 4);
+            GtkWidget *name = stretch(caption(item, "mono", "%s", entry[1]));
+            gtk_widget_set_tooltip_text(name, gtk_label_get_text(GTK_LABEL(name)));
+            GtkWidget *remove = action(item, "Remove rule", "border", G_CALLBACK(include_again), p);
+            g_object_set_data_full(G_OBJECT(remove), "rule", g_strdup(entry[1]), g_free);
+        }
+    }
+    char **s = lookup(d, p->id);
+    if (s && atoi(s[pending])) {
+        load_pending(NULL, p);
     }
 }
 
@@ -445,23 +600,22 @@ static void source_cmd(GtkWidget *button, gpointer data)
     struct desk *d = p->desk;
     const char *cmd = g_object_get_data(G_OBJECT(button), "cmd");
     const char *arg = g_object_get_data(G_OBJECT(button), "entry") ? value(button, "entry") : NULL;
-    if (!strcmp(cmd, "exclude") || !strcmp(cmd, "detach")) {
-        const char *check = g_object_get_data(G_OBJECT(button), "confirm");
-        const char *subject = arg ? arg : p->id;
-        if (!*subject) {
+    if (!strcmp(cmd, "exclude")) {
+        if (!*arg) {
             message(d, "Choose the path to exclude first");
             return;
         }
-        if (g_strcmp0(check, subject)) {
-            g_object_set_data_full(G_OBJECT(button), "confirm", g_strdup(subject), g_free);
-            gtk_button_set_label(GTK_BUTTON(button), arg ? "Confirm exclusion" : "Confirm unlink");
-            message(d,
-                    arg ? "Exclusion removes matching entries in every project sharing this "
-                          "catalog. Originals stay intact."
-                        : "Only the project link is removed. Original files and the catalog stay "
-                          "intact.");
+        if (g_strcmp0(g_object_get_data(G_OBJECT(button), "confirm"), arg)) {
+            clear_box(p->summary);
+            caption(p->summary, "sub", "Checking paths, groups and placements…");
+            request(d, p, exclusion_reviewed, "exclusion-impact", d->project, p->id, arg, NULL);
             return;
         }
+    } else if (!strcmp(cmd, "detach") && !g_object_get_data(G_OBJECT(button), "confirm")) {
+        g_object_set_data(G_OBJECT(button), "confirm", GINT_TO_POINTER(1));
+        gtk_button_set_label(GTK_BUTTON(button), "Confirm unlink");
+        message(d, "Only the project link is removed. Original files and the catalog stay intact.");
+        return;
     }
     if (!strcmp(cmd, "describe")) {
         request(d, NULL, changed, cmd, d->project, p->id, value(button, "name"),
@@ -583,38 +737,106 @@ static void folder_buttons(struct page *p, GtkWidget *line, GtkWidget *entry)
     }
 }
 
+/* A check owns a separate request serial. Loading another page of the file
+ * list cannot be superseded by a periodic metadata check or vice versa. */
+struct folder_watch {
+    struct page query;
+    GtkWidget *result, *enabled;
+    guint timer;
+    gboolean busy;
+};
+
+static void free_watch(gpointer data)
+{
+    struct folder_watch *watch = data;
+    if (watch->timer) {
+        g_source_remove(watch->timer);
+    }
+    g_free(watch->query.id);
+    g_free(watch->query.path);
+    g_free(watch);
+}
+
 static void checked_children(struct desk *d, struct page *p, char **lines, const char *error)
 {
-    if (!p)
-        return;
-    GtkLabel *result = g_object_get_data(G_OBJECT(p->header), "child-check-label");
-    if (!result)
-        return;
-    g_auto(GStrv) fields_out = !error && lines[0] ? fields(lines[0], 7) : NULL;
-    if (!fields_out) {
-        gtk_label_set_text(result, error ? error : "Could not check this folder.");
+    struct folder_watch *watch = g_object_get_data(G_OBJECT(p->box), "folder-watch");
+    watch->busy = FALSE;
+    if (!gtk_widget_get_root(p->box)) {
         return;
     }
-    g_autofree char *report =
-        g_strdup_printf("%s%s added    /    %s missing    /    %s changed\n"
-                        "%s matching attributes    /    %s unresolved",
-                        strcmp(fields_out[1], "matched") ? "Source identity uncertain.\n" : "",
-                        fields_out[2], fields_out[3], fields_out[4], fields_out[5], fields_out[6]);
+    GtkLabel *result = GTK_LABEL(watch->result);
+    g_auto(GStrv) fields_out = !error && lines[0] ? fields(lines[0], 7) : NULL;
+    if (!fields_out) {
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(watch->enabled), FALSE);
+        gtk_label_set_text(result, error ? error : "Could not check this folder.");
+        gtk_widget_set_tooltip_text(p->box, gtk_label_get_text(result));
+        gtk_widget_add_css_class(p->box, "gold");
+        return;
+    }
+    gboolean changes = strcmp(fields_out[1], "matched") || strcmp(fields_out[2], "0") ||
+                       strcmp(fields_out[3], "0") || strcmp(fields_out[4], "0") ||
+                       strcmp(fields_out[6], "0");
+    g_autoptr(GDateTime) now = g_date_time_new_now_local();
+    g_autofree char *when = g_date_time_format(now, "%H:%M:%S");
+    g_autofree char *report = g_strdup_printf(
+        "%s%s added    /    %s missing    /    %s changed\n"
+        "%s matching attributes    /    %s unresolved\nChecked at %s",
+        strcmp(fields_out[1], "matched") ? "Source identity uncertain.\n" : "", fields_out[2],
+        fields_out[3], fields_out[4], fields_out[5], fields_out[6], when);
     gtk_label_set_text(result, report);
-    message(d, "Direct children checked. See the counts in Refresh folder.");
+    gtk_widget_set_tooltip_text(p->box, report);
+    if (changes) {
+        gtk_widget_add_css_class(p->box, "gold");
+    } else {
+        gtk_widget_remove_css_class(p->box, "gold");
+    }
+    if (!watch->timer) {
+        message(d, "Direct children checked. See the counts in Refresh folder.");
+    }
 }
 
 static void check_children(GtkWidget *button, gpointer data)
 {
-    struct page *p = data;
+    struct folder_watch *watch = data;
+    struct page *p = &watch->query;
     struct desk *d = p->desk;
-    GtkLabel *result = g_object_get_data(G_OBJECT(button), "result");
-    if (p->directory_request || d->busy || d->loading || d->restoring || !d->snapshot[0]) {
-        gtk_label_set_text(result, "Wait for the current operation to finish and try again.");
+    GtkLabel *result = GTK_LABEL(watch->result);
+    if (watch->busy || d->busy || d->loading || d->restoring || !d->snapshot[0]) {
+        if (button && !watch->busy) {
+            gtk_label_set_text(result, "Wait for the current operation to finish and try again.");
+        }
         return;
     }
+    char **s = lookup(d, p->id);
+    if (!s || !*s[root] || binding_conflict(s)) {
+        gtk_label_set_text(result, "Connect the original source to check this folder.");
+        return;
+    }
+    watch->busy = TRUE;
     gtk_label_set_text(result, "Checking names and attributes…");
     request(d, p, checked_children, "check-folder", d->project, p->id, p->path, NULL);
+}
+
+static gboolean periodic_check(gpointer data)
+{
+    struct folder_watch *watch = data;
+    if (!watch->query.desk->closing && gtk_widget_get_mapped(watch->query.box)) {
+        check_children(NULL, watch);
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static void toggle_checks(GtkCheckButton *toggle, gpointer data)
+{
+    struct folder_watch *watch = data;
+    if (watch->timer) {
+        g_source_remove(watch->timer);
+        watch->timer = 0;
+    }
+    if (gtk_check_button_get_active(toggle)) {
+        watch->timer = g_timeout_add_seconds(30, periodic_check, watch);
+        check_children(NULL, watch);
+    }
 }
 
 void refresh_folder_controls(struct page *p, GtkWidget *parent)
@@ -630,12 +852,23 @@ void refresh_folder_controls(struct page *p, GtkWidget *parent)
     scan_warning(box, "sub",
                  "Compare names and attributes at this level only. No file contents "
                  "are read and the catalog stays unchanged.");
-    GtkWidget *check =
-        action(box, "Check direct children", "border", G_CALLBACK(check_children), p);
-    GtkWidget *result = caption(box, "sub", "Existing exclusions apply.");
+    struct folder_watch *watch = g_new0(struct folder_watch, 1);
+    watch->query.desk = p->desk;
+    watch->query.box = button;
+    watch->query.id = g_strdup(p->id);
+    watch->query.path = g_strdup(p->path);
+    g_object_set_data_full(G_OBJECT(button), "folder-watch", watch, free_watch);
+    g_object_set_data(G_OBJECT(button), "folder-query", &watch->query);
+    action(box, "Check direct children", "border", G_CALLBACK(check_children), watch);
+    watch->enabled =
+        put(box, gtk_check_button_new_with_label("Check every 30 seconds while visible"), NULL);
+    char **s = lookup(p->desk, p->id);
+    gtk_widget_set_sensitive(watch->enabled, s && *s[root] && !binding_conflict(s));
+    g_signal_connect(watch->enabled, "toggled", G_CALLBACK(toggle_checks), watch);
+    g_object_set_data(G_OBJECT(button), "periodic-check", watch->enabled);
+    GtkWidget *result = watch->result = caption(box, "sub", "Existing exclusions apply.");
     gtk_label_set_ellipsize(GTK_LABEL(result), PANGO_ELLIPSIZE_NONE);
     gtk_label_set_wrap(GTK_LABEL(result), TRUE);
-    g_object_set_data(G_OBJECT(check), "result", result);
     g_object_set_data_full(G_OBJECT(p->header), "child-check-label", g_object_ref(result),
                            g_object_unref);
     if (*p->path) {
@@ -754,11 +987,16 @@ void edit_source(struct page *p)
             if (scanned) {
                 g_autofree char *when = g_date_time_format(scanned, "%Y-%m-%d %H:%M %Z");
                 caption(metadata, "sub", "Last full scan    %s", when);
+            } else {
+                scan_warning(box, "gold",
+                             "Scan required. Run Incremental or Refresh for the entire source to "
+                             "include paths from removed rules.");
             }
         }
         caption(box, "mint", "%s files    /    %s folders    /    %s distinct files", s[n_files],
                 s[n_dirs], s[groups]);
         caption(box, "gold", "%s unverified", s[pending]);
+        p->table = column(box, 4);
         gboolean conflict = binding_conflict(s);
         if (conflict)
             scan_warning(box, "gold",
@@ -788,8 +1026,11 @@ void edit_source(struct page *p)
         folder_buttons(p, line, folder);
         caption(box, "small", "EXCLUDE LATER    /    Removes matching catalog entries only");
         line = row(box, 6);
-        GtkWidget *relative = input(line, "Relative path or subtree", NULL);
-        command(line, p, "Exclude from catalog", "exclude", relative);
+        p->entry = input(line, "Relative path or subtree", NULL);
+        p->apply = command(line, p, "Review exclusion", "exclude", p->entry);
+        gtk_widget_set_sensitive(p->apply, FALSE);
+        p->summary = column(box, 4);
+        g_signal_connect(p->entry, "changed", G_CALLBACK(clear_exclusion_review), p);
         request(d, p, review_details, "exclusions", d->project, p->id, NULL);
         return;
     }

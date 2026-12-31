@@ -375,6 +375,9 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         return cc_fail(err, "Choose a project name");
     if (view ? cc_project_view(file, p, err) : cc_project_read(file, p, err))
         return -1;
+    if (is("job-progress") && !n) {
+        return cc_job_history(file, p, err);
+    }
     /* Verify the frozen revision independently of any now-missing catalogs. */
     if ((is("verify-migration") && n == 1) || (is("job-status") && (n == 1 || n == 3))) {
         const char *expected = cc_active_job->expected;
@@ -426,6 +429,21 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
     if (cc_active_job->expected && *cc_active_job->expected &&
         strcmp(p->snapshot, cc_active_job->expected))
         return cc_fail(err, "Project or catalog changed. Refresh and review the current selection");
+    if (is("archive-manage") && n >= 3) {
+        char *target = realpath(v[0], NULL);
+        int rc = check_root(p, file, target, err);
+        for (size_t i = 0; !rc && i < p->count; ++i) {
+            const struct cc_source *s = p->sources + i;
+            if (intersects(s->binding, target) || (s->info && intersects(s->info->root, target))) {
+                rc = cc_fail(err, "Keep archive management outside all source folders");
+            }
+        }
+        if (!rc) {
+            rc = cc_manage_archive(p, target, n - 1, v + 1, err);
+        }
+        free(target);
+        return rc;
+    }
     if (is("goal") || is("coverage") || is("decisions") || is("members") || is("labels"))
         return cc_decide(p, op, n, v, err);
     if (is("check-folder")) {
@@ -514,7 +532,7 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         rc = cc_plan_swap(p, is("redo"), err);
     } else if (is("validate") && !n) {
         /* Validation owns a private project. Discard captured facts on return. */
-        return cc_plan_run(p, NULL, err);
+        return cc_validate_plan(p, err);
     } else if (is("approve") && !n) {
         rc = cc_plan_run(p, NULL, err);
     } else if ((is("preflight") || is("execute")) && n == 1) {
@@ -740,7 +758,7 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
         "pair",         "single",          "quality",      "similarity",   "groups",
         "folder-rank",  "folder-diff",     "originals",    "live-path",    "validate",
         "report",       "source-order",    "check-folder", "hex", "review-originals",
-        "notes",        "folder-nodes",    "unverified", "exclusion-impact", NULL};
+        "notes",        "folder-nodes",    "unverified", "exclusion-impact", "job-progress", NULL};
     bool preview = !strcmp(op, "impact-results") || !strcmp(op, "impact-move") ||
                    !strcmp(op, "impact-remove") ||
                    !strcmp(op, "impact-mixed") || !strcmp(op, "impact-eligible") ||

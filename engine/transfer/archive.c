@@ -143,19 +143,24 @@ static const char *outcome(const struct cc_operation *op)
     return op->supplier ? "copied" : "reused";
 }
 
-static void export_origin(FILE *out, size_t i, const struct cc_operation *op, size_t j)
+static void export_origin(FILE *out, const struct cc_operation *op, size_t j, bool retired)
 {
     const struct cc_origin *o = op->item.origins + j;
     const struct cc_entry *e = &o->entry;
     char sha[129];
-    bool raw = cc_utf8(op->item.dest) &&
+    bool raw = cc_utf8(op->item.dest) && (!op->executed || cc_utf8(op->executed)) &&
                (!op->item.count || (cc_utf8(o->label) && cc_utf8(o->root) && cc_utf8(e->path)));
     cc_hex(e->key.sha512, 64, sha);
     fprintf(out,
-            "{\"operation\":%zu,\"status\":\"%s\",\"completed\":%" PRIu64
+            "{\"operation\":%" PRIu64 ",\"status\":\"%s\",\"completed\":%" PRIu64
             ",\"encoding\":\"%s\",\"destination\":",
-            i, outcome(op), op->completed, raw ? "utf-8" : "posix-bytes-latin1");
+            op->serial, retired ? "removed" : outcome(op), op->completed, raw ? "utf-8" : "posix-bytes-latin1");
     cc_json_string(out, op->item.dest, raw);
+    if (retired || op->executed) {
+        fputs(",\"executed_destination\":", out);
+        cc_json_string(out, op->executed ? op->executed : op->item.dest, raw);
+        fprintf(out, ",\"transfer\":\"%s\"", outcome(op));
+    }
     fprintf(out, ",\"sha512\":\"%s\",\"size\":%" PRIu64 ",\"kind\":\"%s\"",
             e->kind == CC_FILE ? sha : "", e->key.size, e->kind == CC_FILE ? "file" : "directory");
     if (!op->item.count) {
@@ -193,11 +198,27 @@ int cc_archive_export(const char *target, FILE *out, struct cc_error *err)
         const struct cc_operation *op = &book.ops[i];
         size_t rows = op->item.count ? op->item.count : 1;
         for (size_t j = 0; j < rows; j++) {
-            export_origin(out, i, op, j);
+            export_origin(out, op, j, false);
             if (cc_cancelled || ferror(out)) {
                 rc = cc_fail(err, "Archive export interrupted");
                 break;
             }
+        }
+    }
+    for (struct cc_event *event = book.events; !rc && event; event = event->next) {
+        bool raw = cc_utf8(event->from) && cc_utf8(event->to);
+        fprintf(out, "{\"event\":\"%s\",\"time\":%" PRIu64 ",\"encoding\":\"%s\",\"from\":",
+                *event->to ? "relocated" : "removed", event->when,
+                raw ? "utf-8" : "posix-bytes-latin1");
+        cc_json_string(out, event->from, raw);
+        fputs(",\"to\":", out);
+        cc_json_string(out, event->to, raw);
+        fputs("}\n", out);
+        for (size_t j = 0; j < event->retired.item.count; ++j) {
+            export_origin(out, &event->retired, j, true);
+        }
+        if (cc_cancelled || ferror(out)) {
+            rc = cc_fail(err, "History export interrupted");
         }
     }
     if (!rc && fflush(out)) {

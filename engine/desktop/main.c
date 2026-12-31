@@ -201,6 +201,10 @@ static void reattach(struct desk *d, int index)
     d->float_width[index] = gtk_widget_get_width(window);
     d->float_height[index] = gtk_widget_get_height(window);
     d->floating[index] = NULL;
+    /* Clear the old focus chain before the notebook gets a new root. A
+     * closing toplevel can otherwise walk through the new paned ancestors
+     * when it drops its final reference to the focused child. */
+    gtk_window_set_focus(GTK_WINDOW(window), NULL);
     gtk_window_set_child(GTK_WINDOW(window), NULL);
     gtk_box_append(GTK_BOX(d->docks[index]), book);
     g_object_unref(book);
@@ -241,6 +245,10 @@ static void detach(struct desk *d, int index)
     gtk_window_set_title(GTK_WINDOW(window), title);
     g_signal_connect(window, "close-request", G_CALLBACK(redock_window), d);
     install_keys(d, window);
+    GtkWidget *focused = gtk_root_get_focus(GTK_ROOT(d->window));
+    if (focused && (focused == book || gtk_widget_is_ancestor(focused, book))) {
+        gtk_window_set_focus(GTK_WINDOW(d->window), NULL);
+    }
     g_object_ref(book);
     gtk_box_remove(GTK_BOX(d->docks[index]), book);
     refresh_docks(d);
@@ -923,6 +931,9 @@ static void explorer(struct desk *d)
         }
         GtkWidget *stats = caption(details, "sub", "Shared    /    Open Overview");
         g_hash_table_insert(d->stats, g_strdup(s[uuid]), stats);
+        if (g_strv_length(s) > scan_timestamp && !strcmp(s[scan_timestamp], "0")) {
+            caption(details, "gold", "Scan required");
+        }
         if (atoi(s[pending])) {
             caption(details, "gold", "%s unverified files", s[pending]);
         }
@@ -1222,8 +1233,11 @@ static void window_size(struct desk *d, int *width, int *height)
 {
     *width = gtk_widget_get_width(d->window);
     *height = gtk_widget_get_height(d->window);
-    if (!*width || !*height)
+    if (*width <= 0 || *height <= 0) {
         gtk_window_get_default_size(GTK_WINDOW(d->window), width, height);
+    }
+    *width = MAX(1, *width);
+    *height = MAX(1, *height);
 }
 
 /* A persisted pixel offset belongs to one view. GTK initially allocates a
@@ -1272,6 +1286,31 @@ static double scroll_position(const struct page *p, gboolean horizontal)
     return gtk_adjustment_get_value(adjustment);
 }
 
+/* A restored pane has no allocation until GTK lays out the new children.
+ * Keep the same scaled extent used for its dividers so an immediate save
+ * preserves their proportions. Use live dimensions as soon as available. */
+static void remember_extent(GtkWidget *dock, double width, double height)
+{
+    int x = (int)CLAMP(width + 0.5, 0.0, (double)G_MAXINT);
+    int y = (int)CLAMP(height + 0.5, 0.0, (double)G_MAXINT);
+    g_object_set_data(G_OBJECT(dock), "layout-width", GINT_TO_POINTER(x));
+    g_object_set_data(G_OBJECT(dock), "layout-height", GINT_TO_POINTER(y));
+}
+
+static void dock_size(GtkWidget *dock, int window_width, int window_height, int *width, int *height)
+{
+    *width = gtk_widget_get_width(dock);
+    *height = gtk_widget_get_height(dock);
+    if (*width > 0 && *height > 0) {
+        remember_extent(dock, *width, *height);
+        return;
+    }
+    int x = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(dock), "layout-width"));
+    int y = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(dock), "layout-height"));
+    *width = x > 0 && x <= window_width ? x : MAX(1, window_width);
+    *height = y > 0 && y <= window_height ? y : MAX(1, window_height);
+}
+
 static GKeyFile *capture_layout(struct desk *d, gboolean session)
 {
     GKeyFile *key = g_key_file_new();
@@ -1282,8 +1321,10 @@ static GKeyFile *capture_layout(struct desk *d, gboolean session)
     window_size(d, &width, &height);
     g_key_file_set_integer(key, "ui", "window-width", width);
     g_key_file_set_integer(key, "ui", "window-height", height);
-    g_key_file_set_integer(key, "ui", "dock-width", gtk_widget_get_width(d->panes[2]));
-    g_key_file_set_integer(key, "ui", "dock-height", gtk_widget_get_height(d->panes[2]));
+    int dock_width, dock_height;
+    dock_size(d->panes[2], width, height, &dock_width, &dock_height);
+    g_key_file_set_integer(key, "ui", "dock-width", dock_width);
+    g_key_file_set_integer(key, "ui", "dock-height", dock_height);
     save_appearance(d, key);
     if (session) {
         store_searches(d, key);
@@ -1321,8 +1362,13 @@ static GKeyFile *capture_layout(struct desk *d, gboolean session)
         g_key_file_set_boolean(key, group, "locked", d->locked[i]);
         if (n && d->floating[i]) {
             g_key_file_set_boolean(key, group, "floating", TRUE);
-            g_key_file_set_integer(key, group, "width", gtk_widget_get_width(d->floating[i]));
-            g_key_file_set_integer(key, group, "height", gtk_widget_get_height(d->floating[i]));
+            int w = gtk_widget_get_width(d->floating[i]);
+            int h = gtk_widget_get_height(d->floating[i]);
+            if (w <= 0 || h <= 0) {
+                gtk_window_get_default_size(GTK_WINDOW(d->floating[i]), &w, &h);
+            }
+            g_key_file_set_integer(key, group, "width", w);
+            g_key_file_set_integer(key, group, "height", h);
         }
         g_key_file_set_integer(key, group, "pos", gtk_paned_get_position(GTK_PANED(d->panes[i])));
         g_key_file_set_integer(key, group, "active", gtk_notebook_get_current_page(book));
@@ -1418,6 +1464,7 @@ static void reverse_groups(struct desk *d, gboolean reversed)
 {
     if (reversed == d->reversed)
         return;
+    gtk_window_set_focus(GTK_WINDOW(d->window), NULL);
     GtkPaned *pane = GTK_PANED(d->panes[1]);
     GtkWidget *a = g_object_ref(gtk_paned_get_start_child(pane));
     GtkWidget *b = g_object_ref(gtk_paned_get_end_child(pane));
@@ -1737,6 +1784,7 @@ static void apply_snapshot(struct desk *d, GKeyFile *key, gboolean preset)
     int dock_height = g_key_file_get_integer(key, "ui", "dock-height", NULL);
     double horizontal = dock_scale(width, saved_width, dock_width);
     double vertical = dock_scale(height, saved_height, dock_height);
+    remember_extent(d->panes[2], horizontal * dock_width, vertical * dock_height);
     GtkWidget *tree = d->tree_scroll;
     place_explorer(d, g_key_file_get_boolean(key, "ui", "explorer-right", NULL));
     gtk_widget_set_visible(tree, !g_key_file_get_boolean(key, "ui", "tree-hidden", NULL));
@@ -2495,6 +2543,10 @@ static void context_help(GtkWidget *popover, gpointer data)
         caption(box, "sub",
                 "Ctrl+B    Overview   ·   Ctrl+K    Find files   ·   Ctrl+L    Activity");
     }
+    if (p && (p->type == files || p->type == scan)) {
+        caption(box, "sub",
+                "Ctrl+R    Incremental source scan   ·   Ctrl+Shift+R    Rehash source");
+    }
     caption(box, "small", "WORKSPACE");
     caption(box, "sub", "Ctrl+Tab    Recent tab   ·   Ctrl+Alt+P    Pin tab   ·   Ctrl+W    Close");
     caption(box, "sub", "Ctrl+Alt+Arrow    Split   ·   Ctrl+Alt+Z    Undo layout change");
@@ -2593,6 +2645,20 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
     if (focus && gtk_widget_get_ancestor(focus, GTK_TYPE_POPOVER)) {
         return FALSE;
     }
+    if (p && !editing && (p->type == files || p->type == scan) && *p->id &&
+        gdk_keyval_to_lower(key) == GDK_KEY_r && (state & GDK_CONTROL_MASK) &&
+        !(state & GDK_ALT_MASK)) {
+        char **s = lookup(d, p->id);
+        if (d->busy || d->loading || !s || !*s[root] || binding_conflict(s)) {
+            render(p);
+            message(d, "Source unavailable or busy. Reloaded the catalog view.");
+        } else {
+            struct page *tab = show(d, scan, p->id, main_group);
+            request(d, NULL, changed, state & GDK_SHIFT_MASK ? "refresh" : "incremental",
+                    d->project, tab->id, NULL);
+        }
+        return TRUE;
+    }
     if (p && !editing && p->type == usage && cc_usage_key(p, key, state)) {
         return TRUE;
     }
@@ -2614,6 +2680,9 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
             g_signal_emit_by_name(p->stop, "clicked");
             return TRUE;
         }
+    }
+    if (!editing && p && p->type == archive && cc_archive_key(p, key, state)) {
+        return TRUE;
     }
     if (!editing && p && key == GDK_KEY_Tab &&
         !(state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_ALT_MASK))) {
@@ -2741,7 +2810,7 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
             show(d, jobs, NULL, lower_group);
             break;
         case GDK_KEY_r:
-            if (p && p->type != add_source)
+            if (!editing && p && p->type != add_source)
                 render(p);
             break;
         case GDK_KEY_s:

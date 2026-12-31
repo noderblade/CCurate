@@ -1332,7 +1332,7 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
     if (error) {
         caption(p->content, "gold", "%s", error);
         if (p->type == files)
-            caption(p->content, "sub", "Press Ctrl+R to load this folder again.");
+            caption(p->content, "sub", "Reopen this folder to load it again.");
         return;
     }
     g_auto(GStrv) page = lines[0] ? fields(lines[0], 4) : NULL;

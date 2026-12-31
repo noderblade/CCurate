@@ -5,6 +5,18 @@
 #include <stdlib.h>
 
 /* A page change must never trigger another physical read of the volume. */
+static void use_candidate(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    GObject *obj = G_OBJECT(p->box);
+    gtk_expander_set_expanded(g_object_get_data(obj, "manage"), TRUE);
+    gtk_editable_set_text(g_object_get_data(obj, "recorded"),
+                          g_object_get_data(G_OBJECT(button), "from"));
+    gtk_editable_set_text(g_object_get_data(obj, "actual"),
+                          g_object_get_data(G_OBJECT(button), "to"));
+    gtk_widget_grab_focus(g_object_get_data(obj, "actual"));
+}
+
 static void inventory_page(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
@@ -42,8 +54,17 @@ static void inventory_page(GtkWidget *button, gpointer data)
         stretch(caption(item, "mono", "%s", f[2]));
         g_autofree char *bytes = size_text(f[4]);
         caption(item, "mono", "%s", bytes);
-        if (*f[3])
-            caption(rows, "sub", "Matching recorded destination    /    %s", f[3]);
+        if (*f[3]) {
+            g_autofree char *recorded = g_utf8_make_valid(f[3], -1);
+            caption(rows, "sub", "Matching recorded destination    /    %s", recorded);
+            if (p->desk->project && *p->desk->project && g_utf8_validate(f[2], -1, NULL) &&
+                g_utf8_validate(f[3], -1, NULL)) {
+                GtkWidget *choose_move = action(item, "Review mapping", "link",
+                                                G_CALLBACK(use_candidate), p);
+                g_object_set_data_full(G_OBJECT(choose_move), "from", g_strdup(f[3]), g_free);
+                g_object_set_data_full(G_OBJECT(choose_move), "to", g_strdup(f[2]), g_free);
+            }
+        }
     }
     off_t next = ftello(in);
     if (next < 0)
@@ -114,7 +135,8 @@ static void inspect(GtkWidget *button, gpointer data)
 void inventory_button(GtkWidget *box, struct page *p)
 {
 #ifdef G_OS_UNIX
-    action(box, "Inspect physical archive", "border", G_CALLBACK(inspect), p);
+    GtkWidget *button = action(box, "Inspect physical archive", "border", G_CALLBACK(inspect), p);
+    g_object_set_data(G_OBJECT(p->box), "inspect-action", button);
     caption(box, "sub", "Read all recorded and untracked files. No changes will be made.");
 #else
     (void)box;

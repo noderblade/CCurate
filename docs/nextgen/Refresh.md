@@ -10,6 +10,8 @@ Open **Files** on a connected source, navigate to an indexed folder and choose *
 
 The **Scan** tab also accepts a relative path for either recursive operation. Use **Incremental** or **Refresh** there to update the entire source. All operations respect the saved exclusions. A newly created directory is discovered by updating its indexed parent.
 
+Turn on **Check every 30 seconds while visible** to repeat the read-only check in the background. The control highlights differences, unresolved items and uncertain source identity. Hover over **Refresh folder** for counts and the last check time. Checks pause while the view is hidden or the project is busy. Navigating away, rebuilding the view or a failed check ends the watch. Each check lists the immediate children and reads their attributes without changing the catalog.
+
 ## Command line
 
 ```sh
@@ -62,3 +64,9 @@ ccurate include PROJECT SOURCE_UUID 'Photos/private'
 Review counts of affected paths, regular files, logical bytes, distinct content groups and placements in the current project. Other projects may share this catalog and are affected on reopening. An exclusion leaves the physical originals and completed archive copies intact.
 
 Removing a rule keeps the existing inventory and marks the expanded scope **Scan required**. The last full scan time is cleared because the old scan covered a smaller scope. A successful whole-source incremental scan or rehash restores it. A folder update leaves the warning in place. Other rules still apply, including parent folders.
+
+## Progress and stability
+
+During a scan the status line reports enumerated rows, observed file bytes, verified and unverified files, reused hashes, incomplete metadata reads, retries and elapsed time. Throughput measures newly hashed stable content. A large file has its own progress and throughput. An estimate appears for that file after a second of reading when its observed length still exceeds the bytes read. The full traversal has no assumed end time.
+
+If a regular file changes during a read, the scanner discards the first observation and attempts one fresh read with new attributes. A second unstable observation stays unverified. A failed directory listing or detected source replacement still blocks publication of the scan.

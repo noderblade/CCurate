@@ -284,7 +284,7 @@ static void tree_rows(struct desk *d, struct page *p, char **lines, const char *
         caption(box, "gold", "%s", error ? error : "Virtual folder unavailable");
         return;
     }
-    if (!d->approved && !d->unavailable)
+    if (!d->approved)
         gtk_widget_set_sensitive(g_object_get_data(G_OBJECT(p->box), "validate"), TRUE);
     guint64 total = g_ascii_strtoull(head[1], NULL, 10);
     if (head[2]) {

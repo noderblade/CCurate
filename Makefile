@@ -117,6 +117,7 @@ check-fault: cli
 	python3 tests/folders.py $(OUT)/ccurate
 	python3 tests/audit_schedule.py $(OUT)/ccurate
 	python3 tests/archive_inspect.py $(OUT)/ccurate
+	python3 tests/archive_management.py $(OUT)/ccurate
 	python3 tests/report.py $(OUT)/ccurate
 	python3 tests/preferred.py $(OUT)/ccurate
 	python3 tests/interruption.py $(OUT)/ccurate

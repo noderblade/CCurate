@@ -79,6 +79,7 @@ def mixed():
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as work:
         os.chdir(work)
+        os.environ['XDG_STATE_HOME'] = str(Path(work, 'xdg-state'))
         mixed()
 
 
@@ -150,4 +151,143 @@ def folders():
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as work:
         os.chdir(work)
+        os.environ['XDG_STATE_HOME'] = str(Path(work, 'xdg-state'))
         folders()
+
+
+def validation():
+    Path('A').mkdir()
+    Path('B').mkdir()
+    Path('A/one').write_bytes(b'one')
+    Path('A/two').write_bytes(b'two')
+    Path('A/empty').touch()
+    Path('B/one').write_bytes(b'one')
+    run('init', 'p', 'Offline review')
+    a, b = scan('p', 'A'), scan('p', 'B')
+    run('add', 'p', a, 'one', 'one%', 'two', 'folder/two', 'empty', 'empty')
+    run('mkdir', 'p', 'folder')
+    run('unbind', 'p', a)
+    before = Path('p').read_bytes()
+    checks = rows('validate', 'p')
+    assert checks[0][:7] == ['validation', '4', '0', '1', '1', '1', '4'], checks
+    assert checks[0][-2:] == ['1', '1']
+    assert checks[1] == ['dependency', a, '3', '2', 'offline']
+    assert checks[2] == ['dependency', b, '0', '1', 'bound']
+    assert Path('p').read_bytes() == before
+    run('bind', 'p', a, 'A')
+    Path('A/one').write_bytes(b'changed-one')
+    Path('A/two').write_bytes(b'changed-two')
+    run('refresh', 'p', a)
+    before = Path('p').read_bytes()
+    blocked = run('validate', 'p', expected=1)
+    assert 'invalid\tone%25' in blocked and 'invalid\tfolder/two' in blocked, blocked
+    run('approve', 'p', expected=1)
+    assert Path('p').read_bytes() == before
+    print('Offline dependencies, alternate paths, multiple review blockers and draft safety passed')
+
+
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory() as work:
+        os.chdir(work)
+        os.environ['XDG_STATE_HOME'] = str(Path(work, 'xdg-state'))
+        validation()
+
+
+def preflight():
+    from system import first_copy
+
+    Path('A').mkdir()
+    Path('out').mkdir()
+    Path('A/first').write_bytes(b'first')
+    Path('A/second').write_bytes(b'second')
+    run('init', 'p', 'Destination review')
+    a = scan('p', 'A')
+    run('add', 'p', a, 'first', 'first%', 'second', 'second')
+    run('approve', 'p')
+    before = Path('p').read_bytes()
+    target = Path('out')
+    (target / 'first%').write_bytes(b'wrong')
+    (target / 'second').write_bytes(b'other')
+    blocked = run('preflight', 'p', 'out', expected=1)
+    assert 'blocked\tfirst%25' in blocked and 'blocked\tsecond' in blocked, blocked
+    assert 'conflicts\t2' in blocked
+    assert (target / 'first%').read_bytes() == b'wrong' and (target / 'second').read_bytes() == b'other'
+    assert not (target / '.ccurate').exists()
+    (target / 'first%').unlink()
+    (target / 'second').unlink()
+    review = run('preflight', 'p', 'out')
+    assert 'Payload bytes to write    11' in review and 'Rounded payload' in review, review
+    assert not list(target.iterdir()) and Path('p').read_bytes() == before
+    growth = int(next(line.split()[-2] for line in review.splitlines()
+                      if line.startswith('Estimated ledger growth')))
+    first_copy('p', 'out')
+    assert growth == (target / '.ccurate/archive.ccr').stat().st_size
+    review = run('preflight', 'p', 'out')
+    assert 'Estimated ledger growth    0 bytes' in review, review
+    assert 'Payload bytes to write    0' in review
+    print('Independent conflict details, read-only preflight and ledger allocation estimates passed')
+
+
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory() as work:
+        os.chdir(work)
+        os.environ['XDG_STATE_HOME'] = str(Path(work, 'xdg-state'))
+        preflight()
+
+
+def checkpoints():
+    import shutil
+    from system import first_copy
+
+    state = Path('state').resolve()
+    os.environ['XDG_STATE_HOME'] = str(state)
+    for folder in ('A', 'B', 'out'):
+        Path(folder).mkdir()
+    Path('A/new').write_bytes(b'new')
+    Path('A/reuse').write_bytes(b'used')
+    Path('B/later').write_bytes(b'later')
+    shutil.copy2('A/reuse', 'out/reuse')
+    run('init', 'p', 'Offline history')
+    a, b = scan('p', 'A'), scan('p', 'B')
+    run('unbind', 'p', b)
+    run('add', 'p', a, 'new', 'new', 'reuse', 'reuse')
+    run('add', 'p', b, 'later', 'later')
+    run('mkdir', 'p', 'standalone')
+    run('approve', 'p')
+    run('job-progress', 'p', expected=1)
+    run('preflight', 'p', 'out')
+    assert not state.exists()
+    first_copy('p', 'out', expected=2)
+    item, = (state / 'ccurate/jobs').iterdir()
+    assert item.stat().st_mode & 0o777 == 0o600
+    Path('out').rename('unplugged')
+    Path('A.ccs').rename('offline')
+    history, = rows('job-progress', 'p')
+    assert history[3:] == ['same-revision', 'waiting', '4', '12', '1', '3', '1', '4', '1'], history
+    Path('out').mkdir()
+    run('execute', 'p', 'out', expected=1)
+    assert not list(Path('out').iterdir())
+    Path('out').rmdir()
+    Path('offline').rename('A.ccs')
+    Path('unplugged').rename('out')
+    run('bind', 'p', b, 'B')
+    assert rows('job-progress', 'p')[0][3] == 'older-revision'
+    run('execute', 'p', 'out')
+    history, = rows('job-progress', 'p')
+    assert history[3:] == ['same-revision', 'recorded', '4', '12', '2', '8', '1', '4', '1'], history
+    original = item.read_bytes()
+    item.write_bytes(original[:10])
+    run('job-progress', 'p', expected=1)
+    run('verify-migration', 'p', 'out')
+    item.unlink()
+    os.environ['XDG_STATE_HOME'] = str(Path('A/local').resolve())
+    run('execute', 'p', 'out')
+    assert not Path('A/local').exists()
+    print('Offline recorded copy, reuse and waiting totals, revision change and cache isolation passed')
+
+
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory() as work:
+        os.chdir(work)
+        os.environ['XDG_STATE_HOME'] = str(Path(work, 'xdg-state'))
+        checkpoints()

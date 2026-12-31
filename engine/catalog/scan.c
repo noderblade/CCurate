@@ -42,7 +42,9 @@ struct scan {
     bool force, trusted_root, evidence;
     uint64_t retained, previous, end;
     uint64_t prior_files, kept_files, kept_bytes, kept_unverified, kept_rows;
-    int64_t last_progress;
+    int64_t started, last_progress;
+    uint64_t hashed, reused, metadata_partial, retries;
+    bool unstable;
 };
 
 static int64_t ns(struct timespec t)
@@ -135,9 +137,45 @@ static void capture_attributes(int fd, struct cc_entry *e)
     }
 }
 
+static int64_t monotonic(void)
+{
+    struct timespec now;
+    return clock_gettime(CLOCK_MONOTONIC, &now) ? 0 : ns(now);
+}
+
+struct file_progress {
+    struct scan *scan;
+    const struct cc_entry *entry;
+    int64_t began;
+};
+
+/* The current file has a known observed length. Traversal has no such
+ * denominator and never extrapolates an ETA from a previous catalog. */
+static void reading(void *data, uint64_t bytes)
+{
+    struct file_progress *progress = data;
+    struct scan *s = progress->scan;
+    int64_t now = monotonic();
+    if (!now || now - s->last_progress < 250000000) {
+        return;
+    }
+    s->last_progress = now;
+    const struct cc_entry *e = progress->entry;
+    double seconds = (now - progress->began) / 1e9;
+    double rate = seconds > 0 ? bytes / seconds : 0;
+    char eta[80] = "";
+    if (seconds >= 1.0 && rate > 0 && bytes < e->key.size) {
+        snprintf(eta, sizeof(eta), "   file ETA %.0fs", (e->key.size - bytes) / rate);
+    }
+    cc_progress("Reading %llu / %llu bytes   %.1f MiB/s   %.1fs%s   %s\n",
+                (unsigned long long)bytes, (unsigned long long)e->key.size, rate / 1048576, seconds,
+                eta, e->path ? e->path : "selected file");
+}
+
 static int file_read(struct scan *s, int parent, const char *name, const struct stat *st,
                      struct cc_entry *e, struct cc_error *err)
 {
+    s->unstable = false;
     int flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
 #ifdef O_NOATIME
     int fd = openat(parent, name, flags | O_NOATIME);
@@ -149,12 +187,22 @@ static int file_read(struct scan *s, int parent, const char *name, const struct 
 #endif
     if (fd < 0) {
         e->meta_flags |= CC_META_PARTIAL;
+        if (e->path) {
+            cc_progress("Unverified file %s. Open failed. %s\n", e->path, strerror(errno));
+        }
         return 0;
     }
     int rc = 0;
     struct stat snapshot;
-    if (fstat(fd, &snapshot) || !cc_stat_unchanged(st, &snapshot) ||
-        (flock(fd, LOCK_SH | LOCK_NB) && errno != ENOTSUP && errno != ENOSYS)) {
+    if (fstat(fd, &snapshot) || !cc_stat_unchanged(st, &snapshot)) {
+        s->unstable = true;
+        e->meta_flags |= CC_META_PARTIAL;
+        goto done;
+    }
+    if (flock(fd, LOCK_SH | LOCK_NB) && errno != ENOTSUP && errno != ENOSYS) {
+        if (e->path) {
+            cc_progress("Unverified file %s. Shared lock failed. %s\n", e->path, strerror(errno));
+        }
         e->meta_flags |= CC_META_PARTIAL;
         goto done;
     }
@@ -178,16 +226,30 @@ static int file_read(struct scan *s, int parent, const char *name, const struct 
         cc_entry_clear(&prior);
     }
     struct cc_error read_error = {0};
-    bool unreadable =
-        (!reuse && cc_hash_observed(fd, &key, &hint, &read_error)) || key.size != e->key.size;
+    bool monitor = !reuse && e->key.size >= 1048576;
+    struct file_progress progress = {s, e, monitor ? monotonic() : 0};
+    bool unreadable = (!reuse && cc_hash_stream(fd, &key, &hint, monitor ? reading : NULL,
+                                                &progress, &read_error)) ||
+                      key.size != e->key.size;
     if (fstat(fd, &snapshot) || !cc_stat_unchanged(st, &snapshot) ||
         fstatat(parent, name, &snapshot, AT_SYMLINK_NOFOLLOW) ||
         !cc_stat_unchanged(st, &snapshot)) {
+        s->unstable = true;
         e->meta_flags |= CC_META_PARTIAL;
         goto done;
     }
-    if (unreadable)
+    if (unreadable) {
+        if (e->path && !cc_cancelled) {
+            cc_progress("Unverified file %s. %s\n", e->path,
+                        *read_error.message ? read_error.message : "Unexpected file length");
+        }
         goto done;
+    }
+    if (reuse) {
+        ++s->reused;
+    } else {
+        s->hashed += key.size;
+    }
     e->key = key;
     e->format_hint = hint;
     e->verified = true;
@@ -323,27 +385,31 @@ static int check_coverage(struct scan *s, struct cc_error *err)
     return 0;
 }
 
-static void report_scan(struct scan *s, bool final)
+static void report_scan(struct scan *s, bool final, const char *path)
 {
     const struct cc_info *info = &s->builder->info;
-    if (cc_active_job && cc_active_job->progress) {
-        struct timespec now;
-        if (!clock_gettime(CLOCK_MONOTONIC, &now)) {
-            int64_t t = ns(now);
-            if (!final && s->last_progress && t - s->last_progress < 250000000) {
-                return;
-            }
-            s->last_progress = t;
-        }
-    } else if (final || info->rows % 10000) {
+    if (!final && (!cc_active_job || !cc_active_job->progress) && info->rows % 10000) {
         return;
     }
-    cc_progress("%s rows=%llu files=%llu bytes=%llu unverified=%llu\n",
+    int64_t now = monotonic();
+    if (!final && s->last_progress && now - s->last_progress < 250000000) {
+        return;
+    }
+    s->last_progress = now;
+    double elapsed = s->started && now > s->started ? (now - s->started) / 1e9 : 0;
+    uint64_t files = info->files - s->kept_files;
+    uint64_t pending = info->unverified - s->kept_unverified;
+    cc_progress("%s rows=%llu files=%llu bytes=%llu unverified=%llu "
+                "verified=%llu reused=%llu metadata-partial=%llu retries=%llu "
+                "%.1fs %.1f MiB/s   %s\n",
                 s->builder->folder ? "folder scan" : "scan",
-                (unsigned long long)(info->rows - s->kept_rows),
-                (unsigned long long)(info->files - s->kept_files),
+                (unsigned long long)(info->rows - s->kept_rows), (unsigned long long)files,
                 (unsigned long long)(info->logical_bytes - s->kept_bytes),
-                (unsigned long long)(info->unverified - s->kept_unverified));
+                (unsigned long long)pending, (unsigned long long)(files - pending),
+                (unsigned long long)s->reused, (unsigned long long)s->metadata_partial,
+                (unsigned long long)s->retries, elapsed,
+                elapsed > 0 ? s->hashed / elapsed / 1048576 : 0,
+                final ? "Traversal complete. Checking inventory" : path);
 }
 
 static void record_stat(int fd, const char *name, struct stat st, struct cc_entry *e)
@@ -401,7 +467,34 @@ static int observe(struct scan *s, int fd, const char *name, struct cc_error *er
     } else if (S_ISREG(st.st_mode)) {
         e.kind = CC_FILE;
         e.key.size = (uint64_t)st.st_size;
-        if (file_read(s, fd, name, &st, &e, err) || root_evidence(s, &e, err)) {
+        if (file_read(s, fd, name, &st, &e, err)) {
+            goto done;
+        }
+        if (s->unstable && !cc_cancelled && !fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) &&
+            S_ISREG(st.st_mode) && st.st_size >= 0) {
+            /* Discard the first observation completely. A retry may never
+             * inherit a hash, format or attributes from the previous read. */
+            cc_progress("Changed while reading. Retrying %s\n", e.path);
+            ++s->retries;
+            char *path = e.path;
+            e.path = NULL;
+            cc_entry_clear(&e);
+            e.path = path;
+            e.kind = CC_FILE;
+            e.key.size = (uint64_t)st.st_size;
+            record_stat(fd, name, st, &e);
+            bool force = s->force;
+            s->force = true;
+            int retry = file_read(s, fd, name, &st, &e, err);
+            s->force = force;
+            if (retry) {
+                goto done;
+            }
+        }
+        if (s->unstable) {
+            cc_progress("Still changing. Pending verification for %s\n", e.path);
+        }
+        if (root_evidence(s, &e, err)) {
             goto done;
         }
     } else if (S_ISLNK(st.st_mode)) {
@@ -414,7 +507,8 @@ static int observe(struct scan *s, int fd, const char *name, struct cc_error *er
     }
     rc = cc_builder_push(s->builder, &e, s->head->row, name, err);
     if (!rc) {
-        report_scan(s, false);
+        s->metadata_partial += !!(e.meta_flags & CC_META_PARTIAL);
+        report_scan(s, false, e.path);
     }
 done:
     cc_entry_clear(&e);
@@ -716,7 +810,8 @@ int cc_scan_inventory(struct cc_builder *b, struct cc_catalog *old, bool force,
                       struct cc_error *err)
 {
     bool same = old && !strcmp(b->info.root, old->info.root);
-    struct scan s = {.builder = b,
+    struct scan s = {.started = monotonic(),
+                     .builder = b,
                      .old = old,
                      .trusted_root = same && !b->expected_root,
                      .force = force || !same};
@@ -755,7 +850,7 @@ int cc_scan_inventory(struct cc_builder *b, struct cc_catalog *old, bool force,
         rc = cc_fail(err, "Source root changed during scan");
     }
     if (!rc) {
-        report_scan(&s, true);
+        report_scan(&s, true, NULL);
         rc = check_coverage(&s, err);
     }
     return rc;

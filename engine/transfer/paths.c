@@ -410,6 +410,33 @@ void cc_new_folder_policy(struct cc_placement *item)
                   .meta_flags = CC_META_LOCAL_OWNER | CC_META_NEW_FOLDER}};
 }
 
+/* A managed removal, recovery or recopy changes the containing directory
+ * timestamp. Restore only the recorded modification time on the same parent. */
+int cc_parent_time(struct cc_book *book, int parent, const char *path, struct cc_error *err)
+{
+    const char *slash = strrchr(path, '/');
+    if (!slash) {
+        return 0;
+    }
+    size_t n = slash - path;
+    for (size_t i = 0; i < book->count; ++i) {
+        const struct cc_operation *op = book->ops + i;
+        const struct cc_entry *record = &op->item.origins->entry;
+        if (op->state != CC_COMPLETE || record->kind != CC_DIR ||
+            (record->meta_flags & CC_META_NEW_FOLDER) || strlen(op->item.dest) != n ||
+            memcmp(op->item.dest, path, n)) {
+            continue;
+        }
+        struct timespec t[2] = {{.tv_nsec = UTIME_OMIT}, timestamp(record->mtime_ns)};
+        if (!cc_under_parent(book->root, path, parent) || futimens(parent, t) ||
+            cc_sync(parent) || cc_metadata(parent, record, false, err)) {
+            return cc_fail(err, "Check recorded directory metadata for %s", op->item.dest);
+        }
+        break;
+    }
+    return 0;
+}
+
 int cc_metadata(int fd, const struct cc_entry *e, bool apply, struct cc_error *err)
 {
     struct stat s;

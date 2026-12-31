@@ -1,3 +1,5 @@
+#include "ccurate/manual.h"
+#include "ccurate/root.h"
 #include "reader.h"
 #include <fcntl.h>
 #include <gio/gio.h>
@@ -9,7 +11,9 @@
 #include <unistd.h>
 
 struct sample {
-    uint64_t bits, row;
+    struct cc_source *source;
+    uint64_t bits[3], row, size;
+    unsigned color[3], frames;
     uint8_t digest[64];
     uint32_t next[8];
 };
@@ -17,7 +21,10 @@ struct run {
     struct sample *samples;
     uint32_t first[8][256];
     size_t n, cap;
-    uint64_t findings, examined, skipped;
+    uint64_t findings, examined, skipped, comparisons;
+    struct cc_source *source;
+    const char *path;
+    bool details, checking;
 };
 
 static void display(const char *text)
@@ -32,14 +39,33 @@ static void display(const char *text)
 }
 static void issue(struct run *r, const char *path, const char *reason)
 {
-    if (r->findings++ < 1000) {
-        printf("review\t");
-        display(path);
-        putchar('\t');
-        display(reason);
-        putchar('\n');
+    ++r->findings;
+    printf("review\t");
+    display(path);
+    putchar('\t');
+    display(reason);
+    if (r->details) {
+        printf("\t%s", r->source->uuid);
     }
+    putchar('\n');
 }
+
+static void field_issue(void *data, const char *reason)
+{
+    struct run *r = data;
+    issue(r, r->path, reason);
+}
+
+static void skip(struct run *r, const char *reason)
+{
+    ++r->skipped;
+    printf("skipped\t");
+    display(r->path);
+    putchar('\t');
+    display(reason);
+    printf("\t%s\n", r->source->uuid);
+}
+
 /* Native content-type identifiers and raw-byte guessing differ across
  * platforms. Recognize unambiguous file signatures before asking GIO.
  * Do not infer the document type of a container from ZIP magic alone. */
@@ -74,24 +100,41 @@ static const char *extension_type(const char *path)
 
 static void quality(struct run *r, struct cc_entry *e, const char *file)
 {
-    if (e->mtime_ns <= 0 || e->mtime_ns / 1000000000 > (int64_t)time(NULL) + 86400)
-        issue(r, e->path, "Modification time is missing, before 1970 or in the future");
+    if (e->mtime_ns <= 0 || e->mtime_ns / 1000000000 > (int64_t)time(NULL) + 86400) {
+        g_autofree char *reason = g_strdup_printf("Modification time %" PRId64
+                                                  " ns is missing, before 1970 or in the future",
+                                                  e->mtime_ns);
+        issue(r, e->path, reason);
+    }
+    if (e->meta_flags & CC_META_PARTIAL) {
+        issue(r, e->path, "Some source metadata was unavailable during indexing");
+    }
     if (!file) {
-        issue(r, e->path, "Content type unavailable");
+        issue(r, e->path,
+              "Content type and embedded fields unavailable. Reconnect or refresh this file");
+        ++r->skipped;
         return;
     }
-    uint8_t bytes[64] = {0};
+    g_autofree uint8_t *bytes = g_malloc(262144);
     int fd = open(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) {
         issue(r, e->path, "Cannot read type information");
         return;
     }
-    ssize_t n = read(fd, bytes, sizeof(bytes));
+    struct stat st;
+    ssize_t n = read(fd, bytes, 262144);
+    bool valid = !fstat(fd, &st) && cc_stat_matches(&st, e);
     close(fd);
+    if (!valid) {
+        issue(r, e->path, "File changed. Embedded metadata unavailable until refreshed");
+        ++r->skipped;
+        return;
+    }
     if (n <= 0) {
         issue(r, e->path, "No readable signature");
         return;
     }
+    cc_capture_fields(bytes, (size_t)n, (uint64_t)n == e->key.size, field_issue, r);
     const char *actual = signature(bytes, (size_t)n);
     const char *expected = extension_type(e->path);
     g_autofree char *type = NULL, *name = NULL, *type_mime = NULL, *name_mime = NULL;
@@ -126,131 +169,186 @@ static int intensity(guchar *pixel)
     return 3 * pixel[0] + 6 * pixel[1] + pixel[2];
 }
 
-/* Advisory image distance only. Eight disjoint 8-bit buckets guarantee at
- * least one identical bucket for a pair with at most seven different bits. */
-static int similar(struct run *r, struct cc_catalog *catalog, struct cc_entry *e, const char *file,
-                   struct cc_error *err)
+static bool gradients(struct sample *a, GdkPixbuf *image)
 {
-    g_autoptr(GdkPixbuf) image = file ? thumbnail(file, 256, false) : NULL;
     g_autoptr(GdkPixbuf) small =
         image ? gdk_pixbuf_scale_simple(image, 9, 8, GDK_INTERP_BILINEAR) : NULL;
     if (!small) {
-        r->skipped++;
-        return 0;
+        return false;
     }
     int channels = gdk_pixbuf_get_n_channels(small);
     uint64_t bits = 0;
     for (int y = 0; y < 8; y++) {
         guchar *p = gdk_pixbuf_get_pixels(small) + y * gdk_pixbuf_get_rowstride(small);
-        for (int x = 0; x < 8; x++, p += channels)
+        for (int x = 0; x < 8; x++, p += channels) {
             bits = (bits << 1) | (intensity(p) > intensity(p + channels));
+            if (!a->frames) {
+                for (int c = 0; c < 3; ++c) {
+                    a->color[c] += p[c];
+                }
+            }
+        }
+    }
+    a->bits[a->frames++] = bits;
+    return true;
+}
+
+/* At most seven changed leading gradients guarantees a shared 8-bit
+ * bucket. Compare later frames or pages independently when available. */
+static int similar(struct run *r, struct cc_entry *e, const char *file, struct cc_error *err)
+{
+    struct sample a = {.source = r->source, .row = e->row, .size = e->key.size};
+    memcpy(a.digest, e->key.sha512, sizeof(a.digest));
+    int count = 1;
+    g_autoptr(GdkPixbuf) image = cc_review_image(file, 0, &count);
+    if (!gradients(&a, image)) {
+        skip(r, "Unsupported input or unavailable image, PDF or video sample");
+        return 0;
+    }
+    int positions[] = {count / 2, count - 1};
+    for (unsigned i = 0; count > 1 && i < G_N_ELEMENTS(positions); ++i) {
+        if (i && positions[i] == positions[i - 1]) {
+            break;
+        }
+        if (cc_manual_priority(err)) {
+            return -1;
+        }
+        int ignored = 0;
+        g_autoptr(GdkPixbuf) next = cc_review_image(file, positions[i], &ignored);
+        if (!gradients(&a, next)) {
+            skip(r, "A later page or frame could not be decoded");
+            return 0;
+        }
+    }
+    struct stat after;
+    if (lstat(file, &after) || !cc_stat_matches(&after, e)) {
+        skip(r, "File changed during sampling");
+        return 0;
     }
     if (r->n == r->cap) {
         size_t cap = r->cap ? 2 * r->cap : 256;
-        if (cap > UINT32_MAX)
+        if (cap <= r->cap || cap > UINT32_MAX || cap > SIZE_MAX / sizeof(*r->samples)) {
             return cc_fail(err, "Choose a smaller scope");
+        }
         struct sample *next = realloc(r->samples, cap * sizeof(*next));
-        if (!next)
-            return cc_fail(err, "Out of memory");
+        if (!next) {
+            return cc_fail(err, "Cannot extend similarity index");
+        }
         r->cap = cap;
         r->samples = next;
     }
-    struct sample *a = &r->samples[r->n];
-    a->row = e->row;
-    a->bits = bits;
-    memcpy(a->digest, e->key.sha512, 64);
     for (unsigned b = 0; b < 8; b++) {
-        uint32_t *head = &r->first[b][(bits >> (8 * b)) & 255];
-        for (uint32_t i = *head; i && !cc_cancelled; i = r->samples[i - 1].next[b]) {
-            struct sample *prior = &r->samples[i - 1];
-            uint64_t diff = bits ^ prior->bits;
-            int distance = __builtin_popcountll(diff);
-            if (distance > 7 || !memcmp(prior->digest, a->digest, 64))
-                continue;
-            unsigned first = 0;
-            while (first < b && ((diff >> (8 * first)) & 255))
-                first++;
-            if (first != b)
-                continue;
-            if (r->findings++ < 1000) {
-                struct cc_entry other = {0};
-                if (cc_row_meta(catalog, prior->row, &other, err))
-                    return -1;
-                printf("candidate\t");
-                display(other.path);
-                putchar('\t');
-                display(e->path);
-                printf("\t%d of 64 image gradients differ, distinct SHA-512\n", distance);
-                cc_entry_clear(&other);
+        uint32_t *head = &r->first[b][(a.bits[0] >> (8 * b)) & 255];
+        for (uint32_t i = *head; i; i = r->samples[i - 1].next[b]) {
+            if (!(++r->comparisons % 2048) && cc_manual_priority(err)) {
+                return -1;
             }
+            struct sample *prior = &r->samples[i - 1];
+            uint64_t diff = a.bits[0] ^ prior->bits[0];
+            int distance = __builtin_popcountll(diff);
+            if (distance > 7 || !memcmp(prior->digest, a.digest, 64)) {
+                continue;
+            }
+            unsigned first = 0;
+            while (first < b && ((diff >> (8 * first)) & 255)) {
+                first++;
+            }
+            if (first != b) {
+                continue;
+            }
+            int color = 0;
+            for (int c = 0; c < 3; ++c) {
+                color += abs((int)a.color[c] - (int)prior->color[c]);
+            }
+            unsigned common = MIN(a.frames, prior->frames);
+            for (unsigned j = 1; j < common; ++j) {
+                distance += __builtin_popcountll(a.bits[j] ^ prior->bits[j]);
+            }
+            if ((unsigned)distance > 7 * common || color > 64 * 112) {
+                continue;
+            }
+            struct cc_entry other = {0};
+            if (cc_row_meta(prior->source->catalog, prior->row, &other, err)) {
+                return -1;
+            }
+            ++r->findings;
+            printf("candidate\t");
+            display(other.path);
+            putchar('\t');
+            display(e->path);
+            printf("\t%d of %u gradients differ across %u sample(s), %" PRIu64 " vs %" PRIu64
+                   " bytes, distinct SHA-512",
+                   distance, common * 64, common, prior->size, a.size);
+            if (r->details) {
+                printf("\t%s\t%s", prior->source->uuid, a.source->uuid);
+            }
+            putchar('\n');
+            cc_entry_clear(&other);
         }
-        a->next[b] = *head;
+        a.next[b] = *head;
         *head = (uint32_t)(r->n + 1);
     }
-    r->n++;
+    r->samples[r->n++] = a;
     return 0;
 }
 
-int analysis(const char *op, const char *project, const char *uuid, const char *scope,
-             struct cc_error *err)
+static int examine(void *context, struct cc_source *s, struct cc_entry *e, struct cc_error *err)
+{
+    struct run *r = context;
+    r->source = s;
+    r->path = e->path;
+    r->examined++;
+    if (cc_manual_priority(err)) {
+        return -1;
+    }
+    g_autofree char *path = s->online ? cc_join(s->binding, e->path) : NULL;
+    g_autofree char *resolved = path ? realpath(path, NULL) : NULL;
+    struct stat st;
+    bool available = resolved && !strcmp(path, resolved) && !lstat(path, &st) &&
+                     S_ISREG(st.st_mode) && cc_stat_matches(&st, e);
+    if (r->checking) {
+        quality(r, e, available ? path : NULL);
+    } else if (!available || !e->verified || !e->key.size) {
+        skip(r, !s->online     ? "Source offline"
+                : !available   ? "Changed or inaccessible file"
+                : !e->verified ? "Unverified file"
+                               : "Empty file");
+    } else if (similar(r, e, path, err)) {
+        return -1;
+    }
+    return ferror(stdout) ? cc_fail(err, "Cannot write analysis results") : 0;
+}
+
+int analysis(const char *op, const char *project, int n, char **args, struct cc_error *err)
 {
     struct cc_project p = {0};
-    struct run r = {0};
+    struct run r = {.checking = !strcmp(op, "quality"), .details = n > 2};
+    const char *review = NULL;
+    if (n >= 2 && !strcmp(args[0], "--review")) {
+        review = args[1];
+        n -= 2;
+        args += 2;
+    }
+    int admission = cc_guard("scan/manual admission", true, err);
+    if (admission < 0) {
+        return cc_fail(err, "A scan or another analysis is running. Nothing was queued");
+    }
     int rc = -1;
-    if (cc_guard("scan/manual admission", true, err) < 0)
-        return -1;
-    if (cc_project_read(project, &p, err) || cc_open_sources(&p, err))
-        goto done;
-    int id = cc_source_id(&p, uuid);
-    if (id < 0 || !p.sources[id].catalog || (*scope && !cc_valid_path(scope))) {
-        cc_fail(err, "Select an available source and relative scope");
+    if (cc_manual_priority(err) || cc_project_read(project, &p, err) || cc_open_sources(&p, err)) {
         goto done;
     }
-    struct cc_source *s = p.sources + id;
-    if (cc_guard(s->file, false, err) < 0)
-        goto done;
-    for (uint64_t row = 0; row < s->info->rows; row++) {
-        if (!(row % 32)) {
-            int fd = cc_guard("scan priority", true, err);
-            if (fd < 0) {
-                cc_fail(err, "Analysis incomplete. Run again explicitly after scanning");
-                goto done;
-            }
-            close(fd);
-        }
-        if (cc_cancelled) {
-            cc_fail(err, "Cancelled. Partial results are incomplete");
-            goto done;
-        }
-        struct cc_entry e = {0};
-        if (cc_row(s->catalog, row, &e, err))
-            goto done;
-        if (e.kind == CC_FILE && (!*scope || cc_under(scope, e.path))) {
-            r.examined++;
-            g_autofree char *path = s->online ? cc_join(s->binding, e.path) : NULL;
-            g_autofree char *resolved = path ? realpath(path, NULL) : NULL;
-            struct stat st;
-            bool available =
-                resolved && !strcmp(path, resolved) && !lstat(path, &st) && S_ISREG(st.st_mode);
-            const char *input = available ? path : NULL;
-            if (!strcmp(op, "quality"))
-                quality(&r, &e, input);
-            else if (!e.verified)
-                r.skipped++;
-            else if (similar(&r, s->catalog, &e, input, err)) {
-                cc_entry_clear(&e);
-                goto done;
-            }
-        }
-        cc_entry_clear(&e);
+    rc = cc_manual_walk(&p, op, n, args, review, examine, &r, err);
+    if (!rc) {
+        rc = cc_manual_priority(err);
     }
-    printf("examined\t%" PRIu64 "\tfindings\t%" PRIu64 "\tskipped\t%" PRIu64 "\n", r.examined,
-           r.findings, r.skipped);
-    if (r.findings > 1000)
-        puts("Showing first 1000 findings. Narrow the scope to inspect further.");
-    rc = 0;
+    printf("%s\t%" PRIu64 "\tfindings\t%" PRIu64 "\tskipped\t%" PRIu64 "\n",
+           rc ? "incomplete" : "examined", r.examined, r.findings, r.skipped);
+    if (fflush(stdout) || ferror(stdout)) {
+        rc = cc_fail(err, "Analysis results incomplete. Check free space");
+    }
 done:
     free(r.samples);
     cc_project_close(&p);
+    close(admission);
     return rc;
 }

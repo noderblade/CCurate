@@ -1,4 +1,5 @@
 #include "approval.h"
+#include "job.h"
 #include "ccurate/binding.h"
 #include <stdlib.h>
 #include <string.h>
@@ -978,7 +979,14 @@ static int resolve(struct cc_project *p, struct cc_selection *a, struct cc_place
 struct publication {
     struct cc_project *project;
     const char *file;
+    struct cc_local_job local;
 };
+
+static void save_checkpoint(const struct cc_checkpoint *counts, void *ctx)
+{
+    struct publication *pub = ctx;
+    cc_save_checkpoint(&pub->local, counts);
+}
 
 static int bind_target(const char *uuid, void *context, struct cc_error *err)
 {
@@ -1107,6 +1115,29 @@ int cc_plan_verify(struct cc_project *p, const char *target, int fd, struct cc_m
     return rc;
 }
 
+/* Both offline review and approval capture facts on a private project.
+ * Review discards its image and can therefore list several failing rows. */
+int cc_prepare_selection(struct cc_project *p, struct cc_selection *a, struct cc_error *err)
+{
+    if (cc_cancelled || p->image || p->missing) {
+        return cc_fail(err, "Approval cancelled or a catalog is unavailable");
+    }
+    if (a->source == CC_NO_SOURCE) {
+        return 0;
+    }
+    if (a->n_facts) {
+        int available = cc_any_donor(p, a, NULL, err);
+        if (available < 0) {
+            return -1;
+        }
+        return available ? 0 : cc_fail(err, "Review changed input for %s", a->dest);
+    }
+    struct cc_placement item = {0};
+    int bad = resolve(p, a, &item, err) || cc_capture(p, a, &item, err);
+    cc_drop_placement(&item);
+    return bad ? -1 : 0;
+}
+
 int cc_plan_run(struct cc_project *p, const struct cc_target *target, struct cc_error *err)
 {
     if (p->image)
@@ -1119,25 +1150,9 @@ int cc_plan_run(struct cc_project *p, const struct cc_target *target, struct cc_
         /* Recapture only decisions that the user changed. In particular,
          * a second approval must not rewrite already executed provenance. */
         for (size_t i = 0; i < p->n; i++) {
-            struct cc_selection *a = &p->items[i];
-            if (cc_cancelled)
-                return cc_fail(err, "Approval cancelled");
-            if (a->source == CC_NO_SOURCE) {
-                continue;
-            }
-            if (a->n_facts) {
-                int available = cc_any_donor(p, a, NULL, err);
-                if (available < 0)
-                    return -1;
-                if (!available)
-                    return cc_fail(err, "Review changed input for %s", a->dest);
-                continue;
-            }
-            struct cc_placement item = {0};
-            int bad = resolve(p, a, &item, err) || cc_capture(p, a, &item, err);
-            cc_drop_placement(&item);
-            if (bad)
+            if (cc_prepare_selection(p, p->items + i, err)) {
                 return -1;
+            }
         }
         /* Approving frozen placements does not verify a newer shared
          * catalog against this project's saved mount observations. */
@@ -1149,9 +1164,13 @@ int cc_plan_run(struct cc_project *p, const struct cc_target *target, struct cc_
         return -1;
     int rc = 0;
     if (target->execute) {
-        struct publication pub = {p, target->file};
-        rc = cc_execute_bound(target->root, items, p->n, target->expected, target->fd, bind_target,
-                              &pub, err);
+        struct publication pub = {.project = p, .file = target->file,
+                                  .local = {.project = p, .target = target, .directory = -1}};
+        rc = cc_execute_tracked(target->root, items, p->n, target->expected, target->fd, bind_target,
+                                save_checkpoint, &pub, err);
+        if (pub.local.directory >= 0) {
+            close(pub.local.directory);
+        }
         if (correct_donors(p, items, err)) {
             /* The new archive binding may already have published a revision.
              * Reuse its checksum when revoking approval after a failed correction. */

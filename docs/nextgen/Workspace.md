@@ -20,6 +20,7 @@ For example, split a source folder to the right, navigate to a different directo
 | Switch between a source and Virtual output outside text fields | `Tab` |
 | Move Explorer to the opposite edge | `Ctrl+Alt+E` |
 | Pin or unpin a tab against closure | `Ctrl+Alt+P` |
+| Scan a connected source incrementally or rehash all included files | `Ctrl+R` or `Ctrl+Shift+R` |
 | Sort the current Files view or reverse its order | `Ctrl+S` or `Ctrl+Shift+S` |
 | Reset file or search column widths | `Ctrl+Alt+X` |
 | Save the current workspace in any view | `Ctrl+Alt+S` |

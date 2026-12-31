@@ -6,13 +6,16 @@
  *    tests/next_catalog_scale.c out/libccurate.a -lcrypto -lzstd -lm -o /tmp/catalog-scale
  * /tmp/catalog-scale 17000000 10
  * The optional second argument runs the production merge over independent
- * handles of one file. It measures full overlap, not disjoint storage.
+ * handles of one file. It measures full overlap. Set CC_BENCH_USAGE=1 for
+ * exact usage totals, chart payloads and an isolated last-row selection.
  */
 #include "../engine/catalog/private.h"
 #include "../engine/session/directory.h"
+#include "../engine/session/internal.h"
 #include "../engine/session/search.h"
 #include "ccurate/project.h"
 #include <openssl/evp.h>
+#include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -278,6 +281,70 @@ static int result_queries(struct cc_catalog *catalog, struct cc_error *err)
     return rc;
 }
 
+static void note_progress(void *context, const char *message)
+{
+    size_t *reports = context;
+    *reports += *message != 0;
+}
+
+/* Measure real chart accounting and serialization for one flat source and,
+ * if requested, for its exact union over all open replica handles. */
+static int usage_queries(struct cc_project *p, struct cc_error *err)
+{
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        bool combined = mode != 0, selection = mode == 2;
+        if (mode == 1 && p->count == 1) {
+            continue;
+        }
+        size_t reports = 0;
+        struct cc_job job = {.progress = note_progress, .context = &reports};
+        char *data = NULL;
+        size_t length = 0;
+        job.output = open_memstream(&data, &length);
+        if (!job.output) {
+            return cc_fail(err, "Cannot buffer usage benchmark");
+        }
+        char *args[27] = {"5", "bytes", "all", "-",
+                          selection ? "selection" : combined ? "project" : "source",
+                          combined ? "-" : p->sources[0].uuid, ""};
+        int n_args = 7;
+        char name[64];
+        int n = snprintf(name, sizeof(name), "DSC_%09u.ARW", rows - 1);
+        if (selection) {
+            for (size_t i = 0; i < p->count; ++i) {
+                args[n_args++] = p->sources[i].uuid;
+                args[n_args++] = name;
+            }
+        }
+        cc_active_job = &job;
+        double start = now();
+        int rc = cc_usage_tree(p, n_args, args, err);
+        if (fclose(job.output)) {
+            rc = cc_fail(err, "Cannot flush usage benchmark");
+        }
+        double elapsed = now() - start;
+        cc_active_job = NULL;
+        uint64_t bytes, files, distinct, repeats;
+        uint64_t unit = p->sources[0].info->logical_bytes, copies = combined ? p->count : 1;
+        if (selection && rows > 1) {
+            unit = (uint64_t)n;
+        }
+        if (!rc && (sscanf(data, "balance\t%" SCNu64 "\t%" SCNu64 "\t%" SCNu64 "\t%" SCNu64,
+                           &bytes, &files, &distinct, &repeats) != 4 ||
+                    bytes != copies * unit || files != copies * (selection ? 1 : rows) ||
+                    distinct != unit || repeats != (copies - 1) * unit || (!selection && !reports))) {
+            rc = cc_fail(err, "Usage totals differ from the synthetic inventory");
+        }
+        free(data);
+        if (rc) {
+            return -1;
+        }
+        printf("usage %s depth=5 catalogs=%" PRIu64 " rows=%" PRIu64 " result=%zuB %.6fs\n",
+               args[4], copies, files, length, elapsed);
+    }
+    return 0;
+}
+
 static int full_overlap(unsigned count, struct cc_error *err)
 {
     struct cc_source sources[10] = {0};
@@ -331,6 +398,9 @@ static int full_overlap(unsigned count, struct cc_error *err)
     cc_compare_clear(&cache);
     free(result[0]);
     free(result[1]);
+    if (!rc && getenv("CC_BENCH_USAGE")) {
+        rc = usage_queries(&project, err);
+    }
     if (!rc) {
         rc = replica_queries(sources, count, err);
     }
@@ -380,7 +450,10 @@ int main(int argc, char **argv)
         goto done;
     }
     printf("verify=%.2fs\n", now() - start);
-    if (probes(c, &err) || (getenv("CC_BENCH_DIRECTORY") && directory_queries(c, &err)) ||
+    struct cc_source source = {.catalog = c, .info = cc_catalog_info(c), .uuid = "primary"};
+    struct cc_project one = {.sources = &source, .count = 1};
+    if ((!count && getenv("CC_BENCH_USAGE") && usage_queries(&one, &err)) ||
+        probes(c, &err) || (getenv("CC_BENCH_DIRECTORY") && directory_queries(c, &err)) ||
         (getenv("CC_BENCH_RESULTS") && result_queries(c, &err)) ||
         (count && full_overlap(count, &err))) {
         goto done;

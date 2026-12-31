@@ -36,7 +36,9 @@ static const char help[] =
     "ccurate check-folder PROJECT UUID [FOLDER]\n"
     "ccurate refresh|incremental PROJECT UUID [FOLDER]\n"
     "  Omit FOLDER for the whole root. Refresh hashes the selected files again.\n"
-    "ccurate exclude|live-path|quality|similarity PROJECT UUID RELATIVE_PATH\n"
+    "ccurate exclude|live-path PROJECT UUID RELATIVE_PATH\n"
+    "ccurate scope PROJECT --analysis similarity|quality UUID PATH [UUID PATH ...]\n"
+    "ccurate quality|similarity PROJECT [--review TOKEN] UUID PATH [UUID PATH ...]\n"
     "ccurate hex PROJECT UUID RELATIVE_PATH BYTE_OFFSET\n"
     "ccurate locations PROJECT UUID RELATIVE_PATH [OFFSET LIMIT [--details]]\n"
     "ccurate list PROJECT UUID DIRECTORY [OFFSET LIMIT]\n"
@@ -65,6 +67,11 @@ static const char help[] =
     "ccurate report PROJECT csv|jsonl|html --mixed UUID PATH [UUID PATH ...]\n"
     "ccurate report PROJECT csv|jsonl|html --paths UUID PATH [PATH ...]\n"
     "ccurate report PROJECT csv|jsonl|html --search QUERY\n"
+    "ccurate archive-manage PROJECT TARGET review-move FROM TO\n"
+    "ccurate archive-manage PROJECT TARGET accept-move FROM TO TOKEN\n"
+    "ccurate archive-manage PROJECT TARGET review-remove PATH\n"
+    "ccurate archive-manage PROJECT TARGET remove PATH TOKEN\n"
+    "ccurate archive-manage PROJECT TARGET recover PATH\n"
     "ccurate exposure PROJECT [--verify TARGET] UUID [UUID ...]\n"
     "ccurate donors PROJECT\n"
     "ccurate source-order PROJECT SLOTS [TARGET|- [OFFSET LIMIT [UUID]]]\n"
@@ -102,6 +109,7 @@ static const char help[] =
     "  Use the preflight token or interactive confirmation for the first write.\n"
     "  Resume an already bound project with execute PROJECT TARGET.\n"
     "ccurate compare-archive PROJECT TARGET_OR_LEDGER [OFFSET LIMIT]\n"
+    "ccurate job-progress PROJECT\n"
     "ccurate job-status PROJECT TARGET [OFFSET LIMIT]\n"
     "ccurate verify-migration PROJECT TARGET\n"
     "ccurate verify PROJECT_OR_CATALOG\n"
@@ -159,10 +167,10 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
         fputs(help, stdout);
         return 0;
     }
-    if (argc == 5 && (!strcmp(argv[1], "quality") || !strcmp(argv[1], "similarity"))) {
+    if (argc >= 5 && (!strcmp(argv[1], "quality") || !strcmp(argv[1], "similarity"))) {
         char *tool = sibling("ccurate-media");
         if (tool)
-            execl(tool, tool, argv[1], argv[2], argv[3], argv[4], (char *)NULL);
+            execv(tool, argv);
         free(tool);
         return cc_fail(err, "Cannot launch media helper");
     }

@@ -340,6 +340,14 @@ static GdkPixbuf *sample(const char *file, int size, bool preview, struct media_
     return preview ? text_card(file, false, NULL) : NULL;
 }
 
+GdkPixbuf *cc_review_image(const char *file, int position, int *count)
+{
+    struct media_info info = {.kind = "file", .count = 1, .position = position};
+    GdkPixbuf *image = sample(file, 256, false, &info);
+    *count = info.count;
+    return image;
+}
+
 GdkPixbuf *thumbnail(const char *file, int size, bool preview)
 {
     struct media_info info = {.kind = "file", .count = 1};
@@ -382,11 +390,11 @@ int main(int argc, char **argv)
         return !pix || !gdk_pixbuf_save_to_buffer(pix, &data, &n, "png", NULL, NULL) ||
                fwrite(data, 1, n, stdout) != n || fflush(stdout);
     }
-    if (argc == 5 && (!strcmp(argv[1], "quality") || !strcmp(argv[1], "similarity"))) {
+    if (argc >= 5 && (!strcmp(argv[1], "quality") || !strcmp(argv[1], "similarity"))) {
         signal(SIGINT, cancel);
         signal(SIGTERM, cancel);
         struct cc_error err = {0};
-        int rc = analysis(argv[1], argv[2], argv[3], argv[4], &err);
+        int rc = analysis(argv[1], argv[2], argc - 3, argv + 3, &err);
         if (rc)
             fprintf(stderr, "%s\n", err.message);
         return rc ? 1 : 0;

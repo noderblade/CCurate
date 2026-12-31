@@ -4,6 +4,7 @@
 
 int print_row(struct cc_project *p, int id, struct cc_entry *e, struct cc_error *err);
 int cc_decimal(const char *s, uint64_t *v);
+int cc_validate_plan(struct cc_project *p, struct cc_error *err);
 int cc_review_originals(struct cc_project *p, char **args, struct cc_error *err);
 int cc_originals(struct cc_project *p, char **args, struct cc_error *err);
 int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err);

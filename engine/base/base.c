@@ -89,6 +89,13 @@ int cc_hash_fd(int fd, struct cc_key *out, struct cc_error *err)
 
 int cc_hash_observed(int fd, struct cc_key *out, uint8_t *hint, struct cc_error *err)
 {
+    return cc_hash_stream(fd, out, hint, NULL, NULL, err);
+}
+
+int cc_hash_stream(int fd, struct cc_key *out, uint8_t *hint,
+                   void (*progress)(void *context, uint64_t bytes), void *context,
+                   struct cc_error *err)
+{
     EVP_MD_CTX *ctx = EVP_MD_CTX_new();
     struct cc_key key = {0};
     unsigned char buf[65536];
@@ -128,7 +135,11 @@ int cc_hash_observed(int fd, struct cc_key *out, uint8_t *hint, struct cc_error 
             memcpy(prefix + kept, buf, take);
             kept += take;
         }
+        uint64_t previous = key.size;
         key.size += (uint64_t)got;
+        if (progress && (previous >> 20) != (key.size >> 20)) {
+            progress(context, key.size);
+        }
     }
     cc_fail(err, "Cancelled");
     goto done;

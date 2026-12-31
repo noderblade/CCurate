@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { LEVELS = 5 };
+enum { LEVELS = 5, SPARSE_LIMIT = 1024 };
 enum order { BY_BYTES, BY_FILES, BY_NAME, BY_DISTINCT, BY_REPEATS };
 enum scope { SOURCE, PROJECT, PLAN, SOURCES, SELECTION, SEARCH };
 
@@ -31,6 +31,12 @@ struct node {
 struct mark {
     int id;
     const char *path;
+    uint64_t row;
+};
+
+struct probe {
+    int source;
+    uint32_t group;
 };
 
 struct tree {
@@ -39,6 +45,8 @@ struct tree {
     struct node line[LEVELS + 1];
     struct mark *marks;
     size_t n_marks;
+    struct probe sparse[SPARSE_LIMIT];
+    uint64_t n_groups;
     uint8_t **hits;
     struct cc_group_map *map;
     uint32_t *seen, sequence;
@@ -163,21 +171,6 @@ static int mark_order(const void *x, const void *y)
     return a->id == b->id ? cc_path_order(a->path, b->path) : a->id < b->id ? -1 : 1;
 }
 
-static bool marked(const struct tree *t, const char *path)
-{
-    struct mark key = {t->id, path};
-    size_t lo = 0, hi = t->n_marks;
-    while (lo < hi) {
-        size_t mid = lo + (hi - lo) / 2;
-        if (mark_order(&t->marks[mid], &key) <= 0) {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
-    }
-    return lo && t->marks[lo - 1].id == t->id && cc_under(t->marks[lo - 1].path, path);
-}
-
 static int hits(void *ctx, size_t source, const struct cc_entry *row, uint64_t paths,
                 size_t sources, bool covered, struct cc_error *err)
 {
@@ -207,9 +200,6 @@ static int account(struct tree *t, const struct cc_entry *e, const struct cc_sel
     uint32_t last = 0;
     bool content = e->verified && size;
     if (!origin) {
-        if (t->scope == SELECTION && !marked(t, e->path)) {
-            return 0;
-        }
         if (t->hits && !(t->hits[t->id][e->row / 8] & (1u << (e->row % 8)))) {
             return 0;
         }
@@ -225,6 +215,10 @@ static int account(struct tree *t, const struct cc_entry *e, const struct cc_sel
                 last = t->seen[g];
                 t->seen[g] = t->sequence;
             }
+            if (!last && t->map->marked && t->n_groups < SPARSE_LIMIT) {
+                t->sparse[t->n_groups] = (struct probe){t->id, g};
+            }
+            t->n_groups += !last;
         }
     }
     if (UINT64_MAX - t->line[0].total.bytes < size) {
@@ -279,7 +273,7 @@ struct frame {
     bool visible;
 };
 
-static int scan_source(struct tree *t)
+static int scan_folder(struct tree *t, const char *dir)
 {
     struct cc_source *s = t->p->sources + t->id;
     size_t cap = 32, n = 1;
@@ -288,7 +282,7 @@ static int scan_source(struct tree *t)
         return cc_fail(t->err, "Cannot allocate folder stack");
     }
     uint64_t count;
-    int rc = cc_children(s->catalog, t->dir, &stack[0].next, &count, t->err);
+    int rc = cc_children(s->catalog, dir, &stack[0].next, &count, t->err);
     if (rc) {
         free(stack);
         return cc_fail(t->err, "Selected folder is unavailable");
@@ -351,6 +345,73 @@ static int scan_source(struct tree *t)
     }
     free(stack);
     return rc;
+}
+
+/* Marks are disjoint and ordered by path component. Resolve only selected
+ * rows and subtrees, building their common ancestors once at display depth. */
+static int scan_selection(struct tree *t)
+{
+    struct cc_source *s = t->p->sources + t->id;
+    unsigned base = t->level;
+    for (size_t i = 0; i < t->n_marks; ++i) {
+        const struct mark *mark = t->marks + i;
+        if (mark->id != t->id) {
+            continue;
+        }
+        if (cc_cancelled) {
+            return cc_fail(t->err, "Disk usage cancelled");
+        }
+        if (cc_under(mark->path, t->dir)) {
+            if (t->eligible && cc_rejected(t->p, t->id, t->dir)) {
+                return 0;
+            }
+            return scan_folder(t, t->dir);
+        }
+        if ((*t->dir && !cc_under(t->dir, mark->path)) ||
+            (t->eligible && cc_rejected(t->p, t->id, mark->path))) {
+            continue;
+        }
+        while (t->level > base && !cc_under(t->line[t->level].path, mark->path)) {
+            if (leave(t)) {
+                return -1;
+            }
+        }
+        struct cc_entry e = {0};
+        if (cc_row_meta(s->catalog, mark->row, &e, t->err)) {
+            return cc_fail(t->err, "Selected row no longer exists");
+        }
+        const char *prefix = t->level == base ? t->dir : t->line[t->level].path;
+        size_t pos = *prefix ? strlen(prefix) + 1 : 0;
+        while (t->level < t->depth) {
+            const char *end = strchr(e.path + pos, '/');
+            if (!end && e.kind != CC_DIR) {
+                break;
+            }
+            size_t len = end ? (size_t)(end - e.path) : strlen(e.path);
+            t->sequence++;
+            if (enter(t, s->uuid, e.path, len)) {
+                cc_entry_clear(&e);
+                return -1;
+            }
+            if (!end) {
+                break;
+            }
+            pos = len + 1;
+        }
+        int rc = e.kind == CC_DIR    ? scan_folder(t, e.path)
+                 : e.kind == CC_FILE ? account(t, &e, NULL)
+                                     : 0;
+        cc_entry_clear(&e);
+        if (rc) {
+            return -1;
+        }
+    }
+    while (t->level > base) {
+        if (leave(t)) {
+            return -1;
+        }
+    }
+    return 0;
 }
 
 /* Prefixes in the validated destination order include implicit parents.
@@ -427,7 +488,7 @@ static int parse_selection(struct tree *t, int n, char **args, bool *include)
             return cc_fail(t->err, "Review selected paths and source catalogs");
         }
         include[id] = true;
-        t->marks[i / 2] = (struct mark){id, args[i + 1]};
+        t->marks[i / 2] = (struct mark){.id = id, .path = args[i + 1]};
     }
     qsort(t->marks, n / 2, sizeof(*t->marks), mark_order);
     for (int i = 0; i < n / 2; ++i) {
@@ -443,6 +504,7 @@ static int parse_selection(struct tree *t, int n, char **args, bool *include)
             cc_lookup(t->p->sources[current->id].catalog, current->path, &e, t->err)) {
             return cc_fail(t->err, "Selection changed or unavailable");
         }
+        current->row = e.row;
         cc_entry_clear(&e);
         t->marks[t->n_marks++] = *current;
     }
@@ -487,6 +549,74 @@ static int choose(struct tree *t, int n, char **args, bool *include)
         return 0;
     }
     return cc_fail(t->err, "Invalid scope arguments");
+}
+
+static int key_order(const void *x, const void *y)
+{
+    return cc_key_cmp(x, y);
+}
+
+/* Avoid reading every digest in a project to display a handful of files.
+ * The fixed sparse budget also bounds random page reads on large scopes. */
+static int sparse_union(struct tree *t, uint64_t *covered)
+{
+    struct cc_key *keys = calloc(t->n_groups + 1, sizeof(*keys));
+    if (!keys) {
+        return cc_fail(t->err, "Cannot collect selected content");
+    }
+    for (size_t i = 0; i < t->n_groups; ++i) {
+        struct probe probe = t->sparse[i];
+        struct cc_group g;
+        if (cc_cancelled ||
+            cc_group(t->p->sources[probe.source].catalog, probe.group, &g, t->err)) {
+            free(keys);
+            return cc_fail(t->err, "Cannot read selected content");
+        }
+        keys[i] = g.key;
+    }
+    qsort(keys, t->n_groups, sizeof(*keys), key_order);
+    struct amount *a = &t->line[0].total;
+    a->groups = a->distinct = 0;
+    for (size_t i = 0; i < t->n_groups; ++i) {
+        if (i && !memcmp(keys[i].sha512, keys[i - 1].sha512, 64)) {
+            if (keys[i].size != keys[i - 1].size) {
+                free(keys);
+                return cc_fail(t->err, "Length mismatch for the same SHA-512");
+            }
+            continue;
+        }
+        a->groups++;
+        a->distinct += keys[i].size;
+        struct cc_entry item = {.key = keys[i], .kind = CC_FILE, .verified = true};
+        if (cc_covered(t->p, &item, 0)) {
+            *covered += keys[i].size;
+        }
+    }
+    free(keys);
+    return 0;
+}
+
+static int plan_probes(struct tree *t, uint64_t *covered)
+{
+    struct cc_catalog *catalog = t->p->sources[t->id].catalog;
+    for (size_t i = 0; i < t->p->n; ++i) {
+        const struct cc_selection *item = t->p->items + i;
+        if (cc_cancelled) {
+            return cc_fail(t->err, "Disk usage cancelled");
+        }
+        if (item->kind != CC_FILE || !item->key.size) {
+            continue;
+        }
+        struct cc_group g;
+        int found = cc_find(catalog, &item->key, &g, t->err);
+        if (found < 0) {
+            return -1;
+        }
+        if (!found && (t->map->marked[g.index / 8] & (1u << (g.index % 8)))) {
+            *covered += item->key.size;
+        }
+    }
+    return 0;
 }
 
 static int measure(struct tree *t, int n, char **args, uint64_t *covered)
@@ -538,13 +668,22 @@ static int measure(struct tree *t, int n, char **args, uint64_t *covered)
             cc_fail(t->err, "Cannot allocate source group positions");
             goto done;
         }
-        if (scan_source(t) || (t->combined && leave(t))) {
+        if ((t->scope == SELECTION ? scan_selection(t) : scan_folder(t, t->dir)) ||
+            (t->combined && leave(t))) {
             goto done;
         }
         free(t->seen);
         t->seen = NULL;
     }
     if (count && (t->combined || t->p->n)) {
+        if (!t->combined && t->p->n < t->n_groups && t->p->n <= 8192) {
+            rc = plan_probes(t, covered);
+            goto done;
+        }
+        if (t->n_groups <= SPARSE_LIMIT) {
+            rc = sparse_union(t, covered);
+            goto done;
+        }
         struct cc_totals totals;
         if (cc_scope_maps(t->p, count, ids, maps, &totals, t->err)) {
             goto done;

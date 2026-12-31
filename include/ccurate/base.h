@@ -46,6 +46,10 @@ int cc_fail(struct cc_error *err, const char *fmt, ...) __attribute__((format(pr
 int cc_uuid(char out[37], struct cc_error *err);
 int cc_hash_fd(int fd, struct cc_key *out, struct cc_error *err); /* reads from current position */
 int cc_hash_observed(int fd, struct cc_key *out, uint8_t *hint, struct cc_error *err);
+/* Optional progress receives bytes processed at MiB boundaries during a read. */
+int cc_hash_stream(int fd, struct cc_key *out, uint8_t *hint,
+                   void (*progress)(void *context, uint64_t bytes), void *context,
+                   struct cc_error *err);
 uint8_t cc_format_hint(const unsigned char *prefix, size_t length);
 const char *cc_format_name(unsigned int hint);
 int cc_sha256(const void *data, size_t len, uint8_t out[32]);

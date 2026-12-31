@@ -261,6 +261,10 @@ static int extend(struct schedule *s, struct cc_book *book, const char *file, ui
         memcpy(s->uuid, book->uuid, 37);
         s->scope = scope ? scope : "";
     }
+    if (book->last_event && book->last_event->end > s->end) {
+        /* A retired or remapped path cannot inherit a prior success. */
+        s->count = 0;
+    }
     if (days)
         s->days = days;
     memcpy(s->digest, book->digest, 32);

@@ -75,14 +75,14 @@ static gboolean owns_job(const struct page *p, const struct operation *op)
     if (p->type == integrity)
         return !strcmp(verb, "audit-run") || !strcmp(verb, "audit-plan");
     if (p->type == archive)
-        return !strcmp(verb, "restore") || !strcmp(verb, "audit") ||
+        return !strcmp(verb, "archive-manage") || !strcmp(verb, "restore") || !strcmp(verb, "audit") ||
                !strcmp(verb, "archive-inspect") || !strcmp(verb, "compare-archive");
     if (p->type != scan)
         return FALSE;
     if (!*p->id)
         return !strcmp(verb, "scan");
     return (!strcmp(verb, "refresh") || !strcmp(verb, "incremental") ||
-            !strcmp(verb, "refresh-confirmed")) &&
+            !strcmp(verb, "refresh-confirmed") || !strcmp(verb, "retry")) &&
            !strcmp(op->args[3], p->id);
 }
 
@@ -207,6 +207,8 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
     struct page *p = widget ? g_object_get_data(widget, "page") : NULL;
     if (!p && widget && !strcmp(op->args[1], "folder-nodes")) {
         p = g_object_get_data(widget, "folder-branch");
+    } else if (!p && widget && !strcmp(op->args[1], "check-folder")) {
+        p = g_object_get_data(widget, "folder-query");
     }
     g_auto(GStrv) lines = NULL;
     (void)source;
@@ -391,7 +393,8 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
 {
     bool manual = !strcmp(argv[1], "quality") || !strcmp(argv[1], "similarity");
     gboolean loss = !strcmp(argv[1], "exposure");
-    gboolean mutation = done == changed || manual || loss || !strcmp(argv[1], "audit-run") ||
+    gboolean mutation = done == changed || manual || loss ||
+                        !strcmp(argv[1], "archive-manage") || !strcmp(argv[1], "audit-run") ||
                         !strcmp(argv[1], "set-notes") ||
                         !strcmp(argv[1], "audit-plan") || !strcmp(argv[1], "restore") ||
                         !strcmp(argv[1], "layout-save") || !strcmp(argv[1], "verify-migration") ||
@@ -438,6 +441,7 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
                        !strcmp(argv[1], "pair") || !strcmp(argv[1], "single");
     if ((mutation && strcmp(argv[1], "locate")) || !strcmp(argv[1], "compare") ||
         !strcmp(argv[1], "capacity") || ordered || !strcmp(argv[1], "check-folder") ||
+        !strcmp(argv[1], "unverified") || !strcmp(argv[1], "exclusion-impact") ||
         !strcmp(argv[1], "impact") || !strcmp(argv[1], "preflight") ||
         g_str_has_prefix(argv[1], "impact-") || g_str_has_prefix(argv[1], "preview-") ||
         !strcmp(argv[1], "validate") || !strcmp(argv[1], "job-status") ||
