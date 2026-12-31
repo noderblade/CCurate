@@ -89,10 +89,20 @@ check: cli $(OUT)/root-test $(OUT)/volume-test $(OUT)/catalog-test $(OUT)/transf
 	python3 tests/system.py $(OUT)/ccurate
 	python3 tests/directory.py $(OUT)/ccurate
 	python3 tests/usage_groups.py $(OUT)/ccurate
+	python3 tests/formats.py $(OUT)/ccurate
+	python3 tests/refresh_folder.py $(OUT)/ccurate
 	python3 tests/exposure.py $(OUT)/ccurate
 	python3 tests/overlap.py $(OUT)/ccurate
 	python3 tests/search.py $(OUT)/ccurate
 	python3 tests/source_order.py $(OUT)/ccurate
+# The admission tests take per-user locks shared by scanner and media workers.
+# Serialize these suites when requested together, even under make -j.
+ifneq ($(filter check,$(MAKECMDGOALS)),)
+check-fault check-media: check
+endif
+ifneq ($(filter check-fault,$(MAKECMDGOALS)),)
+check-media: check-fault
+endif
 .PHONY: check-media
 check-media: cli media
 	python3 tests/media.py $(OUT)/ccurate

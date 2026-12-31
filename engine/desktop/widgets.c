@@ -236,7 +236,7 @@ void diagnostic(struct desk *d, const char *level, const char *text)
             d->log_failed = TRUE;
     }
 #endif
-    for (int i = 0; i < group_count; ++i) {
+    for (int i = 0; i < d->n_groups; ++i) {
         GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
         for (int j = 0; j < gtk_notebook_get_n_pages(book); ++j) {
             GtkWidget *w = gtk_notebook_get_nth_page(book, j);

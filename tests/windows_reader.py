@@ -70,6 +70,7 @@ def check(reader, directory):
         encoded = next(r[1] for r in rows[1:] if unquote_to_bytes(r[1]) == raw_path)
         assert run(reader, "show", catalog, encoded)[0][1] == encoded
         assert run(reader, "show", catalog, original)[0][4] == digest
+        assert dict(run(reader, "show", catalog, original)[1:])["format_hint"] == "unknown"
         assert run(reader, "show", catalog, alternate)[0][4] == digest
         assert run(reader, "show", catalog, "alias.bin")[0][4] != digest
         rows = run(reader, "list", catalog, "dir", "125", "150")

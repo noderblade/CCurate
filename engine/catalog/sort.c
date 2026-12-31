@@ -13,6 +13,9 @@ struct run {
     uint64_t cursor, end;
     unsigned index, n;
     struct cc_item batch[CC_BATCH];
+    struct cc_sort *source;
+    struct cc_group current;
+    uint64_t next;
 };
 
 static int compare_items(const void *a, const void *b)
@@ -49,11 +52,50 @@ int cc_sort_push(struct cc_builder *b, const struct cc_key *key, uint32_t row, s
     return s->n == CC_SORT_COUNT ? spill(s, err) : 0;
 }
 
+/* cc_retain_begin verified the complete correspondence between the
+ * occurrence lists and each row's reverse link. Follow just the sequential
+ * lists here and use the monotonic old-to-new map to drop changed paths. */
+static int refill_retained(struct run *r, struct cc_error *err)
+{
+    struct cc_catalog *old = r->source->retained;
+    r->index = r->n = 0;
+    while (r->n < CC_BATCH) {
+        if (cc_cancelled)
+            return cc_fail(err, "Catalog merge cancelled");
+        struct cc_group *g = &r->current;
+        if (r->next == g->count) {
+            if (r->cursor == r->end)
+                break;
+            if (cc_group(old, r->cursor++, g, err))
+                return -1;
+            r->next = 0;
+        }
+        uint32_t row = (uint32_t)g->locator;
+        if (g->locator >> 32) {
+            const uint8_t *p = cc_page_read(old, CC_POST, (uint64_t)row + r->next, err);
+            if (!p)
+                return -1;
+            row = cc_get32(p);
+        }
+        ++r->next;
+        if (row >= old->info.rows)
+            return cc_fail(err, "Invalid retained digest reference");
+        row = r->source->positions[row];
+        if (row != CC_NONE)
+            r->batch[r->n++] = (struct cc_item){.key = g->key, .row = row};
+    }
+    return 0;
+}
+
 static int refill(FILE *f, struct run *r, struct cc_error *err)
 {
+    if (r->source)
+        return refill_retained(r, err);
     uint64_t left = r->end - r->cursor;
     r->n = left < CC_BATCH ? (unsigned)left : CC_BATCH;
     r->index = 0;
+    if (!r->n)
+        return 0;
     if (cc_read_at(fileno(f), r->batch, r->n * sizeof(*r->batch), r->cursor * sizeof(*r->batch),
                    err)) {
         return -1;
@@ -172,10 +214,10 @@ static int merge_runs(struct cc_builder *b, struct merge *m, struct run **heap, 
         m->ids[m->n++] = item->row;
         b->refs[item->row].id = (uint32_t)b->info.groups;
         if (++r->index == r->n) {
-            if (r->cursor == r->end) {
-                heap[0] = heap[--n];
-            } else if (refill(b->sort.file, r, err)) {
+            if (refill(b->sort.file, r, err))
                 return -1;
+            if (!r->n) {
+                heap[0] = heap[--n];
             }
         }
         if (n) {
@@ -199,17 +241,18 @@ static int merge_runs(struct cc_builder *b, struct merge *m, struct run **heap, 
 int cc_sort_build(struct cc_builder *b, struct cc_error *err)
 {
     struct cc_sort *s = &b->sort;
-    if (!s->total) {
+    bool retained = s->retained && s->retained->info.groups;
+    if (!s->total && !retained) {
         return 0;
     }
-    if ((s->n && spill(s, err)) || fflush(s->file)) {
+    if ((s->n && spill(s, err)) || (s->file && fflush(s->file))) {
         return cc_fail(err, "Cannot flush digest runs");
     }
     free(s->items);
     s->items = NULL;
     unsigned n = (unsigned)cc_div_up(s->total, CC_SORT_COUNT);
-    struct run *runs = calloc(n, sizeof(*runs));
-    struct run **heap = calloc(n, sizeof(*heap));
+    struct run *runs = calloc(n + retained, sizeof(*runs));
+    struct run **heap = calloc(n + retained, sizeof(*heap));
     struct merge m = {.fences = tmpfile(), .posts = tmpfile()};
     int rc = -1;
     if (!runs || !heap || !m.fences || !m.posts) {
@@ -226,6 +269,15 @@ int cc_sort_build(struct cc_builder *b, struct cc_error *err)
         if (refill(s->file, r, err)) {
             goto done;
         }
+    }
+    if (retained) {
+        struct run *r = runs + n;
+        r->source = s;
+        r->end = s->retained->info.groups;
+        if (refill_retained(r, err))
+            goto done;
+        if (r->n)
+            heap[n++] = r;
     }
     rc = merge_runs(b, &m, heap, n, err);
 done:

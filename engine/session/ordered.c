@@ -1,0 +1,640 @@
+/* Per-tab offline result order. Cached entries contain no borrowed paths,
+ * pointers into a project or evidence authorizing a transfer. */
+#include "internal.h"
+#include "search.h"
+
+#include <inttypes.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum column { natural, name, source, size, paths, sources, plan, status, mtime };
+
+struct result {
+    uint32_t id, at; /* catalog slot, then either a row or a digest group */
+};
+
+struct cc_search_index {
+    struct result *rows;
+    size_t count, bytes;
+    char snapshot[65];
+    char arguments[];
+};
+
+struct item {
+    struct result ref;
+    uint64_t key;
+};
+
+struct build {
+    struct cc_project *p;
+    struct cc_search_index *index;
+    enum column column;
+    bool reverse, search, partial;
+    char **ids;
+    struct cc_catalog **scope;
+    int n;
+    uint32_t *ranks;
+    size_t capacity, used, allocated;
+    struct item *items;
+    char *strings;
+};
+
+void cc_search_index_clear(struct cc_search_index *index)
+{
+    if (index)
+        free(index->rows);
+    free(index);
+}
+
+static int cancelled(struct cc_error *err)
+{
+    return cc_fail(err, "Result ordering cancelled");
+}
+
+static int read_order(struct build *b, const char *order, struct cc_error *err)
+{
+    static const char *const keys[] = {"natural", "name", "source", "size", "paths",
+                                       "sources", "plan", "status", "mtime"};
+    if (*order == '-') {
+        b->reverse = true;
+        order++;
+    }
+    for (size_t i = 0; i < sizeof(keys) / sizeof(*keys); ++i)
+        if (!strcmp(order, keys[i])) {
+            b->column = (enum column)i;
+            return 0;
+        }
+    return cc_fail(err, "Unknown result sort column");
+}
+
+/* Keep argument boundaries. No two paths, query strings or source scopes
+ * compare equal because of a separator in a raw filename. */
+static struct cc_search_index *identity(struct cc_project *p, const char *op, int n, char **args,
+                                        int offset, struct cc_error *err)
+{
+    size_t bytes = strlen(op) + 1;
+    for (int i = 0; i < n; ++i) {
+        size_t length = strlen(args[i]) + 1;
+        if (length > SIZE_MAX - sizeof(struct cc_search_index) - bytes) {
+            cc_fail(err, "Query too large");
+            return NULL;
+        }
+        bytes += length;
+    }
+    struct cc_search_index *index = calloc(1, sizeof(*index) + bytes);
+    if (!index) {
+        cc_fail(err, "Cannot allocate query key");
+        return NULL;
+    }
+    memcpy(index->snapshot, p->snapshot, sizeof(index->snapshot));
+    strcpy(index->arguments, op);
+    index->bytes = strlen(op) + 1;
+    for (int i = 0; i < n; ++i) {
+        if (i == offset || i == offset + 1)
+            continue;
+        strcpy(index->arguments + index->bytes, args[i]);
+        index->bytes += strlen(args[i]) + 1;
+    }
+    return index;
+}
+
+static int append(struct build *b, size_t id, uint64_t at, uint64_t key, struct cc_error *err)
+{
+    if (id > UINT32_MAX || at > UINT32_MAX)
+        return cc_fail(err, "Result outside catalog address range");
+    struct cc_search_index *index = b->index;
+    if (index->count == b->capacity) {
+        size_t n = b->capacity + b->capacity / 2 + 1024;
+        bool plain = b->column == natural;
+        size_t unit = plain ? sizeof(*index->rows) : sizeof(*b->items);
+        if (n <= b->capacity || n > SIZE_MAX / unit)
+            return cc_fail(err, "Too many results to order");
+        void *larger = realloc(plain ? (void *)index->rows : (void *)b->items, n * unit);
+        if (!larger)
+            return cc_fail(err, "Cannot allocate result order. Narrow the scope or query");
+        if (plain)
+            index->rows = larger;
+        else
+            b->items = larger;
+        b->capacity = n;
+    }
+    struct result ref = {(uint32_t)id, (uint32_t)at};
+    if (b->column == natural)
+        index->rows[index->count++] = ref;
+    else
+        b->items[index->count++] = (struct item){ref, key};
+    if (!(index->count & 65535) && cc_active_job && cc_active_job->progress)
+        cc_progress("Collecting results    /    %zu matches", index->count);
+    return 0;
+}
+
+static int store_name(struct build *b, const char *path, uint64_t *key, struct cc_error *err)
+{
+    size_t n = strlen(path) + 1;
+    if (n > SIZE_MAX - b->used)
+        return cc_fail(err, "Result names exceed addressable memory");
+    if (b->used + n > b->allocated) {
+        size_t next = b->allocated + b->allocated / 2 + 4096;
+        if (next < b->used + n)
+            next = b->used + n;
+        char *data = realloc(b->strings, next);
+        if (!data)
+            return cc_fail(err, "Cannot hold matching names. Narrow the scope or query");
+        b->strings = data;
+        b->allocated = next;
+    }
+    *key = b->used;
+    memcpy(b->strings + b->used, path, n);
+    b->used += n;
+    return 0;
+}
+
+static uint64_t time_key(int64_t t)
+{
+    return (uint64_t)t ^ (UINT64_C(1) << 63);
+}
+
+static uint64_t numeric(const struct build *b, size_t id, const struct cc_entry *e,
+                        uint64_t occurrences, size_t disks, bool covered)
+{
+    switch (b->column) {
+    case source:
+        return b->ranks[id];
+    case size:
+        return e->key.size;
+    case paths:
+        return occurrences;
+    case sources:
+        return disks;
+    case plan:
+        return covered;
+    case mtime:
+        return time_key(e->mtime_ns);
+    case status:
+        return e->kind == CC_DIR       ? 5
+               : e->kind == CC_LINK    ? 2
+               : e->kind == CC_SPECIAL ? 1
+               : !e->verified          ? 0
+               : e->key.size           ? 4
+                                       : 3;
+    default:
+        return 0;
+    }
+}
+
+static int add_path(void *ctx, size_t id, const struct cc_entry *e, uint64_t occurrences,
+                    size_t disks, bool covered, struct cc_error *err)
+{
+    struct build *b = ctx;
+    uint64_t key = numeric(b, id, e, occurrences, disks, covered);
+    if (b->column == name && store_name(b, e->path, &key, err))
+        return -1;
+    return append(b, id, e->row, key, err);
+}
+
+static int add_group(void *ctx, size_t id, const struct cc_group *g, uint64_t occurrences,
+                     size_t disks, struct cc_error *err)
+{
+    struct build *b = ctx;
+    if (b->column == natural)
+        return append(b, id, g->index, 0, err);
+    struct cc_entry e = {.kind = CC_FILE, .verified = true, .key = g->key};
+    bool covered = b->column == plan && cc_covered(b->p, &e, id);
+    uint64_t key = b->column == name || b->column == mtime
+                       ? g->key.size
+                       : numeric(b, id, &e, occurrences, disks, covered);
+    return append(b, id, g->index, key, err);
+}
+
+/* Resolve a digest group to the first original path in its source. */
+static int representative(const struct cc_source *s, uint32_t at, struct cc_entry *e,
+                          struct cc_error *err)
+{
+    struct cc_group g;
+    uint64_t row;
+    if (cc_group(s->catalog, at, &g, err) || cc_occurrence(s->catalog, &g, 0, &row, err) ||
+        cc_row(s->catalog, row, e, err))
+        return cc_fail(err, "Cannot resolve result in %s", s->uuid);
+    if (!e->verified || cc_key_cmp(&g.key, &e->key)) {
+        cc_entry_clear(e);
+        return cc_fail(err, "Invalid original for digest group");
+    }
+    return 0;
+}
+
+static int metadata_key(struct build *b, struct item *item, const struct cc_entry *e,
+                        struct cc_error *err)
+{
+    if (item->key != e->key.size)
+        return cc_fail(err, "Inconsistent representative length");
+    if (b->column == name)
+        return store_name(b, e->path, &item->key, err);
+    item->key = time_key(e->mtime_ns);
+    return 0;
+}
+
+/* Group postings are strictly ascending by row. For dense results, scanning
+ * forward references in row order finds each representative while decoding
+ * each metadata frame once. Sparse subsets can use direct posting reads. */
+static int group_keys(struct build *b, struct cc_error *err)
+{
+    size_t total = b->index->count;
+    if (!total)
+        return 0;
+    size_t *matches = calloc(b->p->count, sizeof(*matches));
+    size_t **positions = calloc(b->p->count, sizeof(*positions));
+    int rc = -1;
+    if (!positions || !matches)
+        goto oom;
+    for (size_t i = 0; i < total; ++i)
+        ++matches[b->items[i].ref.id];
+    for (size_t id = 0; id < b->p->count; ++id) {
+        const struct cc_info *info = b->p->sources[id].info;
+        if (!matches[id] || matches[id] < info->rows / 64)
+            continue;
+        positions[id] = calloc(info->groups, sizeof(**positions));
+        if (!positions[id])
+            goto oom;
+    }
+    for (size_t i = 0; i < total; ++i) {
+        if (cc_cancelled)
+            goto stop;
+        struct result r = b->items[i].ref;
+        if (positions[r.id])
+            positions[r.id][r.at] = i + 1;
+        else {
+            struct cc_entry e = {0};
+            if (representative(b->p->sources + r.id, r.at, &e, err))
+                goto done;
+            int failed = metadata_key(b, b->items + i, &e, err);
+            cc_entry_clear(&e);
+            if (failed)
+                goto done;
+        }
+    }
+    for (size_t id = 0; id < b->p->count; ++id) {
+        if (!positions[id])
+            continue;
+        const struct cc_source *s = b->p->sources + id;
+        for (uint64_t row = 0; row < s->info->rows && matches[id]; ++row) {
+            if (cc_cancelled)
+                goto stop;
+            if (!(row & 65535) && cc_active_job && cc_active_job->progress)
+                cc_progress("Checking originals    /    %zu of %zu catalogs    /    %" PRIu64
+                            " rows",
+                            id + 1, b->p->count, row);
+            struct cc_entry e = {0};
+            if (cc_row_meta(s->catalog, row, &e, err))
+                goto done;
+            int failed = 0;
+            if (e.verified && e.key.size) {
+                uint32_t at;
+                failed = cc_group_ref(s->catalog, row, &at, err);
+                if (!failed && positions[id][at]) {
+                    failed = metadata_key(b, b->items + positions[id][at] - 1, &e, err);
+                    positions[id][at] = 0;
+                    --matches[id];
+                }
+            }
+            cc_entry_clear(&e);
+            if (failed)
+                goto done;
+        }
+        if (matches[id]) {
+            cc_fail(err, "Missing original in %s", s->uuid);
+            goto done;
+        }
+        free(positions[id]);
+        positions[id] = NULL;
+    }
+    rc = 0;
+    goto done;
+stop:
+    cancelled(err);
+    goto done;
+oom:
+    cc_fail(err, "Cannot allocate original path lookup");
+done:
+    if (positions)
+        for (size_t id = 0; id < b->p->count; ++id)
+            free(positions[id]);
+    free(positions);
+    free(matches);
+    return rc;
+}
+
+/* Both orders are stable. Descending changes only the requested field.
+ * Equal keys keep natural order across page boundaries in either direction. */
+static int sort_names(struct build *b, struct item *work, struct cc_error *err)
+{
+    size_t count = b->index->count;
+    struct item *in = b->items, *out = work;
+    unsigned pass = 0, passes = 0;
+    for (size_t span = 1; span < count; span *= 2)
+        ++passes;
+    for (size_t span = 1; span < count; span *= 2) {
+        if (count >= 65536 && cc_active_job && cc_active_job->progress)
+            cc_progress("Ordering %zu names    /    pass %u of %u", count, ++pass, passes);
+        for (size_t i = 0; i < count; i += 2 * span) {
+            size_t left = i, right = i + span, last = right + span;
+            if (last > count)
+                last = count;
+            for (size_t j = i; j < last; ++j) {
+                if (!(j & 4095) && cc_cancelled)
+                    return cancelled(err);
+                bool take_left = right >= last;
+                if (!take_left && left < i + span) {
+                    int cmp = strcmp(b->strings + in[left].key, b->strings + in[right].key);
+                    take_left = b->reverse ? cmp >= 0 : cmp <= 0;
+                }
+                out[j] = take_left ? in[left++] : in[right++];
+            }
+        }
+        struct item *tmp = in;
+        in = out;
+        out = tmp;
+    }
+    if (in != b->items)
+        memcpy(b->items, in, count * sizeof(*in));
+    return 0;
+}
+
+static int sort_numbers(struct build *b, struct item *work, struct cc_error *err)
+{
+    size_t count = b->index->count;
+    struct item *in = b->items, *out = work;
+    uint64_t varying = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (!(i & 4095) && cc_cancelled)
+            return cancelled(err);
+        if (b->reverse)
+            in[i].key = ~in[i].key;
+        varying |= in[i].key ^ in[0].key;
+    }
+    unsigned pass = 0, passes = 0;
+    for (uint64_t bytes = varying; bytes; bytes >>= 8)
+        passes += !!(bytes & 255);
+    for (unsigned shift = 0; varying; varying >>= 8, shift += 8) {
+        if (!(varying & 255))
+            continue;
+        if (count >= 65536 && cc_active_job && cc_active_job->progress)
+            cc_progress("Ordering %zu results    /    pass %u of %u", count, ++pass, passes);
+        size_t next[256] = {0};
+        for (size_t i = 0; i < count; ++i) {
+            if (!(i & 4095) && cc_cancelled)
+                return cancelled(err);
+            ++next[(in[i].key >> shift) & 255];
+        }
+        size_t pos = 0;
+        for (size_t i = 0; i < 256; ++i) {
+            size_t n = next[i];
+            next[i] = pos;
+            pos += n;
+        }
+        for (size_t i = 0; i < count; ++i) {
+            if (!(i & 4095) && cc_cancelled)
+                return cancelled(err);
+            out[next[(in[i].key >> shift) & 255]++] = in[i];
+        }
+        struct item *tmp = in;
+        in = out;
+        out = tmp;
+    }
+    if (in != b->items)
+        memcpy(b->items, in, count * sizeof(*in));
+    return 0;
+}
+
+static int finish(struct build *b, struct cc_error *err)
+{
+    struct cc_search_index *index = b->index;
+    if (!index->count)
+        return 0;
+    if (b->column == natural) {
+        struct result *rows = realloc(index->rows, index->count * sizeof(*rows));
+        if (rows)
+            index->rows = rows;
+        return 0;
+    }
+    if (!b->search && (b->column == name || b->column == mtime) && group_keys(b, err))
+        return -1;
+    if (cc_active_job && cc_active_job->progress)
+        cc_progress("Sorting %zu results", index->count);
+    struct item *work = malloc(index->count * sizeof(*work));
+    if (!work)
+        return cc_fail(err, "Cannot allocate sort workspace. Narrow the scope or query");
+    int rc = b->column == name ? sort_names(b, work, err) : sort_numbers(b, work, err);
+    free(work);
+    if (rc)
+        return -1;
+    free(b->strings);
+    b->strings = NULL;
+    index->rows = malloc(index->count * sizeof(*index->rows));
+    if (!index->rows)
+        return cc_fail(err, "Cannot allocate sorted result");
+    for (size_t i = 0; i < index->count; ++i) {
+        if (!(i & 4095) && cc_cancelled)
+            return cancelled(err);
+        index->rows[i] = b->items[i].ref;
+    }
+    free(b->items);
+    b->items = NULL;
+    return 0;
+}
+
+static int add_scope(struct build *b, const char *op, int n, char **args, struct cc_error *err)
+{
+    struct cc_project *p = b->p;
+    if (!strcmp(op, "groups")) {
+        b->ids = args + 6;
+        b->n = n - 6;
+        if (!b->n)
+            return 0;
+        if ((size_t)b->n > p->count)
+            return cc_fail(err, "Invalid source scope");
+        b->scope = calloc(b->n, sizeof(*b->scope));
+        if (!b->scope)
+            return cc_fail(err, "Cannot allocate source scope");
+        for (int i = 0; i < b->n; ++i) {
+            int id = cc_source_id(p, b->ids[i]);
+            if (id < 0 || !p->sources[id].catalog)
+                return cc_fail(err, "Catalog missing from result scope");
+            b->scope[i] = p->sources[id].catalog;
+        }
+    } else if (!strcmp(op, "pair") || !strcmp(op, "single")) {
+        b->partial = p->missing;
+        if (!strcmp(op, "single") && p->missing)
+            return cc_fail(err, "Cannot establish full coverage until all catalogs are located");
+        b->ids = calloc(p->count + 2, sizeof(*b->ids));
+        if (!b->ids)
+            return cc_fail(err, "Cannot allocate scope");
+        for (int i = 0; i < n - 3; ++i) {
+            int id = cc_source_id(p, args[i]);
+            if (id < 0 || !p->sources[id].catalog || (i && !strcmp(args[0], args[i])))
+                return cc_fail(err, "Choose distinct sources with available catalogs");
+            b->ids[b->n++] = args[i];
+        }
+        for (size_t i = 0; i < p->count; ++i) {
+            struct cc_source *s = p->sources + i;
+            if (s->catalog && strcmp(s->uuid, args[0]) && (n == 4 || strcmp(s->uuid, args[1])))
+                b->ids[b->n++] = s->uuid;
+        }
+    }
+    return 0;
+}
+
+static int collect(struct build *b, const char *op, char **args, struct cc_error *err)
+{
+    if (b->column == source) {
+        b->ranks = calloc(b->p->count + 1, sizeof(*b->ranks));
+        if (!b->ranks)
+            return cc_fail(err, "Cannot allocate source order");
+        for (size_t i = 0; i < b->p->count; ++i) {
+            const struct cc_info *info = b->p->sources[i].info;
+            if (!info)
+                continue;
+            for (size_t j = 0; j < b->p->count; ++j) {
+                const struct cc_info *other = b->p->sources[j].info;
+                if (other && strcmp(info->label, other->label) > 0)
+                    b->ranks[i]++;
+            }
+        }
+    }
+    if (b->search) {
+        struct cc_search *q = cc_search_open(b->p, args[0], err);
+        if (!q)
+            return -1;
+        int rc = cc_search_collect(q, b->column == paths, b->column == sources, b->column == plan,
+                                   add_path, b, err);
+        cc_search_close(q);
+        return rc;
+    }
+    bool groups = !strcmp(op, "groups");
+    return cc_visit_groups(b->p, b->n, b->ids, groups ? args[0] : op, groups ? args[1] : NULL,
+                           add_group, b, err);
+}
+
+static int emit(const struct build *b, const struct result *r, struct cc_error *err)
+{
+    static const char *const kinds[] = {"", "file", "dir", "link", "special"};
+    struct cc_source *s = b->p->sources + r->id;
+    struct cc_entry e = {0};
+    int rc = b->search ? cc_row(s->catalog, r->at, &e, err) : representative(s, r->at, &e, err);
+    if (rc)
+        return rc < 0 ? rc : cc_fail(err, "Invalid cached result");
+    uint64_t occurrences = e.verified, disks = e.verified;
+    if (e.verified && e.key.size) {
+        occurrences = disks = 0;
+        if (!b->scope) {
+            if (cc_matches(b->p, &e.key, NULL, &occurrences, &disks, err)) {
+                cc_entry_clear(&e);
+                return -1;
+            }
+        } else {
+            for (int i = 0; i < b->n; ++i) {
+                struct cc_group g;
+                int absent = cc_find(b->scope[i], &e.key, &g, err);
+                if (absent < 0) {
+                    cc_entry_clear(&e);
+                    return -1;
+                }
+                if (!absent) {
+                    occurrences += g.count;
+                    ++disks;
+                }
+            }
+        }
+        if (!disks) {
+            cc_entry_clear(&e);
+            return cc_fail(err, "No matching catalog in result scope");
+        }
+    }
+    fprintf(cc_output(), "match\t%s\t", s->uuid);
+    escaped(e.path);
+    fprintf(cc_output(), "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%d\t%d\t%s\t%" PRId64 "\n",
+            e.key.size, occurrences, disks, cc_covered(b->p, &e, r->id), e.verified, kinds[e.kind],
+            e.mtime_ns);
+    cc_entry_clear(&e);
+    return 0;
+}
+
+int cc_ordered(struct cc_project *p, const char *op, int n, char **args, struct cc_error *err)
+{
+    bool groups = !strcmp(op, "groups");
+    int off = groups ? 2 : n - 2;
+    const char *order = args[groups ? 5 : off - 1];
+    uint64_t start, limit;
+    if (cc_decimal(args[off], &start) || cc_decimal(args[off + 1], &limit))
+        return cc_fail(err, "Specify a valid result offset and limit");
+    if (cc_cancelled)
+        return cancelled(err);
+    struct build b = {.p = p, .search = !strcmp(op, "search")};
+    if (read_order(&b, order, err))
+        return -1;
+    /* Constant keys keep the original order in either direction. */
+    if ((b.column == plan && !p->n) || (b.column == status && !b.search) ||
+        (b.column == source && p->count == 1) ||
+        (b.column == sources && !b.search && p->count == 1)) {
+        b.column = natural;
+        b.reverse = false;
+    }
+    int rc = -1;
+    struct cc_directory_cache *cache = cc_active_job ? cc_active_job->directory : NULL;
+    struct cc_search_index *last = cache ? cache->results : NULL;
+    if (add_scope(&b, op, n, args, err))
+        goto done;
+    b.index = identity(p, op, n, args, off, err);
+    if (!b.index)
+        goto done;
+    if (last && *p->snapshot && !strcmp(p->snapshot, last->snapshot) &&
+        b.index->bytes == last->bytes &&
+        !memcmp(b.index->arguments, last->arguments, last->bytes)) {
+        cc_search_index_clear(b.index);
+        b.index = last;
+        ++cache->hits;
+    } else {
+        if (cache)
+            cc_directory_clear(cache);
+        /* A lone catalog's digest index already is the complete natural
+         * order. Even the last page needs no traversal or result vector. */
+        if (!strcmp(op, "content") && p->count == 1 && p->sources[0].catalog &&
+            b.column == natural) {
+            b.index->count = p->sources[0].info->groups;
+        } else if (collect(&b, op, args, err) || finish(&b, err))
+            goto done;
+        if (cc_cancelled) {
+            cancelled(err);
+            goto done;
+        }
+        if (cache) {
+            cache->results = b.index;
+            ++cache->builds;
+        }
+    }
+    uint64_t total = b.index->count;
+    if (limit && start >= total)
+        start = total ? (total - 1) / limit * limit : 0;
+    fprintf(cc_output(), "page\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "%s\n", total, total, start,
+            b.partial ? "\tpartial-coverage" : "");
+    for (uint64_t i = start; i < total && i - start < limit; ++i) {
+        if (cc_cancelled) {
+            cancelled(err);
+            goto done;
+        }
+        uint64_t at = b.column == natural && b.reverse ? total - 1 - i : i;
+        struct result direct = {0, (uint32_t)at};
+        if (emit(&b, b.index->rows ? b.index->rows + at : &direct, err))
+            goto done;
+    }
+    rc = ferror(cc_output()) ? cc_fail(err, "Result output failed") : 0;
+done:
+    if (!cache || b.index != cache->results)
+        cc_search_index_clear(b.index);
+    if (!groups)
+        free(b.ids);
+    free(b.scope);
+    free(b.strings);
+    free(b.items);
+    free(b.ranks);
+    return rc;
+}

@@ -47,6 +47,20 @@ unknown birth time is zero. The low flag byte encodes kind and bit 8
 marks verified regular files. Bit 9 indicates an incomplete extended attribute
 read. Bit 10 selects local owner mapping on output, while keeping observed
 UID and GID in the row. Root children use parent 0xffffffff.
+Bits 11 through 15 of the existing flags word encode the detected container
+hint. Higher bits remain zero. Zero means no observation and is required for
+unverified, non-regular and empty entries. One means that no signature matched.
+Codes 2 through 30 are defined in order by the [format table](../base/format.c).
+Code 31 is reserved and rejected. These flags consume no additional decoded
+row bytes. Compressed sizes can change. Older readers can reject populated
+hints. An older CCC2 entry reads as unobserved until a fresh content read.
+
+The scanner retains at most 32 prefix bytes in memory while computing the full
+SHA-512 and discards the prefix after checking signatures. Reused observations
+keep their existing hint. Only the code is stored. Names, file extensions,
+quality assessments and similarity scores do not participate. Format hints
+cannot establish identity, integrity, donor eligibility or approval.
+
 The remaining bytes contain the basename followed by attributes, each
 with 32-bit key and value lengths and then the raw key and value. Symbolic
 link text uses an empty key. Symbolic links are never traversed.

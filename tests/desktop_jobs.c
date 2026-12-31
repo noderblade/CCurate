@@ -346,17 +346,88 @@ static void check_search(struct desk *d)
     await_widget(p, "private-000", TRUE);
     await_widget(p, "Verified", FALSE);
     check_reports(p);
-    click(p, "Next");
+    click(p, "NAME");
+    await_widget(p, "private-000", TRUE);
+    g_assert_null(find_widget(p->content, "private-100", TRUE));
+    click(p, "NAME");
     await_widget(p, "private-100", TRUE);
+    g_assert_null(find_widget(p->content, "private-000", TRUE));
+    g_assert_cmpstr(g_object_get_data(G_OBJECT(gtk_widget_get_first_child(p->table)), "mark-path"),
+                    ==, "private-100");
+    click(p, "Next");
+    await_widget(p, "private-000", TRUE);
+    g_assert_null(find_widget(p->content, "private-100", TRUE));
     GtkEditable *entry = g_object_get_data(G_OBJECT(p->header), "query");
     gtk_editable_set_text(entry, "? sources:2 paths:2 status:verified");
     g_signal_emit_by_name(entry, "activate");
     await_widget(p, "original", TRUE);
     await_widget(p, "alias", TRUE);
     g_assert_null(find_widget(p->content, "private-", TRUE));
+    click(p, "original");
+    struct page *inspector = current(d, lower_group);
+    g_assert_cmpint(inspector->type, ==, preview);
+    await_widget(inspector, "unknown", FALSE);
+    click(inspector, "alias");
+    await_widget(inspector, "KNOWN LOCATIONS", FALSE);
+    g_assert_true(inspector->pinned);
+    g_assert_cmpstr(inspector->selection, ==, "alias");
+    g_assert_cmpstr(gtk_editable_get_text(GTK_EDITABLE(inspector->entry)), ==, "alias");
+    g_assert_cmpstr(d->selected, ==, "original");
+    g_assert_cmpstr(inspector->path, !=, d->selected_id);
+    click(inspector, "Show hex");
+    await_widget(inspector, "00000000  73 68 61 72 65 64", FALSE);
+    click(inspector, "Show preview");
+    await_widget(inspector, "Show hex", TRUE);
+    g_assert_cmpstr(inspector->selection, ==, "alias");
+    close_tab(NULL, inspector);
     g_autoptr(GString) escaped = search_expression("?? A\"\\B");
     g_assert_cmpstr(escaped->str, ==, "? path:\"? A\\\"\\\\B\"");
     close_tab(NULL, p);
+}
+
+static void check_folder_updates(struct desk *d, const char *id)
+{
+    struct page *source = show(d, files, id, main_group);
+    GtkWidget *folder = await_widget(source, "refresh-test", TRUE);
+    g_signal_emit_by_name(gtk_widget_get_prev_sibling(folder), "clicked");
+    await_widget(source, "anchor", TRUE);
+    g_assert_cmpstr(source->path, ==, "refresh-test");
+    g_assert_true(g_file_set_contents("two/refresh-test/arrival", "new arrival", -1, NULL));
+    g_autofree char *snapshot = g_strdup(d->snapshot);
+    g_autofree char *token = g_strdup(lookup(d, id)[publication_token]);
+    g_autofree char *before = NULL;
+    gsize length = 0;
+    g_assert_true(g_file_get_contents("second.cci", &before, &length, NULL));
+    GtkWidget *menu = NULL;
+    for (GtkWidget *w = gtk_widget_get_first_child(source->header); w;
+         w = gtk_widget_get_next_sibling(w))
+        if (GTK_IS_MENU_BUTTON(w) &&
+            !g_strcmp0(gtk_menu_button_get_label(GTK_MENU_BUTTON(w)), "Refresh folder"))
+            menu = w;
+    g_assert_nonnull(menu);
+    gtk_menu_button_popup(GTK_MENU_BUTTON(menu));
+    GtkWidget *pop = GTK_WIDGET(gtk_menu_button_get_popover(GTK_MENU_BUTTON(menu)));
+    g_signal_emit_by_name(find_widget(pop, "Check direct children", TRUE), "clicked");
+    g_assert_false(d->busy);
+    GtkLabel *result = g_object_get_data(G_OBJECT(source->header), "child-check-label");
+    while (!strstr(gtk_label_get_text(result), "1 added    /    0 missing"))
+        pump("immediate children check");
+    g_autofree char *after = NULL;
+    gsize size = 0;
+    g_assert_true(g_file_get_contents("second.cci", &after, &size, NULL));
+    g_assert_cmpmem(before, length, after, size);
+    g_assert_cmpstr(snapshot, ==, d->snapshot);
+    g_assert_null(find_widget(source->content, "arrival", TRUE));
+    g_signal_emit_by_name(find_widget(pop, "Update folder", TRUE), "clicked");
+    struct page *job = current(d, main_group);
+    g_assert_cmpint(job->type, ==, scan);
+    g_assert_true(gtk_widget_get_sensitive(job->stop));
+    settle();
+    g_assert_cmpstr(token, !=, lookup(d, id)[publication_token]);
+    g_assert_cmpuint(d->placements, ==, 101);
+    source = show(d, files, id, main_group);
+    await_widget(source, "arrival", TRUE);
+    close_tab(NULL, source);
 }
 
 static gboolean exercise(gpointer data)
@@ -380,6 +451,8 @@ static gboolean exercise(gpointer data)
     g_autofree char *index_path = g_canonicalize_filename("second.cci", NULL);
     g_autofree char *target = g_canonicalize_filename("target", NULL);
     struct page *advisory = show(d, analysis, NULL, main_group);
+    g_assert_cmpint(g_mkdir_with_parents("two/refresh-test", 0700), ==, 0);
+    g_assert_true(g_file_set_contents("two/refresh-test/anchor", "known anchor", -1, NULL));
     add_drive(d, b, index_path);
     struct page *live_scan = current(d, main_group);
     g_assert_cmpint(live_scan->type, ==, scan);
@@ -391,6 +464,8 @@ static gboolean exercise(gpointer data)
     g_assert_cmpuint(d->sources->len, ==, 2);
     g_assert_true(g_uuid_string_is_valid(live_scan->id));
     g_assert_false(gtk_widget_get_sensitive(live_scan->stop));
+    g_autofree char *secondary_id = g_strdup(live_scan->id);
+    check_folder_updates(d, secondary_id);
     check_search(d);
     gtk_spin_button_set_value(g_object_get_data(G_OBJECT(advisory->box), "order-slots"), 2);
     click(advisory, "Suggest source order");

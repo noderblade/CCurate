@@ -6,6 +6,7 @@
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -318,18 +319,30 @@ static int drill(struct cc_project *p, int id, int other, uint64_t offset, uint6
 
 /* Skip entire posting lists before the requested page. Even an unbounded
  * CLI export streams one origin at a time instead of retaining all aliases. */
-static int locations(struct cc_project *p, int id, const struct cc_entry *file, uint64_t offset,
-                     uint64_t limit, struct cc_error *err)
+static int locations(struct cc_project *p, int id, struct cc_entry *file, uint64_t offset,
+                     uint64_t limit, bool details, struct cc_error *err)
 {
+    if (details) {
+        if (print_row(p, id, file, err))
+            return -1;
+        const char *hint = !file->verified  ? "unavailable"
+                           : file->key.size ? cc_format_name(file->format_hint)
+                                            : "empty";
+        fprintf(cc_output(), "observed\t%s\t%" PRId64 "\t%" PRId64 "\t%zu\t%s\n", hint,
+                file->atime_ns, file->ctime_ns, file->metadata_size,
+                file->meta_flags & CC_META_LOCAL_OWNER ? "local" : "numeric");
+    }
     if (!file->verified || !file->key.size) {
         if (!offset && limit)
             match(p->sources[id].uuid, file);
         return 0;
     }
-    if (p->missing)
+    if (p->missing && !details)
         return cc_fail(err, "Location count unknown. Locate missing catalogs first");
     for (size_t i = 0; i < p->count && limit; ++i) {
         const struct cc_source *s = &p->sources[i];
+        if (!s->catalog)
+            continue;
         struct cc_group g;
         int rc = cc_find(s->catalog, &file->key, &g, err);
         if (rc < 0)
@@ -358,7 +371,43 @@ static int locations(struct cc_project *p, int id, const struct cc_entry *file, 
     return 0;
 }
 
-static int live_path(const struct cc_source *s, const struct cc_entry *e, struct cc_error *err)
+/* Read from the same checked descriptor. Never reopen a display path. */
+static int hex_page(int root, int fd, const struct stat *before, const struct cc_source *s,
+                    const struct cc_entry *e, uint64_t offset, struct cc_error *err)
+{
+    unsigned char data[256];
+    char encoded[sizeof(data) * 2 + 1];
+    if (!e->verified || before->st_size < 0 ||
+        (flock(fd, LOCK_SH | LOCK_NB) && errno != ENOTSUP && errno != ENOSYS))
+        return cc_fail(err, "Cannot read this file. Recheck the source");
+    uint64_t size = (uint64_t)before->st_size;
+    if (offset >= size && offset)
+        return cc_fail(err, "Offset outside the current file");
+    size_t count = size - offset > sizeof(data) ? sizeof(data) : (size_t)(size - offset);
+    for (size_t i = 0; i < count;) {
+        ssize_t got = pread(fd, data + i, count - i, (off_t)(offset + i));
+        if (got < 0 && errno == EINTR && !cc_cancelled)
+            continue;
+        if (got <= 0 || cc_cancelled)
+            return cc_fail(err, "Cannot read the requested range");
+        i += (size_t)got;
+    }
+    struct stat after;
+    int check = cc_open_input(root, e->path);
+    bool stable = check >= 0 && !fstat(check, &after) && cc_stat_unchanged(before, &after) &&
+                  cc_bound(root, s->binding);
+    if (check >= 0)
+        close(check);
+    if (!stable)
+        return cc_fail(err, "File or mount changed during preview. Refresh and retry");
+    cc_hex(data, count, encoded);
+    fprintf(cc_output(), "bytes\t%" PRIu64 "\t%" PRIu64 "\t%s\t%s\n", size, offset,
+            cc_stat_matches(before, e) ? "same-attributes" : "changed", encoded);
+    return 0;
+}
+
+static int live_path(const struct cc_source *s, const struct cc_entry *e, bool hex_view,
+                     uint64_t offset, struct cc_error *err)
 {
     if (!s->online || e->kind != CC_FILE)
         return cc_fail(err, "Select a regular file on a connected source");
@@ -371,7 +420,10 @@ static int live_path(const struct cc_source *s, const struct cc_entry *e, struct
               !cc_root_observe(root, &hint) && !memcmp(&s->observed, &hint, sizeof(hint)) &&
               cc_bound(root, s->binding) && !lstat(full, &current) && st.st_ino == current.st_ino &&
               st.st_dev == current.st_dev;
-    if (ok) {
+    int rc = 0;
+    if (ok && hex_view)
+        rc = hex_page(root, fd, &st, s, e, offset, err);
+    else if (ok) {
         escaped(full);
         fputc('\n', cc_output());
     }
@@ -380,7 +432,7 @@ static int live_path(const struct cc_source *s, const struct cc_entry *e, struct
         close(fd);
     if (root >= 0)
         close(root);
-    return ok ? 0 : cc_fail(err, "Cannot confirm this regular file on the selected source");
+    return ok ? rc : cc_fail(err, "Cannot confirm this regular file on the selected source");
 }
 
 int query(struct cc_project *p, const char *op, int n, char **args, struct cc_error *err)
@@ -414,6 +466,10 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
             goto bad;
         return cc_folders(p, n == 6, args, offset, limit, err);
     }
+    if ((!strcmp(op, "search") && n == 4) || (!strcmp(op, "content") && n == 3) ||
+        (!strcmp(op, "groups") && n >= 6 && !strcmp(args[4], "--order")) ||
+        (!strcmp(op, "single") && n == 4) || (!strcmp(op, "pair") && n == 5))
+        return cc_ordered(p, op, n, args, err);
     if (!strcmp(op, "groups") && n >= 4) {
         if (cc_decimal(args[2], &offset) || cc_decimal(args[3], &limit))
             goto bad;
@@ -527,15 +583,20 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
         return 0;
     }
     bool live = !strcmp(op, "live-path");
-    if ((live && n == 2) || (!strcmp(op, "locations") && (n == 2 || n == 4))) {
+    bool hex_view = !strcmp(op, "hex");
+    bool details = n == 5 && !strcmp(args[4], "--details");
+    if ((live && n == 2) || (hex_view && n == 3) ||
+        (!strcmp(op, "locations") && (n == 2 || n == 4 || details))) {
         limit = UINT64_MAX;
-        if (n == 4 && (cc_decimal(args[2], &offset) || cc_decimal(args[3], &limit)))
+        if (hex_view && cc_decimal(args[2], &offset))
+            goto bad;
+        if (n >= 4 && (cc_decimal(args[2], &offset) || cc_decimal(args[3], &limit)))
             goto bad;
         struct cc_entry e = {0};
         if (cc_lookup(c, args[1], &e, err))
             return cc_fail(err, "No such file");
-        int rc =
-            live ? live_path(p->sources + id, &e, err) : locations(p, id, &e, offset, limit, err);
+        int rc = (live || hex_view) ? live_path(p->sources + id, &e, hex_view, offset, err)
+                                    : locations(p, id, &e, offset, limit, details, err);
         cc_entry_clear(&e);
         return rc;
     }

@@ -161,6 +161,20 @@ static void check_directory(struct cc_directory_cache *cache, char *source, char
     free(result);
 }
 
+static void check_search(struct cc_directory_cache *cache, char *order, char *offset, bool hit)
+{
+    uint64_t builds = cache->builds, hits = cache->hits;
+    job.directory = cache;
+    check(!run("search", "p", "? kind:file", order, offset, "1"));
+    check(cache->hits == hits + hit && cache->builds == builds + !hit && cache->results);
+    char *result = strdup(output);
+    check(result);
+    job.directory = NULL;
+    check(!run("search", "p", "? kind:file", order, offset, "1"));
+    check(!strcmp(output, result));
+    free(result);
+}
+
 static void test_directory_cache(void)
 {
     struct cc_directory_cache cache = {0};
@@ -187,13 +201,34 @@ static void test_directory_cache(void)
     check_directory(&cache, a, "files", "-size", "", "0", false);
     check(strstr(output, "files/a\t3\t1\t2\t2\t0\t"));
 
+    struct cc_directory_cache results = {0};
+    check_search(&results, "-size", "0", false);
+    check_search(&results, "-size", "2", true);
+    check_search(&results, "-sources", "0", false);
+    check(strstr(output, "files/a\t3\t2\t2\t0\t"));
+
     /* A foreign publication and a plan edit affect the printed facts but
      * need no re-sort for a source-local key like size. */
     put("b/donor", "bb");
     check(!run("refresh", "p", b));
+    check_search(&results, "-sources", "0", false);
+    check(strstr(output, "files/b\t2\t2\t2\t0\t"));
+    check_search(&results, "-plan", "2", false);
     check_directory(&cache, a, "files", "-size", "", "0", true);
     check(strstr(output, "files/a\t3\t1\t1\t1\t0\t"));
     check(!run("add", "p", a, "files/a", "output"));
+    check_search(&results, "-plan", "0", false);
+    check(strstr(output, "files/a\t3\t1\t1\t1\t"));
+    job.directory = &results;
+    check(!run("content", "p", "-plan", "0", "1"));
+    check(!run("content", "p", "-plan", "1", "2"));
+    check(!run("groups", "p", "sources", "1", "0", "1", "--order", "natural", a));
+    check(!run("groups", "p", "sources", "1", "1", "1", "--order", "natural", a));
+    check(!run("groups", "p", "sources", "1", "1", "1", "--order", "natural", b));
+    check(results.builds == 8 && results.hits == 3);
+    job.directory = NULL;
+    cc_directory_clear(&results);
+    check(!results.results);
     check_directory(&cache, a, "files", "-size", "", "0", true);
     check(strstr(output, "files/a\t3\t1\t1\t1\t1\t"));
     put("a/files/b", "longer");

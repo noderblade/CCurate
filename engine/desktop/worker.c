@@ -102,7 +102,7 @@ static void stop_clicked(GtkWidget *button, gpointer data)
     diagnostic(d, "WARN", "Stop requested. Waiting for the worker to finish safely.");
 }
 
-static void sync_job(struct page *p)
+void sync_job(struct page *p)
 {
     struct desk *d = p->desk;
     struct operation *op = d->writer;
@@ -125,7 +125,7 @@ static void sync_job(struct page *p)
 
 static void sync_jobs(struct desk *d)
 {
-    for (int i = 0; i < group_count; ++i) {
+    for (int i = 0; i < d->n_groups; ++i) {
         GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
         for (int j = 0; j < gtk_notebook_get_n_pages(book); ++j) {
             GtkWidget *w = gtk_notebook_get_nth_page(book, j);
@@ -410,15 +410,18 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         }
         p = NULL;
     }
+    gboolean ordered = !strcmp(argv[1], "directory") || !strcmp(argv[1], "search") ||
+                       !strcmp(argv[1], "content") || !strcmp(argv[1], "groups") ||
+                       !strcmp(argv[1], "pair") || !strcmp(argv[1], "single");
     if ((mutation && strcmp(argv[1], "locate")) || !strcmp(argv[1], "compare") ||
-        !strcmp(argv[1], "capacity") || !strcmp(argv[1], "directory") ||
+        !strcmp(argv[1], "capacity") || ordered || !strcmp(argv[1], "check-folder") ||
         !strcmp(argv[1], "impact") || !strcmp(argv[1], "preflight") ||
         !strcmp(argv[1], "validate") || !strcmp(argv[1], "job-status") ||
-        !strcmp(argv[1], "source-order") || !strcmp(argv[1], "search") ||
-        !strcmp(argv[1], "live-path") || !strcmp(argv[1], "compare-archive") ||
-        !strcmp(argv[1], "plan-tree") || !strcmp(argv[1], "labels") ||
-        !strcmp(argv[1], "decisions") || !strcmp(argv[1], "members") ||
-        !strcmp(argv[1], "coverage") || !strcmp(argv[1], "groups") ||
+        !strcmp(argv[1], "source-order") || !strcmp(argv[1], "locations") ||
+        !strcmp(argv[1], "live-path") || !strcmp(argv[1], "hex") ||
+        !strcmp(argv[1], "compare-archive") || !strcmp(argv[1], "plan-tree") ||
+        !strcmp(argv[1], "labels") || !strcmp(argv[1], "decisions") ||
+        !strcmp(argv[1], "members") || !strcmp(argv[1], "coverage") ||
         !strcmp(argv[1], "folder-rank") || !strcmp(argv[1], "folder-diff") ||
         !strcmp(argv[1], "usage-groups") || !strcmp(argv[1], "originals"))
         g_strlcpy(op->snapshot, d->snapshot, sizeof(op->snapshot));
@@ -430,18 +433,16 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
     g_weak_ref_init(&op->page, p ? p->box : NULL);
     g_mutex_init(&op->mutex);
     atomic_init(&op->cancelled, 0);
-    if (p && !strcmp(argv[1], "directory")) {
+    if (p && ordered) {
         stop_directory(p);
         /* Move the last order into the worker. A superseded worker releases
          * its private order when it finishes, even if its tab was closed. */
         op->directory = g_object_steal_data(G_OBJECT(p->box), "directory-cache");
         if (!op->directory)
             op->directory = g_new0(struct cc_directory_cache, 1);
-    } else if (p && (!strcmp(argv[1], "usage-groups") || !strcmp(argv[1], "usage") ||
-                     !strcmp(argv[1], "search")))
+    } else if (p && (!strcmp(argv[1], "usage-groups") || !strcmp(argv[1], "usage")))
         stop_directory(p);
-    if (p && (op->directory || !strcmp(argv[1], "usage-groups") || !strcmp(argv[1], "usage") ||
-              !strcmp(argv[1], "search"))) {
+    if (p && (op->directory || !strcmp(argv[1], "usage-groups") || !strcmp(argv[1], "usage"))) {
         p->directory_request = op;
         op->timer = g_timeout_add(200, progress_tick, op);
     }

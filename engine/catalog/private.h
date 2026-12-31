@@ -65,6 +65,8 @@ struct cc_sort {
     struct cc_item *items;
     uint32_t n;
     uint64_t total;
+    struct cc_catalog *retained;
+    uint32_t *positions;
 };
 struct cc_update {
     struct cc_entry entry;
@@ -88,6 +90,8 @@ struct cc_builder {
     bool guarded;
     int source_fd;
     struct stat source_snapshot;
+    const char *folder;
+    struct stat folder_snapshot;
     size_t n_updates;
 };
 static inline void cc_prefix(uint8_t out[CC_PREFIX], const char *name, size_t len)
@@ -139,6 +143,9 @@ int cc_write_section(struct cc_builder *b, FILE *file, unsigned type, struct cc_
 int cc_sort_push(struct cc_builder *b, const struct cc_key *key, uint32_t row,
                  struct cc_error *err);
 int cc_sort_build(struct cc_builder *b, struct cc_error *err);
+int cc_retain_begin(struct cc_builder *b, struct cc_catalog *old, struct cc_error *err);
+int cc_retain_row(struct cc_builder *b, const struct cc_entry *e, uint32_t parent,
+                  struct cc_error *err);
 int cc_builder_push(struct cc_builder *b, const struct cc_entry *e, uint32_t parent,
                     const char *name, struct cc_error *err);
 bool cc_omitted(const struct cc_info *info, const char *rel);

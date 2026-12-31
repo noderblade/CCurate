@@ -57,8 +57,8 @@ static int flush_frame(struct cc_builder *b, struct cc_error *err)
     return 0;
 }
 
-int cc_builder_push(struct cc_builder *b, const struct cc_entry *e, uint32_t parent,
-                    const char *name, struct cc_error *err)
+static int push_row(struct cc_builder *b, const struct cc_entry *e, uint32_t parent,
+                    const char *name, bool add_digest, struct cc_error *err)
 {
     struct cc_info *m = &b->info;
     uint32_t row = (uint32_t)m->rows;
@@ -66,6 +66,8 @@ int cc_builder_push(struct cc_builder *b, const struct cc_entry *e, uint32_t par
     if (cc_cancelled) {
         return cc_fail(err, "Scan cancelled");
     }
+    if (!cc_format_name(e->format_hint) || (e->format_hint && (!e->verified || !e->key.size)))
+        return cc_fail(err, "Invalid format code at %s", name);
     if (row + 1 >= CC_LIMIT || b->length + CC_ENTRY_SIZE + len + e->metadata_size > CC_FRAME_MAX) {
         return cc_fail(err, "Catalog capacity exceeded at %s", name);
     }
@@ -101,7 +103,7 @@ int cc_builder_push(struct cc_builder *b, const struct cc_entry *e, uint32_t par
             m->unverified++;
         } else if (!e->key.size) {
             m->empty++;
-        } else if (cc_sort_push(b, &e->key, row, err)) {
+        } else if (add_digest && cc_sort_push(b, &e->key, row, err)) {
             return -1;
         }
     }
@@ -111,7 +113,8 @@ int cc_builder_push(struct cc_builder *b, const struct cc_entry *e, uint32_t par
     cc_put32(b->frame + 4 * b->frame_rows, b->length);
     uint8_t *p = b->frame + b->length;
     cc_put32(p, parent);
-    cc_put32(p + 4, (uint32_t)e->kind | ((uint32_t)e->verified << 8) | (e->meta_flags << 9));
+    cc_put32(p + 4, (uint32_t)e->kind | ((uint32_t)e->verified << 8) | (e->meta_flags << 9) |
+                        ((uint32_t)e->format_hint << 11));
     cc_put32(p + 8, e->mode);
     cc_put32(p + 12, e->uid);
     cc_put32(p + 16, e->gid);
@@ -128,6 +131,35 @@ int cc_builder_push(struct cc_builder *b, const struct cc_entry *e, uint32_t par
     b->length += (uint32_t)(CC_ENTRY_SIZE + len + e->metadata_size);
     m->rows++;
     return ++b->frame_rows == CC_FRAME ? flush_frame(b, err) : 0;
+}
+
+int cc_builder_push(struct cc_builder *b, const struct cc_entry *e, uint32_t parent,
+                    const char *name, struct cc_error *err)
+{
+    return push_row(b, e, parent, name, true, err);
+}
+
+/* Preserve the old row order within every set of identical files. The
+ * original digest index then serves as one more sorted input, without a
+ * random digest fetch and a new scratch item per retained path. */
+int cc_retain_begin(struct cc_builder *b, struct cc_catalog *old, struct cc_error *err)
+{
+    if (cc_catalog_verify(old, err))
+        return -1;
+    uint32_t *positions = malloc((old->info.rows + 1) * sizeof(*positions));
+    if (!positions)
+        return cc_fail(err, "Cannot allocate retained row map");
+    memset(positions, 0xff, old->info.rows * sizeof(*positions));
+    b->sort.positions = positions;
+    b->sort.retained = old;
+    return 0;
+}
+
+int cc_retain_row(struct cc_builder *b, const struct cc_entry *e, uint32_t parent,
+                  struct cc_error *err)
+{
+    b->sort.positions[e->row] = (uint32_t)b->info.rows;
+    return push_row(b, e, parent, e->path, false, err);
 }
 
 int cc_write_section(struct cc_builder *b, FILE *file, unsigned type, struct cc_error *err)
@@ -303,44 +335,28 @@ static int filter_rows(struct cc_builder *b, struct cc_catalog *old, const char 
     }
     uint64_t omit = rc ? UINT64_MAX : e.row;
     cc_entry_clear(&e);
-    uint32_t *map = malloc((old->info.rows + 1) * sizeof(*map));
-    if (!map) {
-        return cc_fail(err, "Cannot allocate directory map");
-    }
-    rc = -1;
+    if (cc_retain_begin(b, old, err))
+        return -1;
+    uint32_t *map = b->sort.positions;
     for (uint32_t i = 0; i < old->info.rows; ++i) {
         uint32_t parent;
         if (cc_read_entry(old, i, &e, &parent, err)) {
-            goto done;
+            return -1;
         }
-        map[i] = CC_NONE;
         if (i != omit && (parent == CC_NONE || map[parent] != CC_NONE)) {
-            map[i] = (uint32_t)b->info.rows;
-            const struct cc_entry *actual = &e;
+            uint32_t destination = parent == CC_NONE ? CC_NONE : map[parent];
             if (next < b->n_updates && i == b->updates[next].entry.row) {
-                actual = &b->updates[next++].entry;
-            } else if (e.verified && e.key.size) {
-                struct cc_group g;
-                const uint8_t *ref = cc_page_read(old, CC_REF, i, err);
-                if (!ref || cc_group(old, cc_get32(ref), &g, err) || e.key.size != g.key.size) {
-                    cc_entry_clear(&e);
-                    cc_fail(err, "Invalid source group during exclusion");
-                    goto done;
-                }
-                e.key = g.key;
-            }
-            if (cc_builder_push(b, actual, parent == CC_NONE ? CC_NONE : map[parent], e.path,
-                                err)) {
-                cc_entry_clear(&e);
-                goto done;
-            }
+                rc = cc_builder_push(b, &b->updates[next++].entry, destination, e.path, err);
+            } else
+                rc = cc_retain_row(b, &e, destination, err);
+        } else {
+            rc = 0;
         }
         cc_entry_clear(&e);
+        if (rc)
+            return -1;
     }
-    rc = next == b->n_updates ? 0 : cc_fail(err, "Correction references an unknown row");
-done:
-    free(map);
-    return rc;
+    return next == b->n_updates ? 0 : cc_fail(err, "Correction references an unknown row");
 }
 
 enum build_mode { build_scan, build_filter, build_description };
@@ -421,6 +437,8 @@ static int publish(const char *file, struct cc_builder *b, struct cc_catalog *ol
     }
     free(b->refs);
     b->refs = NULL;
+    free(b->sort.positions);
+    b->sort.positions = NULL;
     free(b->frame);
     b->frame = NULL;
     struct cc_catalog *candidate = NULL;
@@ -479,6 +497,7 @@ done:
     }
     free(base);
     free(b->sort.items);
+    free(b->sort.positions);
     free(b->refs);
     free(b->frame);
     free(tmp);
@@ -537,6 +556,26 @@ int cc_scan_guarded(const char *file, const char *root, const char *label, const
     free(base);
     cc_catalog_close(old);
     return rc;
+}
+
+int cc_scan_folder(const char *file, struct cc_catalog *old, const char *root, const char *folder,
+                   bool force, const struct cc_root_hint *expected, struct cc_root_hint *observed,
+                   struct cc_error *err)
+{
+    if (!old || !cc_valid_path(folder) || cc_omitted(&old->info, folder))
+        return cc_fail(err, "Choose an indexed source-relative folder outside the exclusions");
+    if (!expected || !observed || strcmp(old->info.root, root))
+        return cc_fail(err, "Refresh the entire source first to confirm the changed binding");
+    struct cc_builder b = {.folder = folder, .expected_root = expected, .observed_root = observed};
+    memcpy(b.info.uuid, old->info.uuid, 37);
+    b.info.root = old->info.root;
+    b.info.label = old->info.label;
+    b.info.note = old->info.note;
+    /* A subtree observation must not advance the full-source scan date. */
+    b.info.scanned = old->info.scanned;
+    b.info.exclude = old->info.exclude;
+    b.info.n_exclude = old->info.n_exclude;
+    return publish(file, &b, old, build_scan, NULL, force, err);
 }
 
 int cc_exclude(const char *file, const char *rel, struct cc_error *err)

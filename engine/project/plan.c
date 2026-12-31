@@ -847,8 +847,8 @@ int cc_plan_run(struct cc_project *p, const struct cc_target *target, struct cc_
             if (bad)
                 return -1;
         }
-        for (size_t i = 0; i < p->count; i++)
-            memcpy(p->sources[i].token, p->sources[i].info->token, 37);
+        /* Approving frozen placements does not verify a newer shared
+         * catalog against this project's saved mount observations. */
         p->approved = true;
         return 0;
     }

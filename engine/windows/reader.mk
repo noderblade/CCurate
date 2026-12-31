@@ -1,6 +1,6 @@
 # A small read-only executable built from the production catalog reader.
 # The POSIX build also runs the exact same command and fixture tests.
-reader_sources := engine/base/base.c engine/catalog/read.c engine/catalog/wire.c \
+reader_sources := engine/base/base.c engine/base/format.c engine/catalog/read.c engine/catalog/wire.c \
                   engine/catalog/verify.c engine/windows/reader.c
 reader_program := $(OUT)/ccurate-reader
 ifeq ($(OS),Windows_NT)

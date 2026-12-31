@@ -10,6 +10,7 @@
  */
 #include "../engine/catalog/private.h"
 #include "../engine/session/directory.h"
+#include "../engine/session/search.h"
 #include "ccurate/project.h"
 #include <openssl/evp.h>
 #include <stdlib.h>
@@ -237,6 +238,46 @@ static int directory_queries(struct cc_catalog *catalog, struct cc_error *err)
     return rc;
 }
 
+/* Complete order, then a different page from the same immutable snapshot.
+ * Use the real session entry point and actually materialize both pages. */
+static int result_queries(struct cc_catalog *catalog, struct cc_error *err)
+{
+    char uuid[37] = "00000000-0000-0000-0000-000000000001";
+    struct cc_source source = {.catalog = catalog, .info = cc_catalog_info(catalog), .uuid = uuid};
+    struct cc_project project = {.sources = &source, .count = 1, .snapshot = "benchmark"};
+    struct cc_directory_cache cache = {0};
+    struct cc_job job = {.directory = &cache, .output = tmpfile()};
+    if (!job.output)
+        return cc_fail(err, "Cannot buffer result benchmark");
+    int rc = cc_plan_check(&project, err);
+    cc_active_job = &job;
+    char middle[32];
+    snprintf(middle, sizeof(middle), "%u", rows / 2);
+    char *orders[] = {"-size", "-mtime", "natural", "-mtime", "name"};
+    for (unsigned i = 0; !rc && i < sizeof(orders) / sizeof(*orders); ++i) {
+        char *args[] = {"? ext:arw", orders[i], "0", "100"};
+        int skip = i >= 2;
+        const char *op = skip ? "content" : "search";
+        double start = now();
+        rc = cc_ordered(&project, op, 4 - skip, args + skip, err);
+        double first = now();
+        args[2] = middle;
+        if (!rc)
+            rc = cc_ordered(&project, op, 4 - skip, args + skip, err);
+        double last = now();
+        if (!rc && (cache.builds != i + 1 || cache.hits != i + 1))
+            rc = cc_fail(err, "Unexpected result cache miss");
+        if (!rc)
+            printf("%s %s first=%.3fs cached middle page=%.3fms (limit 100)\n", op, orders[i],
+                   first - start, (last - first) * 1e3);
+    }
+    cc_active_job = NULL;
+    cc_directory_clear(&cache);
+    fclose(job.output);
+    free(project.index);
+    return rc;
+}
+
 static int full_overlap(unsigned count, struct cc_error *err)
 {
     struct cc_source sources[10] = {0};
@@ -340,6 +381,7 @@ int main(int argc, char **argv)
     }
     printf("verify=%.2fs\n", now() - start);
     if (probes(c, &err) || (getenv("CC_BENCH_DIRECTORY") && directory_queries(c, &err)) ||
+        (getenv("CC_BENCH_RESULTS") && result_queries(c, &err)) ||
         (count && full_overlap(count, &err))) {
         goto done;
     }

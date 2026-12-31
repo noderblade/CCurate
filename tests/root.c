@@ -26,6 +26,67 @@ static struct cc_key lookup(const char *path)
     return key;
 }
 
+static void interrupt_folder(void *data, const char *line)
+{
+    bool *swapped = data;
+    if (!strstr(line, "folder scan"))
+        return;
+    if (!swapped)
+        cc_cancelled = 1;
+    else if (!*swapped) {
+        /* Swap an intermediate path. The root and opened directory
+         * themselves keep their original timestamps and identities. */
+        assert(!rename("disk/base/live", "disk/base/away"));
+        assert(!symlink("away", "disk/base/live"));
+        *swapped = true;
+    }
+}
+
+static void folder_guards(void)
+{
+    const char *folder = "base/live/chosen";
+    assert(!mkdir("disk/base", 0700) && !mkdir("disk/base/live", 0700));
+    assert(!mkdir("disk/base/live/chosen", 0700));
+    put("disk/base/live/chosen/a", "a");
+    put("disk/base/live/chosen/b", "b");
+    put("disk/outside", "x");
+    struct cc_error err = {0};
+    struct cc_catalog *old;
+    struct cc_root_hint empty = {0}, observed;
+    assert(!cc_scan("index", "disk", "Test", "", NULL, 0, true, &err));
+    assert(!cc_catalog_open("index", &old, &err));
+    const char *root = cc_catalog_info(old)->root;
+    struct cc_key first = lookup("base/live/chosen/a");
+    put("disk/base/live/chosen/a", "x");
+    put("disk/base/live/chosen/b", "a");
+    /* A digest found elsewhere or at another name cannot confirm an
+     * unknown binding. Both matching names have different bytes. */
+    assert(cc_scan_folder("index", old, root, folder, false, &empty, &observed, &err) < 0);
+    assert(strstr(err.message, "Cannot verify the original source"));
+    put("disk/base/live/chosen/b", "b");
+    struct cc_job job = {.progress = interrupt_folder};
+    cc_active_job = &job;
+    assert(cc_scan_folder("index", old, root, folder, false, &empty, &observed, &err) < 0);
+    assert(cc_cancelled);
+    cc_cancelled = 0;
+    bool swapped = false;
+    job.context = &swapped;
+    assert(cc_scan_folder("index", old, root, folder, true, &empty, &observed, &err) < 0);
+    assert(swapped && strstr(err.message, "Selected folder changed"));
+    cc_active_job = NULL;
+    assert(!unlink("disk/base/live") && !rename("disk/base/away", "disk/base/live"));
+    struct cc_key current = lookup("base/live/chosen/a");
+    assert(!cc_key_cmp(&current, &first));
+    assert(!cc_scan_folder("index", old, root, folder, false, &empty, &observed, &err));
+    cc_catalog_close(old);
+    current = lookup("base/live/chosen/a");
+    assert(cc_key_cmp(&current, &first));
+    assert(!unlink("disk/base/live/chosen/a") && !unlink("disk/base/live/chosen/b"));
+    assert(!rmdir("disk/base/live/chosen") && !rmdir("disk/base/live"));
+    assert(!rmdir("disk/base") && !unlink("disk/outside") && !unlink("index"));
+    puts("Scoped digest evidence, cancellation and parent swap passed");
+}
+
 int main(void)
 {
     struct cc_root_hint empty = {0}, a = {.volume = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"};
@@ -43,6 +104,7 @@ int main(void)
 
     char temp[] = "/tmp/cc-root-XXXXXX";
     assert(mkdtemp(temp) && !chdir(temp) && !mkdir("disk", 0700));
+    folder_guards();
     struct cc_error err = {0};
     struct cc_root_hint observed;
     const char *paths[] = {"first"};

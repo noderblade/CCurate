@@ -4,7 +4,7 @@
 #include <string.h>
 #include <time.h>
 
-enum dimension { extension, modified, created, size_band, copies, status };
+enum dimension { extension, modified, created, size_band, copies, status, format_hint };
 struct bucket {
     const char *name;
     uint64_t bytes, files, distinct;
@@ -138,6 +138,8 @@ static const char *classify(struct cc_project *p, int id, enum dimension mode, s
     }
     if (!e->verified)
         return "Unverified";
+    if (mode == format_hint)
+        return e->key.size ? cc_format_name(e->format_hint) : "Empty files";
     if (mode == copies) {
         if (!e->key.size)
             return "Empty files";
@@ -162,7 +164,8 @@ static int by_pair(const void *x, const void *y)
 int cc_usage_groups(struct cc_project *p, int id, const char *dir, const char *mode_name,
                     uint64_t offset, uint64_t limit, const char *filter, struct cc_error *err)
 {
-    const char *names[] = {"extension", "year", "created", "size", "copies", "status", NULL};
+    const char *names[] = {"extension", "year",   "created", "size",
+                           "copies",    "status", "format",  NULL};
     enum dimension mode = 0;
     while (names[mode] && strcmp(names[mode], mode_name))
         ++mode;

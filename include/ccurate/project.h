@@ -119,6 +119,12 @@ int cc_plan_verify(struct cc_project *p, const char *target, int fd, struct cc_m
                    struct cc_error *err);
 typedef int (*cc_match_fn)(const char *uuid, struct cc_entry *entry, uint64_t paths, size_t sources,
                            void *context);
+/* A digest-level view does not resolve a path until the result needs one.
+ * Source and group are local references to this checked project snapshot. */
+typedef int (*cc_group_fn)(void *ctx, size_t source, const struct cc_group *group,
+                           uint64_t paths, size_t sources, struct cc_error *err);
+int cc_visit_groups(struct cc_project *p, int n, char **ids, const char *dimension,
+                    const char *value, cc_group_fn visit, void *ctx, struct cc_error *err);
 int cc_filtered_content(struct cc_project *p, int n, char **ids, const char *dimension,
                         const char *value, uint64_t offset, uint64_t limit, cc_match_fn visit,
                         void *context, struct cc_error *err);
@@ -134,7 +140,7 @@ int cc_scope_totals(struct cc_project *p, int n, char **ids, struct cc_totals *o
 struct cc_group_map {
     uint16_t *sources;
     uint64_t *paths;
-    uint8_t *marked;
+    uint8_t *marked, *covered;
 };
 int cc_group_maps(struct cc_project *p, struct cc_group_map *maps, struct cc_totals *marked,
                   struct cc_error *err);

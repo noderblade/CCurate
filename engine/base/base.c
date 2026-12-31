@@ -84,9 +84,16 @@ int cc_sha256(const void *data, size_t length, uint8_t out[32])
 
 int cc_hash_fd(int fd, struct cc_key *out, struct cc_error *err)
 {
+    return cc_hash_observed(fd, out, NULL, err);
+}
+
+int cc_hash_observed(int fd, struct cc_key *out, uint8_t *hint, struct cc_error *err)
+{
     EVP_MD_CTX *ctx = EVP_MD_CTX_new();
     struct cc_key key = {0};
     unsigned char buf[65536];
+    unsigned char prefix[32];
+    size_t kept = 0;
     unsigned int n;
     int rc = -1;
     if (!ctx || EVP_DigestInit_ex(ctx, EVP_sha512(), NULL) != 1) {
@@ -106,11 +113,20 @@ int cc_hash_fd(int fd, struct cc_key *out, struct cc_error *err)
                 goto crypto_error;
             }
             *out = key;
+            if (hint)
+                *hint = kept ? cc_format_hint(prefix, kept) : 0;
             rc = 0;
             goto done;
         }
         if (key.size > UINT64_MAX - (uint64_t)got || EVP_DigestUpdate(ctx, buf, (size_t)got) != 1) {
             goto crypto_error;
+        }
+        if (hint && kept < sizeof(prefix)) {
+            size_t take = sizeof(prefix) - kept;
+            if (take > (size_t)got)
+                take = (size_t)got;
+            memcpy(prefix + kept, buf, take);
+            kept += take;
         }
         key.size += (uint64_t)got;
     }

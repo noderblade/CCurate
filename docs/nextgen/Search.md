@@ -11,6 +11,7 @@ ccurate search PROJECT 'Summer trip/' 0 100
 ccurate search PROJECT '? ext:raw,cr2 size:10MiB.. year:2008..2015 sources:1 plan:out' 0 100
 ccurate search PROJECT '? source:"Backup A" path:"Summer trip/" status:reviewed' 0 100
 ccurate search PROJECT '? kind:file paths:3.. sources:2 status:verified plan:in' 0 100
+ccurate search PROJECT '? format:jpeg,png ext:txt' -size 0 100
 ccurate report PROJECT jsonl --search '? source:"Backup A" created:unknown kind:file'
 ```
 
@@ -21,6 +22,7 @@ All filters must match the same path. Use each field once. Double quotes keep sp
 | `source` | Exact project source UUID or unique, case-sensitive label. This limits the returned paths. Counts and plan membership still use the whole project. |
 | `path`, `name` | Substring anywhere in the original relative path or the final component. Matching ignores ASCII case. |
 | `ext` | One or more comma-separated filename extensions, without leading dots. Matching ignores ASCII case. This checks names and makes no claim about the media type. |
+| `format` | One or more comma-separated, case-insensitive header signatures. Only verified nonempty files can match. |
 | `kind` | `file`, `dir`, `link` or `special`. |
 | `size` | Regular file length in bytes. Optional units are B, KiB, MiB, GiB, TiB and PiB. |
 | `year`, `date` | Aliases for the modification date in UTC. Enter a four-digit year or a calendar date such as `2012-02-29`. |
@@ -31,6 +33,14 @@ All filters must match the same path. Use each field once. Double quotes keep sp
 
 Dates and numbers accept a single value or an inclusive range. Either endpoint may be omitted. For example, `size:..2MiB` includes exactly 2 MiB. `year:2008..2015` includes the whole of 2015. The CLI's offset counts matches after every filter has been applied. A missing catalog file stops the operation because project-wide counts would be incomplete.
 
+## File signatures
+
+Use `? format:jpeg,png` to find files with a JPEG or PNG signature even when the name has no extension. Adding `ext:txt` restricts the result to files named as text. The catalog records a header observation while hashing. This hint can identify a container without proving that the file is decodable. Equality still requires the complete SHA-512 and byte length.
+
+- `format:unknown` selects observed headers without a recognized signature.
+- `format:unobserved` selects verified nonempty entries without a recorded observation, such as entries from older catalogs until the next full rehash.
+- Recognized names include `jpeg`, `png`, `gif`, `webp`, `tiff`, `cr2`, `cr3`, `pdf`, `wav`, `avi`, `flac`, `ogg`, `mp4`, `mov`, `avif`, `heif`, `zip`, `gzip`, `xz`, `zstd`, `7z`, `rar`, `ebml`, `bmp`, `psd`, `jxl`, `aiff`, `m4a` and `bzip2`.
+
 ## Output and scope
 
 Literal queries retain the original four tab-separated columns, `match`, source UUID, escaped relative path and size. Combined queries append project path count, project source count, plan membership, verification, kind and signed modification time in nanoseconds. The two flags use 1 and 0. Unverified and non-file rows use zero in the count fields to indicate unavailable evidence. The CLI percent-escapes control bytes, bytes outside printable ASCII and percent signs in result paths.
@@ -38,3 +48,34 @@ Literal queries retain the original four tab-separated columns, `match`, source 
 Use `report PROJECT csv|jsonl|html --search QUERY` to export the complete result regardless of page size. Selection rows preserve matching paths, including aliases. The final row distinguishes file occurrences, logical bytes and distinct verified nonempty content. A source filter restricts the included source names and paths. Project-wide counts remain the basis of the query.
 
 Literal pages need only metadata. Narrow compound queries look up individual SHA-512 and length pairs. After 4,096 nonempty candidates in a multiplicity filter, a sorted merge computes the requested counts. Each queried catalog uses two bytes per local content group for source counts and eight for path counts, only when requested. An export uses one extra bit per group on contributing catalogs to count the exact union. These arrays live for one request and never associate a group position on one disk with a position on another.
+
+## Ordering complete results
+
+Each command accepts an explicit order. The order applies before pagination, including for a search that spans several offline sources. Omitting the order keeps the original streaming output.
+
+```sh
+ccurate search PROJECT '? ext:raw,cr2' -size 0 100
+ccurate content PROJECT -sources 100 100
+ccurate groups PROJECT min-paths 2 0 100 --order -paths UUID_A UUID_B
+ccurate pair PROJECT UUID_A UUID_B name 0 100
+ccurate single PROJECT UUID_A -mtime 0 100
+```
+
+An optional leading `-` reverses the requested key. Ties keep their natural order in both directions. The original source label and path determine ordering even when the displayed text is escaped or abbreviated.
+
+| Key | Ascending order |
+| --- | --- |
+| `natural` | Search follows project source order and then catalog row order. Content views use full digest order. |
+| `name`, `source` | Relative path or source label, compared byte by byte. |
+| `size`, `mtime` | Byte length or signed modification time in nanoseconds. |
+| `paths`, `sources` | Number of occurrences or distinct sources in scope. |
+| `plan` | Outside the plan first, then covered. |
+| `status` | Unverified, special, link, empty file, verified nonempty file, directory. |
+
+Search returns every matching path. The other views emit one representative per distinct verified nonempty content group. The first occurrence on the first participating source in scope supplies its name, source and time. `groups` uses only the supplied catalogs, or all catalogs when no list is given. `pair` requires both specified sources and includes all available project catalogs in its counts. If a third catalog is missing the header includes `partial-coverage` and counts can be lower bounds. `single` shows content found only on the selected source and still outside the plan. It requires all catalogs.
+
+Ordered commands begin with a tab-separated `page` record. Its next fields give the exact result count twice, followed by the effective zero-based offset. Both counts describe the filtered result. With a positive page size an offset beyond the end selects the last page, or offset zero for an empty result. A zero limit returns only the header. Each `match` uses the full ten-field combined-search layout, including for literal queries.
+
+The desktop can reuse one complete order across pages while the query, order, scope and project snapshot stay unchanged. A stored result uses two 32-bit local references, about 130 MiB for 17 million matches. Natural content order on a lone catalog uses its existing digest index directly. Other orders may temporarily require additional memory for sort keys, work rows, count maps and the original matching path strings for a name sort. A failed allocation reports an error. Cached orders never authorize a copy.
+
+For a synthetic benchmark, build with `make out/catalog-scale`, then run `CC_BENCH_RESULTS=1 out/catalog-scale 17000000`. It times the first 100 rows and a cached middle page against a flat, single-source catalog. These timings exclude disk enumeration, GTK drawing and multi-source merging.

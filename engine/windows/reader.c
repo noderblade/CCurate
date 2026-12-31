@@ -104,6 +104,8 @@ static void row(const struct cc_entry *entry, bool detail)
            sha, entry->mode & 07777, entry->uid, entry->gid, entry->mtime_ns);
     if (!detail)
         return;
+    if (entry->verified && entry->key.size)
+        field("format_hint", cc_format_name(entry->format_hint));
     printf("atime_ns\t%" PRId64 "\nctime_ns\t%" PRId64 "\nbtime_ns\t%" PRId64
            "\nmetadata_partial\t%d\nowner_policy\t%s\nmetadata_hex\t",
            entry->atime_ns, entry->ctime_ns, entry->btime_ns,

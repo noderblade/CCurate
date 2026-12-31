@@ -19,13 +19,15 @@ struct cc_search {
     struct cc_project *p;
     const char *literal;
     char *text, *name, *path, *ext;
+    uint32_t formats;
     struct range size, date, created, paths, sources;
     int source, plan;
     enum cc_kind kind;
     enum state status;
     struct cc_group_map *maps;
     size_t probes;
-    bool indexed;
+    bool indexed, need_plan, need_paths, need_sources;
+    cc_search_fn collect;
 };
 
 static const char *const kinds[] = {"", "file", "dir", "link", "special", NULL};
@@ -153,6 +155,24 @@ static int bounds(struct range *r, char *s, enum unit unit)
     return r->lo > r->hi ? -1 : 0;
 }
 
+static int format_set(const char *list, uint32_t *mask)
+{
+    for (;;) {
+        size_t len = strcspn(list, ",");
+        unsigned i = 0;
+        const char *name;
+        while ((name = cc_format_name(i)) &&
+               (strlen(name) != len || strncasecmp(name, list, len)))
+            ++i;
+        if (!len || !name || i >= 32)
+            return -1;
+        *mask |= UINT32_C(1) << i;
+        if (!list[len])
+            return 0;
+        list += len + 1;
+    }
+}
+
 static int parse(struct cc_search *q, char *field, struct cc_error *err)
 {
     char *v = strchr(field, ':');
@@ -180,6 +200,8 @@ static int parse(struct cc_search *q, char *field, struct cc_error *err)
     else if (!strcmp(field, "ext") && !q->ext && *v != ',' && v[strlen(v) - 1] != ',' &&
              !strstr(v, ",,"))
         q->ext = v;
+    else if (!strcmp(field, "format") && !q->formats)
+        rc = format_set(v, &q->formats);
     else if (!strcmp(field, "kind") && !q->kind)
         rc = (q->kind = option(kinds, v)) ? 0 : -1;
     else if (!strcmp(field, "status") && !q->status)
@@ -256,6 +278,7 @@ void cc_search_close(struct cc_search *q)
             free(q->maps[i].paths);
             free(q->maps[i].sources);
             free(q->maps[i].marked);
+            free(q->maps[i].covered);
         }
     free(q->maps);
     free(q->text);
@@ -299,6 +322,8 @@ static bool metadata(const struct cc_search *q, size_t id, const struct cc_entry
     if (q->literal)
         return strcasestr(e->path, q->literal) != NULL;
     if ((q->kind && q->kind != e->kind) ||
+        (q->formats && (!e->verified || !e->key.size ||
+                        !(q->formats & (UINT32_C(1) << e->format_hint)))) ||
         (q->size.active && (e->kind != CC_FILE || !inside(&q->size, e->key.size))) ||
         ((q->paths.active || q->sources.active) && !e->verified) ||
         (q->path && !strcasestr(e->path, q->path)))
@@ -340,11 +365,14 @@ static int index_counts(struct cc_search *q, struct cc_error *err)
         if (!n)
             continue;
         struct cc_group_map *m = q->maps + i;
-        if (q->sources.active)
+        if (q->sources.active || q->need_sources)
             m->sources = calloc(n, sizeof(*m->sources));
-        if (q->paths.active)
+        if (q->paths.active || q->need_paths)
             m->paths = calloc(n, sizeof(*m->paths));
-        if ((!m->sources && q->sources.active) || (!m->paths && q->paths.active))
+        if (q->need_plan)
+            m->covered = calloc((n + 7) / 8, 1);
+        if ((!m->sources && (q->sources.active || q->need_sources)) ||
+            (!m->paths && (q->paths.active || q->need_paths)) || (!m->covered && q->need_plan))
             return cc_fail(err, "Cannot allocate project multiplicity table");
     }
     if (cc_group_maps(q->p, q->maps, NULL, err))
@@ -360,7 +388,7 @@ static int examine(struct cc_search *q, size_t id, struct cc_entry *e, uint64_t 
         return 0;
     struct cc_source *s = q->p->sources + id;
     bool content = e->verified && e->key.size;
-    bool filter = q->paths.active || q->sources.active;
+    bool filter = q->paths.active || q->sources.active || q->need_paths || q->need_sources;
     if (!filter && q->plan < 0 && *offset) {
         (*offset)--;
         return 0;
@@ -368,27 +396,37 @@ static int examine(struct cc_search *q, size_t id, struct cc_entry *e, uint64_t 
     uint64_t paths = e->verified, sources = e->verified;
     bool full = false;
     uint32_t ordinal = 0;
-    if (content && (filter || visit)) {
+    if (content && (filter || visit || q->need_plan)) {
         if (cc_group_ref(s->catalog, e->row, &ordinal, err))
             return -1;
-        if (filter && !q->indexed && ++q->probes == 4096 && index_counts(q, err))
+        if ((filter || q->need_plan) && !q->indexed && ++q->probes == 4096 && index_counts(q, err))
             return -1;
         if (q->indexed) {
             struct cc_group_map *m = q->maps + id;
+            if (m->paths)
+                paths = m->paths[ordinal];
+            if (m->sources)
+                sources = m->sources[ordinal];
             if ((m->paths && !inside(&q->paths, m->paths[ordinal])) ||
                 (m->sources && !inside(&q->sources, m->sources[ordinal])))
                 return 0;
         }
     }
-    if (e->verified && (visit || !q->literal)) {
+    /* Building an order needs full keys only for direct probes. The
+     * per-source maps above were populated by a full-key sorted merge. */
+    bool need_key =
+        q->collect ? (content && !q->indexed && (filter || q->need_plan)) : visit || !q->literal;
+    if (e->verified && need_key) {
         uint64_t row = e->row;
         cc_entry_clear(e);
         if (cc_row(s->catalog, row, e, err))
             return -1;
     }
     bool covered = false;
-    if (q->plan >= 0 || !q->literal)
-        covered = cc_covered(q->p, e, id);
+    if (q->collect && content && q->indexed && q->need_plan)
+        covered = q->maps[id].covered[ordinal / 8] & (1u << (ordinal % 8));
+    else if (!q->collect || q->need_plan)
+        covered = (!q->literal || q->collect) && cc_covered(q->p, e, id);
     if (q->plan >= 0 && covered != q->plan)
         return 0;
     if (content && filter && !q->indexed) {
@@ -404,6 +442,8 @@ static int examine(struct cc_search *q, size_t id, struct cc_entry *e, uint64_t 
         return 0;
     }
     (*limit)--;
+    if (q->collect)
+        return q->collect(context, id, e, paths, sources, covered, err);
     if (visit) {
         if (content) {
             struct cc_group_map *m = q->maps + id;
@@ -430,7 +470,8 @@ static int examine(struct cc_search *q, size_t id, struct cc_entry *e, uint64_t 
 int cc_search_run(struct cc_search *q, uint64_t offset, uint64_t limit, cc_match_fn visit,
                   void *context, struct cc_totals *totals, struct cc_error *err)
 {
-    if (visit || q->sources.active || q->paths.active) {
+    if (visit || q->sources.active || q->paths.active || q->need_sources || q->need_paths ||
+        q->need_plan) {
         q->maps = calloc(q->p->count + 1, sizeof(*q->maps));
         if (!q->maps)
             return cc_fail(err, "Cannot allocate search cursors");
@@ -442,6 +483,9 @@ int cc_search_run(struct cc_search *q, uint64_t offset, uint64_t limit, cc_match
         for (uint64_t row = 0; row < s->info->rows && limit; row++) {
             if (cc_cancelled)
                 return cc_fail(err, "Search cancelled");
+            if (q->collect && !(row & 65535) && cc_active_job && cc_active_job->progress)
+                cc_progress("Searching %zu of %zu    /    %" PRIu64 " of %" PRIu64 " entries",
+                            id + 1, q->p->count, row, s->info->rows);
             struct cc_entry e = {0};
             int rc = cc_row_meta(s->catalog, row, &e, err);
             if (!rc)
@@ -452,4 +496,14 @@ int cc_search_run(struct cc_search *q, uint64_t offset, uint64_t limit, cc_match
         }
     }
     return visit ? cc_group_maps(q->p, q->maps, totals, err) : 0;
+}
+
+int cc_search_collect(struct cc_search *q, bool paths, bool sources, bool plan, cc_search_fn fn,
+                      void *ctx, struct cc_error *err)
+{
+    q->collect = fn;
+    q->need_paths = paths;
+    q->need_sources = sources;
+    q->need_plan = (plan || q->plan >= 0) && q->p->n;
+    return cc_search_run(q, 0, UINT64_MAX, NULL, ctx, NULL, err);
 }

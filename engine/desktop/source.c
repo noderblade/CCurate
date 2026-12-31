@@ -527,6 +527,120 @@ static void scan_warning(GtkWidget *box, const char *style, const char *text)
     gtk_label_set_wrap(GTK_LABEL(warning), TRUE);
 }
 
+static void run_folder_refresh(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    struct desk *d = p->desk;
+    char **s = lookup(d, p->id);
+    GtkEditable *entry = g_object_get_data(G_OBJECT(button), "folder");
+    const char *path = entry ? gtk_editable_get_text(entry) : p->path;
+    if (d->busy || d->loading || d->restoring || !d->snapshot[0]) {
+        message(d, "Wait for the current project operation before refreshing.");
+        return;
+    }
+    if (!s || binding_conflict(s) || !*s[root]) {
+        message(d, "Reconnect the correct source and check its binding in Scan.");
+        return;
+    }
+    g_auto(GStrv) parts = g_strsplit(path, "/", -1);
+    if (!*path || g_path_is_absolute(path) || g_strv_contains((const gchar *const *)parts, "") ||
+        g_strv_contains((const gchar *const *)parts, ".") ||
+        g_strv_contains((const gchar *const *)parts, "..")) {
+        message(d,
+                "Enter an indexed folder relative to the source root, without a trailing slash.");
+        if (entry)
+            gtk_widget_grab_focus(GTK_WIDGET(entry));
+        return;
+    }
+    const char *verb = g_object_get_data(G_OBJECT(button), "verb");
+    if (entry)
+        g_object_set_data_full(G_OBJECT(p->box), "refresh-path", g_strdup(path), g_free);
+    else {
+        gtk_popover_popdown(GTK_POPOVER(gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER)));
+        show(d, scan, p->id, main_group);
+    }
+    request(d, NULL, changed, verb, d->project, p->id, path, NULL);
+}
+
+static void folder_buttons(struct page *p, GtkWidget *line, GtkWidget *entry)
+{
+    const char *verbs[] = {"incremental", "refresh"};
+    const char *titles[] = {"Update folder", "Rehash folder"};
+    for (guint i = 0; i < G_N_ELEMENTS(verbs); ++i) {
+        GtkWidget *button = action(line, titles[i], "border", G_CALLBACK(run_folder_refresh), p);
+        g_object_set_data(G_OBJECT(button), "folder", entry);
+        g_object_set_data(G_OBJECT(button), "verb", (gpointer)verbs[i]);
+        gtk_widget_set_tooltip_text(
+            button, i ? "Read every included file in this folder tree"
+                      : "Recheck the folder tree and reuse unchanged hashes where possible");
+    }
+}
+
+static void checked_children(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    if (!p)
+        return;
+    GtkLabel *result = g_object_get_data(G_OBJECT(p->header), "child-check-label");
+    if (!result)
+        return;
+    g_auto(GStrv) fields_out = !error && lines[0] ? fields(lines[0], 7) : NULL;
+    if (!fields_out) {
+        gtk_label_set_text(result, error ? error : "Could not check this folder.");
+        return;
+    }
+    g_autofree char *report =
+        g_strdup_printf("%s%s added    /    %s missing    /    %s changed\n"
+                        "%s matching attributes    /    %s unresolved",
+                        strcmp(fields_out[1], "matched") ? "Source identity uncertain.\n" : "",
+                        fields_out[2], fields_out[3], fields_out[4], fields_out[5], fields_out[6]);
+    gtk_label_set_text(result, report);
+    message(d, "Direct children checked. See the counts in Refresh folder.");
+}
+
+static void check_children(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    struct desk *d = p->desk;
+    GtkLabel *result = g_object_get_data(G_OBJECT(button), "result");
+    if (p->directory_request || d->busy || d->loading || d->restoring || !d->snapshot[0]) {
+        gtk_label_set_text(result, "Wait for the current operation to finish and try again.");
+        return;
+    }
+    gtk_label_set_text(result, "Checking names and attributes…");
+    request(d, p, checked_children, "check-folder", d->project, p->id, p->path, NULL);
+}
+
+void refresh_folder_controls(struct page *p, GtkWidget *parent)
+{
+    GtkWidget *button = put(parent, gtk_menu_button_new(), NULL);
+    gtk_menu_button_set_label(GTK_MENU_BUTTON(button), "Refresh folder");
+    GtkWidget *menu = gtk_popover_new();
+    GtkWidget *box = column(NULL, 8);
+    gtk_widget_set_size_request(box, 340, -1);
+    g_autofree char *path = g_filename_display_name(*p->path ? p->path : "/");
+    GtkWidget *subject = caption(box, "mono", "%s", path);
+    gtk_label_set_selectable(GTK_LABEL(subject), TRUE);
+    scan_warning(box, "sub",
+                 "Compare names and attributes at this level only. No file contents "
+                 "are read and the catalog stays unchanged.");
+    GtkWidget *check =
+        action(box, "Check direct children", "border", G_CALLBACK(check_children), p);
+    GtkWidget *result = caption(box, "sub", "Existing exclusions apply.");
+    gtk_label_set_ellipsize(GTK_LABEL(result), PANGO_ELLIPSIZE_NONE);
+    gtk_label_set_wrap(GTK_LABEL(result), TRUE);
+    g_object_set_data(G_OBJECT(check), "result", result);
+    g_object_set_data_full(G_OBJECT(p->header), "child-check-label", g_object_ref(result),
+                           g_object_unref);
+    if (*p->path) {
+        put(box, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
+        caption(box, "small", "UPDATE THIS FOLDER AND ITS DESCENDANTS");
+        scan_warning(box, "gold", "This updates the catalog in every linked project.");
+        folder_buttons(p, row(box, 6), NULL);
+    }
+    gtk_popover_set_child(GTK_POPOVER(menu), box);
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(button), menu);
+}
+
 static void replacement_review(struct page *p, GtkWidget *mount, char **s)
 {
     GtkWidget *review =
@@ -604,7 +718,8 @@ void edit_source(struct page *p)
         caption(box, "title", "%s", s[label]);
         if (s[field_count] && !strcmp(s[field_count], "changed"))
             scan_warning(box, "gold",
-                         "Catalog changed. Approved names, metadata and source paths remain fixed. "
+                         "Catalog changed. Refresh the entire source before updating a folder. "
+                         "Approved names, metadata and source paths remain fixed. "
                          "Review unavailable files in Virtual output.");
         GtkWidget *edit = row(box, 6);
         GtkWidget *new_name = input(edit, "Readable name", s[label]);
@@ -631,7 +746,7 @@ void edit_source(struct page *p)
                 timestamp > 0 ? g_date_time_new_from_unix_local(timestamp) : NULL;
             if (scanned) {
                 g_autofree char *when = g_date_time_format(scanned, "%Y-%m-%d %H:%M %Z");
-                caption(metadata, "sub", "Last scan    %s", when);
+                caption(metadata, "sub", "Last full scan    %s", when);
             }
         }
         caption(box, "mint", "%s files    /    %s folders    /    %s distinct files", s[n_files],
@@ -659,6 +774,11 @@ void edit_source(struct page *p)
         command(line, p, "Incremental", "incremental", NULL);
         link_view(line, d, files, p->id, "Browse files", "link");
         replacement_review(p, mount, s);
+        caption(box, "small", "REFRESH ONE FOLDER    /    Updates every linked project");
+        line = row(box, 6);
+        GtkWidget *folder = input(line, "Indexed folder relative to the root",
+                                  g_object_get_data(G_OBJECT(p->box), "refresh-path"));
+        folder_buttons(p, line, folder);
         caption(box, "small", "EXCLUDE LATER    /    Removes matching catalog entries only");
         line = row(box, 6);
         GtkWidget *relative = input(line, "Relative path or subtree", NULL);

@@ -541,11 +541,12 @@ static void cancel_usage(GtkWidget *button, gpointer data)
     gtk_button_set_label(GTK_BUTTON(button), "Stopping…");
 }
 
-static const char *usage_modes[] = {NULL,   "extension", "year",  "created",
-                                    "size", "copies",    "status"};
-static const char *usage_headings[] = {"Direct children",       "Extension", "Modified year (UTC)",
-                                       "Created year (UTC)",    "Size band", "Known sources",
-                                       "Verification and plan", NULL};
+static const char *usage_modes[] = {NULL,   "extension", "year",   "created",
+                                    "size", "copies",    "status", "format"};
+static const char *usage_headings[] = {
+    "Direct children",       "Extension",       "Modified year (UTC)",
+    "Created year (UTC)",    "Size band",       "Known sources",
+    "Verification and plan", "Detected format", NULL};
 
 static void usage_apply(GtkWidget *button, gpointer data)
 {
@@ -659,6 +660,10 @@ static void usage_rows(struct page *p, char **lines)
             caption(area, "sub",
                     "Known verified copies in all catalogs. An unverified file may add another "
                     "source.");
+        if (p->usage_mode == 7)
+            caption(area, "sub",
+                    "Header signatures only. Unknown means no signature matched. "
+                    "Rehash to populate unobserved files.");
     }
     GtkWidget *line = row(area, 20);
     GtkWidget *canvas = stretch(column(line, 12));

@@ -75,6 +75,56 @@ def exercise_layouts(engine, project):
     assert command(engine, "plan", project) == plan
 
 
+def exercise_splits(engine, project):
+    plan = command(engine, "plan", project)
+    key("ctrl+b")
+    key("ctrl+alt+Right")
+    key("ctrl+alt+Down")
+    key("ctrl+alt+Left")
+    key("ctrl+alt+Up")
+    key("ctrl+alt+g")
+    key("ctrl+s")
+    wait_for(lambda: workspace(engine, project)["ui"].getint("groups") == 7)
+    state = workspace(engine, project)
+    assert state["ui"].getint("active") == 6
+    for i, (anchor, edge) in enumerate([(0, 1), (3, 3), (4, 0), (5, 2)], start=3):
+        group = state[f"group{i}"]
+        assert group.getint("anchor") == anchor and group.getint("edge") == edge
+        assert group.getint("tabs") == 1
+        assert state[f"tab{i}.0"].getint("view") == 0
+    assert state["group6"].getboolean("locked")
+    assert command(engine, "plan", project) == plan
+
+
+def exercise_restored_splits(engine, project):
+    plan = command(engine, "plan", project)
+
+    def verify(shortcut, test):
+        key(shortcut)
+        key("ctrl+s")
+        wait_for(lambda: test(workspace(engine, project)))
+
+    verify("ctrl+alt+space", lambda w: w["ui"].getint("maximized") == 7)
+    assert workspace(engine, project)["group6"].getboolean("locked")
+    verify("ctrl+alt+space", lambda w: w["ui"].getint("maximized") == 0)
+    verify("ctrl+alt+Return", lambda w: w["group5"].getint("tabs") == 2)
+    verify("ctrl+alt+z", lambda w: w["group6"].getint("tabs") == 1)
+    verify("ctrl+alt+r", lambda w: w["ui"].getint("groups") == 3)
+    verify("ctrl+alt+z", lambda w: w["ui"].getint("groups") == 7)
+    assert workspace(engine, project)["group6"].getboolean("locked")
+    verify("ctrl+w", lambda w: w["group6"].getint("tabs") == 0)
+    # Close a group in the middle and reuse its slot under a different leaf.
+    key("ctrl+b")
+    verify("ctrl+alt+Page_Up", lambda w: w["ui"].getint("active") == 5)
+    key("ctrl+alt+Page_Up")
+    verify("ctrl+alt+Page_Up", lambda w: w["ui"].getint("active") == 3)
+    verify("ctrl+w", lambda w: w["group3"].getint("tabs") == 0)
+    key("ctrl+b")
+    verify("ctrl+alt+Down", lambda w: w["group3"].getint("edge") == 3)
+    assert workspace(engine, project)["ui"].getint("groups") == 7
+    assert command(engine, "plan", project) == plan
+
+
 def exercise_group_lock(engine, project):
     plan = command(engine, "plan", project)
 
@@ -218,6 +268,13 @@ def exercise(root, bin_dir):
         time.sleep(0.35)
         assert proc.poll() is None
         print("Action search with shortcut hints passed.")
+        exercise_splits(engine, project)
+        proc.terminate()
+        proc.wait(timeout=5)
+        proc = subprocess.Popen([gui, project], env=env)
+        focus_app(proc)
+        exercise_restored_splits(engine, project)
+        print("Nested splits, independent groups, maximize, reset and merge undo passed.")
     finally:
         proc.terminate()
         proc.wait(timeout=5)

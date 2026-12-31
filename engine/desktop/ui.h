@@ -3,7 +3,13 @@
 
 #include <gtk/gtk.h>
 
-enum pane { main_group, side_group, lower_group, group_count };
+enum pane { main_group, side_group, lower_group, base_groups, max_groups = 64 };
+enum split_edge { split_left, split_right, split_above, split_below };
+
+struct split_step {
+    int anchor;
+    enum split_edge edge;
+};
 enum view {
     overview,
     files,
@@ -63,12 +69,14 @@ static inline const char *review_root(char **source)
 
 struct desk {
     GtkWidget *window, *body, *status, *project_title, *activity, *tree;
-    GtkWidget *books[group_count], *panes[group_count], *workspace, *home;
-    GtkWidget *docks[group_count], *floating[group_count];
-    gboolean locked[group_count];
+    int n_groups, maximized;
+    struct split_step branches[max_groups];
+    GtkWidget *books[max_groups], *panes[max_groups], *workspace, *home;
+    GtkWidget *docks[max_groups], *floating[max_groups];
+    gboolean locked[max_groups];
     struct layout_change *layout_undo, *layout_probe;
     guint64 layout_serial;
-    int float_width[group_count], float_height[group_count];
+    int float_width[max_groups], float_height[max_groups];
     GtkCssProvider *style;
     char *cli, *project, *name, *dest, *selected, *selected_id, *recent, *target;
     GPtrArray *sources;
@@ -99,7 +107,8 @@ struct page {
     guint64 offset;
     guint64 layout_serial;
     unsigned serial;
-    gboolean pinned;
+    gboolean pinned, hex_view;
+    guint64 byte_offset;
     GHashTable *omit;
     GPtrArray *back, *forward;
     GHashTable *marks;
@@ -120,6 +129,7 @@ void toggle_file_date(struct page *p);
 void focus_folder_filter(struct page *p);
 void open_selected(struct page *p);
 void preview_selected(struct page *p);
+void toggle_hex_view(struct page *p);
 
 typedef void (*response_fn)(struct desk *, struct page *, char **, const char *);
 GtkWidget *row(GtkWidget *parent, int spacing);
@@ -154,6 +164,7 @@ void request(struct desk *desk, struct page *page, response_fn done, const char 
              const char *file, ...) G_GNUC_NULL_TERMINATED;
 void submit(struct desk *desk, struct page *page, response_fn done, const char **argv);
 void job_controls(struct page *p);
+void sync_job(struct page *p);
 void scan_job(struct desk *d, const char **args, const char *error);
 void release_project_cache(void);
 void export_report(struct desk *desk, const char *path, const char *archive_root,
@@ -173,6 +184,7 @@ void browse(struct page *page);
 void history(struct page *page, gboolean forward);
 void dashboard(struct page *page);
 void edit_source(struct page *page);
+void refresh_folder_controls(struct page *p, GtkWidget *parent);
 void transfer(struct page *page);
 void source_order_controls(struct page *p, GtkWidget *box);
 void originals_page(struct page *p);

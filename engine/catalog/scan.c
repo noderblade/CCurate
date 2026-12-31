@@ -38,8 +38,10 @@ struct scan {
     struct directory *head, *tail;
     struct cc_builder *builder;
     struct cc_catalog *old;
+    struct cc_folder_check *check;
     bool force, trusted_root, evidence;
     uint64_t retained, previous, end;
+    uint64_t prior_files, kept_files, kept_bytes, kept_unverified, kept_rows;
     int64_t last_progress;
 };
 
@@ -57,11 +59,17 @@ static int64_t ns(struct timespec t)
 
 /* Transient file handles and object numbers detect replacement during a
  * single read. None are saved or compared across publications. */
-static bool unchanged(const struct stat *a, const struct stat *b)
+bool cc_stat_unchanged(const struct stat *a, const struct stat *b)
 {
     return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_mode == b->st_mode &&
            a->st_size == b->st_size && ns(CC_MTIME(a)) == ns(CC_MTIME(b)) &&
            ns(CC_CTIME(a)) == ns(CC_CTIME(b));
+}
+
+bool cc_stat_matches(const struct stat *st, const struct cc_entry *entry)
+{
+    return st->st_size >= 0 && (uint64_t)st->st_size == entry->key.size &&
+           ns(CC_MTIME(st)) == entry->mtime_ns && ns(CC_CTIME(st)) == entry->ctime_ns;
 }
 
 static int attributes(int fd, struct cc_entry *e)
@@ -145,13 +153,14 @@ static int file_read(struct scan *s, int parent, const char *name, const struct 
     }
     int rc = 0;
     struct stat snapshot;
-    if (fstat(fd, &snapshot) || !unchanged(st, &snapshot) ||
+    if (fstat(fd, &snapshot) || !cc_stat_unchanged(st, &snapshot) ||
         (flock(fd, LOCK_SH | LOCK_NB) && errno != ENOTSUP && errno != ENOSYS)) {
         e->meta_flags |= CC_META_PARTIAL;
         goto done;
     }
     capture_attributes(fd, e);
     bool reuse = false;
+    uint8_t hint = 0;
     struct cc_key key = {0};
     if (s->old && !s->force) {
         struct cc_entry prior;
@@ -163,20 +172,24 @@ static int file_read(struct scan *s, int parent, const char *name, const struct 
         if (!found && prior.verified && prior.key.size == e->key.size &&
             prior.mtime_ns == e->mtime_ns && prior.ctime_ns == e->ctime_ns) {
             key = prior.key;
+            hint = prior.format_hint;
             reuse = true;
         }
         cc_entry_clear(&prior);
     }
     struct cc_error read_error = {0};
-    bool unreadable = (!reuse && cc_hash_fd(fd, &key, &read_error)) || key.size != e->key.size;
-    if (fstat(fd, &snapshot) || !unchanged(st, &snapshot) ||
-        fstatat(parent, name, &snapshot, AT_SYMLINK_NOFOLLOW) || !unchanged(st, &snapshot)) {
+    bool unreadable =
+        (!reuse && cc_hash_observed(fd, &key, &hint, &read_error)) || key.size != e->key.size;
+    if (fstat(fd, &snapshot) || !cc_stat_unchanged(st, &snapshot) ||
+        fstatat(parent, name, &snapshot, AT_SYMLINK_NOFOLLOW) ||
+        !cc_stat_unchanged(st, &snapshot)) {
         e->meta_flags |= CC_META_PARTIAL;
         goto done;
     }
     if (unreadable)
         goto done;
     e->key = key;
+    e->format_hint = hint;
     e->verified = true;
 done:
     close(fd);
@@ -241,6 +254,19 @@ static int root_evidence(struct scan *s, const struct cc_entry *e, struct cc_err
         }
         int cmp = strcmp(prior.path, name);
         bool match = !cmp && prior.kind == CC_FILE;
+        /* There are no independent witnesses outside the chosen folder.
+         * At an uncertain root, require the same path and full digest. */
+        if (match && s->builder->folder && !s->trusted_root && !s->evidence && e->verified &&
+            prior.verified && e->key.size && e->key.size == prior.key.size) {
+            uint32_t ordinal;
+            struct cc_group g;
+            if (cc_group_ref(s->old, prior.row, &ordinal, err) ||
+                cc_group(s->old, ordinal, &g, err)) {
+                cc_entry_clear(&prior);
+                return -1;
+            }
+            s->evidence = !cc_key_cmp(&g.key, &e->key);
+        }
         cc_entry_clear(&prior);
         if (cmp > 0) {
             break;
@@ -248,13 +274,13 @@ static int root_evidence(struct scan *s, const struct cc_entry *e, struct cc_err
         s->previous++;
         if (match) {
             s->retained++;
-            if (s->trusted_root || !s->old->info.groups) {
+            if (s->trusted_root || (!s->builder->folder && !s->old->info.groups)) {
                 s->evidence = true;
             }
             break;
         }
     }
-    if (!s->evidence && e->verified && e->key.size) {
+    if (!s->builder->folder && !s->evidence && e->verified && e->key.size) {
         struct cc_group g;
         int found = cc_find(s->old, &e->key, &g, err);
         if (found < 0) {
@@ -267,10 +293,13 @@ static int root_evidence(struct scan *s, const struct cc_entry *e, struct cc_err
 
 static int check_coverage(struct scan *s, struct cc_error *err)
 {
+    if (s->builder->folder && !s->trusted_root && !s->evidence)
+        return cc_fail(err, "Cannot verify the original source within this folder. "
+                            "Check the mount and run a full refresh");
     if (!s->old || s->builder->confirmed || !s->old->info.files) {
         return 0;
     }
-    uint64_t total = s->old->info.files;
+    uint64_t total = s->builder->folder ? s->prior_files : s->old->info.files;
     if (s->builder->info.exclude != s->old->info.exclude && s->builder->info.n_exclude) {
         for (uint32_t i = 0; i < s->old->info.rows; ++i) {
             struct cc_entry e;
@@ -309,9 +338,12 @@ static void report_scan(struct scan *s, bool final)
     } else if (final || info->rows % 10000) {
         return;
     }
-    cc_progress("scan rows=%llu files=%llu bytes=%llu unverified=%llu\n",
-                (unsigned long long)info->rows, (unsigned long long)info->files,
-                (unsigned long long)info->logical_bytes, (unsigned long long)info->unverified);
+    cc_progress("%s rows=%llu files=%llu bytes=%llu unverified=%llu\n",
+                s->builder->folder ? "folder scan" : "scan",
+                (unsigned long long)(info->rows - s->kept_rows),
+                (unsigned long long)(info->files - s->kept_files),
+                (unsigned long long)(info->logical_bytes - s->kept_bytes),
+                (unsigned long long)(info->unverified - s->kept_unverified));
 }
 
 static void record_stat(int fd, const char *name, struct stat st, struct cc_entry *e)
@@ -418,6 +450,55 @@ static int open_directory(int root, const char *rel, const struct stat *expected
     return fd;
 }
 
+/* Both name streams are sorted. A quick check compares direct children
+ * only. It never opens their data or trusts a matching stat as a digest. */
+static int check_child(struct scan *s, int fd, const char *name, struct cc_error *err)
+{
+    struct cc_folder_check *check = s->check;
+    char *rel = cc_join(s->head->rel, name);
+    if (!rel)
+        return cc_fail(err, "Cannot allocate child path");
+    bool excluded = cc_omitted(&s->old->info, rel);
+    free(rel);
+    if (excluded)
+        return 0;
+    struct stat st;
+    bool readable = !fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) && st.st_size >= 0;
+    while (s->previous < s->end) {
+        struct cc_entry e;
+        uint32_t parent;
+        if (cc_cancelled)
+            return cc_fail(err, "Folder check cancelled");
+        if (cc_read_entry(s->old, (uint32_t)s->previous, &e, &parent, err))
+            return -1;
+        int cmp = strcmp(e.path, name);
+        if (!cmp) {
+            if (!readable)
+                ++check->unresolved;
+            else if (e.mode != st.st_mode || e.uid != st.st_uid || e.gid != st.st_gid ||
+                     e.mtime_ns != ns(CC_MTIME(&st)) || e.ctime_ns != ns(CC_CTIME(&st)) ||
+                     (e.kind == CC_FILE && e.key.size != (uint64_t)st.st_size))
+                ++check->changed;
+            else if ((e.kind == CC_FILE && !e.verified) || (e.meta_flags & CC_META_PARTIAL))
+                ++check->unresolved;
+            else
+                ++check->same;
+        }
+        cc_entry_clear(&e);
+        if (cmp > 0)
+            break;
+        ++s->previous;
+        if (!cmp)
+            return 0;
+        ++check->missing;
+    }
+    if (readable)
+        ++check->added;
+    else
+        ++check->unresolved;
+    return 0;
+}
+
 static int list_directory(struct scan *s, struct cc_error *err)
 {
     int fd = open_directory(s->root, s->head->rel, &s->head->expected);
@@ -464,7 +545,7 @@ static int list_directory(struct scan *s, struct cc_error *err)
     if (n > 1) {
         qsort(names, n, sizeof(*names), compare_names);
     }
-    if (s->old && !s->builder->confirmed) {
+    if (s->old && !s->check && !s->builder->confirmed) {
         uint64_t count;
         int found = cc_children(s->old, s->head->rel, &s->previous, &count, err);
         if (found < 0) {
@@ -477,11 +558,15 @@ static int list_directory(struct scan *s, struct cc_error *err)
             cc_fail(err, "Unstable directory %s", s->head->rel);
             goto done;
         }
-        if (observe(s, fd, names[i], err)) {
+        if (cc_cancelled) {
+            cc_fail(err, "Directory check cancelled");
+            goto done;
+        }
+        if (s->check ? check_child(s, fd, names[i], err) : observe(s, fd, names[i], err)) {
             goto done;
         }
     }
-    if (fstat(fd, &cur) || !unchanged(&cur, &s->head->expected)) {
+    if (fstat(fd, &cur) || !cc_stat_unchanged(&cur, &s->head->expected)) {
         cc_fail(err, "Directory changed during listing: %s", s->head->rel);
         goto done;
     }
@@ -493,6 +578,138 @@ done:
     }
     free(names);
     return rc;
+}
+
+int cc_check_folder(struct cc_catalog *old, const char *root, const char *folder,
+                    const struct cc_root_hint *expected, struct cc_folder_check *result,
+                    struct cc_error *err)
+{
+    *result = (struct cc_folder_check){0};
+    struct directory d = {.rel = (char *)folder};
+    struct cc_builder b = {.info = old->info, .folder = *folder ? folder : NULL};
+    struct scan s = {.builder = &b, .old = old, .head = &d, .check = result};
+    uint64_t count;
+    if (strcmp(root, old->info.root))
+        return cc_fail(err, "Refresh the entire source first to confirm the changed binding");
+    if ((*folder && !cc_valid_path(folder)) || cc_omitted(&old->info, folder) ||
+        cc_children(old, folder, &s.previous, &count, err))
+        return cc_fail(err, "Select an indexed folder or the source root");
+    s.end = s.previous + count;
+    s.root = b.source_fd = open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    struct cc_root_hint observed;
+    int rc = -1;
+    if (s.root < 0 || fstat(s.root, &b.source_snapshot) || cc_root_observe(s.root, &observed) ||
+        cc_root_compare(expected, &observed) == CC_ROOT_CONFLICT) {
+        cc_fail(err, "Reconnect the original source before checking this folder");
+        goto done;
+    }
+    result->trusted = cc_root_compare(expected, &observed) == CC_ROOT_MATCH;
+    int fd = open_directory(s.root, folder, NULL);
+    if (fd < 0 || fstat(fd, &d.expected)) {
+        if (fd >= 0)
+            close(fd);
+        cc_fail(err, "Cannot open the selected folder. Check the mount or refresh its parent");
+        goto done;
+    }
+    close(fd);
+    b.folder_snapshot = d.expected;
+    if (list_directory(&s, err) || cc_check_source(&b, err))
+        goto done;
+    result->missing += s.end - s.previous;
+    rc = 0;
+done:
+    if (s.root >= 0)
+        close(s.root);
+    return rc;
+}
+
+static void pop_directory(struct scan *s)
+{
+    struct directory *d = s->head;
+    s->head = d->next;
+    if (!s->head)
+        s->tail = NULL;
+    free(d->rel);
+    free(d);
+}
+
+static int selected_directory(struct scan *s, uint32_t parent, const char *name,
+                              struct cc_error *err)
+{
+    struct cc_builder *b = s->builder;
+    int fd = open_directory(s->root, b->folder, NULL);
+    if (fd < 0 || fstat(fd, &b->folder_snapshot)) {
+        if (fd >= 0)
+            close(fd);
+        return cc_fail(err,
+                       "Cannot open the selected folder. Check the mount or refresh its parent");
+    }
+    struct cc_entry e = {.kind = CC_DIR, .path = (char *)b->folder};
+    record_stat(fd, ".", b->folder_snapshot, &e);
+    capture_attributes(fd, &e);
+    close(fd);
+    int rc = enqueue(s, &b->folder_snapshot, b->folder, (uint32_t)b->info.rows, err);
+    if (!rc)
+        rc = cc_builder_push(b, &e, parent, name, err);
+    free(e.metadata);
+    return rc;
+}
+
+/* Original directory runs are ordered by parent row. Drop descendants
+ * of the selected directory by leaving their map positions undefined.
+ * Interleave new live directory runs before the next retained parent.
+ * No sibling directory on the live source is opened or enumerated. */
+static int scan_folder(struct scan *s, struct cc_error *err)
+{
+    struct cc_builder *b = s->builder;
+    struct cc_entry e;
+    int rc = cc_lookup(s->old, b->folder, &e, err);
+    if (rc < 0)
+        return -1;
+    bool directory = !rc && e.kind == CC_DIR;
+    uint64_t selected = e.row;
+    cc_entry_clear(&e);
+    if (!directory)
+        return cc_fail(err, "Select a folder already present in the catalog");
+    cc_progress("Verifying the source catalog before updating a folder\n");
+    if (cc_retain_begin(b, s->old, err))
+        return -1;
+    uint32_t *map = b->sort.positions;
+    for (uint32_t i = 0; i < s->old->info.rows; ++i) {
+        uint32_t parent;
+        if (cc_cancelled)
+            return cc_fail(err, "Folder refresh cancelled");
+        if (cc_read_entry(s->old, i, &e, &parent, err))
+            return -1;
+        if (parent != CC_NONE && map[parent] == CC_NONE) {
+            s->prior_files += e.kind == CC_FILE;
+            cc_entry_clear(&e);
+            continue;
+        }
+        uint32_t target = parent == CC_NONE ? CC_NONE : map[parent];
+        while (target != CC_NONE && s->head && s->head->row < target) {
+            if (list_directory(s, err)) {
+                cc_entry_clear(&e);
+                return -1;
+            }
+            pop_directory(s);
+        }
+        if (i == selected)
+            rc = selected_directory(s, target, e.path, err);
+        else {
+            rc = cc_retain_row(b, &e, target, err);
+            ++s->kept_rows;
+            if (e.kind == CC_FILE) {
+                ++s->kept_files;
+                s->kept_bytes += e.key.size;
+                s->kept_unverified += !e.verified;
+            }
+        }
+        cc_entry_clear(&e);
+        if (rc)
+            return -1;
+    }
+    return 0;
 }
 
 int cc_scan_inventory(struct cc_builder *b, struct cc_catalog *old, bool force,
@@ -526,18 +743,15 @@ int cc_scan_inventory(struct cc_builder *b, struct cc_catalog *old, bool force,
         /* Never use a cached hash to establish continuity at an uncertain root. */
         s.force |= !s.trusted_root;
     }
-    int rc = enqueue(&s, &st, "", CC_NONE, err);
+    int rc = b->folder ? scan_folder(&s, err) : enqueue(&s, &st, "", CC_NONE, err);
     while (s.head) {
-        struct directory *d = s.head;
         if (!rc) {
             rc = list_directory(&s, err);
         }
-        s.head = d->next;
-        free(d->rel);
-        free(d);
+        pop_directory(&s);
     }
     struct stat current;
-    if (!rc && (lstat(b->info.root, &current) || !unchanged(&st, &current))) {
+    if (!rc && (lstat(b->info.root, &current) || !cc_stat_unchanged(&st, &current))) {
         rc = cc_fail(err, "Source root changed during scan");
     }
     if (!rc) {
@@ -575,6 +789,15 @@ static int open_parent(int root, const char *path)
 int cc_check_source(struct cc_builder *b, struct cc_error *err)
 {
     struct stat current;
+    if (b->folder) {
+        int fd = open_directory(b->source_fd, b->folder, &b->folder_snapshot);
+        bool stable =
+            fd >= 0 && !fstat(fd, &current) && cc_stat_unchanged(&current, &b->folder_snapshot);
+        if (fd >= 0)
+            close(fd);
+        if (!stable)
+            return cc_fail(err, "Selected folder changed or disconnected");
+    }
     if (b->n_updates && cc_active_job && cc_active_job->progress) {
         cc_progress("Checking %zu corrected donor paths\n", b->n_updates);
     }
@@ -585,7 +808,7 @@ int cc_check_source(struct cc_builder *b, struct cc_error *err)
         int fd = parent < 0 ? -1
                             : openat(parent, name ? name + 1 : u->path,
                                      O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
-        bool stable = fd >= 0 && !fstat(fd, &current) && unchanged(&u->expected, &current);
+        bool stable = fd >= 0 && !fstat(fd, &current) && cc_stat_unchanged(&u->expected, &current);
         if (fd >= 0) {
             close(fd);
         }
@@ -596,9 +819,9 @@ int cc_check_source(struct cc_builder *b, struct cc_error *err)
             return cc_fail(err, "Correction cancelled or donor changed during publication");
         }
     }
-    if (fstat(b->source_fd, &current) || !unchanged(&b->source_snapshot, &current) ||
-        lstat(b->info.root, &current) || !unchanged(&b->source_snapshot, &current)) {
-        return cc_fail(err, "Source disconnected or replaced before publication");
+    if (fstat(b->source_fd, &current) || !cc_stat_unchanged(&b->source_snapshot, &current) ||
+        lstat(b->info.root, &current) || !cc_stat_unchanged(&b->source_snapshot, &current)) {
+        return cc_fail(err, "Source disconnected or replaced during the operation");
     }
     return 0;
 }
@@ -675,10 +898,11 @@ static int sample_root(struct cc_catalog *old, int root, struct cc_error *err)
  * correction, even when the approved output keeps its original metadata. */
 static bool same_observation(const struct cc_entry *a, const struct cc_entry *b)
 {
-    return a->verified == b->verified && !cc_key_cmp(&a->key, &b->key) &&
-           a->mtime_ns == b->mtime_ns && a->ctime_ns == b->ctime_ns && a->btime_ns == b->btime_ns &&
-           a->mode == b->mode && a->uid == b->uid && a->gid == b->gid &&
-           a->meta_flags == b->meta_flags && a->metadata_size == b->metadata_size &&
+    return a->verified == b->verified && a->format_hint == b->format_hint &&
+           !cc_key_cmp(&a->key, &b->key) && a->mtime_ns == b->mtime_ns &&
+           a->ctime_ns == b->ctime_ns && a->btime_ns == b->btime_ns && a->mode == b->mode &&
+           a->uid == b->uid && a->gid == b->gid && a->meta_flags == b->meta_flags &&
+           a->metadata_size == b->metadata_size &&
            (!a->metadata_size || !memcmp(a->metadata, b->metadata, a->metadata_size));
 }
 
@@ -769,7 +993,7 @@ int cc_correct_guarded(const char *file, const char *binding, const char *const 
     if (!n) {
         goto done;
     }
-    if (lstat(binding, &current) || !unchanged(&original, &current)) {
+    if (lstat(binding, &current) || !cc_stat_unchanged(&original, &current)) {
         rc = cc_fail(err, "Source changed during correction");
         goto done;
     }

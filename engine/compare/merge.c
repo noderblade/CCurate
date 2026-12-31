@@ -149,6 +149,8 @@ static int coverage(struct cc_project *p, struct cc_summary *s, struct cursor *c
 /* The caller fixes the ordered scope for the entire query. Match source
  * membership using only current, full-length keys from the merge. */
 struct group_filter {
+    cc_group_fn visit;
+    bool pair, single;
     uint64_t value;
     bool paths, minimum;
     bool *required;
@@ -159,6 +161,10 @@ static bool included(const struct group_filter *filter, const size_t *members, s
 {
     if (!filter)
         return true;
+    if (filter->pair)
+        return count >= 2 && members[0] == 0 && members[1] == 1;
+    if (filter->single)
+        return count == 1 && members[0] == 0;
     uint64_t v = filter->paths ? occurrences : count;
     if (filter->minimum)
         return v >= filter->value;
@@ -178,8 +184,8 @@ struct annotation {
 
 /* Collect multiplicities or count a union of marked groups. The group
  * numbers only address their own catalogs after full-key comparison. */
-static bool annotate(const struct annotation *a, const struct cursor *c,
-                     const size_t *members, size_t count, uint64_t paths)
+static bool annotate(const struct annotation *a, const struct cursor *c, struct cc_project *p,
+                     const struct cc_key *key, const size_t *members, size_t count, uint64_t paths)
 {
     bool found = false;
     for (size_t j = 0; j < count; j++) {
@@ -190,6 +196,11 @@ static bool annotate(const struct annotation *a, const struct cursor *c,
             m->sources[i] = count;
         if (m->paths)
             m->paths[i] = paths;
+        if (m->covered) {
+            struct cc_entry entry = {.kind = CC_FILE, .verified = true, .key = *key};
+            if (cc_covered(p, &entry, id))
+                m->covered[i / 8] |= 1u << (i % 8);
+        }
         if (m->marked && (m->marked[i / 8] & (1u << (i % 8))))
             found = true;
     }
@@ -202,12 +213,13 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
                  cc_match_fn visit, void *context, bool capacity, const struct group_filter *filter,
                  struct cc_totals *totals, struct cc_error *err)
 {
+    bool listing = visit || (filter && filter->visit);
     size_t count = n ? (size_t)n : p->count;
     if (count > p->count || count > 4096)
         return cc_fail(err, "Invalid comparison size");
     struct cursor *c = calloc(count + 1, sizeof(*c));
     struct cc_compare_cache *cache =
-        cc_active_job && !visit && !totals ? cc_active_job->comparisons : NULL;
+        cc_active_job && !listing && !totals ? cc_active_job->comparisons : NULL;
     struct cc_summary *prior = cache ? cache->last : NULL;
     bool reused = false;
     struct total *pairs = NULL, *buckets = NULL;
@@ -215,7 +227,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
     struct frequency *paths = NULL;
     size_t cap = 0;
     size_t length = 0, *members = calloc(count + 1, sizeof(*members));
-    uint64_t pending = 0, unresolved = 0;
+    uint64_t pending = 0, unresolved = 0, examined = 0;
     int rc = -1;
     if (!c || !members)
         goto oom;
@@ -256,7 +268,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
             goto emit;
         }
     }
-    if (!visit && !totals) {
+    if (!listing && !totals) {
         pairs = calloc(count * count + 1, sizeof(*pairs));
         buckets = calloc(count + 1, sizeof(*buckets));
         if (!pairs || !buckets)
@@ -274,8 +286,11 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
         for (size_t i = 0; i < count; i++)
             if (c[i].valid && (!min || cc_key_cmp(&c[i].current.key, min) < 0))
                 min = &c[i].current.key;
-        if (!min || (visit && !limit))
+        if (!min || (listing && !limit))
             break;
+        if (cc_active_job && cc_active_job->progress &&
+            ((filter && filter->visit) || (totals && context)) && !(++examined & 65535))
+            cc_progress("Comparing content    /    %" PRIu64 " distinct groups", examined);
         struct cc_group first = {0};
         struct cc_key key = *min;
         uint64_t occurrences = 0;
@@ -287,7 +302,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
                 cc_fail(err, "Length mismatch for the same SHA-512");
                 goto done;
             }
-            if (!k && visit)
+            if (!k && listing)
                 first = c[i].current;
             /* Unverified files have a length but no digest group. Subtract
              * every verified occurrence, including local repeats, before
@@ -300,7 +315,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
                 c[i].remaining -= c[i].current.count * key.size;
             }
             occurrences += c[i].current.count;
-            if (!visit && !totals)
+            if (!listing && !totals)
                 for (size_t j = 0; j < k; j++)
                     add(pairs + members[j] * count + i, key.size);
             c[i].ordinal = c[i].current.index;
@@ -308,7 +323,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
             if (merge_next(c + i, err))
                 goto done;
         }
-        if (visit) {
+        if (listing) {
             if (!included(filter, members, k, occurrences))
                 continue;
             if (offset) {
@@ -316,6 +331,17 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
                 continue;
             }
             struct cc_source *s = c[members[0]].s;
+            if (filter && filter->visit) {
+                if (filter->single) {
+                    struct cc_entry candidate = {.kind = CC_FILE, .verified = true, .key = key};
+                    if (cc_covered(p, &candidate, s - p->sources))
+                        continue;
+                }
+                if (filter->visit(context, s - p->sources, &first, occurrences, k, err))
+                    goto done;
+                --limit;
+                continue;
+            }
             uint64_t row;
             struct cc_entry e = {0};
             if (cc_occurrence(s->catalog, &first, 0, &row, err) || cc_row(s->catalog, row, &e, err))
@@ -327,7 +353,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
             --limit;
             continue;
         }
-        if (totals && context && !annotate(context, c, members, k, occurrences))
+        if (totals && context && !annotate(context, c, p, &key, members, k, occurrences))
             continue;
         if (UINT64_MAX - all.bytes < key.size) {
             cc_fail(err, "Scope exceeds 64-bit totals");
@@ -359,7 +385,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
         rc = 0;
         goto done;
     }
-    if (visit) {
+    if (listing) {
         rc = 0;
         goto done;
     }
@@ -466,13 +492,13 @@ int cc_content(struct cc_project *p, uint64_t offset, uint64_t limit, cc_match_f
     return merge(p, 0, NULL, offset, limit, visit, context, false, NULL, NULL, err);
 }
 
-int cc_filtered_content(struct cc_project *p, int n, char **ids, const char *dimension,
-                        const char *value, uint64_t offset, uint64_t limit, cc_match_fn visit,
-                        void *context, struct cc_error *err)
+static int filtered_content(struct cc_project *p, int n, char **ids, const char *dimension,
+                            const char *value, uint64_t offset, uint64_t limit, cc_match_fn visit,
+                            cc_group_fn groups, void *context, struct cc_error *err)
 {
-    struct group_filter filter = {0};
+    struct group_filter filter = {.visit = groups};
     size_t count = n ? (size_t)n : p->count;
-    if (!count || count > p->count || count > 4096 || !*value || !visit)
+    if (!count || count > p->count || count > 4096 || !*value || (!visit && !groups))
         return cc_fail(err, "Choose an analysis scope and a filter");
     if (!strcmp(dimension, "only")) {
         bool *required = calloc(count, sizeof(*required));
@@ -516,4 +542,27 @@ int cc_filtered_content(struct cc_project *p, int n, char **ids, const char *dim
     int rc = merge(p, n, ids, offset, limit, visit, context, false, &filter, NULL, err);
     free(filter.required);
     return rc;
+}
+
+int cc_filtered_content(struct cc_project *p, int n, char **ids, const char *dimension,
+                        const char *value, uint64_t offset, uint64_t limit, cc_match_fn visit,
+                        void *context, struct cc_error *err)
+{
+    return filtered_content(p, n, ids, dimension, value, offset, limit, visit, NULL, context, err);
+}
+
+int cc_visit_groups(struct cc_project *p, int n, char **ids, const char *dimension,
+                    const char *value, cc_group_fn visit, void *ctx, struct cc_error *err)
+{
+    if (!visit)
+        return cc_fail(err, "Missing content visitor");
+    if (value)
+        return filtered_content(p, n, ids, dimension, value, 0, UINT64_MAX, NULL, visit, ctx, err);
+    /* Pair and single place their requested sources first, then include all
+     * other available catalogs for accurate multiplicity. */
+    struct group_filter filter = {.visit = visit,
+                                  .minimum = true,
+                                  .pair = dimension && !strcmp(dimension, "pair"),
+                                  .single = dimension && !strcmp(dimension, "single")};
+    return merge(p, n, ids, 0, UINT64_MAX, NULL, ctx, false, &filter, NULL, err);
 }

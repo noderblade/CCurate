@@ -1,0 +1,41 @@
+# Checking and refreshing folders
+
+Open **Files** on a connected source, navigate to an indexed folder and choose **Refresh folder**. The first action is read-only. The other two replace the selected part of the shared inventory, including its descendants.
+
+| Action | Live work | Catalog effect |
+| --- | --- | --- |
+| **Check direct children** | Compare names and basic attributes one level deep. Available at the source root too. | None |
+| **Update folder** | Walk the selected tree. A verified digest can be reused at the same path on a recognized root when size, modification time and change time still agree. | Publish current observations in the selection |
+| **Rehash folder** | Walk the same tree and try to read every included regular file in full. | Publish current observations in the selection |
+
+The **Scan** tab also accepts a relative path for either recursive operation. Use **Incremental** or **Refresh** there to update the entire source. All operations respect the saved exclusions. A newly created directory is discovered by updating its indexed parent.
+
+## Command line
+
+```sh
+ccurate check-folder PROJECT SOURCE_UUID
+ccurate check-folder PROJECT SOURCE_UUID 'Photos/2024'
+ccurate incremental PROJECT SOURCE_UUID 'Photos/2024'
+ccurate refresh PROJECT SOURCE_UUID 'Photos/2024'
+```
+
+Omit the folder from either update command to scan the entire source. An explicitly empty path is rejected for updates. Relative paths preserve case and names. Absolute paths, empty components, dot components and paths through symbolic links are rejected.
+
+The check prints a tab-separated row containing `children`, binding evidence (`matched` or `uncertain`), then counts of added, missing, changed, matching and unresolved names. The comparison uses file type and permissions, owner and group, modification and change time, and regular file length. It does not open child files or inspect their descendants. A change to a directory's own attributes counts once. An inaccessible name, or a match against a previously incomplete observation, is unresolved. A match says nothing conclusive about content. Use **Rehash folder** for full SHA-512 reads.
+
+## Scope and safeguards
+
+- Only the selected directory and its descendants are enumerated during an update. Components leading to the selected folder are opened from a pinned root. Changes under similarly named folders, hidden exclusions and offline siblings are left alone.
+- The binding must still identify the catalog's original path. If the mount moved, perform a whole-source refresh first. A known conflict blocks access. When root evidence is uncertain, a check labels its counts accordingly. An update forces fresh reads and requires at least one non-empty file with the same relative path, length and SHA-512 in the selected tree.
+- A newer shared publication may have come from a different drive at the same mount path. Until a whole-source refresh reconciles it, direct checks show uncertain identity, folder updates are blocked and copy-time corrections of individual donor paths are deferred. Even a whole-source incremental refresh reads all included files in this case. Saving a layout, rebinding a path, approving a plan, renaming a catalog or changing exclusions cannot establish continuity with a different publication.
+- The loss guard is local to the selection. If at least two previously indexed file names disappear and represent at least half the old file names in that tree, publication stops. An update of a previously populated tree also needs evidence of the original source. A missing folder, incomplete directory listing, disconnection, cancellation or detected path replacement aborts the scan. Verify the mount before retrying. Exceptional replacement is available only for the whole source.
+- Unreadable or unstable regular files can be recorded as unverified. Such observations cannot stand in for verified content. A live filesystem can change during any walk. This operation does not create a filesystem snapshot.
+- Publishing keeps the source UUID, readable name, comment, exclusions and **Last full scan** date. The new catalog token invalidates dependent views in linked projects. An approved output retains its frozen requirements. A newly observed file is never silently added to it. Neither optional media analysis runs.
+
+## Cost and verification
+
+The selected tree bounds live source access. The catalog is still an immutable publication, so the operation verifies the prior catalog and builds and checks a complete replacement alongside it. Plan for space for both files and temporary sort data. Progress counts describe the selected tree.
+
+A transient four-byte map per old row translates retained parent references and occurrence IDs. Its size at 17 million rows is about 65 MiB, in addition to the normal builder, verification and directory buffers. The old sorted SHA-512 index is merged sequentially with the new digest runs. Unchanged paths outside the selection require neither random digest lookups nor individual sort records. No older file observations are appended to the new catalog.
+
+The same merge handles offline exclusions and donor corrections. The tests in `tests/refresh_folder.py` compare the resulting hierarchy and digest groups against an independent inventory, including a posting list longer than one merge batch. The root tests in `tests/root.c` exercise an uncertain identity, a matching digest at the wrong path, cancellation and an intermediate directory swap while scanning.

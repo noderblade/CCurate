@@ -1,4 +1,5 @@
 #include "directory.h"
+#include "search.h"
 #include "internal.h"
 
 #include <inttypes.h>
@@ -59,6 +60,8 @@ void cc_directory_clear(struct cc_directory_cache *cache)
     if (cache) {
         release_index(cache->last);
         cache->last = NULL;
+        cc_search_index_clear(cache->results);
+        cache->results = NULL;
     }
 }
 

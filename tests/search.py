@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from urllib.parse import unquote_to_bytes
 
 exe = Path(sys.argv[1]).resolve()
 
@@ -22,6 +23,21 @@ def search(query, offset=0, limit=5000):
 
 def report(query):
     return [json.loads(r) for r in run('report', 'p', 'jsonl', '--search', query).splitlines()]
+
+
+def ordered(op, args, order, count, offset=0, limit=5000, scope=(), partial=False):
+    pos = (str(offset), str(limit))
+    tail = (*pos, '--order', order, *scope) if op == 'groups' else (order, *pos)
+    head, *rows = [r.split('\t') for r in run(op, 'p', *args, *tail).splitlines()]
+    if offset >= count and limit:
+        offset = (count - 1) // limit * limit if count else 0
+    expected = ['page', str(count), str(count), str(offset)]
+    if partial:
+        expected.append('partial-coverage')
+    assert head == expected, (op, args, head, expected)
+    assert len(rows) == max(0, min(limit, count - offset))
+    assert all(len(r) == 10 and r[0] == 'match' for r in rows)
+    return rows
 
 
 with tempfile.TemporaryDirectory() as temp:
@@ -89,9 +105,128 @@ with tempfile.TemporaryDirectory() as temp:
                 'size:99999PiB', 'size:9g', 'plan:maybe', 'kind:thing', 'source:missing',
                 'status:none', 'year:2001-02-29', 'date:2014-13-40', 'paths:-1'):
         run('search', 'p', '? ' + bad, '0', '100', expected=1)
+    # The 4,096th probe switches to maps. The two paths past the
+    # boundary have to outrank earlier unique rows on the first page.
+    for order in ('-sources', '-paths'):
+        assert ordered('search', ('? ext:bin',), order, 4100, 0, 4) == search(broad)
+    assert ordered('search', ('? plan:in',), 'natural', 3) == search('? plan:in')
+    assert ordered('search', ('? plan:out name:absent',), 'size', 0, 200) == []
+    assert ordered('search', ('file',), '-size', 4101, 20000, 0) == []
+    # Few results out of many digest groups exercise sparse metadata lookup.
+    assert ordered('pair', (a, b), 'name', 5) == sorted(
+        ordered('pair', (a, b), 'natural', 5), key=lambda r: r[2])
+    for key in ('unknown', '-', '--size'):
+        run('content', 'p', key, '0', '100', expected=1)
     assert before == Path('p').read_bytes()
     Path('b.cci').rename('missing')
     run('search', 'p', '? sources:1', '0', '20', expected=1)
     run('report', 'p', 'jsonl', '--search', query, expected=1)
     os.chdir('/')
 print('Compound offline search, project counts, full-result export and literal bytes passed')
+
+with tempfile.TemporaryDirectory() as temp:
+    os.chdir(temp)
+    run('init', 'p', 'Offline pagination')
+    labels = {}
+    for folder, label, numbers in [
+            ('a', 'Zebra', range(123)),
+            ('b', 'Alfa', [*range(70), *range(123, 153)]),
+            ('c', 'Middle', [*range(9), 153])]:
+        Path(folder).mkdir()
+        for i in numbers:
+            path = Path(folder, f'{(i * 13) % 211:03}-item')
+            path.write_bytes(i.to_bytes(4, 'little') + b'.' * (i % 5))
+            ts = 1000000000 - i % 23
+            os.utime(path, (ts, ts))
+        if folder == 'a':
+            for alias in ('%item', 'ź-item', '\titem', 'A-item'):
+                Path(folder, alias).write_bytes(bytes(4))
+            Path('a/item').touch()
+            Path('a/item-dir').mkdir()
+            Path('a/item-link').symlink_to('item')
+            if sys.platform.startswith('linux'):
+                with open(b'a/item-\xff', 'wb') as out:
+                    out.write(bytes(4))
+        uuid = run('scan', 'p', folder + '.cci', folder, label, '')
+        labels[uuid] = label
+        Path(folder).rename(folder + '-offline')
+        if folder == 'a':
+            all_a = ordered('content', (), 'natural', 123)
+            assert ordered('content', (), '-natural', 123, 999, 10) == all_a[::-1][120:]
+            assert ordered('content', (), '-source', 123, 120, 10) == all_a[120:]
+    a, b, c = labels
+    run('add', 'p', b, '000-item', 'shared')
+    run('add', 'p', a, f'{(120 * 13) % 211:03}-item', 'unique')
+    before = Path('p').read_bytes()
+
+    def status(row):
+        return {'dir': 5, 'link': 2, 'special': 1}.get(
+            row[8], 0 if row[7] == '0' else 4 if int(row[3]) else 3)
+
+    keys = {'source': lambda row: labels[row[1]], 'status': status,
+            'name': lambda row: unquote_to_bytes(row[2]),
+            'size': lambda row: int(row[3]), 'paths': lambda row: int(row[4]),
+            'sources': lambda row: int(row[5]), 'plan': lambda row: int(row[6]),
+            'mtime': lambda row: int(row[9])}
+    query = '? path:item'
+    paths = search(query)
+    content = ordered('content', (), 'natural', 154)
+    assert [row[:7] for row in content] == [
+        line.split('\t') for line in run('content', 'p', '0', '500').splitlines()]
+    assert ordered('search', ('item',), 'natural', len(paths)) == paths
+    for op, args, oracle in [('search', (query,), paths), ('content', (), content)]:
+        for column, key in keys.items():
+            for reverse in (False, True):
+                order = ('-' if reverse else '') + column
+                expected = sorted(oracle, key=key, reverse=reverse)
+                rows = ordered(op, args, order, len(oracle))
+                assert rows == expected, (op, args, order)
+                if reverse:
+                    assert ordered(op, args, order, len(oracle), 97, 17) == expected[97:114]
+        assert ordered(op, args, '-natural', len(oracle)) == oracle[::-1]
+
+    pair = [r for r in content if r[5] != '1']
+    assert ordered('pair', (a, b), '-paths', 70, 0, 29) == sorted(
+        pair, key=keys['paths'], reverse=True)[:29]
+    reverse_pair = ordered('pair', (b, a), '-sources', 70, 0, 9)
+    assert all(r[1] == b and r[5] == '3' for r in reverse_pair)
+    single = [r for r in content if r[1] == a and r[5:7] == ['1', '0']]
+    assert ordered('single', (a,), 'mtime', 52) == sorted(single, key=keys['mtime'])
+    same = ordered('groups', ('only', ','.join((a, b))), '-size', 61)
+    assert same == sorted([r for r in pair if r[5] == '2'], key=keys['size'], reverse=True)
+    scoped = ordered('groups', ('sources', '2'), '-paths', 70, scope=(a, b))
+    assert all(r[5] == '2' for r in scoped)
+    assert int(scoped[0][4]) == max(map(keys['paths'], pair)) - 1
+    assert before == Path('p').read_bytes()
+
+    Path('c.cci').rename('missing')
+    assert ordered('pair', (a, b), '-paths', 70, partial=True) == scoped
+    assert ordered('groups', ('sources', '2'), '-paths', 70, scope=(a, b)) == scoped
+    for op, args in [('pair', (a, c)), ('pair', (a, a)), ('single', (a,)),
+                     ('search', (query,)), ('content', ())]:
+        run(op, 'p', *args, 'natural', '0', '10', expected=1)
+    os.chdir('/')
+with tempfile.TemporaryDirectory() as temp:
+    os.chdir(temp)
+    run('init', 'p', 'No digest groups')
+    assert ordered('content', (), 'natural', 0) == []
+    assert ordered('search', ('item',), '-name', 0) == []
+    Path('a').mkdir()
+    one = run('scan', 'p', 'a.cci', 'a', 'One', '')
+    assert ordered('content', (), '-natural', 0, 100) == []
+    assert ordered('search', ('item',), '-plan', 0, 100) == []
+    Path('b').mkdir()
+    for folder in ('a', 'b'):
+        Path(folder, 'item').touch()
+    run('refresh', 'p', one)
+    two = run('scan', 'p', 'b.cci', 'b', 'Two', '')
+    run('add', 'p', two, 'item', 'empty')
+    assert ordered('pair', (one, two), '-sources', 0) == []
+    assert ordered('content', (), '-size', 0) == []
+    assert ordered('groups', ('paths', '1'), 'mtime', 0) == []
+    empty = ordered('search', ('item',), '-plan', 2)
+    assert [r[1:7] for r in empty] == [[two, 'item', '0', '1', '1', '1'],
+                                       [one, 'item', '0', '1', '1', '0']]
+    assert ordered('search', ('? status:empty plan:out',), 'name', 1) == empty[1:]
+    os.chdir('/')
+print('Stable complete orders, exact pagination, aliases, byte paths and scoped groups passed')

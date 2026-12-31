@@ -154,20 +154,22 @@ static int check_root(struct cc_project *p, const char *file, const char *root,
     return 0;
 }
 
-/* The project and catalog locks are both held. An intentional edit advances
- * this project's publication reference. Frozen facts are checked separately.
- * Other projects sharing the catalog observe a changed publication. */
-static int publication(struct cc_source *s, bool after, struct cc_error *err)
+/* Only a whole-source scan can reconcile a changed external publication.
+ * Offline edits preserve the previous binding's trust state. */
+enum publication_step { before_edit, after_edit, after_scan };
+
+static int publication(struct cc_source *s, enum publication_step step, struct cc_error *err)
 {
     struct cc_catalog *current = NULL;
     if (cc_catalog_open(s->file, &current, err))
         return -1;
     const struct cc_info *info = cc_catalog_info(current);
     int rc = 0;
-    if (strcmp(info->uuid, s->uuid) || (!after && strcmp(info->token, s->info->token)))
+    if (strcmp(info->uuid, s->uuid) || (step == before_edit && strcmp(info->token, s->info->token)))
         rc = cc_fail(err, "Source changed. Review the current catalog first");
-    else if (after) {
-        memcpy(s->token, info->token, 37);
+    else if (step != before_edit) {
+        if (step == after_scan || !strcmp(s->token, s->info->token))
+            memcpy(s->token, info->token, 37);
         cc_catalog_close(s->catalog);
         s->catalog = current;
         s->info = info;
@@ -319,6 +321,19 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         return cc_fail(err, "Project or catalog changed. Refresh and review the current selection");
     if (is("goal") || is("coverage") || is("decisions") || is("members") || is("labels"))
         return cc_decide(p, op, n, v, err);
+    if (is("check-folder")) {
+        int id = n == 1 || n == 2 ? cc_source_id(p, v[0]) : -1;
+        if (id < 0)
+            return cc_fail(err, "Use check-folder PROJECT SOURCE_UUID [FOLDER]");
+        struct cc_folder_check check;
+        if (cc_check_bound_folder(p->sources + id, n == 2 ? v[1] : "", &check, err))
+            return -1;
+        fprintf(cc_output(),
+                "children\t%s\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\n",
+                check.trusted ? "matched" : "uncertain", check.added, check.missing, check.changed,
+                check.same, check.unresolved);
+        return 0;
+    }
     if (!view && p->stale && cc_decision_prune(p, err))
         return -1;
     bool scan = is("scan") || is("refresh") || is("refresh-confirmed") || is("incremental") ||
@@ -462,7 +477,8 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         /* cc_open_sources verified the replacement's identity. */
     } else if ((is("detach") && n == 1) || (is("unbind") && n == 1) || (is("bind") && n == 2) ||
                (is("describe") && n == 3) || (is("exclude") && n == 2) ||
-               ((is("refresh") || is("refresh-confirmed") || is("incremental")) && n == 1) ||
+               (is("refresh-confirmed") && n == 1) ||
+               ((is("refresh") || is("incremental")) && (n == 1 || n == 2)) ||
                ((is("add") || is("impact")) && n >= 3 && (n % 2))) {
         int id = cc_source_id(p, v[0]);
         if (id < 0)
@@ -487,7 +503,7 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         else if (is("add"))
             rc = cc_plan_batch(p, id, n - 1, v + 1, false, err);
         else {
-            if (hold(s->file, true, err) < 0 || publication(s, false, err))
+            if (hold(s->file, true, err) < 0 || publication(s, before_edit, err))
                 return -1;
             if (is("describe")) {
                 rc = cc_catalog_describe(s->file, v[1], v[2], err);
@@ -498,9 +514,10 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
                 if (!rc)
                     cc_approval_exclude(p, id, v[1]);
             } else
-                rc = cc_refresh_bound(s, !is("incremental"), is("refresh-confirmed"), err);
+                rc = cc_refresh_bound(s, n == 2 ? v[1] : NULL, !is("incremental"),
+                                      is("refresh-confirmed"), err);
             if (!rc)
-                rc = publication(s, true, err);
+                rc = publication(s, scan && n == 1 ? after_scan : after_edit, err);
             if (!rc && !is("describe"))
                 rc = cc_decision_prune(p, err);
         }
@@ -577,14 +594,14 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
     }
     struct cc_project p = {0};
     const char *reads[] = {
-        "goal",         "coverage",        "decisions",   "members",      "labels",
-        "status",       "capacity",        "list",        "directory",    "compare",
-        "plan",         "compare-archive", "plan-tree",   "plan-details", "usage",
-        "usage-groups", "search",          "locations",   "scope",        "impact",
-        "donors",       "exposure",        "layout-load", "exclusions",   "content",
-        "pair",         "single",          "quality",     "similarity",   "groups",
-        "folder-rank",  "folder-diff",     "originals",   "live-path",    "validate",
-        "report",       "source-order",   NULL};
+        "goal",         "coverage",        "decisions",    "members",      "labels",
+        "status",       "capacity",        "list",         "directory",    "compare",
+        "plan",         "compare-archive", "plan-tree",    "plan-details", "usage",
+        "usage-groups", "search",          "locations",    "scope",        "impact",
+        "donors",       "exposure",        "layout-load",  "exclusions",   "content",
+        "pair",         "single",          "quality",      "similarity",   "groups",
+        "folder-rank",  "folder-diff",     "originals",    "live-path",    "validate",
+        "report",       "source-order",    "check-folder", "hex",          NULL};
     bool writer = true;
     for (size_t i = 0; reads[i]; i++)
         if (!strcmp(op, reads[i]))
