@@ -1,4 +1,4 @@
-#include "ccurate/project.h"
+#include "approval.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <openssl/evp.h>
@@ -9,7 +9,7 @@
 #include <unistd.h>
 
 #define MAX_FIELD (16u * 1024u * 1024u)
-static const unsigned char magic[8] = {'C', 'C', 'P', 'R', 'O', 'J', 1, 0};
+static const unsigned char magic[8] = {'C', 'C', 'P', 'R', 'O', 'J', 2, 0};
 
 char *cc_canonical(const char *path)
 {
@@ -79,7 +79,14 @@ void cc_project_close(struct cc_project *p)
         free(s->label);
     }
     free(p->sources);
+    for (size_t i = 0; i < p->n_stamps; i++) {
+        free(p->stamps[i].label);
+        free(p->stamps[i].root);
+        free(p->stamps[i].token);
+    }
+    free(p->stamps);
     for (size_t i = 0; i < p->n; i++) {
+        cc_drop_facts(&p->items[i]);
         free(p->items[i].path);
         free(p->items[i].dest);
     }
@@ -138,16 +145,142 @@ static int field(struct stream *s, char **v)
     return block(s, *v, n) || memchr(*v, 0, n) ? -1 : 0;
 }
 
-static int selection(struct stream *s, struct cc_selection *a, size_t count)
+static int scalar(struct stream *s, uint32_t *value)
+{
+    uint64_t v = *value;
+    if (number(s, &v, 4))
+        return -1;
+    *value = v;
+    return 0;
+}
+
+static int timestamp(struct stream *s, int64_t *value)
+{
+    uint64_t v = (uint64_t)*value;
+    if (number(s, &v, 8))
+        return -1;
+    *value = (int64_t)v;
+    return 0;
+}
+
+static int hints(struct stream *s, struct cc_source *a)
+{
+    uint64_t n = s->writing ? strnlen(a->volume, sizeof(a->volume)) : 0;
+    if (number(s, &n, 1) || n >= sizeof(a->volume) || block(s, a->volume, n) ||
+        memchr(a->volume, 0, n) || timestamp(s, &a->root_birth_ns))
+        return -1;
+    a->volume[n] = 0;
+    return 0;
+}
+
+static int mark_stamps(struct cc_project *p, const struct cc_selection *a)
+{
+    for (uint32_t j = 0; j < a->n_facts; j++) {
+        if (!a->facts || a->facts[j].stamp >= p->n_stamps)
+            return -1;
+        p->stamps[a->facts[j].stamp].stored = 1;
+    }
+    return 0;
+}
+
+/* Compact the approval registry on each rewrite. A deleted decision must
+ * leave no unreachable source descriptions in the portable file. */
+static int registry(struct stream *s, struct cc_project *p)
+{
+    uint64_t count = 0;
+    if (s->writing) {
+        for (size_t i = 0; i < p->n_stamps; i++)
+            p->stamps[i].stored = 0;
+        for (size_t i = 0; i < p->n; i++)
+            if (mark_stamps(p, p->items + i))
+                return -1;
+        if (p->edit.op == CC_EDIT_RESTORE)
+            for (size_t i = 0; i < p->edit.n; i++)
+                if (mark_stamps(p, p->edit.saved + i))
+                    return -1;
+        for (size_t i = 0; i < p->n_stamps; i++)
+            if (p->stamps[i].stored)
+                p->stamps[i].stored = ++count;
+    }
+    if (number(s, &count, 4) || count > s->left / 51 || count > SIZE_MAX / sizeof(*p->stamps))
+        return -1;
+    if (!s->writing && count) {
+        p->stamps = calloc(count, sizeof(*p->stamps));
+        if (!p->stamps)
+            return -1;
+        p->n_stamps = count;
+    }
+    for (size_t i = 0; i < p->n_stamps; i++) {
+        struct cc_stamp *stamp = p->stamps + i;
+        if (s->writing && !stamp->stored)
+            continue;
+        uint64_t id = stamp->source;
+        if (number(s, &id, 2) || id >= p->count || field(s, &stamp->token) ||
+            strlen(stamp->token) != 36 || field(s, &stamp->label) || field(s, &stamp->root) ||
+            !*stamp->root)
+            return -1;
+        stamp->source = id;
+    }
+    return 0;
+}
+
+/* Each approval reuses the planned key, kind and first path. Every
+ * additional occurrence stores one small reference and its own alias. */
+static int approval(struct stream *s, struct cc_project *p, struct cc_selection *a, bool required)
+{
+    uint32_t count = a->n_facts;
+    if (scalar(s, &count) || (!count && required) || count > s->left / 53 ||
+        (count > 1 && (a->kind != CC_FILE || !a->key.size)))
+        return -1;
+    if (!s->writing && count) {
+        a->facts = calloc(count, sizeof(*a->facts));
+        if (!a->facts)
+            return -1;
+        a->n_facts = count;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        struct cc_fact *f = &a->facts[i];
+        uint32_t id = s->writing ? p->stamps[f->stamp].stored : 0;
+        if (scalar(s, &id) || !id || id > p->n_stamps)
+            return -1;
+        if (!s->writing)
+            f->stamp = id - 1;
+        const struct cc_stamp *stamp = &p->stamps[f->stamp];
+        uint64_t flags = f->meta_flags;
+        if ((!i && stamp->source != a->source) ||
+            (i && (field(s, &f->alias) || !cc_valid_path(f->alias) ||
+                   (stamp->source == a->source && !strcmp(a->path, f->alias)))) ||
+            number(s, &flags, 1) || flags > (CC_META_PARTIAL | CC_META_LOCAL_OWNER) ||
+            (!i && (flags & CC_META_PARTIAL)) || scalar(s, &f->mode) ||
+            (a->kind == CC_FILE ? !S_ISREG(f->mode) : !S_ISDIR(f->mode)) || scalar(s, &f->uid) ||
+            scalar(s, &f->gid) || timestamp(s, &f->mtime_ns) || timestamp(s, &f->atime_ns) ||
+            timestamp(s, &f->ctime_ns) || timestamp(s, &f->btime_ns) ||
+            scalar(s, &f->metadata_size) || f->metadata_size > MAX_FIELD ||
+            f->metadata_size > s->left)
+            return -1;
+        f->meta_flags = flags;
+        if (f->metadata_size) {
+            if (!s->writing)
+                f->metadata = malloc(f->metadata_size);
+            struct cc_entry entry = {.metadata = f->metadata, .metadata_size = f->metadata_size};
+            if (!f->metadata || block(s, f->metadata, f->metadata_size) ||
+                !cc_metadata_valid(&entry))
+                return -1;
+        }
+    }
+    return 0;
+}
+
+static int selection(struct stream *s, struct cc_selection *a, struct cc_project *p, bool required)
 {
     uint64_t id = a->source, k = a->kind;
-    if (number(s, &id, 4) || id >= count || number(s, &k, 1) || (k != CC_FILE && k != CC_DIR) ||
+    if (number(s, &id, 4) || id >= p->count || number(s, &k, 1) || (k != CC_FILE && k != CC_DIR) ||
         field(s, &a->path) || !cc_valid_path(a->path) || field(s, &a->dest) ||
         !cc_valid_path(a->dest) || number(s, &a->key.size, 8) || block(s, a->key.sha512, 64))
         return -1;
     a->source = id;
     a->kind = k;
-    return 0;
+    return approval(s, p, a, required);
 }
 
 static int payload(struct stream *s, struct cc_project *p)
@@ -174,15 +307,17 @@ static int payload(struct stream *s, struct cc_project *p)
     for (size_t i = 0; i < count; i++) {
         struct cc_source *a = &p->sources[i];
         if (field(s, &a->uuid) || field(s, &a->token) || field(s, &a->file) ||
-            field(s, &a->binding) || field(s, &a->label) || strlen(a->uuid) != 36 ||
+            field(s, &a->binding) || field(s, &a->label) || hints(s, a) || strlen(a->uuid) != 36 ||
             strlen(a->token) != 36 || *a->file != '/' || (*a->binding && *a->binding != '/'))
             return -1;
         for (size_t j = 0; j < i; ++j)
             if (!strcmp(a->uuid, p->sources[j].uuid))
                 return -1;
     }
+    if (registry(s, p))
+        return -1;
     for (size_t i = 0; i < n; i++)
-        if (selection(s, p->items + i, count))
+        if (selection(s, p->items + i, p, approved))
             return -1;
     struct cc_delta *d = &p->edit;
     uint64_t op = d->op, redo = d->redo, entries = d->n;
@@ -208,7 +343,7 @@ static int payload(struct stream *s, struct cc_project *p)
             (i && index <= d->positions[i - 1]))
             return -1;
         d->positions[i] = index;
-        if (op == CC_EDIT_RESTORE && selection(s, d->saved + i, count))
+        if (op == CC_EDIT_RESTORE && selection(s, d->saved + i, p, false))
             return -1;
         if (op == CC_EDIT_RENAME &&
             (field(s, &d->saved[i].dest) || !cc_valid_path(d->saved[i].dest)))

@@ -146,6 +146,9 @@ static void export_origin(FILE *out, size_t i, const struct cc_operation *op, si
     quoted(out, o->root, raw);
     fputs(",\"path\":", out);
     quoted(out, e->path, raw);
+    fprintf(out, ",\"owner_policy\":\"%s\",\"metadata_partial\":%s",
+            e->meta_flags & CC_META_LOCAL_OWNER ? "local" : "numeric",
+            e->meta_flags & CC_META_PARTIAL ? "true" : "false");
     fprintf(out, ",\"chosen\":%s,\"eligible\":%s,\"supplier\":%s", j ? "false" : "true",
             o->eligible ? "true" : "false", op->supplier == j + 1 ? "true" : "false");
     fprintf(out,
@@ -183,10 +186,12 @@ int cc_archive_export(const char *target, FILE *out, struct cc_error *err)
 }
 
 static const char *const columns[] = {
-    "archive_uuid", "revision", "operation",  "status",   "completed_unix", "destination",
-    "kind",         "sha512",   "size_bytes", "uuid",     "label",          "root",
-    "path",         "chosen",   "eligible",   "supplier", "mode",           "uid",
-    "gid",          "mtime_ns", "atime_ns",   "ctime_ns", "btime_ns",       "metadata_hex"};
+    "archive_uuid", "revision", "operation", "status",       "completed_unix",
+    "destination",  "kind",     "sha512",    "size_bytes",   "uuid",
+    "label",        "root",     "path",      "chosen",       "eligible",
+    "supplier",     "mode",     "uid",       "gid",          "mtime_ns",
+    "atime_ns",     "ctime_ns", "btime_ns",  "owner_policy", "metadata_partial",
+    "metadata_hex"};
 
 /* The tabular formats use reversible byte escapes. Escape leading formula
  * triggers even inside quoted CSV cells, including after leading spaces. */
@@ -288,6 +293,8 @@ static void table_origin(FILE *out, const struct cc_book *book, bool html, size_
                             atime,
                             ctime,
                             btime,
+                            e->meta_flags & CC_META_LOCAL_OWNER ? "local" : "numeric",
+                            e->meta_flags & CC_META_PARTIAL ? "true" : "false",
                             ""};
     _Static_assert(sizeof(values) == sizeof(columns), "report field count");
     row(out, html, false, values, e);
@@ -413,7 +420,7 @@ static int plan_restore(struct cc_book *book, const char *uuid, const char *subt
             } else if (rc < 0) {
                 return cc_fail(err, "Invalid restore parent: %s", e->path);
             }
-            if (group != e->gid) {
+            if (!(e->meta_flags & CC_META_LOCAL_OWNER) && group != e->gid) {
                 return cc_fail(err, "Restore group ownership needs review: %s", e->path);
             }
             if (e->kind == CC_FILE) {

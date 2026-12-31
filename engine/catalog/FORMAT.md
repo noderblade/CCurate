@@ -44,7 +44,9 @@ with parent ID, flags, mode, UID, GID and attribute length, all 32-bit,
 followed by 64-bit size, modification, access, change and birth timestamps
 in signed Unix nanoseconds. Timestamps outside the range saturate, and
 unknown birth time is zero. The low flag byte encodes kind and bit 8
-marks verified regular files. Root children use parent 0xffffffff.
+marks verified regular files. Bit 9 indicates an incomplete extended attribute
+read. Bit 10 selects local owner mapping on output, while keeping observed
+UID and GID in the row. Root children use parent 0xffffffff.
 The remaining bytes contain the basename followed by attributes, each
 with 32-bit key and value lengths and then the raw key and value. Symbolic
 link text uses an empty key. Symbolic links are never traversed.

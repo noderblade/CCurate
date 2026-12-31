@@ -21,7 +21,7 @@ int cc_stage(int dir, char name[37], struct cc_error *err)
 /* Unlink only a temporary name still bound to the exact file we created. */
 int cc_discard(int dir, const char *name, int owned)
 {
-    int fd = openat(dir, name, CC_READ_FLAGS);
+    int fd = cc_open_read(dir, name);
     if (fd < 0) {
         return -1;
     }
@@ -53,6 +53,10 @@ static int read_donor(struct cc_origin *o, int output, struct cc_error *err)
     if (root < 0) {
         return 2;
     }
+    if (o->pinned_root_plus_one && !cc_same_object(root, o->pinned_root_plus_one - 1)) {
+        close(root);
+        return 2;
+    }
     int input = cc_open_input(root, o->entry.path);
     if (input < 0) {
         if (errno == ENOENT && cc_bound(root, o->live)) {
@@ -60,6 +64,12 @@ static int read_donor(struct cc_origin *o, int output, struct cc_error *err)
         }
         close(root);
         return 2;
+    }
+    /* Skip staging syscalls for unavailable or ineligible aliases. */
+    if (ftruncate(output, 0) || lseek(output, 0, SEEK_SET) < 0) {
+        close(input);
+        close(root);
+        return cc_fail(err, "Cannot prepare staged transfer");
     }
     bool changed = false;
     int rc = cc_stream(input, output, &o->entry, &changed, err);
@@ -102,8 +112,8 @@ static int stage_file(struct cc_book *book, const struct cc_placement *p, size_t
     int rc = 2;
     bool keep = false;
     for (size_t i = 0; i < p->count; i++) {
-        if (ftruncate(stage, 0) || lseek(stage, 0, SEEK_SET) < 0) {
-            rc = cc_fail(err, "Cannot prepare staged transfer");
+        if (cc_cancelled) {
+            rc = cc_fail(err, "Copy interrupted while selecting a donor");
             break;
         }
         rc = read_donor(p->origins + i, stage, err);
@@ -165,7 +175,7 @@ static int publish(struct cc_book *book, size_t id, const struct cc_parent *pare
         return cc_fail(err, "Interrupted or redirected before publication: %s", path);
     }
     if (*op->stage) {
-        stage = openat(book->control, op->stage, CC_READ_FLAGS);
+        stage = cc_open_read(book->control, op->stage);
         if (stage < 0 || cc_verify_fd(stage, approved, err) ||
             cc_metadata(stage, approved, false, err)) {
             cc_fail(err, "Staging verification failed: %s", path);
@@ -402,6 +412,7 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
             cc_progress("Verifying output %zu of %zu. Waiting for %zu.\n", processed, n - num_dirs,
                         waiting);
         int result = copy_file(&book, ids[i], p, err);
+        p->origins->waiting = result == 2;
         if (result < 0) {
             goto done;
         }

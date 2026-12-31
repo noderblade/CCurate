@@ -75,7 +75,17 @@ The desktop planner defaults to an illustrative 500 GB drive, 20% free space, 2 
 
 An ordinary refresh stops if there is no evidence for the original source or if at least two previously indexed file paths disappear and they represent at least half the eligible set. Check the physical mount first. In **Scan and details**, expand the exceptional replacement section and confirm the exact bound root. In the CLI, only use `ccurate refresh-confirmed PROJECT SOURCE_UUID` after independently confirming the correct source and the expected removals. This command replaces the current index and bypasses both coverage checks. It does not keep a previous version.
 
-A missing file during transfer does not remove any catalog row. If a donor has changed, CCurate rechecks just the observed paths, retains unrelated entries and publishes a verified replacement. Review the draft against the new catalog before continuing. In the desktop app the checked target is pinned across the two buttons. Separate CLI calls cannot keep a directory handle open across processes. Check the mount again before the first `execute`. Later runs also check the archive UUID.
+A missing file during transfer never deletes a catalog row. A changed donor triggers a targeted reread under the pinned root. The program can still use another approved path if its bytes pass the full check. In the desktop app the checked target is pinned across the two buttons. Separate CLI calls cannot keep a directory handle open across processes. Check the mount again before the first `execute`. Later runs also check the archive UUID.
+
+### What stays fixed after approval
+
+The project records the expected bytes, exact destination name, source labels, original paths and metadata at approval. **Virtual output** and `ccurate plan-details PROJECT [OFFSET LIMIT]` show the chosen origin, its mode and whether the selected or an alternate source is available. Availability is based on the catalogs and the current bindings. A live SHA-512 check still decides which bytes can be published. New aliases require an explicit new decision. An exclusion affecting an approved path requires review. A new scan replaces current catalog facts without creating a source timeline.
+
+The optional volume UUID and root creation time are saved once per source binding in the project. The source's application UUID remains stable. **Check mount** means the observed volume or directory conflicts with the stored hints. Reconnect the original before continuing. Use the exceptional replacement workflow only for an intentional replacement. Without strong evidence the scanner checks for retained content and the copy worker defers uncertain corrections. No marker is written to a source.
+
+Use a case-sensitive destination that supports UTF-8 names, Linux-style permissions, hard links and the required metadata and synchronization operations. Windows alternate data streams are excluded. Original IDs from macOS remain visible in the provenance report, while the copy uses local ownership. See [metadata and validation](docs/nextgen/Archive.md).
+
+**Format change.** This development build uses project revision 2 and `CCARCH02`. It cannot open older projects or destination ledgers. Use a fresh project and a separate empty test destination. Independent source catalogs can be attached without the earlier project. Rescan catalogs created before alternate streams were excluded.
 
 ## Engineering references
 

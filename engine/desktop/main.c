@@ -237,12 +237,14 @@ static void explorer(struct desk *d)
         stretch(caption(name, "strong", "%s", s[label]));
         gboolean missing = s[field_count] && !strcmp(s[field_count], "missing");
         gboolean stale = s[field_count] && !strcmp(s[field_count], "changed");
+        gboolean conflict = binding_conflict(s);
         caption(name,
-                missing || stale ? "gold"
-                : *s[root]       ? "mint"
-                                 : "sub",
+                conflict || missing || stale ? "gold"
+                : *s[root]                   ? "mint"
+                                             : "sub",
                 "%s",
                 missing    ? "Missing"
+                : conflict ? "Check mount"
                 : stale    ? "Changed"
                 : *s[root] ? "Online"
                            : "Offline");
@@ -313,13 +315,11 @@ static void status_done(struct desk *d, struct page *p, char **lines, const char
     for (int i = 1; lines[i]; i++) {
         g_auto(GStrv) s = fields(lines[i], field_count);
         if (s && !strcmp(s[0], "source")) {
-            if (s[field_count] && strcmp(s[field_count], "current"))
+            if (s[field_count] && !strcmp(s[field_count], "missing"))
                 d->unavailable = TRUE;
             g_ptr_array_add(d->sources, g_steal_pointer(&s));
         }
     }
-    if (d->unavailable)
-        d->approved = FALSE;
     gtk_label_set_text(GTK_LABEL(d->project_title), d->name);
     gtk_widget_set_visible(d->home, FALSE);
     gtk_widget_set_visible(g_object_get_data(G_OBJECT(d->window), "tools"), TRUE);
@@ -622,7 +622,7 @@ static void restored(struct desk *d, struct page *unused, char **lines, const ch
     }
     if (!current(d, main_group))
         show(d, overview, NULL, main_group);
-    message(d, d->unavailable ? "A catalog has changed or is missing. Review source details."
+    message(d, d->unavailable ? "A catalog is missing. Locate it in the source details."
                : d->approved  ? "Approved    /    No transfer running"
                               : "Draft    /    Ready");
 }

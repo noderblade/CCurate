@@ -45,9 +45,9 @@ An approval must own the relevant exact paths, names and per-occurrence metadata
 
 A mount point locates a candidate. Confirm the binding before modifying a catalog or resuming a job. Keep device identifiers out of identity, metadata comparisons and change reports. A stable size and timestamp permit an incremental scan hint only. Show recorded evidence separately from live verification. Unstable reads and partial directory listings cannot establish a match or deletion.
 
-Store exact component sequences with encoding tags for POSIX bytes and Windows UTF-16. Preserve precision, original metadata and per-field failures. Use reversible display escapes. Validate every destination component, including Windows [reserved names and separators](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file), case and normalization conflicts. Require approval for mappings. Never execute an original path from an imported file unchecked.
+Retain exact component sequences, precision, original metadata and per-field failures. Use reversible display escapes. Assume a case-sensitive, UTF-8 capable destination. Validate destination paths, report collisions and keep exact source spellings. Never execute an original path from an imported file unchecked.
 
-Identical main streams do not establish equivalence of [named streams](https://learn.microsoft.com/en-us/windows/win32/fileio/file-streams), forks or permissions. Preserve required auxiliary payloads separately with origin links and verification. Missing required payloads block full success. A verified donor B can supply the main bytes while A determines the output name and metadata. Report unresolved differences before restore, including unavailable fields and permissions unsafe to apply.
+The data key covers the main regular-file stream and its logical length. Windows alternate data streams are outside scope. A verified donor can provide the bytes while the selected original supplies the name, POSIX mode and desired timestamps. Keep original IDs and platform attributes available in the evidence. Report permissions or attributes that cannot be reproduced safely.
 
 ## Publication and restart
 
@@ -72,3 +72,14 @@ Linux retains [confined traversal](https://man7.org/linux/man-pages/man2/openat2
 | Change A while preserving size and time, unplug B mid-copy | Refresh verified changes on A. Wait or retry against the approved digest. Record only the actual successful donor. |
 | Purge offline with open tabs, restart, remove the rule | No stale result or eligible donor. Affected placements require review. Rescan required. |
 | Remove all projects and sources, restore from the archive | Original aliases, empty entries, metadata outcomes and verified content remain inspectable and recoverable within recorded coverage. |
+
+## Current binding and approval implementation
+
+In project revision 2 the registry stores the optional volume UUID and directory birth time once per source. Linux tries a descriptor-based UUID query and then an unambiguous canonical alias under `/dev/disk/by-uuid` on older kernels. macOS requests the UUID of the containing volume. Missing hints are allowed. A cloned filesystem may share its UUID and timestamps. The application cannot prove that two byte-identical copies are physically distinct.
+
+1. Opening a project compares the stored hints with the directory at the bound path. A conflict excludes live reads and normal refresh. The offline catalog stays accessible. The desktop review token also covers the observed hints.
+2. An ordinary refresh pins the root, checks continuity again and uses fresh hashes when the binding lacks independent evidence. Existing disappearance checks still apply. The exceptional confirmation route verifies the bound directory again and records the new hints after successful publication.
+3. At copy time an open directory descriptor pins each connected root. A different live directory cannot silently take its place. The pin lasts only for this execution. A device number or inode never becomes part of a persistent record.
+4. A changed donor triggers a targeted reread. Without sufficient root evidence the worker samples up to 16 digest groups with a 16 MiB nominal read budget for an unchanged path. If the check is inconclusive the catalog stays intact and a refresh is requested. An alternate still needs its own complete read and verification. The sample never authorizes matching bytes.
+
+The approval registry shares source labels, root paths and publication tokens. Approved facts point to this registry by ordinal. They retain the exact per-occurrence metadata and the selected destination. A publication change requires lookup by the original path and full key. A different file cannot inherit a decision through an old row position. New aliases are outside the approved set. The destination records the actual supplier or existing verified output separately. The project and destination ledger reject earlier format revisions.

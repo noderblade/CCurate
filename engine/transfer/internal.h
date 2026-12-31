@@ -26,11 +26,13 @@ struct cc_operation {
     uint32_t supplier; /* one-based. Zero means reuse or no payload */
     enum cc_record_kind state;
     char stage[37];
+    bool borrowed;
     uint64_t completed;
 };
 
 struct cc_book_source {
     char uuid[37];
+    bool borrowed;
     char *label;
     char *root;
 };
@@ -42,6 +44,7 @@ struct cc_book {
     struct stat publication;
     uint64_t sequence, end;
     uint8_t digest[32];
+    uint8_t *block;
     struct cc_book_source *sources;
     size_t nsources;
     struct cc_operation *ops;
@@ -60,18 +63,20 @@ bool cc_bound(int root, const char *path);
 bool cc_overlap(const char *a, const char *b);
 int cc_walk_parent(int root, const char *rel, bool create, struct cc_parent *parent);
 int cc_restore_parent(int root, const char *rel, struct cc_parent *parent, gid_t *group);
+int cc_open_read(int parent, const char *name);
 int cc_open_input(int root, const char *rel);
 int cc_verify_fd(int fd, const struct cc_entry *entry, struct cc_error *err);
 int cc_verify_path(int root, const char *path, const struct cc_entry *entry, struct cc_error *err);
 int cc_metadata(int fd, const struct cc_entry *entry, bool apply, struct cc_error *err);
 int cc_sync(int fd);
+bool cc_log_only(const struct cc_entry *e);
 bool cc_metadata_supported(const struct cc_entry *entry);
-bool cc_metadata_valid(const struct cc_entry *entry);
 int cc_stream(int src, int dst, const struct cc_entry *entry, bool *changed, struct cc_error *err);
 int cc_book_open(struct cc_book *book, const char *target, bool exclusive, struct cc_error *err);
 int cc_book_create(struct cc_book *book, struct cc_error *err);
 void cc_book_close(struct cc_book *book);
 int cc_book_check(const struct cc_book *book, struct cc_error *err);
+/* Keep the placement and its source strings alive until cc_book_close(). */
 int cc_intent(struct cc_book *book, const struct cc_placement *item, size_t *id,
               struct cc_error *err);
 int cc_ready(struct cc_book *book, size_t id, uint32_t donor, const char *stage,

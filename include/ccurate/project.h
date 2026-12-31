@@ -1,18 +1,36 @@
 #ifndef CC_PROJECT_H
 #define CC_PROJECT_H
 #include "ccurate/catalog.h"
+#include "ccurate/root.h"
 #include "ccurate/transfer.h"
 
 struct cc_source {
     char *uuid, *token, *file, *binding, *label;
     struct cc_catalog *catalog;
     const struct cc_info *info;
-    bool online;
+    char volume[64];
+    int64_t root_birth_ns;
+    struct cc_root_hint observed;
+    int pinned_root_plus_one; /* borrowed descriptor for one execution, zero if absent */
+    bool online, volume_conflict;
+};
+/* A stamp is shared by approvals from one source publication. No mutable
+ * catalog row index or mount path participates in the approved result. */
+struct cc_stamp {
+    char *label, *root, *token;
+    uint32_t source, stored;
+};
+struct cc_fact {
+    char *alias; /* NULL for the selected path, owned by cc_selection */
+    uint8_t *metadata;
+    int64_t mtime_ns, atime_ns, ctime_ns, btime_ns;
+    uint32_t stamp, mode, uid, gid, metadata_size, meta_flags;
 };
 struct cc_selection {
     char *path, *dest;
     struct cc_key key;
-    uint32_t source, kind;
+    struct cc_fact *facts;
+    uint32_t source, kind, n_facts;
 };
 enum cc_edit { CC_EDIT_NONE, CC_EDIT_DROP, CC_EDIT_RESTORE, CC_EDIT_RENAME };
 struct cc_delta {
@@ -29,6 +47,8 @@ struct cc_project {
     uint8_t prior[32];
     struct cc_source *sources;
     struct cc_selection *items;
+    struct cc_stamp *stamps;
+    size_t n_stamps;
     size_t count, n, capacity, slots;
     size_t *index;
     bool approved, stale, missing;
@@ -46,6 +66,9 @@ bool cc_covered(struct cc_project *p, const struct cc_entry *e, size_t source);
 int cc_plan_batch(struct cc_project *p, size_t source, int n, char **pairs, bool preview,
                   struct cc_error *err);
 void cc_forget(struct cc_project *p);
+void cc_approval_exclude(struct cc_project *p, size_t source, const char *path);
+int cc_approved_donor(const struct cc_project *p, const struct cc_selection *a, uint32_t index,
+                      struct cc_error *err);
 int cc_plan_swap(struct cc_project *p, bool redo, struct cc_error *err);
 int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err);
 int cc_donors(struct cc_project *p, struct cc_error *err);

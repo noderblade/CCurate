@@ -251,6 +251,7 @@ struct donor {
     const struct cc_source *source;
     struct tally sole, replaceable, remaining, marginal;
     size_t rank;
+    bool covers;
 };
 
 struct supply_map {
@@ -428,7 +429,26 @@ int cc_donors(struct cc_project *p, struct cc_error *err)
         }
         size_t count = 0;
         bool online = false;
+        /* A new matching path must not enter the supplier ranking for
+         * a frozen decision. Count each usable approved source once. */
+        for (uint32_t k = 0; k < item->n_facts; k++) {
+            size_t id = p->stamps[item->facts[k].stamp].source;
+            if (d[id].covers)
+                continue;
+            int usable = cc_approved_donor(p, item, k, err);
+            if (usable < 0)
+                goto done;
+            d[id].covers = usable;
+        }
         for (size_t i = 0; i < p->count; i++) {
+            if (item->n_facts) {
+                if (d[i].covers) {
+                    ids[count++] = i;
+                    online |= p->sources[i].online;
+                    d[i].covers = false;
+                }
+                continue;
+            }
             struct cc_group g;
             int found = cc_find(p->sources[i].catalog, &item->key, &g, err);
             if (found < 0) {

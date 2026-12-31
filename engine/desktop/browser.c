@@ -437,12 +437,15 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
             item->cells[4] =
                 caption(line_box, "link", "%s", valid && !folder ? entry[idx + 1] : "—");
             gboolean planned = atoi(entry[idx + 2]);
+            gboolean partial = !is_find && entry[10] && !strcmp(entry[10], "partial");
             item->cells[5] = caption(line_box,
-                                     planned           ? "mint"
+                                     partial           ? "gold"
+                                     : planned         ? "mint"
                                      : valid || folder ? "sub"
                                                        : "gold",
                                      "%s",
-                                     planned           ? "Planned"
+                                     partial           ? "Metadata missing"
+                                     : planned         ? "Planned"
                                      : valid || folder ? "Outside"
                                                        : "Pending");
         }

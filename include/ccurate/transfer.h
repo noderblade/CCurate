@@ -11,8 +11,10 @@ struct cc_origin {
     char uuid[37];
     char *label, *root, *live;
     struct cc_entry entry;
+    int pinned_root_plus_one; /* borrowed descriptor for one execution, zero if absent */
     bool eligible;
     bool observed_change;
+    bool waiting; /* result for this execution, set on the first origin only */
 };
 
 struct cc_placement {
@@ -21,6 +23,7 @@ struct cc_placement {
     size_t count;
 };
 
+bool cc_metadata_valid(const struct cc_entry *entry);
 int cc_preflight(const char *target, const struct cc_placement *items, size_t n,
                  struct cc_error *err);
 /* 0 complete, 2 waiting on missing or changed sources, -1 error or uncertainty. */

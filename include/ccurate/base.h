@@ -15,6 +15,8 @@ struct cc_key {
     uint64_t size;
 };
 enum cc_kind { CC_FILE = 1, CC_DIR, CC_LINK, CC_SPECIAL };
+#define CC_META_PARTIAL 1u
+#define CC_META_LOCAL_OWNER 2u
 struct cc_entry {
     uint64_t row;
     char *path; /* caller frees using cc_entry_clear */
@@ -22,7 +24,7 @@ struct cc_entry {
     size_t metadata_size;
     struct cc_key key; /* size valid even if unverified */
     int64_t mtime_ns, atime_ns, ctime_ns, btime_ns;
-    uint32_t mode, uid, gid;
+    uint32_t mode, uid, gid, meta_flags;
     enum cc_kind kind;
     bool verified;
 };
@@ -45,6 +47,7 @@ int cc_hash_fd(int fd, struct cc_key *out, struct cc_error *err); /* reads from 
 int cc_sha256(const void *data, size_t len, uint8_t out[32]);
 int cc_key_cmp(const struct cc_key *a, const struct cc_key *b);
 char *cc_join(const char *root, const char *rel);
+bool cc_alternate_stream(const void *name, size_t length);
 bool cc_valid_path(const char *rel); /* nonempty safe POSIX relative path */
 void cc_hex(const uint8_t *in, size_t len, char *out);
 extern _Thread_local atomic_int cc_interrupted;

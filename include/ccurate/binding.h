@@ -1,0 +1,11 @@
+#ifndef CC_BINDING_H
+#define CC_BINDING_H
+#include "ccurate/project.h"
+#include "ccurate/root.h"
+
+void cc_check_binding(struct cc_source *s);
+void cc_remember_root(struct cc_source *s, const struct cc_root_hint *hint);
+int cc_refresh_bound(struct cc_source *s, bool force, bool confirmed, struct cc_error *err);
+int cc_correct_bound(const struct cc_source *s, const char *const *paths, size_t n,
+                     struct cc_error *err);
+#endif

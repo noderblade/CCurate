@@ -1,0 +1,131 @@
+"""Source replacement, approval and metadata tests using disposable roots."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+from system import run, scan, rows
+
+
+def setup():
+    for name in ('A', 'B', 'target'):
+        Path(name).mkdir()
+    Path('A/image').write_bytes(b'photo')
+    Path('A/other').write_bytes(b'other')
+    Path('B/alias').write_bytes(b'photo')
+    Path('A/image').chmod(0o640)
+    Path('B/alias').chmod(0o600)
+    os.utime('A/image', ns=(1650000000123456000,) * 2)
+    run('init', 'p', 'Offline project')
+    a, b = scan('p', 'A'), scan('p', 'B')
+    run('add', 'p', a, 'image', 'album/picture')
+    run('approve', 'p')
+    return a, b
+
+
+def check_output(a, b):
+    target = Path('target/album/picture')
+    assert target.read_bytes() == b'photo'
+    assert target.stat().st_mode & 0o777 == 0o640
+    assert target.stat().st_mtime_ns == 1650000000123456000
+    run('audit', 'target')
+    records = [json.loads(line) for line in run('export', 'target').splitlines()]
+    assert len(records) == 2
+    assert [(r['uuid'], r['path']) for r in records if r['chosen']] == [(a, 'image')]
+    assert [(r['uuid'], r['path']) for r in records if r['supplier']] == [(b, 'alias')]
+    assert records[0]['label'] == 'A'
+    assert records[0]['mtime_ns'] == 1650000000123456000
+    assert records[0]['sha512'] == hashlib.sha512(b'photo').hexdigest()
+
+
+with tempfile.TemporaryDirectory() as work:
+    os.chdir(work)
+    a, b = setup()
+    before = Path('A.ccs').read_bytes()
+    os.rename('A', 'A.original')
+    Path('A').mkdir()
+    Path('A/image').write_bytes(b'foreign')
+    Path('A/other').write_bytes(b'foreign')
+    status = rows('status', 'p')[1]
+    if status[16] == 'conflict':
+        assert not status[3] and status[19].endswith('/A')
+    for command in ('incremental', 'refresh'):
+        run(command, 'p', a, expected=1)
+        assert before == Path('A.ccs').read_bytes()
+    run('execute', 'p', 'target')
+    assert before == Path('A.ccs').read_bytes()
+    check_output(a, b)
+    run('refresh-confirmed', 'p', a)
+    assert rows('status', 'p')[1][16] == 'available'
+    assert rows('compare', 'p')[0] == ['total', '2', '12']
+    assert rows('status', 'p')[0][2] == '1'
+    print('Reused path, matching names, foreign data, alternate donor and explicit recovery passed')
+
+
+with tempfile.TemporaryDirectory() as work:
+    os.chdir(work)
+    a, b = setup()
+    Path('A/image').write_bytes(b'new')
+    Path('A/image').chmod(0o700)
+    run('refresh', 'p', a)
+    assert rows('status', 'p')[0][2] == '1'
+    run('describe', 'p', a, 'New label', 'Updated note')
+    Path('C').mkdir()
+    Path('C/new-copy').write_bytes(b'photo')
+    c = scan('p', 'C')
+    run('verify', 'p')
+    assert rows('status', 'p')[0][2] == '1'
+    assert rows('plan', 'p')[0][-1] == '2'
+    details = rows('plan-details', 'p')[0]
+    assert details[6:] == ['alternate', 'A', '0640', '1650000000123456000', 'B'], details
+    os.rename('B', 'B.offline')
+    assert rows('plan-details', 'p')[0][6] == 'offline'
+    run('execute', 'p', 'target', expected=2)
+    assert not Path('target/album/picture').exists()
+    os.rename('B.offline', 'B')
+    run('execute', 'p', 'target')
+    check_output(a, b)
+    run('execute', 'p', 'target')
+    run('detach', 'p', c)
+    assert rows('status', 'p')[0][2] == '1'
+    run('exclude', 'p', a, 'image')
+    assert rows('status', 'p')[0][2] == '0'
+    run('execute', 'p', 'target', expected=1)
+    run('audit', 'target')
+    print('Frozen metadata, alias set, independent catalog changes and exclusion passed')
+
+if sys.platform == 'linux':
+    with tempfile.TemporaryDirectory() as work:
+        os.chdir(work)
+        Path('A').mkdir()
+        Path('out').mkdir()
+        Path('restore').mkdir()
+        Path('A/Żaba:1').write_bytes(b'upper')
+        Path('A/żaba:1').write_bytes(b'lower')
+        subject = 'A/Żaba:1'
+        kept = b'kept\x00metadata'
+        os.setxattr(subject, 'user.note', kept)
+        os.setxattr(subject, 'user.DosStream.secret:$DATA', b'ignored')
+        os.setxattr(subject, 'user.DosStreamExt.secret', b'ignored')
+        os.setxattr(subject, 'user.DOSATTRIB', b'source-only')
+        run('init', 'p', 'Case-sensitive UTF-8 metadata')
+        a = scan('p', 'A')
+        run('add', 'p', a, 'Żaba:1', 'Żaba:1', 'żaba:1', 'żaba:1')
+        run('approve', 'p')
+        run('preflight', 'p', 'out')
+        run('execute', 'p', 'out')
+        run('restore', 'out', a, 'restore')
+        for root in ('out', 'restore'):
+            assert Path(root, 'Żaba:1').read_bytes() == b'upper'
+            assert Path(root, 'żaba:1').read_bytes() == b'lower'
+            attrs = os.listxattr(Path(root, 'Żaba:1'))
+            assert os.getxattr(Path(root, 'Żaba:1'), 'user.note') == kept
+            assert not any(key.startswith('user.DosStream') for key in attrs)
+            assert 'user.DOSATTRIB' not in attrs
+        records = [json.loads(line) for line in run('export', 'out').splitlines()]
+        attrs = bytes.fromhex(next(r for r in records if r['path'] == 'Żaba:1')['metadata_hex'])
+        assert b'user.DosStream' not in attrs and b'ignored' not in attrs
+        assert b'source-only' in attrs and kept in attrs
+        assert all(r['owner_policy'] == 'numeric' and not r['metadata_partial'] for r in records)
+        print('Case, UTF-8, literal colons, portable attributes and excluded streams passed')

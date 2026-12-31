@@ -55,7 +55,7 @@ with tempfile.TemporaryDirectory() as work:
     assert Path('target/folder/result').read_bytes() == b'AAAA'
     assert rows('list', 'session', a, '')[0][-1] == hashlib.sha512(b'BBBB').hexdigest()
     assert rows('compare', 'session')[0] == ['total', '2', '8']
-    assert rows('status', 'session')[0][2] == '0'
+    assert rows('status', 'session')[0][2] == '1'  # B still supplies the approved bytes
     Path('target/folder/result').write_bytes(b'CCCC')
     run('archive-verify', 'target')
     run('audit', 'target', expected=1)
@@ -99,7 +99,7 @@ with tempfile.TemporaryDirectory() as work:
     run('attach', 'observer', 'D.ccs')
     run('refresh-confirmed', 'curation', d)
     assert rows('status', 'curation')[1][13] == 'current'
-    assert rows('status', 'curation')[0][2] == '0'
+    assert rows('status', 'curation')[0][2] == '1'  # E retains the approved data
     assert rows('status', 'observer')[1][13] == 'changed'
     assert len(rows('list', 'curation', d, '')) == 1
     print('Empty fallback directories, target binding and mass removal guard passed')

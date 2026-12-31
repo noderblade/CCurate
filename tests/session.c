@@ -2,7 +2,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
-#include "ccurate/base.h"
+#include "ccurate/project.h"
 #include <dirent.h>
 #include <ftw.h>
 #include <stdlib.h>
@@ -127,6 +127,160 @@ static void test_cache(char *uuid)
     cc_compare_clear(&summaries);
 }
 
+static void put(const char *path, const char *content)
+{
+    FILE *f = fopen(path, "wb");
+    check(f && fputs(content, f) >= 0 && !fclose(f));
+}
+
+static void scan(char id[37], char *file, char *root)
+{
+    check(!run("scan", "p", file, root, root, ""));
+    check(strlen(output) == 37);
+    memcpy(id, output, 36);
+    id[36] = 0;
+}
+
+/* Corrupt the stamp reference preceding this unique length-prefixed alias
+ * and recompute the project checksum. Structural verification must fail. */
+static void bad_reference(const char *alias)
+{
+    struct stat st;
+    check(!stat("p", &st) && st.st_size > 32);
+    size_t n = st.st_size - 32;
+    uint8_t *raw = malloc(n + 32);
+    FILE *f = fopen("p", "rb");
+    check(raw && f && fread(raw, 1, n, f) == n && !fclose(f));
+    size_t pos = 8;
+    while (pos + strlen(alias) <= n && memcmp(raw + pos, alias, strlen(alias)))
+        pos++;
+    check(pos + strlen(alias) <= n);
+    memset(raw + pos - 8, 0, 4);
+    check(!cc_sha256(raw, n, raw + n));
+    f = fopen("invalid", "wb");
+    check(f && fwrite(raw, 1, n + 32, f) == n + 32 && !fclose(f));
+    free(raw);
+    check(run("verify", "invalid") < 0);
+}
+
+static void test_metadata_flags(void)
+{
+    struct cc_project p = {0};
+    char *file = cc_canonical("metadata");
+    check(file && !cc_project_read("p", &p, &error));
+    check(p.approved && p.n == 2 && p.items[0].n_facts == 2);
+    struct cc_fact *facts = p.items[0].facts;
+    facts[0].meta_flags = CC_META_PARTIAL;
+    check(cc_project_store(file, &p, true, &error) < 0 && access(file, F_OK));
+    facts[0].meta_flags = CC_META_LOCAL_OWNER;
+    facts[1].meta_flags = 4;
+    check(cc_project_store(file, &p, true, &error) < 0 && access(file, F_OK));
+    facts[1].meta_flags = CC_META_PARTIAL;
+    check(!cc_project_store(file, &p, true, &error));
+    cc_project_close(&p);
+    check(!cc_project_read(file, &p, &error));
+    check(p.items[0].facts[0].meta_flags == CC_META_LOCAL_OWNER &&
+          p.items[0].facts[1].meta_flags == CC_META_PARTIAL);
+    cc_project_close(&p);
+    free(file);
+}
+
+static void test_mixed_approval(void)
+{
+    char a[37], b[37], spare[37];
+    job.target = NULL;
+    check(!mkdir("mixed", 0700) && !chdir("mixed"));
+    check(!mkdir("a", 0700) && !mkdir("b", 0700) && !mkdir("spare", 0700));
+    check(!mkdir("out", 0700));
+    put("a/original", "alpha");
+    put("a/lost", "omega");
+    put("b/second-origin", "alpha");
+    check(!run("init", "p", "Mixed approval"));
+    scan(spare, "spare.cci", "spare");
+    scan(a, "a.cci", "a");
+    scan(b, "b.cci", "b");
+    check(!run("add", "p", a, "original", "first", "lost", "second"));
+    check(!run("approve", "p"));
+    check(!run("detach", "p", spare));
+    check(!run("verify", "p"));
+    bad_reference("second-origin");
+    test_metadata_flags();
+
+    /* Neither the replacement at the chosen path nor a new equivalent
+     * discovered later is an authorized byte supplier. */
+    put("a/original", "gamma");
+    put("a/lost", "delta");
+    put("b/new-equivalent", "omega");
+    check(!run("refresh", "p", a));
+    check(!run("refresh", "p", b));
+    check(!run("donors", "p"));
+    check(strstr(output, "available\t1\t5\n") && strstr(output, "unavailable\t1\t5\n"));
+    check(run("execute", "p", "out") == 2);
+    check(strstr(error.message, "Review changed input") && strstr(error.message, "second"));
+    check(!access("out/first", F_OK) && access("out/second", F_OK));
+    check(!run("audit", "out"));
+    check(run("approve", "p") < 0);
+    check(!run("remove", "p", "second"));
+    check(!run("approve", "p"));
+    check(!run("execute", "p", "out"));
+    check(!run("export", "out"));
+    check(strstr(output, "second-origin") && !strstr(output, "new-equivalent"));
+
+    /* A completed output can lose its final live donor. A later offline
+     * placement must still ask for its mount, not for review of the copy. */
+    check(!run("add", "p", b, "new-equivalent", "third"));
+    check(!run("approve", "p"));
+    put("b/second-origin", "other");
+    check(!run("refresh", "p", b));
+    check(!run("unbind", "p", b));
+    check(run("execute", "p", "out") == 2);
+    check(strstr(error.message, "Waiting") && strstr(error.message, "third"));
+    check(!chdir(".."));
+}
+
+static void test_shared_exclusion(void)
+{
+    char a[37], b[37];
+    check(!mkdir("shared", 0700) && !chdir("shared"));
+    check(!mkdir("a", 0700) && !mkdir("b", 0700) && !mkdir("out", 0700));
+    check(!mkdir("b/hide", 0700) && !mkdir("b/hide2", 0700));
+    put("a/x", "one");
+    put("a/y", "two");
+    put("b/hide/copy", "one");
+    put("b/hide2/copy", "two");
+    check(!run("init", "p", "Exclusions"));
+    scan(a, "a.cci", "a");
+    scan(b, "b.cci", "b");
+    check(!run("init", "other", "Other project"));
+    check(!run("attach", "other", "b.cci"));
+    check(!run("add", "p", a, "x", "x", "y", "y"));
+    check(!run("approve", "p"));
+    check(!run("remove", "p", "x"));
+    check(!run("exclude", "other", b, "hide"));
+    check(!run("undo", "p"));
+    struct cc_project p = {0};
+    check(!cc_project_read("p", &p, &error));
+    check(p.n == 2 && !p.approved && !p.items[0].n_facts && p.items[1].n_facts == 2);
+    cc_project_close(&p);
+
+    /* A purged alias also invalidates a live decision. Its sibling with a
+     * similar path prefix was still eligible until the second exclusion. */
+    check(!run("approve", "p"));
+    check(!run("donors", "p") && strstr(output, "replaceable\t1\t3\n"));
+    check(!run("exclude", "other", b, "hide2"));
+    check(run("preflight", "p", "out") < 0);
+    check_empty("out");
+    check(!run("approve", "p"));
+    check(!run("verify", "p"));
+    check(!cc_project_read("p", &p, &error));
+    check(p.n_stamps == 1 && p.items[0].n_facts == 1 && p.items[1].n_facts == 1);
+    cc_project_close(&p);
+    check(!run("execute", "p", "out"));
+    check(!run("export", "out"));
+    check(!strstr(output, "hide/") && !strstr(output, "hide2/"));
+    check(!chdir(".."));
+}
+
 int main(void)
 {
     char temp[] = "/tmp/ccurate-session-XXXXXX";
@@ -183,8 +337,10 @@ int main(void)
     check(result && fread(bytes, 1, sizeof(bytes), result) == 14 && !fclose(result));
     check(!strcmp(bytes, "verified bytes"));
     test_cache(uuid);
+    test_mixed_approval();
+    test_shared_exclusion();
     free(output);
     check(!chdir("/") && !nftw(temp, cleanup, 16, FTW_DEPTH | FTW_PHYS));
-    puts("Snapshot, target replacement, fresh review and aggregate cache checks passed");
+    puts("Snapshot, target, cache, approval, mixed donor and shared exclusion checks passed");
     return 0;
 }

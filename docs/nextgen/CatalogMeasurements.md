@@ -144,3 +144,14 @@ workload. Omitting it limits the test to one catalog. The physical scan
 test uses the regular scanner. The scale driver provides its own
 `cc_enumerate` implementation, so its object must precede the static
 library on the linker command line.
+
+## Binding and approval regression run
+
+A repeat Linux run on 31 December 2026 used `make bench SCALE=17000000 SOURCES=10` with GCC and `-O2`. The updated flags occupy existing bits in a 64-byte row. The physical catalog had 1,565,618,176 bytes for 17,000,000 synthetic unique rows, or 92.10 bytes per row. Build took 105.46 s, opening took 71.5 ms, and independent verification took 33.21 s. Peak process RSS for the complete benchmark was 234,708 KiB. File contents in tmpfs and kernel caches are outside process RSS.
+
+| Warm lookup in one catalog | Samples | Median | p95 | p99 |
+|---|---:|---:|---:|---:|
+| Digest present | 100,000 | 5.35 µs | 8.14 µs | 72.51 µs |
+| Digest absent | 100,000 | 5.33 µs | 8.56 µs | 76.58 µs |
+
+The full-overlap merge consumed 170,000,000 input groups in 52.15 s through ten independent handles on this one file. It produced 17,000,000 unique contents. Other tests ran concurrently. These measurements do not predict cold SSD latency, disk scan time, a ten-drive deployment or the memory footprint of a 17-million-placement project.

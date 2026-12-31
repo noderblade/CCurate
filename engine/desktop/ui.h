@@ -35,8 +35,25 @@ enum field {
     catalog_size,
     note,
     n_dirs,
-    field_count
+    field_count,
+    scan_timestamp,
+    empty_files,
+    binding_state,
+    expected_volume,
+    observed_volume,
+    bound_path
 };
+
+static inline gboolean binding_conflict(char **source)
+{
+    return source && g_strv_length(source) > bound_path &&
+           !strcmp(source[binding_state], "conflict");
+}
+
+static inline const char *review_root(char **source)
+{
+    return binding_conflict(source) ? source[bound_path] : source[root];
+}
 
 struct desk {
     GtkWidget *window, *body, *status, *project_title, *activity, *tree;

@@ -1,7 +1,7 @@
-#include "ccurate/project.h"
+#include "approval.h"
+#include "ccurate/binding.h"
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 int cc_source_id(struct cc_project *p, const char *uuid)
@@ -27,8 +27,7 @@ int cc_open_sources(struct cc_project *p, struct cc_error *err)
             return cc_fail(err, "Unexpected source at %s", s->file);
         if (strcmp(s->token, s->info->token))
             p->stale = true;
-        struct stat st;
-        s->online = *s->binding && !lstat(s->binding, &st) && S_ISDIR(st.st_mode);
+        cc_check_binding(s);
         /* Ambiguous saved bindings need a fresh explicit selection. */
         if (s->online)
             for (size_t j = 0; j < i; j++)
@@ -37,19 +36,30 @@ int cc_open_sources(struct cc_project *p, struct cc_error *err)
                     s->online = false;
                 }
     }
-    if (p->missing || p->stale)
+    if (p->missing)
         p->approved = false;
-    /* A project view is valid only for this plan revision and this ordered
-     * set of source publications. Layout edits alone keep the revision. */
-    char *tokens = calloc(p->count + 1, 37);
+    if (cc_reconcile_approval(p, err))
+        return -1;
+    /* Bind review to this revision, publication set and observed mounts.
+     * Layout edits alone keep the revision. Hints stay local to this job. */
+    const size_t stride = 37 + sizeof(struct cc_root_hint);
+    if (p->count > (SIZE_MAX - 37) / stride)
+        return cc_fail(err, "Too many sources");
+    size_t length = 37 + p->count * stride;
+    char *tokens = calloc(1, length);
     if (!tokens)
         return cc_fail(err, "Cannot verify project snapshot");
     memcpy(tokens, p->revision, 37);
-    for (size_t i = 0; i < p->count; i++)
-        if (p->sources[i].info)
-            memcpy(tokens + 37 * (i + 1), p->sources[i].info->token, 37);
+    for (size_t i = 0; i < p->count; i++) {
+        const struct cc_source *s = &p->sources[i];
+        if (!s->info)
+            continue;
+        char *slot = tokens + 37 + i * stride;
+        memcpy(slot, s->info->token, 37);
+        memcpy(slot + 37, &s->observed, sizeof(s->observed));
+    }
     uint8_t digest[32];
-    int rc = cc_sha256(tokens, (p->count + 1) * 37, digest);
+    int rc = cc_sha256(tokens, length, digest);
     free(tokens);
     if (rc)
         return cc_fail(err, "Cannot verify project snapshot");
@@ -108,17 +118,23 @@ bool cc_covered(struct cc_project *p, const struct cc_entry *e, size_t source)
 
 /* Ensure that an ancestor sorts before all its descendants and immediately
  * before the first of them, including when names contain arbitrary bytes. */
-static int path_order(const void *x, const void *y)
+int cc_path_order(const char *left, const char *right)
 {
-    const struct cc_selection *a = *(struct cc_selection *const *)x;
-    const struct cc_selection *b = *(struct cc_selection *const *)y;
-    const unsigned char *l = (void *)a->dest, *r = (void *)b->dest;
+    const unsigned char *l = (const unsigned char *)left;
+    const unsigned char *r = (const unsigned char *)right;
     while (*l && *l == *r) {
         ++l;
         ++r;
     }
     int u = *l == '/' ? 1 : *l ? *l + 1 : 0, v = *r == '/' ? 1 : *r ? *r + 1 : 0;
     return u - v;
+}
+
+static int destination_order(const void *x, const void *y)
+{
+    const struct cc_selection *a = *(struct cc_selection *const *)x;
+    const struct cc_selection *b = *(struct cc_selection *const *)y;
+    return cc_path_order(a->dest, b->dest);
 }
 
 int cc_plan_check(struct cc_project *p, struct cc_error *err)
@@ -132,7 +148,7 @@ int cc_plan_check(struct cc_project *p, struct cc_error *err)
         return cc_fail(err, "Cannot allocate plan validation");
     for (size_t i = 0; i < p->n; i++)
         order[i] = p->items + i;
-    qsort(order, p->n, sizeof(*order), path_order);
+    qsort(order, p->n, sizeof(*order), destination_order);
     int rc = 0;
     for (size_t i = 0; i < p->n; i++) {
         struct cc_selection *a = order[i];
@@ -222,6 +238,7 @@ void cc_forget(struct cc_project *p)
     struct cc_delta *d = &p->edit;
     if (d->saved)
         for (size_t i = 0; i < d->n; i++) {
+            cc_drop_facts(&d->saved[i]);
             free(d->saved[i].path);
             free(d->saved[i].dest);
         }
@@ -398,6 +415,8 @@ int cc_matches(struct cc_project *p, const struct cc_key *key, struct cc_placeme
             return cc_fail(err, "Out of memory");
         item->origins = list;
         for (uint64_t nth = 0; nth < g.count; nth++) {
+            if (cc_cancelled)
+                return cc_fail(err, "Origin lookup cancelled");
             uint64_t row;
             struct cc_origin *o = list + item->count++;
             *o = (struct cc_origin){.root = (char *)s->info->root,
@@ -502,12 +521,12 @@ static int correct_donors(struct cc_project *p, struct cc_placement *items, stru
         }
     }
     for (size_t i = 0; i < p->count; i++) {
-        const struct cc_source *s = p->sources + i;
+        struct cc_source *s = p->sources + i;
         struct observed *list = sources + i;
         if (!list->n || !s->online)
             continue;
         struct cc_error problem = {0};
-        if (cc_catalog_correct(s->file, s->binding, list->paths, list->n, &problem))
+        if (cc_correct_bound(s, list->paths, list->n, &problem))
             rc = cc_fail(err, "Review source %s before resuming: %s", s->uuid, problem.message);
     }
 done:
@@ -523,24 +542,46 @@ int cc_plan_run(struct cc_project *p, const struct cc_target *target, struct cc_
         return cc_fail(err, "No placements or a linked catalog is missing");
     if (target && !p->approved)
         return cc_fail(err, "Review and approve the current plan first");
-    struct cc_placement *items = calloc(target ? p->n : 1, sizeof(*items));
+    if (!target) {
+        /* Recapture only decisions that the user changed. In particular,
+         * a second approval must not rewrite already executed provenance. */
+        for (size_t i = 0; i < p->n; i++) {
+            struct cc_selection *a = &p->items[i];
+            if (cc_cancelled)
+                return cc_fail(err, "Approval cancelled");
+            if (a->n_facts) {
+                int available = cc_any_donor(p, a, NULL, err);
+                if (available < 0)
+                    return -1;
+                if (!available)
+                    return cc_fail(err, "Review changed input for %s", a->dest);
+                continue;
+            }
+            struct cc_placement item = {0};
+            int bad = resolve(p, a, &item, err) || cc_capture(p, a, &item, err);
+            cc_drop_placement(&item);
+            if (bad)
+                return -1;
+        }
+        for (size_t i = 0; i < p->count; i++)
+            memcpy(p->sources[i].token, p->sources[i].info->token, 37);
+        p->approved = true;
+        return 0;
+    }
+    struct cc_placement *items = calloc(p->n, sizeof(*items));
     if (!items)
         return cc_fail(err, "Out of memory");
     int rc = 0;
     for (size_t i = 0; i < p->n; i++) {
-        struct cc_placement *item = items + (target ? i : 0);
-        rc = resolve(p, &p->items[i], item, err);
-        if (!target)
-            cc_drop_placement(item);
+        if (cc_cancelled) {
+            rc = cc_fail(err, "Transfer cancelled");
+            break;
+        }
+        rc = cc_materialize(p, &p->items[i], items + i, err);
         if (rc)
             break;
     }
-    if (!rc && !target) {
-        for (size_t i = 0; i < p->count; i++)
-            memcpy(p->sources[i].token, p->sources[i].info->token, 37);
-        p->approved = true;
-    }
-    if (!rc && target && target->execute) {
+    if (!rc && target->execute) {
         struct publication pub = {p, target->file};
         rc = cc_execute_bound(target->root, items, p->n, target->expected, target->fd, bind_target,
                               &pub, err);
@@ -561,12 +602,26 @@ int cc_plan_run(struct cc_project *p, const struct cc_target *target, struct cc_
                     "Review sources and the project before retrying. Failed to revoke approval: %s",
                     *problem.message ? problem.message : "Project changed");
             cc_project_close(&stale);
+        } else if (rc == 2) {
+            for (size_t i = 0; i < p->n; i++) {
+                if (!items[i].origins->waiting)
+                    continue;
+                int available = cc_any_donor(p, p->items + i, items + i, err);
+                if (available < 0) {
+                    rc = -1;
+                    break;
+                }
+                if (!available) {
+                    cc_fail(err, "Review changed input for %s. No approved donor remains",
+                            items[i].dest);
+                    break;
+                }
+            }
         }
-    } else if (!rc && target)
+    } else if (!rc)
         rc = cc_preflight(target->root, items, p->n, err);
-    if (target)
-        for (size_t i = 0; i < p->n; i++)
-            cc_drop_placement(items + i);
+    for (size_t i = 0; i < p->n; i++)
+        free(items[i].origins);
     free(items);
     return rc;
 }

@@ -1,4 +1,34 @@
 #include "internal.h"
+#include <string.h>
+
+static uint32_t le32(const uint8_t *p)
+{
+    return p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+bool cc_metadata_valid(const struct cc_entry *e)
+{
+    if (!e) {
+        return false;
+    }
+    size_t n = e->metadata_size;
+    const uint8_t *p = e->metadata;
+    if (n && !p) {
+        return false;
+    }
+    while (n) {
+        if (n < 8) {
+            return false;
+        }
+        size_t name = le32(p), size = le32(p + 4);
+        if (!name || name > n - 8 || size > n - 8 - name || memchr(p + 8, 0, name)) {
+            return false;
+        }
+        n -= 8 + name + size;
+        p += 8 + name + size;
+    }
+    return true;
+}
 
 #ifndef _WIN32
 #include <openssl/evp.h>
@@ -99,15 +129,13 @@ static int creation_group(int fd, gid_t *group)
     if (!group) {
         return 0;
     }
-#ifdef __APPLE__
     struct stat st;
-    if (fstat(fd, &st)) {
+    if (fstat(fd, &st))
         return -1;
-    }
+#ifdef __APPLE__
     *group = st.st_gid;
 #else
-    (void)fd;
-    *group = getegid();
+    *group = st.st_mode & S_ISGID ? st.st_gid : getegid();
 #endif
     return 0;
 }
@@ -171,13 +199,23 @@ int cc_restore_parent(int root, const char *rel, struct cc_parent *parent, gid_t
     return walk_parent(root, rel, false, parent, group);
 }
 
+int cc_open_read(int parent, const char *name)
+{
+#ifdef O_NOATIME
+    int fd = openat(parent, name, CC_READ_FLAGS | O_NOATIME);
+    if (fd >= 0 || (errno != EPERM && errno != EINVAL && errno != EOPNOTSUPP))
+        return fd;
+#endif
+    return openat(parent, name, CC_READ_FLAGS);
+}
+
 int cc_open_input(int root, const char *rel)
 {
     struct cc_parent parent;
     if (cc_walk_parent(root, rel, false, &parent)) {
         return -1;
     }
-    int fd = openat(parent.fd, parent.leaf, CC_READ_FLAGS);
+    int fd = cc_open_read(parent.fd, parent.leaf);
     int saved = errno;
     close(parent.fd);
     errno = saved;
@@ -222,30 +260,33 @@ int cc_verify_path(int root, const char *path, const struct cc_entry *e, struct 
     return rc;
 }
 
-static uint32_t le32(const uint8_t *p)
+/* Only portable user attributes are replayed across operating systems.
+ * Platform annotations remain in the catalog and in the origin report. */
+static bool recorded_only(const uint8_t *name, size_t n)
 {
-    return p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    if (cc_alternate_stream(name, n))
+        return true;
+#ifndef __APPLE__
+    if (n > 10 && !memcmp(name, "com.apple.", 10))
+        return true;
+#endif
+    return (n == 16 && !memcmp(name, "security.selinux", 16)) ||
+           (n == 14 && !memcmp(name, "user.DOSATTRIB", 14));
 }
 
-bool cc_metadata_valid(const struct cc_entry *e)
+/* Call after validating the attribute list. */
+bool cc_log_only(const struct cc_entry *e)
 {
     size_t n = e->metadata_size;
     const uint8_t *p = e->metadata;
-    if (n && !p) {
-        return false;
-    }
     while (n) {
-        if (n < 8) {
-            return false;
-        }
         size_t name = le32(p), size = le32(p + 4);
-        if (!name || name > n - 8 || size > n - 8 - name || memchr(p + 8, 0, name)) {
-            return false;
-        }
+        if (recorded_only(p + 8, name))
+            return true;
         n -= 8 + name + size;
         p += 8 + name + size;
     }
-    return true;
+    return false;
 }
 
 static bool supported(const uint8_t *name, size_t n)
@@ -275,14 +316,15 @@ static bool supported(const uint8_t *name, size_t n)
 
 bool cc_metadata_supported(const struct cc_entry *e)
 {
-    if (!cc_metadata_valid(e) || e->mode & 07000 || e->uid != geteuid()) {
+    if (!cc_metadata_valid(e) || e->meta_flags & CC_META_PARTIAL || e->mode & 07000 ||
+        (!(e->meta_flags & CC_META_LOCAL_OWNER) && e->uid != geteuid())) {
         return false;
     }
     const uint8_t *p = e->metadata;
     size_t n = e->metadata_size;
     while (n) {
         size_t name = le32(p), size = le32(p + 4);
-        if (!supported(p + 8, name)) {
+        if (!recorded_only(p + 8, name) && !supported(p + 8, name)) {
             return false;
         }
         n -= 8 + name + size;
@@ -305,7 +347,9 @@ int cc_metadata(int fd, const struct cc_entry *e, bool apply, struct cc_error *e
 {
     struct stat s;
     struct timespec t[2] = {timestamp(e->atime_ns), timestamp(e->mtime_ns)};
-    if (fstat(fd, &s) || (e->mode & 07000) || s.st_uid != e->uid || s.st_gid != e->gid) {
+    bool local = e->meta_flags & CC_META_LOCAL_OWNER;
+    if (fstat(fd, &s) || (e->mode & 07000) || (e->meta_flags & CC_META_PARTIAL) ||
+        (local ? s.st_uid != geteuid() : s.st_uid != e->uid || s.st_gid != e->gid)) {
         return cc_fail(err, "Ownership or privileged mode needs explicit resolution: %s", e->path);
     }
     if (!cc_metadata_valid(e)) {
@@ -315,9 +359,9 @@ int cc_metadata(int fd, const struct cc_entry *e, bool apply, struct cc_error *e
     size_t n = e->metadata_size;
     while (n) {
         size_t name = le32(p), size = le32(p + 4);
-        bool match = false;
+        bool match = recorded_only(p + 8, name);
 #if defined(__linux__) || defined(__APPLE__)
-        if (supported(p + 8, name)) {
+        if (!match && supported(p + 8, name)) {
             char *key = strndup((const char *)p + 8, name);
             void *data = malloc(size ? size : 1);
 #ifdef __APPLE__

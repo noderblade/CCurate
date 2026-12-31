@@ -63,11 +63,17 @@ $(OUT)/catalog-test: tests/catalog.c $(lib)
 	$(compile) $< $(lib) $(LDFLAGS) -lcrypto -lzstd -lm $(LDLIBS) -o $@
 $(OUT)/transfer-test: tests/next_transfer.c $(lib)
 	$(compile) $< $(lib) $(LDFLAGS) -lcrypto -lzstd -lm $(LDLIBS) -o $@
+$(OUT)/root-test: tests/root.c $(lib)
+	$(compile) $< $(lib) $(LDFLAGS) -lcrypto -lzstd -lm $(LDLIBS) -o $@
+$(OUT)/volume-test: tests/volume.c $(lib)
+	$(compile) $< $(lib) $(LDFLAGS) -lcrypto -lzstd -lm $(LDLIBS) -o $@
 $(OUT)/session-test: tests/session.c $(lib)
 	$(compile) $< $(lib) $(LDFLAGS) -lcrypto -lzstd -lm $(LDLIBS) -o $@
 $(OUT)/catalog-scale: tests/next_catalog_scale.c $(lib)
 	$(compile) $< $(lib) $(LDFLAGS) -lcrypto -lzstd -lm $(LDLIBS) -o $@
-check: cli $(OUT)/catalog-test $(OUT)/transfer-test $(OUT)/session-test
+check: cli $(OUT)/root-test $(OUT)/volume-test $(OUT)/catalog-test $(OUT)/transfer-test $(OUT)/session-test
+	$(OUT)/root-test
+	$(OUT)/volume-test
 	$(OUT)/catalog-test
 	$(OUT)/transfer-test
 	$(OUT)/session-test
@@ -79,6 +85,7 @@ check-media: cli media
 	python3 tests/media.py $(OUT)/ccurate
 check-fault: cli
 	python3 tests/fault.py $(OUT)/ccurate
+	python3 tests/binding.py $(OUT)/ccurate
 check-gui: all
 	GSK_RENDERER=cairo GTK_A11Y=none $(OUT)/ccurate-gui --smoke
 bench: $(OUT)/catalog-scale
@@ -93,7 +100,7 @@ clean:
 	$(RM) -r -- "$(OUT)"
 -include $(core:.o=.d) $(cli:.o=.d) $(desktop:.o=.d) $(media:.o=.d)
 
--include $(OUT)/catalog-test.d $(OUT)/transfer-test.d $(OUT)/session-test.d $(OUT)/catalog-scale.d
+-include $(OUT)/root-test.d $(OUT)/volume-test.d $(OUT)/catalog-test.d $(OUT)/transfer-test.d $(OUT)/session-test.d $(OUT)/catalog-scale.d
 
 .PHONY: check-desktop
 check-desktop: all

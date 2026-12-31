@@ -56,9 +56,58 @@ static int status(struct cc_project *p, struct cc_error *err)
                 info->files, info->groups, info->logical_bytes, info->unique_bytes,
                 info->unverified, (intmax_t)st.st_size);
         escaped(info->note);
-        fprintf(cc_output(), "\t%" PRIu64 "\t%s\t%" PRId64 "\t%" PRIu64 "\n", info->dirs,
+        fprintf(cc_output(), "\t%" PRIu64 "\t%s\t%" PRId64 "\t%" PRIu64, info->dirs,
                 strcmp(s->token, info->token) ? "changed" : "current", info->scanned, info->empty);
+        fprintf(cc_output(), "\t%s\t%s\t%s\t",
+                s->volume_conflict ? "conflict"
+                : s->online        ? "available"
+                                   : "offline",
+                s->volume, s->observed.volume);
+        escaped(s->binding);
+        fputc('\n', cc_output());
     }
+    return 0;
+}
+
+/* Resolve only visible placements. Availability here is advisory. The
+ * transfer still opens, hashes and verifies the actual supplier. */
+static int plan_details(struct cc_project *p, const struct cc_selection *a, struct cc_error *err)
+{
+    if (!a->n_facts) {
+        fputs("\tdraft", cc_output());
+        return 0;
+    }
+    const struct cc_stamp *original = &p->stamps[a->facts[0].stamp];
+    const char *state = a->kind == CC_DIR ? "directory" : "review";
+    const struct cc_source *supplier = NULL;
+    for (uint32_t j = 0; a->kind != CC_DIR && j < a->n_facts; ++j) {
+        const struct cc_stamp *stamp = &p->stamps[a->facts[j].stamp];
+        const struct cc_source *s = &p->sources[stamp->source];
+        if (!s->info) {
+            if (!supplier)
+                state = "missing";
+            continue;
+        }
+        int eligible = cc_approved_donor(p, a, j, err);
+        if (eligible < 0)
+            return -1;
+        if (!eligible)
+            continue;
+        if (!supplier) {
+            supplier = s;
+            state = "offline";
+        }
+        if (s->online) {
+            supplier = s;
+            state = j ? "alternate" : "selected";
+            break;
+        }
+    }
+    fprintf(cc_output(), "\t%s\t", state);
+    escaped(original->label);
+    fprintf(cc_output(), "\t%04o\t%" PRId64 "\t", a->facts[0].mode & 07777, a->facts[0].mtime_ns);
+    if (supplier)
+        escaped(supplier->info->label);
     return 0;
 }
 
@@ -74,8 +123,11 @@ static int print_row(struct cc_project *p, int id, struct cc_entry *e, struct cc
     }
     fprintf(cc_output(), "row\t%s\t", names[e->kind]);
     escaped(e->path);
-    fprintf(cc_output(), "\t%" PRIu64 "\t%d\t%" PRIu64 "\t%" PRIu64 "\t%d\t%" PRId64 "\t%s\n",
+    fprintf(cc_output(), "\t%" PRIu64 "\t%d\t%" PRIu64 "\t%" PRIu64 "\t%d\t%" PRId64 "\t%s",
             e->key.size, e->verified, paths, sources, cc_covered(p, e, id), e->mtime_ns, hash);
+    if (e->meta_flags & CC_META_PARTIAL)
+        fputs("\tpartial", cc_output());
+    fputc('\n', cc_output());
     return 0;
 }
 
@@ -262,20 +314,26 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
             goto bad;
         return cc_content(p, offset, limit, show_content, p, err);
     }
-    if (!strcmp(op, "plan") && (n == 0 || n == 2)) {
+    bool detailed = !strcmp(op, "plan-details");
+    if ((detailed || !strcmp(op, "plan")) && (n == 0 || n == 2)) {
         if (n && (decimal(args[0], &offset) || decimal(args[1], &limit)))
             goto bad;
         for (uint64_t i = offset; i < p->n && i - offset < limit; i++) {
             struct cc_selection *a = p->items + i;
             uint64_t paths = 1, sources;
-            if (a->kind == CC_FILE && a->key.size &&
-                cc_matches(p, &a->key, NULL, &paths, &sources, err))
+            if (a->n_facts)
+                paths = a->n_facts;
+            else if (a->kind == CC_FILE && a->key.size &&
+                     cc_matches(p, &a->key, NULL, &paths, &sources, err))
                 return -1;
             fprintf(cc_output(), "item\t");
             escaped(a->dest);
             fprintf(cc_output(), "\t%" PRIu64 "\t%s\t", a->key.size, p->sources[a->source].uuid);
             escaped(a->path);
-            fprintf(cc_output(), "\t%" PRIu64 "\n", paths);
+            fprintf(cc_output(), "\t%" PRIu64, paths);
+            if (detailed && plan_details(p, a, err))
+                return -1;
+            fputc('\n', cc_output());
         }
         return 0;
     }

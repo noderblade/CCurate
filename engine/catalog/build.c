@@ -1,6 +1,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include "ccurate/root.h"
 #include "private.h"
 
 #include <errno.h>
@@ -110,7 +111,7 @@ int cc_builder_push(struct cc_builder *b, const struct cc_entry *e, uint32_t par
     cc_put32(b->frame + 4 * b->frame_rows, b->length);
     uint8_t *p = b->frame + b->length;
     cc_put32(p, parent);
-    cc_put32(p + 4, (uint32_t)e->kind | ((uint32_t)e->verified << 8));
+    cc_put32(p + 4, (uint32_t)e->kind | ((uint32_t)e->verified << 8) | (e->meta_flags << 9));
     cc_put32(p + 8, e->mode);
     cc_put32(p + 12, e->uid);
     cc_put32(p + 16, e->gid);
@@ -503,12 +504,14 @@ static bool uuid_filename(const char *file, char id[37])
     return true;
 }
 
-static int scan(const char *file, const char *root, const char *label, const char *note,
-                const char *const *exclude, size_t n, bool force, bool confirmed,
-                struct cc_error *err)
+int cc_scan_guarded(const char *file, const char *root, const char *label, const char *note,
+                    const char *const *exclude, size_t n, bool force, bool confirmed,
+                    const struct cc_root_hint *expected, struct cc_root_hint *observed,
+                    struct cc_error *err)
 {
     struct cc_catalog *old = NULL;
-    struct cc_builder b = {.confirmed = confirmed};
+    struct cc_builder b = {
+        .confirmed = confirmed, .expected_root = expected, .observed_root = observed};
     struct stat st;
     if (lstat(file, &st) == 0) {
         if (cc_catalog_open(file, &old, err)) {
@@ -591,13 +594,13 @@ int cc_catalog_describe(const char *file, const char *label, const char *note, s
 int cc_scan(const char *file, const char *root, const char *label, const char *note,
             const char *const *exclude, size_t n, bool force, struct cc_error *err)
 {
-    return scan(file, root, label, note, exclude, n, force, false, err);
+    return cc_scan_guarded(file, root, label, note, exclude, n, force, false, NULL, NULL, err);
 }
 
 int cc_scan_confirmed(const char *file, const char *root, const char *label, const char *note,
                       const char *const *exclude, size_t n, bool force, struct cc_error *err)
 {
-    return scan(file, root, label, note, exclude, n, force, true, err);
+    return cc_scan_guarded(file, root, label, note, exclude, n, force, true, NULL, NULL, err);
 }
 
 int cc_apply_corrections(const char *file, struct cc_catalog *old, struct cc_update *updates,

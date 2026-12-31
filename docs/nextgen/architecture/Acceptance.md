@@ -11,7 +11,7 @@ This document maps the approved [102 product requirements](../Requirements.md), 
 | SRC-01 through SRC-04 | Binding and catalog | Inspect a read-only network root. Move the sealed file across systems and reconnect at a different path. Detect duplicate UUIDs. No device change generates a new observation. |
 | SRC-05 through SRC-07 | Binding, project and executor | Test clone, wrong root, empty mount directory and missing catalog. Finish offline approval with no target. Verify that preflight creates nothing on the target. |
 | SCN-01 through SCN-04 | Scanner and publication | Preview exclusions, purge offline, check every index, invalidate affected approvals and require rescan after removing the rule. |
-| SCN-05 through SCN-10 | Observation and metadata | Exercise invalid UTF-8, large files, empty objects, permissions, links, time precision, missing streams, partial listings and retry. Show separate listing, hash and metadata progress. |
+| SCN-05 through SCN-10 | Observation and metadata | Exercise invalid UTF-8, large files, empty objects, permissions, links, time precision, ignored alternate streams, partial listings and retry. Show separate listing, hash and metadata progress. |
 | SCN-11 through SCN-12 | Publication and evidence | Change A twice, including during a read. No historical hash or eligible stale donor remains. Confirm all visible scopes update. |
 | CMP-01 through CMP-07 | Merge, membership and query | Compare selected read-only catalogs offline. Verify full-digest anomalies, aliases, pair weights, path coverage and a missing source. |
 | CMP-08 through CMP-13 | Usage and comparisons | Exercise every usage scope, selection and filter independently. Cross-check all 45 undirected pairs, exact sets, directional details and path versus source distributions. |
@@ -69,7 +69,7 @@ Run native builds and tests for Linux Wayland and X11, Windows and macOS. Qualif
 | Platform | Risk to demonstrate | Disposition before explicit acceptance |
 |---|---|---|
 | Linux | Wayland cross-window DnD, mixed DPI, input methods, read-only media, ACLs, arbitrary bytes, confined creation and directory durability | This is the reference behavior. A working X11 session alone does not qualify Wayland. |
-| Windows | The [experimental port](https://github.com/noderblade/CCurate/blob/8d526be6f871b633c3cd29cb675d55bcb12f0654/docs/WINDOWS_PORT.md) has stream, security descriptor, directory durability and preview differences. | Exercise actual alternate streams, owner and permission outcomes, interrupted publication and decoder containment. Report missing guarantees with examples. Do not mark missing required data as fully secured. |
+| Windows | The native engine must handle ordinary file bytes, exact UTF-8 names on capable volumes, times, locks, interruption and durable publication. | Exclude Windows alternate streams and native ACL replication. Validate Linux-style permission mapping or explicit omission of foreign permissions. Keep the Linux baseline intact. |
 | macOS | Packaging, native drag, VoiceOver, Unicode name equivalence, resource forks, attributes and durable publication are unproved. | Require actual builds and fixtures. Retain original spellings. Block collisions pending mapping and present unsupported metadata decisions. |
 | Network and removable storage | Binding drift, interrupted reads, uncertain locks, replacement and flush guarantees | Index accessible mounted roots. Revalidate uncertain writes or stop them. Explain a local working-copy option when the catalog location cannot publish safely. |
 

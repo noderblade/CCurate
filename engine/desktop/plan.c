@@ -261,8 +261,27 @@ static void plan_rows(struct desk *d, struct page *p, char **lines, const char *
         g_autofree char *bytes = size_text(entry[2]);
         GtkWidget *group = column(box, 5);
         gtk_widget_add_css_class(group, "card");
-        caption(group, "small", "%s    ·    %s original paths", bytes, entry[5]);
-        caption(group, "sub", "%s    /    %s", s ? s[label] : entry[3], entry[4]);
+        GtkWidget *facts = row(group, 10);
+        caption(facts, "small", "%s    ·    %s original paths", bytes, entry[5]);
+        if (g_strv_length(entry) >= 11) {
+            const char *state = entry[6];
+            if (!strcmp(state, "alternate"))
+                caption(facts, "mint", "Alternate available    /    %s", entry[10]);
+            else if (!strcmp(state, "selected"))
+                caption(facts, "mint", "Source available    /    %s", entry[10]);
+            else if (!strcmp(state, "offline"))
+                caption(facts, "gold", "Offline    /    Connect %s", entry[10]);
+            else if (!strcmp(state, "review"))
+                caption(facts, "gold", "No approved source matches. Review this item.");
+            else if (!strcmp(state, "missing"))
+                caption(facts, "gold", "Locate missing catalog");
+            else
+                caption(facts, "sub", "Approved folder");
+            caption(group, "sub", "Approved    /    %s    /    %s    ·    Mode %s", entry[7],
+                    entry[4], entry[8]);
+        } else {
+            caption(group, "sub", "%s    /    %s", s ? s[label] : entry[3], entry[4]);
+        }
         GtkWidget *line = row(group, 6);
         g_autofree char *display = g_utf8_make_valid(entry[1], -1);
         GtkWidget *edit = input(line, "Destination", display);
@@ -417,11 +436,11 @@ void transfer(struct page *p)
             caption(box, "sub", "Choose source files and use F5 to add them.");
         else {
             if (d->unavailable)
-                caption(box, "gold", "Review missing or changed catalogs before approval.");
+                caption(box, "gold", "Locate missing catalogs before approval.");
             if (!d->approved)
                 command(box, p, "Validate and approve plan", "approve");
             g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
-            request(d, p, plan_rows, "plan", d->project, offset, "100", NULL);
+            request(d, p, plan_rows, "plan-details", d->project, offset, "100", NULL);
         }
         return;
     } else if (p->type == archive) {

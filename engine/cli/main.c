@@ -36,7 +36,7 @@ static const char help[] =
     "ccurate move PROJECT OUTPUT_PATH NEW_PATH\n"
     "ccurate undo|redo PROJECT\n"
     "ccurate remove PROJECT OUTPUT_PATH\n"
-    "ccurate plan PROJECT [OFFSET LIMIT]\n"
+    "ccurate plan|plan-details PROJECT [OFFSET LIMIT]\n"
     "ccurate preflight|execute PROJECT TARGET\n"
     "ccurate verify PROJECT_OR_CATALOG\n"
     "ccurate archive-verify TARGET\n"

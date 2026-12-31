@@ -1,6 +1,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include "ccurate/root.h"
 #include "private.h"
 
 #include <dirent.h>
@@ -37,7 +38,7 @@ struct scan {
     struct directory *head, *tail;
     struct cc_builder *builder;
     struct cc_catalog *old;
-    bool force, same_binding, evidence;
+    bool force, trusted_root, evidence;
     uint64_t retained, previous, end;
     int64_t last_progress;
 };
@@ -85,6 +86,8 @@ static int attributes(int fd, struct cc_entry *e)
     int rc = -1;
     for (char *p = keys; p < keys + len; p += strlen(p) + 1) {
         size_t n = strlen(p);
+        if (cc_alternate_stream(p, n))
+            continue;
         ssize_t size = read_key(fd, p, NULL, 0);
         if (size < 0 || (uint64_t)size + 8 + n + e->metadata_size > CC_FRAME_MAX) {
             goto done;
@@ -115,13 +118,22 @@ done:
 #endif
 }
 
+static void capture_attributes(int fd, struct cc_entry *e)
+{
+    if (attributes(fd, e)) {
+        e->meta_flags |= CC_META_PARTIAL;
+        cc_progress("Incomplete extended metadata for %s. File bytes are checked separately.\n",
+                    e->path ? e->path : "source entry");
+    }
+}
+
 static int file_read(struct scan *s, int parent, const char *name, const struct stat *st,
                      struct cc_entry *e, struct cc_error *err)
 {
     int flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
 #ifdef O_NOATIME
     int fd = openat(parent, name, flags | O_NOATIME);
-    if (fd < 0 && (errno == EPERM || errno == EINVAL)) {
+    if (fd < 0 && (errno == EPERM || errno == EINVAL || errno == EOPNOTSUPP)) {
         fd = openat(parent, name, flags);
     }
 #else
@@ -133,10 +145,10 @@ static int file_read(struct scan *s, int parent, const char *name, const struct 
     int rc = 0;
     struct stat snapshot;
     if (fstat(fd, &snapshot) || !unchanged(st, &snapshot) ||
-        (flock(fd, LOCK_SH | LOCK_NB) && errno != ENOTSUP && errno != ENOSYS) ||
-        attributes(fd, e)) {
+        (flock(fd, LOCK_SH | LOCK_NB) && errno != ENOTSUP && errno != ENOSYS)) {
         goto done;
     }
+    capture_attributes(fd, e);
     bool reuse = false;
     struct cc_key key = {0};
     if (s->old && !s->force) {
@@ -231,7 +243,7 @@ static int root_evidence(struct scan *s, const struct cc_entry *e, struct cc_err
         s->previous++;
         if (match) {
             s->retained++;
-            if (s->same_binding || !s->old->info.groups) {
+            if (s->trusted_root || !s->old->info.groups) {
                 s->evidence = true;
             }
             break;
@@ -314,6 +326,7 @@ static void record_stat(int fd, const char *name, struct stat st, struct cc_entr
         e->btime_ns = ns((struct timespec){extra.stx_btime.tv_sec, extra.stx_btime.tv_nsec});
     }
 #elif defined(__APPLE__)
+    e->meta_flags |= CC_META_LOCAL_OWNER;
     e->btime_ns = ns(st.st_birthtimespec);
 #endif
 }
@@ -342,13 +355,11 @@ static int observe(struct scan *s, int fd, const char *name, struct cc_error *er
             goto done;
         }
         int child = openat(fd, name, O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-        if (child < 0 || attributes(child, &e)) {
-            if (child >= 0) {
-                close(child);
-            }
+        if (child < 0) {
             cc_fail(err, "Incomplete directory observation at %s", e.path);
             goto done;
         }
+        capture_attributes(child, &e);
         close(child);
     } else if (S_ISREG(st.st_mode)) {
         e.kind = CC_FILE;
@@ -483,7 +494,10 @@ int cc_scan_inventory(struct cc_builder *b, struct cc_catalog *old, bool force,
                       struct cc_error *err)
 {
     bool same = old && !strcmp(b->info.root, old->info.root);
-    struct scan s = {.builder = b, .old = old, .same_binding = same, .force = force || !same};
+    struct scan s = {.builder = b,
+                     .old = old,
+                     .trusted_root = same && !b->expected_root,
+                     .force = force || !same};
     struct stat st;
     s.root = open(b->info.root, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     if (s.root < 0 || fstat(s.root, &st)) {
@@ -495,6 +509,18 @@ int cc_scan_inventory(struct cc_builder *b, struct cc_catalog *old, bool force,
     b->guarded = true;
     b->source_fd = s.root;
     b->source_snapshot = st;
+    if (b->observed_root) {
+        if (cc_root_observe(s.root, b->observed_root))
+            return cc_fail(err, "Cannot identify the mounted root");
+        enum cc_root_state state = cc_root_compare(b->expected_root, b->observed_root);
+        if (state == CC_ROOT_CONFLICT ||
+            (b->confirmed && b->expected_root &&
+             memcmp(b->expected_root, b->observed_root, sizeof(*b->expected_root))))
+            return cc_fail(err, "The mounted root changed. Verify the source again");
+        s.trusted_root = state == CC_ROOT_MATCH && same;
+        /* Never use a cached hash to establish continuity at an uncertain root. */
+        s.force |= !s.trusted_root;
+    }
     int rc = enqueue(&s, &st, "", CC_NONE, err);
     while (s.head) {
         struct directory *d = s.head;
@@ -598,8 +624,51 @@ static int correction(int root, const char *path, uint64_t row, struct cc_update
     return rc;
 }
 
-int cc_catalog_correct(const char *file, const char *binding, const char *const *paths,
-                       size_t count, struct cc_error *err)
+/* If the server exposes no reliable directory birth time, seek an
+ * independently verified, unchanged path. Bound extra reads on large disks.
+ * Absence of evidence defers correction to a user-initiated refresh. */
+static int sample_root(struct cc_catalog *old, int root, struct cc_error *err)
+{
+    uint64_t count = old->info.groups, probes = count < 16 ? count : 16;
+    uint64_t budget = 16 * 1024 * 1024;
+    for (uint64_t i = 0; i < probes && budget; ++i) {
+        struct cc_group g;
+        struct cc_entry prior;
+        uint64_t row;
+        if (cc_cancelled)
+            return cc_fail(err, "Cancelled during source validation");
+        if (cc_group(old, i * count / probes, &g, err))
+            return -1;
+        if (!g.key.size || g.key.size > budget)
+            continue;
+        if (cc_occurrence(old, &g, 0, &row, err) || cc_row_meta(old, row, &prior, err))
+            return -1;
+        int fd = open_parent(root, prior.path);
+        const char *name = strrchr(prior.path, '/');
+        name = name ? name + 1 : prior.path;
+        struct stat st;
+        struct cc_entry entry = {.kind = CC_FILE, .key = g.key};
+        struct scan scan = {.force = true};
+        int rc = 0;
+        if (fd >= 0 && !fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode) &&
+            (uint64_t)st.st_size == g.key.size) {
+            budget -= g.key.size;
+            rc = file_read(&scan, fd, name, &st, &entry, err);
+        }
+        if (fd >= 0)
+            close(fd);
+        bool match = entry.verified && !cc_key_cmp(&entry.key, &g.key);
+        cc_entry_clear(&entry);
+        cc_entry_clear(&prior);
+        if (rc || match)
+            return rc ? -1 : 1;
+    }
+    return 0;
+}
+
+int cc_correct_guarded(const char *file, const char *binding, const char *const *paths,
+                       size_t count, const struct cc_root_hint *expected, int pinned_root,
+                       struct cc_error *err)
 {
     if (!count) {
         return 0;
@@ -616,12 +685,38 @@ int cc_catalog_correct(const char *file, const char *binding, const char *const 
     if (root < 0 || fstat(root, &original)) {
         goto done;
     }
+    if (pinned_root >= 0) {
+        struct stat saved;
+        if (fstat(pinned_root, &saved) || saved.st_dev != original.st_dev ||
+            saved.st_ino != original.st_ino) {
+            cc_progress("Source changed during copy. Catalog unchanged for %s\n", binding);
+            goto done;
+        }
+    }
     char *canonical = realpath(binding, NULL);
     bool same = canonical && !strcmp(canonical, old->info.root);
     free(canonical);
     if (!same) {
         rc = cc_fail(err, "Confirm the changed source binding with a full refresh");
         goto done;
+    }
+    if (expected) {
+        struct cc_root_hint observed;
+        if (cc_root_observe(root, &observed)) {
+            cc_progress("Root unavailable. Catalog unchanged for %s\n", binding);
+            goto done;
+        }
+        enum cc_root_state state = cc_root_compare(expected, &observed);
+        int matched =
+            state == CC_ROOT_UNKNOWN ? sample_root(old, root, err) : state == CC_ROOT_MATCH;
+        if (matched < 0) {
+            rc = -1;
+            goto done;
+        }
+        if (!matched) {
+            cc_progress("Verify the source and refresh %s. Catalog unchanged.\n", binding);
+            goto done;
+        }
     }
     edits = calloc(count, sizeof(*edits));
     if (!edits) {
@@ -692,4 +787,10 @@ done:
     }
     cc_catalog_close(old);
     return rc;
+}
+
+int cc_catalog_correct(const char *file, const char *binding, const char *const *paths,
+                       size_t count, struct cc_error *err)
+{
+    return cc_correct_guarded(file, binding, paths, count, NULL, -1, err);
 }

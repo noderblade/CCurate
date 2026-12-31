@@ -82,6 +82,8 @@ struct cc_builder {
     uint32_t length, frame_rows;
     uint8_t first_name[CC_PREFIX];
     bool confirmed;
+    const struct cc_root_hint *expected_root;
+    struct cc_root_hint *observed_root;
     struct cc_update *updates;
     bool guarded;
     int source_fd;

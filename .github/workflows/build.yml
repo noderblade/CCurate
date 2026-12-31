@@ -33,6 +33,12 @@ jobs:
           make install DESTDIR="$RUNNER_TEMP/install"
           make package
           if ldd out/ccurate | grep -iq sqlite; then exit 1; fi
+      - name: Smoke test native Wayland with headless Weston
+        if: matrix.cc == 'gcc'
+        timeout-minutes: 3
+        run: |
+          sudo apt-get install -y --no-install-recommends weston
+          bash tests/wayland.sh out/ccurate-gui
       - uses: actions/upload-artifact@v4
         with:
           name: linux-${{ matrix.cc }}

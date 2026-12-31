@@ -136,7 +136,7 @@ static int visit(struct inventory *inv, int fd, const char *prefix, bool control
             free(path);
             break;
         }
-        int child = openat(fd, name, CC_READ_FLAGS);
+        int child = cc_open_read(fd, name);
         bool is_dir = S_ISDIR(before.st_mode);
         bool known = child >= 0 && !fstat(child, &after) && cc_unchanged(&before, &after);
         int result = -1;
@@ -199,7 +199,8 @@ static int check_path(struct cc_book *book, const struct cc_placement *p,
     }
     struct cc_parent parent;
     struct stat s;
-    int rc = cc_walk_parent(book->root, p->dest, false, &parent);
+    gid_t group;
+    int rc = cc_restore_parent(book->root, p->dest, &parent, &group);
     if (!rc) {
         rc = fstatat(parent.fd, parent.leaf, &s, AT_SYMLINK_NOFOLLOW);
         if (rc && errno == ENOENT) {
@@ -211,6 +212,9 @@ static int check_path(struct cc_book *book, const struct cc_placement *p,
         return cc_fail(err, "Destination component conflict: %s", p->dest);
     }
     if (rc == 1) {
+        if (!(e->meta_flags & CC_META_LOCAL_OWNER) && group != e->gid)
+            return cc_fail(err, "Destination would assign group %u instead of %u for %s",
+                           (unsigned)group, e->gid, p->dest);
         if (op && (op->state == CC_COMPLETE ||
                    (op->state == CC_READY && !*op->stage && e->kind == CC_FILE))) {
             return cc_fail(err, "Recorded output is missing: %s", p->dest);
@@ -250,7 +254,7 @@ static int check_path(struct cc_book *book, const struct cc_placement *p,
         }
     }
     if (op && op->state == CC_READY && *op->stage) {
-        int stage = openat(book->control, op->stage, CC_READ_FLAGS);
+        int stage = cc_open_read(book->control, op->stage);
         int output = rc == 0 ? cc_open_input(book->root, p->dest) : -1;
         bool ok = stage >= 0 && !cc_verify_fd(stage, e, err) &&
                   !cc_metadata(stage, e, false, err) &&
@@ -330,7 +334,7 @@ static int control_check(const struct cc_book *book, struct cc_error *err)
         }
         if ((*found)->state == CC_COMPLETE) {
             int final = cc_open_input(book->root, (*found)->item.dest);
-            int stage = openat(book->control, name, CC_READ_FLAGS);
+            int stage = cc_open_read(book->control, name);
             bool ok = final >= 0 && stage >= 0 && cc_same_object(final, stage);
             if (final >= 0) {
                 close(final);
@@ -354,13 +358,21 @@ static int inspect(struct cc_book *book, const struct cc_placement *items, size_
 {
     uint64_t need = 0;
     const struct cc_origin *last = NULL;
+    size_t local_owners = 0, log_only = 0;
     for (size_t i = 0; i < n; i++) {
         if (!cc_valid_placement(items + i)) {
             return cc_fail(err, "Unsafe path, unverified file or invalid approved placement");
         }
-        if (!cc_metadata_supported(&items[i].origins->entry)) {
-            return cc_fail(err, "Unsupported selected metadata: %s", items[i].dest);
-        }
+        const struct cc_entry *selected = &items[i].origins->entry;
+        if (selected->meta_flags & CC_META_LOCAL_OWNER)
+            local_owners++;
+        else if (selected->uid != geteuid())
+            return cc_fail(err, "Owner %u differs from the current user %u for %s", selected->uid,
+                           (unsigned)geteuid(), items[i].dest);
+        if (!cc_metadata_supported(selected))
+            return cc_fail(err, "Unsupported selected mode or extended attributes: %s",
+                           items[i].dest);
+        log_only += cc_log_only(selected);
         list[i] = items + i;
         ids[i] = SIZE_MAX;
         for (size_t j = 0; j < items[i].count; j++) {
@@ -374,6 +386,12 @@ static int inspect(struct cc_book *book, const struct cc_placement *items, size_
             }
         }
     }
+    if (cc_active_job && local_owners)
+        fprintf(cc_output(), "Local ownership for %zu outputs. Original IDs stay in provenance.\n",
+                local_owners);
+    if (cc_active_job && log_only)
+        fprintf(cc_output(), "Platform attributes kept only in provenance for %zu outputs.\n",
+                log_only);
     qsort(list, n, sizeof(*list), by_name);
     size_t total = n;
     for (size_t i = 0; i < book->count; i++) {

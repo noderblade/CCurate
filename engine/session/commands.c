@@ -1,3 +1,4 @@
+#include "ccurate/binding.h"
 #include "internal.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -56,7 +57,8 @@ static void claim_binding(struct cc_project *p, const struct cc_source *owner)
     }
 }
 
-static int attach(struct cc_project *p, const char *path, bool scanned, struct cc_error *err)
+static int attach(struct cc_project *p, const char *path, const struct cc_root_hint *scanned,
+                  struct cc_error *err)
 {
     struct cc_catalog *catalog = NULL;
     if (cc_catalog_open(path, &catalog, err))
@@ -83,8 +85,9 @@ static int attach(struct cc_project *p, const char *path, bool scanned, struct c
                             .info = info};
     if (!s->file || !s->uuid || !s->token || !s->binding || !s->label)
         return cc_fail(err, "Out of memory");
+    if (scanned)
+        cc_remember_root(s, scanned);
     claim_binding(p, s);
-    p->approved = false;
     fprintf(cc_output(), "%s\n", info->uuid);
     return 0;
 }
@@ -94,6 +97,7 @@ static int detach(struct cc_project *p, size_t id, struct cc_error *err)
     for (size_t i = 0; i < p->n; i++)
         if (p->items[i].source == id)
             return cc_fail(err, "Remove dependent placement first: %s", p->items[i].dest);
+    cc_approval_exclude(p, id, NULL);
     for (size_t i = 0; i < p->n; i++)
         if (p->items[i].source > id)
             --p->items[i].source;
@@ -108,7 +112,6 @@ static int detach(struct cc_project *p, size_t id, struct cc_error *err)
     cc_forget(p);
     p->count--;
     memmove(s, s + 1, (p->count - id) * sizeof(*s));
-    p->approved = false;
     return 0;
 }
 static int check_file(const char *file, struct cc_error *err)
@@ -150,7 +153,7 @@ static int check_root(struct cc_project *p, const char *file, const char *root,
 }
 
 /* The project and catalog locks are both held. An intentional edit advances
- * this project's publication reference and still revokes plan approval.
+ * this project's publication reference. Frozen facts are checked separately.
  * Other projects sharing the catalog observe a changed publication. */
 static int publication(const struct cc_source *s, bool after, struct cc_error *err)
 {
@@ -165,6 +168,36 @@ static int publication(const struct cc_source *s, bool after, struct cc_error *e
         memcpy(s->token, info->token, 37);
     cc_catalog_close(current);
     return rc;
+}
+
+/* The mount may change after the job starts. Keep one handle per live
+ * source so read_donor can reject a replacement cheaply for every file. */
+static void pin_sources(struct cc_project *p)
+{
+    for (size_t i = 0; i < p->count; i++) {
+        struct cc_source *s = &p->sources[i];
+        if (!s->online)
+            continue;
+        int fd = open(s->binding, O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        struct cc_root_hint hint;
+        if (fd < 0 || cc_root_observe(fd, &hint) || memcmp(&hint, &s->observed, sizeof(hint))) {
+            if (fd >= 0)
+                close(fd);
+            s->online = false;
+            cc_progress("Source unavailable or replaced before copy: %s\n", s->binding);
+        } else
+            s->pinned_root_plus_one = fd + 1;
+    }
+}
+
+static void unpin_sources(struct cc_project *p)
+{
+    for (size_t i = 0; i < p->count; i++) {
+        struct cc_source *s = &p->sources[i];
+        if (s->pinned_root_plus_one)
+            close(s->pinned_root_plus_one - 1);
+        s->pinned_root_plus_one = 0;
+    }
 }
 
 static int command(const char *op, const char *file, struct cc_project *p, int n, char **v,
@@ -228,6 +261,7 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         char *path = cc_canonical(v[0]);
         if (!path)
             return cc_fail(err, "Unknown catalog directory");
+        struct cc_root_hint observed = {0};
         if (scan) {
             char *root = realpath(v[1], NULL);
             if (check_root(p, file, root, err))
@@ -247,12 +281,12 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
             if (!rc && !access(path, F_OK))
                 rc = cc_fail(err, "Catalog already exists. Attach it first");
             if (!rc)
-                rc =
-                    cc_scan(path, root, v[2], v[3], (const char *const *)(v + 4), n - 4, true, err);
+                rc = cc_scan_guarded(path, root, v[2], v[3], (const char *const *)(v + 4), n - 4,
+                                     true, false, NULL, &observed, err);
             free(root);
         }
         if (!rc)
-            rc = attach(p, path, scan, err);
+            rc = attach(p, path, scan ? &observed : NULL, err);
         free(path);
     } else if ((is("undo") || is("redo")) && !n) {
         rc = cc_plan_swap(p, is("redo"), err);
@@ -274,7 +308,7 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
                 if (cc_catalog_open(s->file, &check, err))
                     rc = -1;
                 else {
-                    if (strcmp(cc_catalog_info(check)->token, s->token))
+                    if (!s->info || strcmp(cc_catalog_info(check)->token, s->info->token))
                         rc = cc_fail(err, "Catalog changed. Review first");
                     cc_catalog_close(check);
                 }
@@ -303,7 +337,11 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         }
         if (!rc) {
             struct cc_target scope = {target, file, identity, target_fd, is("execute")};
+            if (scope.execute)
+                pin_sources(p);
             rc = cc_plan_run(p, &scope, err);
+            if (scope.execute)
+                unpin_sources(p);
             if (!rc && review && !scope.execute) {
                 review->fd = target_fd;
                 target_fd = -1;
@@ -351,15 +389,12 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
                 rc = cc_catalog_describe(s->file, v[1], v[2], err);
                 if (!rc)
                     rc = replace(&s->label, v[1], err);
-            } else if (is("exclude"))
+            } else if (is("exclude")) {
                 rc = cc_exclude(s->file, v[1], err);
-            else if (!s->online)
-                return cc_fail(err, "Mount the source and confirm its binding");
-            else if (is("refresh-confirmed"))
-                rc = cc_scan_confirmed(s->file, s->binding, NULL, NULL, NULL, 0, true, err);
-            else
-                rc = cc_scan(s->file, s->binding, NULL, NULL, NULL, 0, is("refresh"), err);
-            p->approved = false;
+                if (!rc)
+                    cc_approval_exclude(p, id, v[1]);
+            } else
+                rc = cc_refresh_bound(s, !is("incremental"), is("refresh-confirmed"), err);
             if (!rc)
                 rc = publication(s, true, err);
         }
@@ -398,10 +433,10 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
     if (!file)
         return cc_fail(err, "Invalid project location");
     struct cc_project p = {0};
-    const char *reads[] = {"status", "capacity", "list",        "compare",    "plan",
-                           "usage",  "search",   "locations",   "scope",      "impact",
-                           "donors", "exposure", "layout-load", "exclusions", "content",
-                           "pair",   "single",   "quality",     "similarity", NULL};
+    const char *reads[] = {
+        "status",     "capacity",  "list",  "compare", "plan",    "plan-details", "usage",
+        "search",     "locations", "scope", "impact",  "donors",  "exposure",     "layout-load",
+        "exclusions", "content",   "pair",  "single",  "quality", "similarity",   NULL};
     bool writer = true;
     for (size_t i = 0; reads[i]; i++)
         if (!strcmp(op, reads[i]))

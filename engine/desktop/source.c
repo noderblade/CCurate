@@ -416,8 +416,8 @@ static void replace_catalog(GtkWidget *button, gpointer data)
     struct desk *d = p->desk;
     char **s = lookup(d, p->id);
     const char *bound = g_object_get_data(G_OBJECT(button), "bound");
-    if (d->busy || d->loading || d->restoring || !d->snapshot[0] || !s || !*s[root] ||
-        g_strcmp0(s[root], bound) || !gtk_widget_is_sensitive(button) ||
+    if (d->busy || d->loading || d->restoring || !d->snapshot[0] || !s || !*review_root(s) ||
+        g_strcmp0(review_root(s), bound) || !gtk_widget_is_sensitive(button) ||
         !confirmed_binding(button)) {
         message(d, "Check the bound source and confirm the expected removals again.");
         return;
@@ -446,7 +446,8 @@ static void replacement_review(struct page *p, GtkWidget *mount, char **s)
                  "Normal refresh stops if it finds no evidence of the original source "
                  "or if at least two missing paths account for half or more of the previously "
                  "indexed file names.");
-    if (!*s[root] || !g_path_is_absolute(s[root]) || !g_utf8_validate(s[root], -1, NULL)) {
+    if (!*review_root(s) || !g_path_is_absolute(review_root(s)) ||
+        !g_utf8_validate(review_root(s), -1, NULL)) {
         scan_warning(box, "gold",
                      "Connect the source and bind its root before confirming a replacement.");
         return;
@@ -457,7 +458,7 @@ static void replacement_review(struct page *p, GtkWidget *mount, char **s)
     scan_warning(box, "sub",
                  "Missing entries disappear from the catalog. Original files stay untouched.");
     caption(box, "small", "VERIFY THIS BOUND ROOT    /    %s INDEXED FILES", s[n_files]);
-    GtkWidget *path = caption(box, "mono", "%s", s[root]);
+    GtkWidget *path = caption(box, "mono", "%s", review_root(s));
     gtk_label_set_selectable(GTK_LABEL(path), TRUE);
     gtk_label_set_ellipsize(GTK_LABEL(path), PANGO_ELLIPSIZE_NONE);
     gtk_label_set_wrap(GTK_LABEL(path), TRUE);
@@ -470,7 +471,7 @@ static void replacement_review(struct page *p, GtkWidget *mount, char **s)
     GtkWidget *button =
         action(box, "Replace catalog and rescan", "border", G_CALLBACK(replace_catalog), p);
     gtk_widget_set_sensitive(button, FALSE);
-    g_object_set_data_full(G_OBJECT(button), "bound", g_strdup(s[root]), g_free);
+    g_object_set_data_full(G_OBJECT(button), "bound", g_strdup(review_root(s)), g_free);
     g_object_set_data(G_OBJECT(button), "mount", mount);
     g_object_set_data(G_OBJECT(button), "confirmation", confirm);
     g_object_set_data(G_OBJECT(button), "accept", accept);
@@ -490,8 +491,8 @@ void edit_source(struct page *p)
         caption(box, "title", "%s", s[label]);
         if (s[field_count] && !strcmp(s[field_count], "changed"))
             scan_warning(box, "gold",
-                         "Catalog changed. Review the current files before approving the plan in "
-                         "Virtual output.");
+                         "Catalog changed. Approved names, metadata and source paths remain fixed. "
+                         "Review unavailable files in Virtual output.");
         GtkWidget *edit = row(box, 6);
         GtkWidget *new_name = input(edit, "Readable name", s[label]);
         GtkWidget *new_note = input(edit, "Comment", s[note]);
@@ -523,8 +524,21 @@ void edit_source(struct page *p)
         caption(box, "mint", "%s files    /    %s folders    /    %s distinct files", s[n_files],
                 s[n_dirs], s[groups]);
         caption(box, "gold", "%s unverified", s[pending]);
+        gboolean conflict = binding_conflict(s);
+        if (conflict)
+            scan_warning(box, "gold",
+                         "Different volume or root at the saved path. Live reads and automatic "
+                         "updates are paused for this source. Reconnect the original or review "
+                         "an exceptional catalog replacement below.");
+        if (g_strv_length(s) > bound_path) {
+            caption(box, "mono", "Saved volume    %s",
+                    *s[expected_volume] ? s[expected_volume] : "UUID unavailable");
+            if (conflict || strcmp(s[expected_volume], s[observed_volume]))
+                caption(box, conflict ? "gold" : "sub", "Mounted volume    %s",
+                        *s[observed_volume] ? s[observed_volume] : "UUID unavailable");
+        }
         GtkWidget *mount =
-            location(box, "MOUNTED ROOT", s[root], GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
+            location(box, "MOUNTED ROOT", review_root(s), GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
         GtkWidget *line = row(box, 5);
         command(line, p, "Bind root", "bind", mount);
         command(line, p, "Disconnect", "unbind", NULL);

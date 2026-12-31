@@ -166,3 +166,15 @@ char *cc_join(const char *root, const char *rel)
     }
     return result;
 }
+
+/* Only attribute names use these rules. A colon in a real file name is legal. */
+bool cc_alternate_stream(const void *name, size_t n)
+{
+    static const char *const prefixes[] = {"user.DosStream.", "user.DosStreamExt."};
+    for (size_t i = 0; i < sizeof(prefixes) / sizeof(*prefixes); ++i) {
+        size_t length = strlen(prefixes[i]);
+        if (n >= length && !memcmp(name, prefixes[i], length))
+            return true;
+    }
+    return false;
+}

@@ -72,6 +72,109 @@ static void corrupt(const char *path, off_t pos)
     check(pwrite(fd, &b, 1, pos) == 1 && !close(fd));
 }
 
+/* A payload ending at a block boundary must not create an empty continuation.
+ * Pad the first source definition to exercise the bytes on either side too. */
+static void block_edges(struct cc_origin zero)
+{
+    check(!mkdir("edges", 0700));
+    struct cc_book book;
+    check(!cc_book_open(&book, "edges", true, &error) && !cc_book_create(&book, &error));
+    struct cc_origin origins[3];
+    struct cc_placement items[3];
+    char names[][2] = {"x", "y", "z"};
+    for (size_t i = 0; i < 3; i++) {
+        size_t payload = 65535 + i;
+        /* 81 fixed intent bytes, 101 for origin plus source definition. */
+        size_t n =
+            payload - 81 - strlen(names[i]) - 101 - strlen(zero.root) - strlen(zero.entry.path);
+        origins[i] = zero;
+        origins[i].label = malloc(n + 1);
+        check(origins[i].label);
+        memset(origins[i].label, 'x', n);
+        origins[i].label[n] = 0;
+        items[i] = (struct cc_placement){names[i], &origins[i], 1};
+        size_t id;
+        uint64_t before = book.end;
+        check(!cc_intent(&book, &items[i], &id, &error) && id == i);
+        check(book.end - before == payload + (i == 2 ? 2 : 1) * 84);
+    }
+    cc_book_close(&book);
+    check(!cc_book_open(&book, "edges", false, &error) && book.count == 3 && book.nsources == 3);
+    for (size_t i = 0; i < 3; i++) {
+        check(!strcmp(book.ops[i].item.origins[0].label, origins[i].label));
+        free(origins[i].label);
+    }
+    cc_book_close(&book);
+}
+
+/* Set CC_TEST_LARGE_ARCHIVE=1 to round-trip over two million aliases in a
+ * single intent exceeding the former 256 MiB encoded operation limit. */
+static void many_aliases(struct cc_origin zero)
+{
+    const char *path = "aliases/.ccurate/archive.ccr";
+    const char *opt = getenv("CC_TEST_LARGE_ARCHIVE");
+    bool large = opt && !strcmp(opt, "1");
+    size_t count = large ? 2097152 : 4096;
+    size_t donor = count - 1;
+    struct cc_origin *origins = calloc(count, sizeof(*origins));
+    char(*names)[80] = calloc(count, sizeof(*names));
+    check(origins && names);
+    for (size_t i = 0; i < count; i++) {
+        origins[i] = zero;
+        if (i != donor) {
+            check(snprintf(names[i], sizeof(names[i]), "%077zu", i) == 77);
+            origins[i].entry.path = names[i];
+            origins[i].eligible = false;
+        }
+    }
+    /* An opaque attribute spans two block boundaries inside one origin. */
+    size_t n = 14 + 131072;
+    uint8_t *metadata = calloc(n, 1);
+    check(metadata);
+    metadata[0] = 6;
+    metadata[6] = 2;
+    memcpy(metadata + 8, "user.x", 6);
+    memset(metadata + 14, 0xab, n - 14);
+    origins[1].entry.metadata = metadata;
+    origins[1].entry.metadata_size = n;
+    struct cc_placement plan = {"all", origins, count};
+    struct cc_book book;
+    check(!mkdir("aliases", 0700));
+    check(!cc_book_open(&book, "aliases", true, &error) && !cc_book_create(&book, &error));
+    size_t id;
+    check(!cc_intent(&book, &plan, &id, &error) && !id && book.sequence == 1);
+    uint64_t end = book.end;
+    check(!large || end - 256 > (256u << 20));
+    check(cc_complete(&book, id, &error) < 0);
+    check(cc_ready(&book, id, 1, zero.uuid, &error) < 0);
+    check(cc_ready(&book, id, count + 1, zero.uuid, &error) < 0);
+    check(!cc_book_check(&book, &error) && book.end == end);
+    cc_book_close(&book);
+
+    /* Recovery after intent, using a distant donor and preserving all names. */
+    check(!cc_execute("aliases", &plan, 1, &error));
+    check(!cc_book_open(&book, "aliases", false, &error));
+    check(book.sequence == 3 && book.count == 1 && book.nsources == 1);
+    check(book.ops[0].state == CC_COMPLETE && book.ops[0].supplier == donor + 1);
+    check(cc_same_approval(&plan, &book.ops[0].item));
+    cc_book_close(&book);
+    free(metadata);
+    free(names);
+    free(origins);
+    check(!cc_archive_verify("aliases", true, &error));
+
+    /* Break the continuation length, id, previous digest, payload and seal. */
+    off_t second = 256 + 65536 + 84;
+    off_t offsets[] = {256 + 7, second, second + 12, second + 20, second + 133, (off_t)end - 1};
+    for (size_t i = 0; i < sizeof(offsets) / sizeof(*offsets); i++) {
+        corrupt(path, offsets[i]);
+        check(cc_archive_verify("aliases", false, &error) < 0);
+        corrupt(path, offsets[i]);
+    }
+    check(!truncate(path, second));
+    check(cc_archive_verify("aliases", false, &error) < 0);
+}
+
 static void publication_recovery(struct cc_placement *p, bool linked)
 {
     const char *target = linked ? "linked" : "prepared";
@@ -246,6 +349,8 @@ int main(void)
     struct cc_origin dir = origin(a, "a", "empty", 0700, true);
     struct cc_placement plan[] = {
         {"photos/selected", candidates, 3}, {"zero", &zero, 1}, {"empty", &dir, 1}};
+    block_edges(zero);
+    many_aliases(zero);
     bound_execution(&plan[1]);
     waiting_donor(plan);
     publication_recovery(&plan[1], false);

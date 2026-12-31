@@ -26,6 +26,7 @@ int cc_read_entry(struct cc_catalog *c, uint32_t row, struct cc_entry *e, uint32
     uint32_t flags = cc_get32(p + 4);
     e->kind = flags & 0xff;
     e->verified = (flags & 0x100) != 0;
+    e->meta_flags = flags >> 9;
     e->row = row;
     e->mode = cc_get32(p + 8);
     e->uid = cc_get32(p + 12);
@@ -36,7 +37,8 @@ int cc_read_entry(struct cc_catalog *c, uint32_t row, struct cc_entry *e, uint32
     e->atime_ns = (int64_t)cc_get64(p + 40);
     e->ctime_ns = (int64_t)cc_get64(p + 48);
     e->btime_ns = (int64_t)cc_get64(p + 56);
-    if ((*parent != CC_NONE && *parent >= row) || flags > 0x104 || e->kind < CC_FILE ||
+    if ((*parent != CC_NONE && *parent >= row) ||
+        e->meta_flags > (CC_META_PARTIAL | CC_META_LOCAL_OWNER) || e->kind < CC_FILE ||
         e->kind > CC_SPECIAL || (e->verified && e->kind != CC_FILE) ||
         e->metadata_size >= r - l - CC_ENTRY_SIZE) {
         return cc_fail(err, "Invalid catalog entry at row %u", row);
