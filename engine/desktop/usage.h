@@ -15,5 +15,10 @@ void cc_usage_page(struct page *p, const char *cursor);
 void cc_usage_order(struct page *p, guint order);
 void cc_usage_navigate(struct page *p, const char *id, const char *path);
 const char *cc_usage_source(struct page *p);
+const char *cc_usage_dimension(struct page *p);
+gboolean cc_usage_groups_enabled(const struct page *p);
+const char *cc_usage_expression(const struct page *p);
+const char *cc_usage_child(const struct page *p);
+gboolean cc_usage_editable(const struct page *p);
 
 #endif

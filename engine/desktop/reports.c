@@ -1,4 +1,104 @@
 #include "ui.h"
+#include "usage.h"
+
+static const char *usage_measure(const struct page *p)
+{
+    static const char *const names[] = {"logical",  "files",  "distinct",
+                                        "repeated", "growth", "unverified"};
+    return names[p->usage_measure];
+}
+
+static gboolean append_usage(struct page *p, GPtrArray *args)
+{
+    GtkWidget *apply = g_object_get_data(G_OBJECT(p->header), "usage-apply");
+    if (!apply || !p->usage_mode)
+        return FALSE;
+    GtkEditable *query = g_object_get_data(G_OBJECT(apply), "usage-query");
+    GtkDropDown *mode = g_object_get_data(G_OBJECT(apply), "mode");
+    GtkDropDown *measure = g_object_get_data(G_OBJECT(apply), "measure");
+    if (gtk_drop_down_get_selected(mode) != p->usage_mode ||
+        gtk_drop_down_get_selected(measure) != p->usage_measure ||
+        (query && strcmp(gtk_editable_get_text(query), cc_usage_expression(p))))
+        return FALSE;
+    const char *id = cc_usage_source(p);
+    const char *child = cc_usage_child(p);
+    const char *scope[] = {"--usage",
+                           *id ? id : "--all",
+                           p->path,
+                           cc_usage_dimension(p),
+                           usage_measure(p),
+                           p->sort_key & ELIGIBLE ? "eligible" : "all",
+                           cc_usage_expression(p),
+                           child ? child : ""};
+    for (guint i = 0; i < G_N_ELEMENTS(scope); ++i)
+        g_ptr_array_add(args, (gpointer)scope[i]);
+    if (p->selection && *p->selection)
+        g_ptr_array_add(args, p->selection);
+    return TRUE;
+}
+
+static void preview_ready(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    GtkWidget *box = g_object_get_data(G_OBJECT(p->header), "usage-report");
+    if (!box)
+        return;
+    clear_box(box);
+    if (error) {
+        caption(box, "gold", "%s", error);
+        return;
+    }
+    for (char **it = lines; it && *it; ++it) {
+        g_auto(GStrv) item = fields(*it, 3);
+        if (!item)
+            continue;
+        if (!strcmp(item[0], "example")) {
+            char **s = lookup(d, item[1]);
+            caption(box, "mono", "%s    /    %s", s ? s[label] : item[1], item[2]);
+        } else if (!strcmp(item[0], "summary") && g_strv_length(item) >= 7) {
+            caption(box, "strong", "%s files    /    %s logical bytes    /    %s distinct bytes",
+                    item[1], item[2], item[3]);
+            caption(box, "sub",
+                    "%s unverified files (%s bytes)    /    %s estimated additional bytes", item[4],
+                    item[5], item[6]);
+            GtkWidget *buttons = g_object_get_data(G_OBJECT(box), "buttons");
+            gtk_widget_set_sensitive(buttons, TRUE);
+        }
+    }
+}
+
+static void preview_usage(struct page *p, GtkWidget *box, GtkWidget *buttons)
+{
+    const char *id = cc_usage_source(p);
+    char **s = lookup(p->desk, id);
+    caption(box, "strong", "%s    /%s    ·    Group by %s    ·    Measure %s",
+            s ? s[label] : "Project", p->path, cc_usage_dimension(p), usage_measure(p));
+    if (*cc_usage_expression(p))
+        caption(box, "mono", "%s", cc_usage_expression(p));
+    if (cc_usage_child(p))
+        caption(box, "mono", "Child names containing %s", cc_usage_child(p));
+    if (p->sort_key & ELIGIBLE)
+        caption(box, "sub", "Project rejections excluded");
+    if (p->selection && *p->selection)
+        caption(box, "sub", "Only this group    /    %s", p->selection);
+    caption(box, "sub", "All matching paths across all pages. First five shown below.");
+    GtkWidget *sample = column(box, 4);
+    g_object_set_data_full(G_OBJECT(p->header), "usage-report", g_object_ref(sample),
+                           g_object_unref);
+    g_object_set_data_full(G_OBJECT(sample), "buttons", g_object_ref(buttons), g_object_unref);
+    gtk_widget_set_sensitive(buttons, FALSE);
+    g_autoptr(GPtrArray) args = g_ptr_array_new();
+    g_ptr_array_add(args, p->desk->cli);
+    g_ptr_array_add(args, "report");
+    g_ptr_array_add(args, p->desk->project);
+    g_ptr_array_add(args, "preview");
+    if (!append_usage(p, args)) {
+        caption(sample, "gold", "Apply the chart changes before exporting.");
+        return;
+    }
+    g_ptr_array_add(args, NULL);
+    caption(sample, "sub", "Checking all matching paths…");
+    submit(p->desk, p, preview_ready, (const char **)args->pdata);
+}
 
 static void save_report(GtkWidget *button, gpointer data)
 {
@@ -14,7 +114,12 @@ static void save_report(GtkWidget *button, gpointer data)
     g_ptr_array_add(args, g_object_get_data(G_OBJECT(button), "format"));
     g_autoptr(GPtrArray) ids = g_ptr_array_new_with_free_func(g_free);
     gboolean marked = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "marked"));
-    if (marked && p->type == search) {
+    if (p->type == usage) {
+        if (!append_usage(p, args)) {
+            message(d, "Apply the chart changes and review the report scope first.");
+            return;
+        }
+    } else if (marked && p->type == search) {
         if (!p->table || !g_hash_table_size(p->marks)) {
             message(d, "Load the results and mark paths before exporting.");
             return;
@@ -85,7 +190,10 @@ static void report_options(GtkWidget *menu, gpointer data)
     GtkWidget *box = column(NULL, 8);
     caption(box, "small", "EXPORT REPORT    /    NEW FILE ONLY");
     gboolean marked = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(menu), "marked"));
-    if (p->type == files || marked)
+    GtkWidget *buttons = row(NULL, 6);
+    if (p->type == usage)
+        preview_usage(p, box, buttons);
+    else if (p->type == files || marked)
         caption(box, "strong", "%u marked paths, including marks outside this page",
                 g_hash_table_size(p->marks));
     else if (p->type == search && !*p->id) {
@@ -100,7 +208,7 @@ static void report_options(GtkWidget *menu, gpointer data)
     GtkWidget *line = row(box, 6);
     GtkWidget *entry = input(line, "New report path", NULL);
     choose(line, entry, GTK_FILE_CHOOSER_ACTION_SAVE);
-    GtkWidget *buttons = row(box, 6);
+    put(box, buttons, NULL);
     const char *formats[] = {"html", "csv", "jsonl"};
     for (guint i = 0; i < G_N_ELEMENTS(formats); i++) {
         g_autofree char *title = g_strdup_printf("Export %s", formats[i]);

@@ -55,10 +55,13 @@ jobs:
           if ldd out/ccurate | grep -iq sqlite; then exit 1; fi
       - name: Exercise the desktop and resume a real copy in an isolated project
         if: matrix.cc == 'gcc'
-        timeout-minutes: 5
+        timeout-minutes: 9
         run: |
           xvfb-run -a -s '-screen 0 1600x900x24' make check-desktop-jobs
           xvfb-run -a -s '-screen 0 1600x900x24' make check-desktop
+          xvfb-run -a -s '-screen 0 1280x720x24' python3 tests/next_gui_e2e.py out --home
+          xvfb-run -a -s '-screen 0 1280x800x24' python3 tests/next_gui_e2e.py out --scale
+          xvfb-run -a -s '-screen 0 1920x1200x24' python3 tests/next_gui_e2e.py out --scale
           CC_BENCH_PLAN=50000 out/session-test
       - name: Smoke test native Wayland with headless Weston
         if: matrix.cc == 'gcc'
@@ -94,7 +97,7 @@ jobs:
           path: dist/*.tar.gz
 
   windows-desktop:
-    name: Windows GTK and native offline project and catalog reader
+    name: Windows GTK, native scanning, projects and archive ledger
     needs: reader-fixture
     runs-on: windows-latest
     defaults:

@@ -3,8 +3,8 @@
 
 #ifndef _WIN32
 
-/* Compare observations, never a live payload. Nonempty bytes are counted
- * once per exact key. Names, including empty markers, are source-specific. */
+/* Count nonempty bytes once per exact key. Names, including empty markers,
+ * are source-specific. Live verification never opens a source path. */
 enum category {
     covered,
     new_content,
@@ -15,12 +15,20 @@ enum category {
     archive_marker,
     unknown,
     pending,
+    unconfirmed,
+    live_ok,
+    live_access,
+    live_bytes,
+    live_metadata,
+    live_unstable,
     categories
 };
 
 static const char *const labels[categories] = {"covered",        "new-content", "archive-only",
                                                "new-name",       "metadata",    "new-marker",
-                                               "archive-marker", "unknown",     "pending"};
+                                               "archive-marker", "unknown",     "pending",
+                                               "unconfirmed",    "live-ok",      "live-access",
+                                               "live-bytes",     "live-metadata", "live-unstable"};
 
 struct count {
     uint64_t records, bytes;
@@ -48,7 +56,8 @@ struct comparison {
     struct alias *aliases;
     struct cursor *cursors;
     size_t files_count, aliases_count, sources, missing;
-    bool incomplete;
+    bool incomplete, live;
+    bool *unreadable;
     FILE *page;
     uint64_t offset, limit;
 };
@@ -72,7 +81,7 @@ static int record(struct comparison *c, enum category kind, const char *uuid, co
         return cc_fail(err, "Archive comparison totals overflow");
     total->records++;
     total->bytes += size;
-    if (kind == covered || !c->limit)
+    if (kind == covered || kind == unconfirmed || kind == live_ok || !c->limit)
         return 0;
     if (c->offset) {
         c->offset--;
@@ -113,6 +122,39 @@ static int compare_alias(const void *x, const void *y)
     return rc ? rc : strcmp(a->origin->entry.path, b->origin->entry.path);
 }
 
+/* A failed output remains available for name and metadata comparisons.
+ * It cannot establish current coverage or evidence of an archive-only key.
+ * A metadata issue after a stable payload read preserves byte coverage. */
+static bool unchecked(const struct comparison *c, const struct cc_operation *op)
+{
+    return c->live && c->unreadable[op - c->book.ops];
+}
+
+static int verify_output(struct comparison *c, size_t i, struct cc_error *err)
+{
+    static const enum category outcomes[CC_CHECK_REASONS] = {
+        [CC_CHECK_OK] = live_ok,
+        [CC_CHECK_PENDING] = pending,
+        [CC_CHECK_ACCESS] = live_access,
+        [CC_CHECK_BYTES] = live_bytes,
+        [CC_CHECK_METADATA] = live_metadata,
+        [CC_CHECK_UNSTABLE] = live_unstable};
+    const struct cc_operation *op = c->book.ops + i;
+    const struct cc_entry *entry = &op->item.origins->entry;
+    struct cc_error issue = {0};
+    enum cc_check_reason reason;
+    if (!(i % 100) || entry->key.size >= (1u << 25)) {
+        if (cc_snapshot_check(&c->book, err))
+            return -1;
+        cc_progress("Verifying archive output %zu of %zu.\n", i + 1, c->book.count);
+    }
+    cc_verify_observation(c->book.root, op->item.dest, entry, true, &reason, &issue);
+    if (cc_cancelled)
+        return cc_fail(err, "Archive comparison cancelled");
+    c->unreadable[i] = reason != CC_CHECK_OK && reason != CC_CHECK_METADATA;
+    return from_archive(c, outcomes[reason], op, err);
+}
+
 static int index_ledger(struct comparison *c, struct cc_error *err)
 {
     size_t count = 0;
@@ -124,7 +166,9 @@ static int index_ledger(struct comparison *c, struct cc_error *err)
     }
     c->files = calloc(c->book.count ? c->book.count : 1, sizeof(*c->files));
     c->aliases = calloc(count ? count : 1, sizeof(*c->aliases));
-    if (!c->files || !c->aliases)
+    if (c->live)
+        c->unreadable = calloc(c->book.count ? c->book.count : 1, sizeof(*c->unreadable));
+    if (!c->files || !c->aliases || (c->live && !c->unreadable))
         return cc_fail(err, "Cannot allocate archive indexes");
     for (size_t i = 0; i < c->book.count; i++) {
         const struct cc_operation *op = c->book.ops + i;
@@ -135,6 +179,8 @@ static int index_ledger(struct comparison *c, struct cc_error *err)
                 return -1;
             continue;
         }
+        if (c->live && verify_output(c, i, err))
+            return -1;
         const struct cc_entry *first = &op->item.origins->entry;
         if (first->kind == CC_FILE && first->key.size)
             c->files[c->files_count++] = op;
@@ -200,7 +246,8 @@ static int compare_groups(struct comparison *c, struct cc_error *err)
             return 0;
         int cmp = !first ? 1 : !op ? -1 : cc_key_cmp(&first->current.key, content(op));
         if (cmp > 0) {
-            if (from_archive(c, c->incomplete ? unknown : archive_only, op, err))
+            if (!unchecked(c, op) &&
+                from_archive(c, c->incomplete ? unknown : archive_only, op, err))
                 return -1;
             position++;
             continue;
@@ -214,7 +261,8 @@ static int compare_groups(struct comparison *c, struct cc_error *err)
                 cc_row_meta(src->catalog, row, &e, err))
                 return -1;
         }
-        int rc = record(c, cmp ? new_content : covered, src->uuid, e.path, NULL, key.size, err);
+        enum category status = cmp ? new_content : unchecked(c, op) ? unconfirmed : covered;
+        int rc = record(c, status, src->uuid, e.path, NULL, key.size, err);
         cc_entry_clear(&e);
         if (rc)
             return -1;
@@ -309,26 +357,31 @@ static int compare_names(struct comparison *c, struct cc_error *err)
         if (e->kind == CC_FILE && e->key.size)
             continue;
         bool seen = a->seen;
+        const struct cc_operation *marker = unchecked(c, a->op) ? NULL : a->op;
         while (i < c->aliases_count && !compare_alias(a, c->aliases + i)) {
             seen |= c->aliases[i].seen;
+            if (!marker && !unchecked(c, c->aliases[i].op))
+                marker = c->aliases[i].op;
             i++;
         }
-        if (!seen && record(c, c->incomplete ? unknown : archive_marker, a->origin->uuid, e->path,
-                            a->op->item.dest, 0, err))
+        if (marker && !seen && record(c, c->incomplete ? unknown : archive_marker, a->origin->uuid, e->path,
+                            marker->item.dest, 0, err))
             return -1;
     }
     return 0;
 }
 
 int cc_compare_archive(struct cc_project *p, const char *target, uint64_t offset, uint64_t limit,
-                       FILE *out, struct cc_error *err)
+                       bool live, FILE *out, struct cc_error *err)
 {
     if (!p || !out || !p->count)
         return cc_fail(err, "Choose a project with source catalogs");
     char *page = NULL;
     size_t bytes = 0;
-    struct comparison c = {.offset = offset, .limit = limit};
+    struct comparison c = {.offset = offset, .limit = limit, .live = live};
     int rc = cc_book_snapshot(&c.book, target, err);
+    if (!rc && live && c.book.root < 0)
+        rc = cc_fail(err, "Choose an active archive root for live comparison");
     if (!rc && !(c.page = open_memstream(&page, &bytes)))
         rc = cc_fail(err, "Cannot create archive comparison page");
     if (!rc && (index_ledger(&c, err) || prepare(&c, p, err) || compare_groups(&c, err) ||
@@ -339,8 +392,9 @@ int cc_compare_archive(struct cc_project *p, const char *target, uint64_t offset
     if (!rc && cc_cancelled)
         rc = cc_fail(err, "Archive comparison cancelled");
     if (!rc) {
-        fprintf(out, "archive\t%s\tledger-only\t%zu\n", c.book.uuid, c.missing);
-        for (size_t i = 0; i < categories; i++)
+        fprintf(out, "archive\t%s\t%s\t%zu\n", c.book.uuid, live ? "live" : "ledger-only",
+                c.missing);
+        for (size_t i = 0; i < (live ? categories : unconfirmed); i++)
             fprintf(out, "%s\t%" PRIu64 "\t%" PRIu64 "\n", labels[i], c.totals[i].records,
                     c.totals[i].bytes);
         if ((bytes && fwrite(page, 1, bytes, out) != bytes) || fflush(out) || ferror(out))
@@ -352,15 +406,17 @@ int cc_compare_archive(struct cc_project *p, const char *target, uint64_t offset
     free(c.cursors);
     free(c.aliases);
     free(c.files);
+    free(c.unreadable);
     cc_book_close(&c.book);
     return rc;
 }
 #else
 int cc_compare_archive(struct cc_project *p, const char *target, uint64_t offset, uint64_t limit,
-                       FILE *out, struct cc_error *err)
+                       bool live, FILE *out, struct cc_error *err)
 {
     (void)p;
     (void)target;
+    (void)live;
     (void)offset;
     (void)limit;
     (void)out;

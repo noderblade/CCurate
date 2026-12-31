@@ -82,6 +82,40 @@ with tempfile.TemporaryDirectory() as temp:
     for args in [(a, a), ('--paths', a, 'x'), ('--paths', a, 'alias', 'alias'),
                  ('--groups', 'sources', '0')]:
         run('report', 'p', 'jsonl', *args, expected=1)
+    # Reports reuse the chart expression and member projection across all pages.
+    usage = ('--usage', '--all', '', 'source', 'distinct', 'all', '? size:1..', '')
+    chart = rows(*usage)
+    assert chart[0]['grouping'] == 'source' and chart[0]['measure'] == 'distinct'
+    assert chart[0]['value'] == '? size:1..' and chart[0]['units'] == 'bytes'
+    members = [r for r in chart if r['type'] == 'selection']
+    assert len(members) == 524 and all(r['bucket'] == r['uuid'] for r in members)
+    assert {r['path'] for r in members} == ({name, 'alias', 'other', 'private'} |
+                                             {f'file{i}' for i in range(520)})
+    assert all(r['availability'] == 'offline' and r['verification'] == 'indexed SHA-512'
+               for r in members)
+    assert chart[-1]['bytes'] == 1045 and chart[-1]['covered_bytes'] == 4
+    assert chart[-1]['repeated_bytes'] == 8 and chart[-1]['potential_growth'] == 1041
+    assert chart[-1]['unverified_bytes'] == 0 and chart[-1]['files'] == 524
+    assert sum(r['bytes'] for r in chart if r['type'] == 'bucket') == 1049
+    preview = run('report', 'p', 'preview', *usage).splitlines()
+    assert len(preview) == 6 and preview[-1] == 'summary\t524\t1053\t1045\t0\t0\t1041'
+    selected = rows(*usage, b)
+    assert selected[-1]['files'] == 2 and selected[-1]['sources'] == 1
+    assert selected[-1]['covered_groups'] == 1 and selected[-1]['potential_growth'] == 1
+    assert selected[0]['bucket'] == b and a not in str(selected)
+    assert {r['path'] for r in selected if r['type'] == 'selection'} == {'other', 'private'}
+    chart_csv = list(csv.DictReader(io.StringIO(run('report', 'p', 'csv', *usage))))
+    assert len(chart_csv) == len(chart) and chart_csv[-1]['repeated_bytes'] == '8'
+    assert all(not field.lstrip().startswith(('=', '+', '-', '@'))
+               for row in chart_csv for field in row.values())
+    chart_html = run('report', 'p', 'html', *usage)
+    assert '<script>' not in chart_html and '&lt;script&gt;' in chart_html
+    assert 'file519' in chart_html and 'potential_growth' in chart_html
+    narrow = rows('--usage', a, '', 'copies', 'files', 'eligible', '? plan:out', 'file51')
+    assert narrow[-1]['files'] == 11 and narrow[-1]['bytes'] == 22
+    assert narrow[0]['child_filter'] == 'file51' and narrow[0]['status'] == 'eligible'
+    for bad in [usage[:-1], (*usage[:4], 'bad', *usage[5:]), (*usage[:-1], 'wrong child')]:
+        run('report', 'p', 'jsonl', *bad, expected=1)
     assert [Path(f).read_bytes() for f in ('p', 'a.cci', 'b.cci')] == before
     Path('a.cci').rename('missing')
     run('report', 'p', 'jsonl', expected=1)

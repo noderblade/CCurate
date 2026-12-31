@@ -157,7 +157,7 @@ void cc_remember_catalog_links(struct desk *d)
     g_autoptr(GTask) task = g_task_new(NULL, NULL, NULL, NULL);
     g_task_set_task_data(task, g_ptr_array_free(g_steal_pointer(&paths), FALSE),
                          (GDestroyNotify)g_strfreev);
-    g_task_run_in_thread(task, remember);
+    cc_background(task, remember);
 #else
     (void)d;
 #endif
@@ -180,7 +180,7 @@ void cc_link_review(struct page *p, GtkWidget *box, const char *path, GtkWidget 
     review->scope = g_strdup(path);
     g_autoptr(GTask) task = g_task_new(NULL, NULL, display, NULL);
     g_task_set_task_data(task, review, release);
-    g_task_run_in_thread(task, inspect);
+    cc_background(task, inspect);
 #else
     (void)p;
     (void)box;

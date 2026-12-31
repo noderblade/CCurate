@@ -42,6 +42,47 @@ static void reader_click(struct catalog_view *v, const char *text)
     wait_reader(v);
 }
 
+static void check_live_payload(struct catalog_view *v, const char *ledger)
+{
+    reader_click(v, "Check this file's bytes");
+    g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(v->status)), "archive root first"));
+    g_autofree char *archive_dir = g_dir_make_tmp("ccurate-reader-XXXXXX", NULL);
+    g_assert_nonnull(archive_dir);
+    g_autofree char *control = g_build_filename(archive_dir, ".ccurate", NULL);
+    g_autofree char *active = g_build_filename(control, "archive.ccr", NULL);
+    g_autofree char *pictures = g_build_filename(archive_dir, "Pictures", NULL);
+    g_autofree char *chosen = g_build_filename(pictures, "Chosen", NULL);
+    g_autofree char *item = g_build_filename(chosen, "renamed-photo", NULL);
+    g_assert_cmpint(g_mkdir(control, 0700), ==, 0);
+    g_assert_cmpint(g_mkdir_with_parents(chosen, 0700), ==, 0);
+    g_autofree char *contents = NULL;
+    gsize length = 0;
+    g_assert_true(g_file_get_contents(ledger, &contents, &length, NULL));
+    g_assert_true(g_file_set_contents(active, contents, length, NULL));
+    g_assert_true(g_file_set_contents(item, "299", 3, NULL));
+    gtk_editable_set_text(GTK_EDITABLE(v->archive_root), archive_dir);
+    reader_click(v, "Check this file's bytes");
+    g_assert_nonnull(find_control(v->payload_result, "Last byte check", FALSE));
+    g_assert_nonnull(find_control(v->payload_result, "Pictures/Chosen/renamed-photo", FALSE));
+    g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(v->status)), "Metadata and originals"));
+    g_assert_true(g_file_set_contents(item, "298", 3, NULL));
+    reader_click(v, "Check this file's bytes");
+    g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(v->status)), "Different SHA-512"));
+    g_assert_null(find_control(v->payload_result, "Last byte check", FALSE));
+    reader_click(v, "Check all file bytes");
+    g_assert_nonnull(find_control(v->payload_result, "303", FALSE));
+    reader_click(v, "Inspect first failure");
+    g_assert_nonnull(find_control(v->properties, "Recorded archive placement", FALSE));
+    gtk_editable_set_text(GTK_EDITABLE(v->archive_root), "");
+    g_assert_null(gtk_widget_get_first_child(v->payload_result));
+    g_assert_cmpint(g_remove(item), ==, 0);
+    g_assert_cmpint(g_rmdir(chosen), ==, 0);
+    g_assert_cmpint(g_rmdir(pictures), ==, 0);
+    g_assert_cmpint(g_remove(active), ==, 0);
+    g_assert_cmpint(g_rmdir(control), ==, 0);
+    g_assert_cmpint(g_rmdir(archive_dir), ==, 0);
+}
+
 int main(int argc, char **argv)
 {
     g_assert_cmpint(argc, ==, 2);
@@ -58,7 +99,13 @@ int main(int argc, char **argv)
     gtk_editable_set_text(GTK_EDITABLE(v->entry), file);
     reader_click(v, "Open catalog");
     g_assert_nonnull(find_control(v->summary, "Łąka", FALSE));
-    g_assert_true(gtk_widget_get_sensitive(v->refresh));
+    g_assert_false(gtk_widget_get_sensitive(v->refresh));
+    reader_click(v, "Needs attention");
+    g_assert_nonnull(find_control(v->table, "Malformed or truncated embedded fields.", FALSE));
+    reader_click(v, "alias.bin");
+    g_assert_nonnull(find_control(v->properties, "SHA-512", FALSE));
+    reader_click(v, "Root");
+    /* An isolated preview tests invalidation on either platform. */
     gtk_check_button_set_active(GTK_CHECK_BUTTON(v->refresh), TRUE);
     g_assert_false(gtk_widget_get_visible(v->tree_scroll));
     g_assert_true(gtk_widget_get_visible(v->incremental));
@@ -88,6 +135,38 @@ int main(int argc, char **argv)
     reader_click(v, "Family/Żaba:2026.jpg");
     g_assert_nonnull(find_control(v->properties, "Family/Żaba:2026.jpg", FALSE));
     reader_click(v, "Root");
+    reader_click(v, "Linux-%FF-%09-%0A-%25");
+    g_autofree char *draft_dir = g_dir_make_tmp("ccurate-draft-XXXXXX", NULL);
+    g_assert_nonnull(draft_dir);
+    g_autofree char *draft = g_build_filename(draft_dir, "new.ccp", NULL);
+    reader_click(v, "Add to new draft");
+    g_assert_true(gtk_expander_get_expanded(GTK_EXPANDER(v->draft)));
+    reader_click(v, "Remove choice");
+    reader_click(v, "Detach from draft");
+    g_assert_cmpuint(v->draft_sources->len, ==, 0);
+    reader_click(v, "Attach open catalog");
+    reader_click(v, "Add to new draft");
+    reader_click(v, "Alias.bin");
+    reader_click(v, "Add to new draft");
+    gtk_editable_set_text(GTK_EDITABLE(v->draft_name), "New draft");
+    gtk_editable_set_text(GTK_EDITABLE(v->draft_file), draft);
+    reader_click(v, "Review draft");
+    g_assert_true(v->draft_ready);
+    g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(v->draft_totals)), "2 placements"));
+    gtk_editable_set_text(GTK_EDITABLE(v->draft_name), "Revised title");
+    g_assert_false(v->draft_ready);
+    reader_click(v, "Review draft");
+    reader_click(v, "Create draft");
+    g_assert_true(v->project);
+    g_assert_nonnull(find_control(v->summary, "Revised title", FALSE));
+    g_assert_nonnull(find_control(v->summary, "draft", FALSE));
+    g_assert_cmpuint(v->draft_sources->len, ==, 0);
+    reader_click(v, "Verify project");
+    reader_click(v, "Linux-%FF-%09-%0A-%25");
+    g_assert_cmpint(g_remove(draft), ==, 0);
+    g_assert_cmpint(g_rmdir(draft_dir), ==, 0);
+    gtk_editable_set_text(GTK_EDITABLE(v->entry), file);
+    reader_click(v, "Open catalog");
     reader_click(v, "Linux-%FF-%09-%0A-%25");
     g_assert_nonnull(find_control(v->properties, "Linux-%FF-%09-%0A-%25", FALSE));
     GtkWidget *dir = find_control(v->table, "dir", TRUE);
@@ -168,6 +247,7 @@ int main(int argc, char **argv)
     gtk_editable_set_text(GTK_EDITABLE(v->term), "renamed-photo");
     reader_click(v, "Find paths");
     reader_click(v, "Pictures/Chosen/renamed-photo");
+    check_live_payload(v, ledger);
     reader_click(v, "Repeated files");
     g_assert_nonnull(find_control(v->table, "Pictures/100%.jpg", TRUE));
     replace(&v->token, "previous-ledger");
@@ -214,6 +294,9 @@ int main(int argc, char **argv)
     reader_click(v, "Review scan");
     reader_click(v, "Confirm scan");
     g_assert_nonnull(find_control(v->table, "photo", TRUE));
+    g_assert_true(gtk_widget_get_sensitive(v->refresh));
+    reader_click(v, "Needs attention");
+    g_assert_nonnull(find_control(v->table, "No unverified files or incomplete metadata recorded.", FALSE));
     g_autofree char *before = g_strdup(v->token);
     gtk_expander_set_expanded(GTK_EXPANDER(v->scan), TRUE);
     gtk_check_button_set_active(GTK_CHECK_BUTTON(v->refresh), TRUE);

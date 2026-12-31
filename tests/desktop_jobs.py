@@ -13,6 +13,13 @@ import tempfile
 import time
 
 
+def desktop_timeout(default):
+    value = int(os.environ.get('CC_DESKTOP_TIMEOUT', '255'))
+    if not 1 <= value <= 3600:
+        raise ValueError('CC_DESKTOP_TIMEOUT must be between 1 and 3600 seconds')
+    return max(default, value + 20) if 'CC_DESKTOP_TIMEOUT' in os.environ else default
+
+
 def exercise(project_root, binaries):
     project = project_root / 'collection.ccp'
     first = project_root / 'one'
@@ -42,7 +49,7 @@ def exercise(project_root, binaries):
                XDG_STATE_HOME=str(project_root / 'state'), GTK_A11Y='none',
                GSK_RENDERER='cairo', G_DEBUG='fatal-criticals')
     subprocess.run((binaries / 'desktop-jobs', project), cwd=project_root, env=env,
-                   check=True, timeout=275)
+                   check=True, timeout=desktop_timeout(275))
     for i in range(101):
         assert ((target / 'Sorted' / f'result-{i:03d}').read_bytes() ==
                 (first / f'private-{i:03d}').read_bytes())
@@ -89,6 +96,29 @@ def check_synthetic(count, ids, comparison):
     actual = Counter(comparison.splitlines())
     assert actual == wanted, (actual - wanted, wanted - actual)
     print(f'Checked {groups} distinct payloads, {private} exclusive and all 45 pairs.', flush=True)
+
+
+def check_navigation(run, project, ids, count, common):
+    # The last ten serial numbers belong only to their own volume.
+    if count < 20:
+        return
+    pages, locations = [], []
+    expected = Counter(('match', source, common, str(1 << 34)) for source in ids)
+    for index, source in enumerate(ids):
+        started = time.monotonic()
+        result = run('directory', project, source, '', 'name', '', str(count - 10), '10')
+        pages.append(time.monotonic() - started)
+        header, *rows = [line.split('\t') for line in result.splitlines()]
+        assert header == ['page', str(count), str(count), str(count - 10)], header
+        end = (index + 1) * count
+        assert [row[:3] for row in rows] == [
+            ['row', 'file', f'DSC_{i:09d}.ARW'] for i in range(end - 10, end)]
+        started = time.monotonic()
+        result = run('locations', project, source, common, '0', '15')
+        locations.append(time.monotonic() - started)
+        assert Counter(tuple(row.split('\t')) for row in result.splitlines()) == expected, result
+    print(f'Last pages {min(pages):.3f}–{max(pages):.3f} s, '
+          f'all shared locations {min(locations):.3f}–{max(locations):.3f} s.', flush=True)
 
 
 def make_catalogs(count, folder, binaries, scratch):
@@ -151,6 +181,7 @@ def workspace_case(folder, binaries, scratch):
     if count:
         print(f'Plan and full comparison took {time.monotonic() - started:.2f} s.', flush=True)
         check_synthetic(count, ids, before[1])
+        check_navigation(run, project, ids, count, common)
     layout = ['[ui]', 'groups=3', 'active=0', 'dest=Selected', 'window-width=1520',
               'window-height=900', '[group0]', 'tabs=23', 'active=0', 'pos=270']
     for i, uid in enumerate(ids):
@@ -174,7 +205,7 @@ def workspace_case(folder, binaries, scratch):
     assert rounds >= 1
     for _ in range(rounds):
         subprocess.run((binaries / 'desktop-jobs', project), cwd=folder, env=env, check=True,
-                       timeout=290 if count else 60)
+                       timeout=desktop_timeout(290 if count else 60))
     assert before == (run('plan', project), run('compare', project))
 
 

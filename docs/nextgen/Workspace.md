@@ -125,4 +125,6 @@ Use **F2** to find actions by name, shortcut or effect. A disabled action explai
 3. Select a group to review its matching paths. **Back to groups** retains the expression. An empty query measures all files under the selected folder.
 4. **Potential plan growth** counts distinct verified nonempty content missing from the plan. **Repeated bytes** excludes unverified lengths. A single content group can appear in several buckets. Read the overall totals for the union.
 
+In Files, Right opens the focused folder and Left returns to its parent. Alt+Left and Alt+Right pan the file table. Use Alt+Shift+Left and Alt+Shift+Right for folder history. In Preview and Details, arrows pan the view, Page Up and Page Down move by a viewport, Home and End reach the limits and Esc returns to the owning tab. The same scrolling keys work on the focused activity log.
+
 In the folder tree, press **Ctrl+S** to choose an order and **Ctrl+Shift+S** to reverse the whole directory. **Ctrl+Alt+C** chooses columns and **Ctrl+Alt+W** fits visible rows without reading source files. **Ctrl+Alt+L** cycles split sizes and stacked mode. **Backspace** restores the parent page and **F3** opens the contributing context. A selected item can be off the current page after a sort.

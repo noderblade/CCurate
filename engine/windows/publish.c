@@ -1,4 +1,5 @@
 #include "reader.h"
+#include "ccurate/project.h"
 #include "scan.h"
 #include <fcntl.h>
 #include <io.h>
@@ -138,7 +139,7 @@ static int publish(FILE *candidate, const wchar_t *destination, struct cc_error 
     DWORD bytes = (DWORD)sizeof(FILE_RENAME_INFO) + n;
     FILE_RENAME_INFO *rename_info = calloc(1, bytes);
     if (!rename_info) {
-        return cc_fail(err, "Cannot allocate the catalog destination");
+        return cc_fail(err, "Cannot allocate the output path");
     }
     rename_info->ReplaceIfExists = FALSE;
     rename_info->FileNameLength = n;
@@ -149,10 +150,10 @@ static int publish(FILE *candidate, const wchar_t *destination, struct cc_error 
     free(rename_info);
     if (!ok) {
         remove_on_close(h, true);
-        return cc_fail(err, "Cannot publish a new catalog. Use an unused name (Windows error %lu)",
+        return cc_fail(err, "Cannot publish the file. Use an unused name (Windows error %lu)",
                        (unsigned long)code);
     }
-    return FlushFileBuffers(h) ? 0 : cc_fail(err, "Published catalog needs a durability check");
+    return FlushFileBuffers(h) ? 0 : cc_fail(err, "Published file needs a durability check");
 }
 
 /* A successor is a separate verified publication. Keep the prior file
@@ -181,6 +182,18 @@ static void root_hint(HANDLE root, const FILE_BASIC_INFO *basic, uint8_t *hint)
         }
     }
     free(path);
+}
+
+/* An offline availability hint only. The actual operation checks the
+ * supplied root and both publication and review tokens again. */
+int cc_windows_refresh_mode(struct cc_catalog *catalog, struct cc_error *err)
+{
+    uint8_t hint[CC_WIN_BINDING_BYTES];
+    if (cc_read_at(catalog->fd, hint, sizeof(hint), CC_WIN_BINDING, err))
+        return -1;
+    if (memcmp(hint, "WIN1", 4) || !cc_get64(hint + 4))
+        return 0;
+    return hint[12] ? 2 : 1;
 }
 
 static int refresh_review(const struct request *request, const struct cc_info *next,
@@ -430,4 +443,96 @@ int cc_windows_refresh(struct cc_catalog *catalog, bool review, int n, char **ar
                               .ticket = review ? NULL : args[3],
                               .incremental = !strcmp(args[2], "--incremental")};
     return create_catalog(&request, err);
+}
+
+/* Encode native paths like /C:/Catalogs/data.cci. UNC names retain their
+ * leading double slash. Live source bindings remain empty. */
+char *cc_windows_link(struct cc_catalog *catalog)
+{
+    wchar_t *path = resolved((HANDLE)_get_osfhandle(catalog->fd), VOLUME_NAME_DOS);
+    if (!path)
+        return NULL;
+    wchar_t *name = path;
+    if (!wcsncmp(name, L"\\\\?\\UNC\\", 8)) {
+        name += 6;
+        *name = L'/';
+    } else if (!wcsncmp(name, L"\\\\?\\", 4)) {
+        name += 3;
+    }
+    for (wchar_t *c = name; *c; ++c) {
+        if (*c == L'\\')
+            *c = L'/';
+    }
+    char *result = *name == L'/' ? cc_windows_utf8(name) : NULL;
+    free(path);
+    return result;
+}
+
+/* Source roots are offline data. Check their recorded names without
+ * traversing a source or attempting to reconnect a recorded share. */
+static bool under_source(const wchar_t *target, const char *root)
+{
+    if (strncmp(root, "\\\\?\\", 4))
+        return false;
+    wchar_t *base = cc_windows_path(root);
+    if (!base)
+        return true;
+    int n = (int)wcslen(base);
+    while (n && base[n - 1] == L'\\')
+        --n;
+    bool match = wcslen(target) >= (size_t)n &&
+                 CompareStringOrdinal(target, n, base, n, TRUE) == CSTR_EQUAL &&
+                 (!target[n] || target[n] == L'\\');
+    free(base);
+    return match;
+}
+
+int cc_windows_save_draft(struct cc_project *p, const char *path, bool preview,
+                          struct cc_error *err)
+{
+    wchar_t *input = cc_windows_path(path), *full = calloc(32768, sizeof(*full)), *leaf = NULL;
+    DWORD length = input && full ? GetFullPathNameW(input, 32768, full, &leaf) : 0;
+    free(input);
+    if (!length || length >= 32768 || !leaf || !*leaf || wcspbrk(leaf, L":*?\"<>|") ||
+        wcschr(L". ", leaf[wcslen(leaf) - 1])) {
+        free(full);
+        return cc_fail(err, "Choose an ordinary project filename");
+    }
+    wchar_t *name = _wcsdup(leaf);
+    *leaf = 0;
+    if (leaf > full + 3 && leaf[-1] == L'\\')
+        leaf[-1] = 0;
+    HANDLE parent = cc_windows_directory(full);
+    free(full);
+    wchar_t *base = parent != INVALID_HANDLE_VALUE ? resolved(parent, VOLUME_NAME_DOS) : NULL;
+    wchar_t *target = name && base ? cc_windows_join(base, name) : NULL;
+    free(name);
+    int rc = 0;
+    if (!target || GetFileAttributesW(target) != INVALID_FILE_ATTRIBUTES ||
+        GetLastError() != ERROR_FILE_NOT_FOUND)
+        rc = cc_fail(err, "Choose an unused project path in an available folder");
+    for (size_t i = 0; !rc && i < p->count; ++i) {
+        if (under_source(target, p->sources[i].info->root))
+            rc = cc_fail(err, "Keep the new project outside every recorded source root");
+    }
+    if (!rc && !preview) {
+        struct cc_builder scratch = {.scratch_dir = base};
+        FILE *file = cc_catalog_scratch(&scratch);
+        if (!file) {
+            rc = cc_fail(err, "Cannot create a private project file");
+        } else {
+            rc = cc_draft_image(p, file, err);
+            if (!rc && !still_resolved(parent, base))
+                rc = cc_fail(err, "The project folder moved. Choose it again");
+            if (!rc)
+                rc = publish(file, target, err);
+            if (fclose(file) && !rc)
+                rc = cc_fail(err, "Project published. Check durability before proceeding");
+        }
+    }
+    if (parent != INVALID_HANDLE_VALUE)
+        CloseHandle(parent);
+    free(base);
+    free(target);
+    return rc;
 }

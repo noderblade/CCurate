@@ -330,6 +330,67 @@ def exercise_scale(root, bin_dir):
                 proc.wait(timeout=5)
 
 
+def exercise_navigation(root, bin_dir):
+    engine = bin_dir / "ccurate"
+    project = root / "browse.ccp"
+    source = root / "drive"
+    folder = source / "Travel"
+    folder.mkdir(parents=True)
+    (folder / "landscape.txt").write_text("one photograph", encoding="utf-8")
+    command(engine, "init", project, "Browse")
+    uid = command(engine, "scan", project, root / "source.cci", source, "Field drive", "")
+    command(engine, "unbind", project, uid)
+    layout = (f"[ui]\ngroups=3\nactive=0\nscale=150\n"
+              f"[group0]\ntabs=1\nactive=0\npos=270\n[tab0.0]\nview=1\nid={uid}\npath=\n")
+    command(engine, "layout-save", project, base64.b64encode(layout.encode()).decode())
+    env = dict(os.environ, XDG_CONFIG_HOME=str(root / "config"),
+               XDG_STATE_HOME=str(root / "state"), GTK_A11Y="none",
+               GDK_BACKEND="x11", GSK_RENDERER="cairo", G_DEBUG="fatal-criticals")
+    proc = subprocess.Popen([bin_dir / "ccurate-gui", project], env=env)
+
+    def state():
+        key("ctrl+alt+s")
+        time.sleep(0.35)
+        return workspace(engine, project)
+
+    def path():
+        return base64.b64decode(state()["tab0.0"]["path"])
+
+    try:
+        focus_app(proc)
+        key("Home")
+        key("Right")
+        assert path() == b"Travel"
+        key("Home")
+        key("alt+Right")
+        tab = state()["tab0.0"]
+        assert tab.getfloat("scroll-x") > 0, dict(tab)
+        assert base64.b64decode(tab["path"]) == b"Travel"
+        key("alt+Left")
+        key("F3")
+        assert state()["ui"].getint("active") != 0
+        key("Escape")
+        assert state()["ui"].getint("active") == 0
+        key("ctrl+d")
+        assert state()["ui"].getint("active") != 0
+        key("Escape")
+        assert state()["ui"].getint("active") == 0
+        key("Left")
+        assert path() == b""
+        key("alt+shift+Right")
+        assert path() == b"Travel"
+        key("alt+shift+Left")
+        assert path() == b""
+        assert not command(engine, "plan", project)
+        key("F10")
+        assert proc.wait(timeout=10) == 0
+        print("Folder keyboard navigation, horizontal panning and inspector return passed.")
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+
 def exercise_commands(root, bin_dir):
     engine = bin_dir / "ccurate"
     project = root / "commands.ccp"
@@ -513,7 +574,9 @@ def exercise(root, bin_dir):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="ccurate-desktop-") as directory:
         binaries = Path(sys.argv[1] if len(sys.argv) > 1 else "out").resolve()
-        if "--commands" in sys.argv[2:]:
+        if "--navigation" in sys.argv[2:]:
+            exercise_navigation(Path(directory), binaries)
+        elif "--commands" in sys.argv[2:]:
             exercise_commands(Path(directory), binaries)
         elif "--scale" in sys.argv[2:]:
             exercise_scale(Path(directory), binaries)

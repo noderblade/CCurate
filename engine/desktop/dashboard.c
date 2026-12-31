@@ -957,12 +957,24 @@ static void cancel_usage(GtkWidget *button, gpointer data)
     gtk_button_set_label(GTK_BUTTON(button), "Stopping…");
 }
 
-static const char *usage_modes[] = {NULL,   "extension", "year",   "created",
-                                    "size", "copies",    "status", "format"};
-static const char *usage_headings[] = {
-    "Folder tree",           "Extension",       "Modified year (UTC)",
-    "Created year (UTC)",    "Size band",       "Known sources",
-    "Verification and plan", "Detected format", NULL};
+static const char *usage_modes[] = {NULL,     "extension", "year",   "created", "size",
+                                    "copies", "status",    "format", "source",  "folder"};
+static const char *usage_headings[] = {"Folder tree",
+                                       "Extension",
+                                       "Modified year (UTC)",
+                                       "Created year (UTC)",
+                                       "Size band",
+                                       "Known sources",
+                                       "Verification and plan",
+                                       "Detected format",
+                                       "Source",
+                                       "Containing folder",
+                                       NULL};
+
+const char *cc_usage_dimension(struct page *p)
+{
+    return usage_modes[p->usage_mode];
+}
 
 static void usage_apply(GtkWidget *button, gpointer data)
 {
@@ -1021,17 +1033,32 @@ static void usage_pager(struct page *p, GtkWidget *nav, gboolean next)
 static void usage_match(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
-    replace(&p->desk->selected, g_object_get_data(G_OBJECT(button), "path"));
-    replace(&p->desk->selected_id, p->id);
-    show(p->desk, preview, NULL, lower_group);
+    cc_usage_open(p, g_object_get_data(G_OBJECT(button), "source"),
+                  g_object_get_data(G_OBJECT(button), "path"));
+}
+
+/* Source and folder groups carry stable catalog UUIDs, including when
+ * duplicate display labels or paths occur on different disks. */
+static char *usage_label(struct page *p, const char *key)
+{
+    if (p->usage_mode == 8 || p->usage_mode == 9) {
+        const char *slash = strchr(key, '/');
+        g_autofree char *id = slash ? g_strndup(key, slash - key) : g_strdup(key);
+        char **s = lookup(p->desk, id);
+        if (s)
+            return g_strdup_printf("%s    [%.8s]%s%s", s[label], id, slash ? "    " : "",
+                                   slash ? slash : "");
+    }
+    return g_strdup(key);
 }
 
 static void usage_detail(struct page *p, char **lines)
 {
     GtkWidget *nav = row(p->content, 10);
     action(nav, "Back to groups", "border", G_CALLBACK(usage_scope), p);
-    stretch(caption(nav, "strong", "%s    /    Page %" G_GUINT64_FORMAT, p->selection,
-                    1 + p->offset / 60));
+    g_autofree char *title = usage_label(p, p->selection);
+    stretch(
+        caption(nav, "strong", "%s    /    Page %" G_GUINT64_FORMAT, title, 1 + p->offset / 60));
     guint rows = 0;
     for (char **item = lines; *item; item++) {
         g_auto(GStrv) entry = fields(*item, 4);
@@ -1040,7 +1067,10 @@ static void usage_detail(struct page *p, char **lines)
         if (++rows > 60)
             break;
         GtkWidget *line = row(p->content, 8);
+        char **s = lookup(p->desk, entry[1]);
+        caption(line, "sub", "%s    [%.8s]", s ? s[label] : "Unavailable", entry[1]);
         GtkWidget *open = stretch(action(line, entry[2], "link", G_CALLBACK(usage_match), p));
+        g_object_set_data_full(G_OBJECT(open), "source", g_strdup(entry[1]), g_free);
         g_object_set_data_full(G_OBJECT(open), "path", g_strdup(entry[2]), g_free);
         g_autofree char *size = size_text(entry[3]);
         caption(line, "mono", "%s", size);
@@ -1053,6 +1083,18 @@ static void usage_detail(struct page *p, char **lines)
 static void usage_rows(struct page *p, char **lines)
 {
     gboolean grouped = p->usage_mode != 0;
+    if (grouped) {
+        char **s = lookup(p->desk, cc_usage_source(p));
+        report_menu(p, p->header);
+        GtkWidget *scope = row(p->content, 8);
+        caption(scope, "sub", "%s    /%s", s ? s[label] : "Project", p->path);
+        if (*cc_usage_expression(p))
+            stretch(caption(scope, "mono", "Matching    /    %s", cc_usage_expression(p)));
+        if (cc_usage_child(p))
+            stretch(caption(scope, "mono", "Child names containing %s", cc_usage_child(p)));
+        if (p->sort_key & ELIGIBLE)
+            caption(scope, "gold", "Project rejections excluded");
+    }
     if (grouped && p->selection && *p->selection) {
         usage_detail(p, lines);
         return;
@@ -1082,9 +1124,6 @@ static void usage_rows(struct page *p, char **lines)
         g_autofree char *unverified_size = size_text(totals[8]);
         caption(area, "mono", "%s repeated    /    %s potential plan growth    /    %s unverified",
                 repeated, growth, unverified_size);
-        if (p->usage_query && *p->usage_query) {
-            caption(area, "sub", "Matching    /    %s", p->usage_query);
-        }
         if (p->usage_measure >= 2 && p->usage_measure != 5)
             caption(area, "sub",
                     "Groups may overlap. The overall total counts identical bytes once.");
@@ -1124,7 +1163,7 @@ static void usage_rows(struct page *p, char **lines)
             continue;
         guint64 weight = g_ascii_strtoull(entry[2 + p->usage_measure], NULL, 10);
         edge(plot, 0, 0, weight);
-        g_autofree char *name = grouped ? g_strdup(entry[1]) : g_path_get_basename(entry[1]);
+        g_autofree char *name = grouped ? usage_label(p, entry[1]) : g_path_get_basename(entry[1]);
         g_ptr_array_add(plot->labels, g_utf8_make_valid(name, -1));
         GtkWidget *item_row = row(rows, 10);
         if (grouped) {
@@ -1568,8 +1607,8 @@ void dashboard(struct page *p)
         g_object_set_data(G_OBJECT(p->header), "chart-toggle", NULL);
         g_object_set_data(G_OBJECT(p->content), "next-page", NULL);
         gboolean local = *p->id && !p->usage_scope;
-        gboolean filtered = p->folder_filter && *p->folder_filter;
-        if (!local || filtered || (p->sort_key & 16)) {
+        gboolean available = cc_usage_groups_enabled(p);
+        if (!available) {
             p->usage_mode = 0;
         }
         cc_usage_controls(p);
@@ -1580,21 +1619,28 @@ void dashboard(struct page *p)
             p->usage_mode = 0;
         if (p->usage_measure > (p->usage_mode ? 5u : 1u))
             p->usage_measure = 0;
-        const char *measures[] = {"Logical bytes", "File count", "Distinct bytes",
-                                  "Repeated bytes", "Potential plan growth", "Unverified bytes", NULL};
+        const char *measures[] = {"Logical bytes",
+                                  "File count",
+                                  "Distinct bytes",
+                                  "Repeated bytes",
+                                  "Potential plan growth",
+                                  "Unverified bytes",
+                                  NULL};
         GtkWidget *group = put(p->header, gtk_drop_down_new_from_strings(usage_headings), NULL);
         GtkWidget *metric = put(p->header, gtk_drop_down_new_from_strings(measures), NULL);
-        gtk_widget_set_visible(group, local && !filtered && !(p->sort_key & 16));
+        gtk_widget_set_visible(group, available);
         gtk_drop_down_set_selected(GTK_DROP_DOWN(group), p->usage_mode);
         gtk_drop_down_set_selected(GTK_DROP_DOWN(metric), p->usage_measure);
         GtkWidget *apply = action(p->header, "Apply", "border", G_CALLBACK(usage_apply), p);
         g_object_set_data(G_OBJECT(apply), "mode", group);
         g_object_set_data(G_OBJECT(apply), "measure", metric);
-        if (local && !filtered && !(p->sort_key & ELIGIBLE)) {
-            GtkWidget *expression = stretch(input(p->actions, "Find expression for grouped charts", p->usage_query));
+        g_object_set_data(G_OBJECT(p->header), "usage-apply", apply);
+        if (cc_usage_editable(p)) {
+            GtkWidget *expression = stretch(
+                input(p->actions, "Filter this scope with a Find expression", p->usage_query));
             gtk_widget_set_tooltip_text(expression,
-                "Choose a grouping, then enter a Find expression such as "
-                "? ext:raw,cr2 year:2008..2015 sources:1 plan:out");
+                                        "Enter a Find expression such as "
+                                        "? ext:raw,cr2 year:2008..2015 sources:1 plan:out");
             g_object_set_data(G_OBJECT(apply), "usage-query", expression);
             g_signal_connect_object(expression, "activate", G_CALLBACK(filter_usage), apply, 0);
         }
@@ -1607,9 +1653,17 @@ void dashboard(struct page *p)
         else {
             const char *bucket = p->selection && *p->selection ? p->selection : NULL;
             g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
-            request(d, p, overview_rows, "usage-groups", d->project, p->id, p->path,
-                    usage_modes[p->usage_mode], offset, bucket ? "61" : "60", "--report",
-                    p->usage_query ? p->usage_query : "", bucket, NULL);
+            const char *source = cc_usage_source(p);
+            const char *child = cc_usage_child(p);
+            if (!cc_usage_editable(p) && !child && !*cc_usage_expression(p)) {
+                clear_box(p->content);
+                caption(p->content, "gold", "Search unavailable. Choose the scope again.");
+                return;
+            }
+            request(d, p, overview_rows, "usage-groups", d->project, *source ? source : "--all",
+                    p->path, usage_modes[p->usage_mode], offset, bucket ? "61" : "60",
+                    p->sort_key & ELIGIBLE ? "--eligible-report" : "--report",
+                    cc_usage_expression(p), child ? "--children" : bucket, child, bucket, NULL);
         }
     } else if (p->type == compare) {
         GtkWidget *checks = column(NULL, 3);

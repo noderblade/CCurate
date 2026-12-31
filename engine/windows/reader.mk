@@ -1,8 +1,8 @@
 # Share the production catalog and project readers, and the native Windows writer.
 # The POSIX build also runs the exact same command and fixture tests.
 reader_sources := engine/base/base.c engine/base/embedded.c engine/base/format.c engine/catalog/read.c engine/catalog/wire.c \
-                  engine/catalog/verify.c engine/project/codec.c engine/project/index.c \
-                  engine/windows/reader.c engine/windows/project.c engine/windows/archive.c \
+                  engine/catalog/verify.c engine/project/codec.c engine/project/index.c engine/project/draft.c \
+                  engine/windows/reader.c engine/windows/new_project.c engine/windows/project.c engine/windows/archive.c \
                   engine/windows/payload.c engine/transfer/ledger.c
 reader_program := $(OUT)/ccurate-reader
 ifeq ($(OS),Windows_NT)

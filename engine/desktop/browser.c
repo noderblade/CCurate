@@ -1719,7 +1719,12 @@ gboolean browser_key(struct page *p, guint key, GdkModifierType state)
     if (inspector || !p->table) {
         return FALSE;
     }
-    if (p->type == files && key == GDK_KEY_BackSpace && *p->path) {
+    if ((key == GDK_KEY_Left || key == GDK_KEY_Right) && focus &&
+        (gtk_widget_is_ancestor(focus, p->header) || gtk_widget_is_ancestor(focus, p->actions) ||
+         gtk_widget_is_ancestor(focus, p->review))) {
+        return FALSE;
+    }
+    if (p->type == files && (key == GDK_KEY_BackSpace || key == GDK_KEY_Left) && *p->path) {
         g_autofree char *parent = g_path_get_dirname(p->path);
         const char *path = !strcmp(parent, ".") ? "" : parent;
         struct folder_visit *prior = p->back->len ?
@@ -1748,11 +1753,11 @@ gboolean browser_key(struct page *p, guint key, GdkModifierType state)
         focus && !in_table && (GTK_IS_BUTTON(focus) || GTK_IS_MENU_BUTTON(focus))) {
         return FALSE;
     }
-    if ((key == GDK_KEY_Return || key == GDK_KEY_KP_Enter) && item) {
+    if ((key == GDK_KEY_Return || key == GDK_KEY_KP_Enter || key == GDK_KEY_Right) && item) {
         GtkWidget *b = g_object_get_data(G_OBJECT(item), "name-button");
         if (g_object_get_data(G_OBJECT(b), "folder")) {
             navigate(b, p);
-        } else {
+        } else if (key != GDK_KEY_Right) {
             open_selected(p);
         }
         return TRUE;

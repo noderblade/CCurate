@@ -11,22 +11,9 @@
 static const char *const goals[] = {"all", "subset", "decide"};
 static const char *const kinds[] = {"review", "reject", "tag", "collection"};
 
-static size_t position(const struct cc_project *p, const struct cc_decision *key)
-{
-    size_t lo = 0, hi = p->n_decisions;
-    while (lo < hi) {
-        size_t mid = lo + (hi - lo) / 2;
-        if (cc_decision_order(p->decisions + mid, key) < 0)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
-    return lo;
-}
-
 static bool contains(const struct cc_project *p, const struct cc_decision *key)
 {
-    size_t i = position(p, key);
+    size_t i = cc_decision_position(p, key);
     return i < p->n_decisions && !cc_decision_order(p->decisions + i, key);
 }
 
@@ -34,26 +21,6 @@ bool cc_reviewed(const struct cc_project *p, size_t source, const char *path)
 {
     struct cc_decision key = {.source = source, .path = (char *)path, .kind = CC_REVIEWED};
     return contains(p, &key);
-}
-
-/* No stored rejection can be nested under another rejection. Only an
- * exact or immediately preceding entry can cover the requested path. */
-static const char *rejection(const struct cc_project *p, size_t source, const char *path)
-{
-    struct cc_decision key = {.source = source, .path = (char *)path, .kind = CC_REJECTED};
-    size_t i = position(p, &key);
-    if (i < p->n_decisions && !cc_subject_order(&key, p->decisions + i))
-        return p->decisions[i].path;
-    if (!i)
-        return NULL;
-    const struct cc_decision *d = p->decisions + i - 1;
-    return d->kind == CC_REJECTED && d->source == source && cc_under(d->path, path)
-               ? d->path : NULL;
-}
-
-bool cc_rejected(const struct cc_project *p, size_t source, const char *path)
-{
-    return p->n_decisions && rejection(p, source, path);
 }
 
 static void compact(struct cc_project *p)
@@ -121,10 +88,10 @@ int cc_decision_prune(struct cc_project *p, struct cc_error *err)
 
 static int update(struct cc_project *p, struct cc_decision key, bool on, struct cc_error *err)
 {
-    size_t pos = position(p, &key);
+    size_t pos = cc_decision_position(p, &key);
     bool exists = pos < p->n_decisions && !cc_decision_order(p->decisions + pos, &key);
     if (key.kind == CC_REJECTED && !exists) {
-        const char *ancestor = rejection(p, key.source, key.path);
+        const char *ancestor = cc_rejection(p, key.source, key.path);
         if (ancestor)
             return on ? 0 : cc_fail(err, "Restore the rejected parent first: %s", ancestor);
     }
@@ -177,7 +144,7 @@ static int update(struct cc_project *p, struct cc_decision key, bool on, struct 
 
 static void show_labels(const struct cc_project *p, struct cc_decision key)
 {
-    for (size_t i = position(p, &key); i < p->n_decisions; i++) {
+    for (size_t i = cc_decision_position(p, &key); i < p->n_decisions; i++) {
         const struct cc_decision *d = p->decisions + i;
         if (cc_subject_order(d, &key))
             break;

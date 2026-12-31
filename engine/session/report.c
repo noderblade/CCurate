@@ -4,6 +4,7 @@
 #include "ccurate/embedded.h"
 #include "internal.h"
 #include "search.h"
+#include "usage_groups.h"
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,7 +14,10 @@ struct report {
     FILE *out;
     struct cc_project *p;
     struct cc_error *err;
-    bool html, json;
+    bool html, json, usage, preview;
+    unsigned examples;
+    bool *contributors;
+    size_t sources;
     struct cc_totals total;
     uint64_t files, logical, unknown, empty;
 };
@@ -24,6 +28,8 @@ struct row {
     const struct cc_totals *total;
     uint64_t files, logical, unknown, empty, sources, partial;
     bool inventory;
+    const char *grouping, *measure, *child, *bucket;
+    const struct cc_usage_bucket *usage;
 };
 
 static const char *const fields[] = {
@@ -34,18 +40,41 @@ static const char *const fields[] = {
     "empty",  "sources", "metadata_partial",
 };
 
+static const char *const usage_fields[] = {"grouping", "measure", "child_filter", "bucket",
+                                            "repeated_bytes", "potential_growth", "unverified_bytes"};
+
 static int emit(struct report *r, const struct row *row)
 {
     FILE *out = r->out;
+    if (r->preview) {
+        if (row->path && !strcmp(row->type, "selection") && r->examples < 5) {
+            fprintf(out, "example\t%s\t", row->uuid);
+            escaped(row->path);
+            fputc('\n', out);
+            ++r->examples;
+        } else if (!strcmp(row->type, "total")) {
+            fprintf(out, "summary\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64
+                    "\t%" PRIu64 "\t%" PRIu64 "\n", row->files, row->logical,
+                    row->total->bytes, row->unknown, row->usage->pending, row->usage->growth);
+        }
+        return cc_cancelled ? cc_fail(r->err, "Report preview cancelled") : 0;
+    }
     const char *text[] = {row->type,  row->name,   row->uuid,  row->path, row->dest,
                           row->state, row->filter, row->value, row->time, row->digest,
                           row->verification, row->metadata, row->availability, row->scanned,
                           row->units};
+    const char *extra[] = {row->grouping, row->measure, row->child, row->bucket};
     size_t strings = sizeof(text) / sizeof(*text);
+    size_t base = sizeof(fields) / sizeof(*fields);
+    size_t end = base + (r->usage ? sizeof(usage_fields) / sizeof(*usage_fields) : 0);
     bool raw = true, header = !row->type;
     if (r->json)
         for (size_t i = 0; i < strings; i++)
             if (text[i] && !cc_utf8(text[i]))
+                raw = false;
+    if (r->json && r->usage)
+        for (size_t i = 0; i < sizeof(extra) / sizeof(*extra); i++)
+            if (extra[i] && !cc_utf8(extra[i]))
                 raw = false;
     struct cc_totals t = row->total ? *row->total : (struct cc_totals){0};
     uint64_t numbers[] = {t.groups,     t.bytes,      t.covered_groups, t.covered_bytes, row->files,
@@ -57,13 +86,26 @@ static int emit(struct report *r, const struct row *row)
         fputs("<tr>", out);
     if (r->json)
         fputc('{', out);
-    for (size_t i = 0; i < sizeof(fields) / sizeof(*fields); i++) {
+    for (size_t i = 0; i < end; i++) {
+        const char *field = i < base ? fields[i] : usage_fields[i - base];
         const char *s = NULL;
         bool numeric = false;
         char value[32];
         if (header)
-            s = fields[i];
-        else if (i < strings)
+            s = field;
+        else if (i >= base) {
+            size_t k = i - base;
+            if (k < sizeof(extra) / sizeof(*extra))
+                s = extra[k];
+            else if (row->usage) {
+                const struct cc_usage_bucket *b = row->usage;
+                uint64_t amount = k == 4 ? b->bytes - b->distinct - b->pending
+                                : k == 5 ? b->growth : b->pending;
+                snprintf(value, sizeof(value), "%" PRIu64, amount);
+                numeric = true;
+                s = value;
+            }
+        } else if (i < strings)
             s = text[i];
         else if (i == strings)
             s = r->json ? (raw ? "utf8" : "bytes") : "escaped";
@@ -82,7 +124,7 @@ static int emit(struct report *r, const struct row *row)
         if (r->json) {
             if (!s)
                 continue;
-            fprintf(out, "%s\"%s\":", i ? "," : "", fields[i]);
+            fprintf(out, "%s\"%s\":", i ? "," : "", field);
             if (numeric)
                 fputs(s, out);
             else
@@ -283,6 +325,109 @@ static int plan(struct report *r, const bool *selected, bool whole)
     return 0;
 }
 
+static int usage_member(void *context, const struct cc_source *s, const struct cc_entry *e,
+                        const char *bucket, bool covered)
+{
+    struct report *r = context;
+    time_t when = (time_t)s->info->scanned;
+    char date[32];
+    struct tm utc;
+    bool dated = when > 0 && gmtime_r(&when, &utc) &&
+                 strftime(date, sizeof(date), "%Y-%m-%dT%H:%M:%SZ", &utc);
+    size_t index = s - r->p->sources;
+    if (!r->contributors[index]) {
+        r->contributors[index] = true;
+        ++r->sources;
+    }
+    const struct row row = {.type = "selection",
+                            .uuid = s->uuid,
+                            .name = s->info->label,
+                            .path = e->path,
+                            .bucket = bucket,
+                            .scanned = dated ? date : "full scan required",
+                            .availability = s->volume_conflict ? "binding conflict"
+                                            : s->online        ? "connected"
+                                                               : "offline",
+                            .verification = !e->verified   ? "unverified"
+                                            : !e->key.size ? "empty file"
+                                                           : "indexed SHA-512",
+                            .state = !e->verified ? "unknown"
+                                     : covered    ? "planned"
+                                                  : "outside plan",
+                            .inventory = true,
+                            .files = 1,
+                            .logical = e->key.size,
+                            .unknown = !e->verified,
+                            .empty = e->verified && !e->key.size};
+    return emit(r, &row);
+}
+
+static int usage_summary(void *context, const struct cc_usage_bucket *b)
+{
+    struct report *r = context;
+    struct cc_totals t = {b->groups, b->distinct, b->groups - b->outside, b->distinct - b->growth};
+    const struct row row = {.type = b->name ? "bucket" : "total",
+                            .bucket = b->name,
+                            .state = "Distinct verified nonempty content. Growth is estimated.",
+                            .total = &t,
+                            .inventory = true,
+                            .files = b->files,
+                            .logical = b->bytes,
+                            .unknown = b->unknown,
+                            .empty = b->empty,
+                            .sources = b->name ? 0 : r->sources,
+                            .usage = b};
+    return emit(r, &row);
+}
+
+static int usage_report(struct report *r, int n, char **args, const char *date)
+{
+    if (n != 9 && n != 10)
+        return cc_fail(r->err, "Specify Disk Usage scope, grouping, measure and filters");
+    const char *measures[] = {"logical", "files",      "distinct", "repeated",
+                              "growth",  "unverified", NULL};
+    size_t measure = 0;
+    while (measures[measure] && strcmp(measures[measure], args[5]))
+        ++measure;
+    bool eligible = !strcmp(args[6], "eligible");
+    if (!measures[measure] || (!eligible && strcmp(args[6], "all")))
+        return cc_fail(r->err, "Invalid Disk Usage measure or eligibility");
+    int id = -1;
+    if (!strcmp(args[2], "--all")) {
+        if (*args[3] || *args[8])
+            return cc_fail(r->err, "Select a source before restricting folder names");
+    } else {
+        id = cc_source_id(r->p, args[2]);
+        uint64_t first, count;
+        if (id < 0 || !r->p->sources[id].catalog ||
+            cc_children(r->p->sources[id].catalog, args[3], &first, &count, r->err))
+            return cc_fail(r->err, "Locate the selected source and directory");
+    }
+    const char *bucket = n == 10 ? args[9] : NULL;
+    const struct row intro = {
+        .type = "scope",
+        .name = r->p->name,
+        .time = date,
+        .filter = "usage",
+        .value = args[7],
+        .uuid = id < 0 ? NULL : args[2],
+        .path = args[3],
+        .units = "bytes",
+        .grouping = args[4],
+        .measure = args[5],
+        .state = args[6],
+        .child = args[8],
+        .bucket = bucket,
+        .sources = id < 0 ? r->p->count : 1,
+        .verification = "indexed facts only, live bytes and copies unchecked",
+        .metadata = "Known sources use project catalogs. Shared groups count once in the union."};
+    if (emit(r, &intro))
+        return -1;
+    const struct cc_usage_writer writer = {r, usage_member, usage_summary};
+    return cc_usage_export(r->p, id, args[3], args[4], bucket, args[7], eligible,
+                           *args[8] ? args[8] : NULL, &writer, r->err);
+}
+
 int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
 {
     struct report r = {.p = p,
@@ -290,7 +435,9 @@ int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
                        .err = err,
                        .json = !strcmp(args[0], "jsonl"),
                        .html = !strcmp(args[0], "html")};
-    if (!r.json && !r.html && strcmp(args[0], "csv"))
+    r.usage = n > 1 && !strcmp(args[1], "--usage");
+    r.preview = r.usage && !strcmp(args[0], "preview");
+    if (!r.preview && !r.json && !r.html && strcmp(args[0], "csv"))
         return cc_fail(err, "Expected csv, jsonl or html");
     bool groups = n > 1 && !strcmp(args[1], "--groups"),
          mixed = n > 1 && !strcmp(args[1], "--mixed"),
@@ -300,7 +447,7 @@ int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
         return cc_fail(err, "Specify one global search query");
     if (((groups || paths) && n < 4) || (mixed && n % 2))
         return cc_fail(err, "Specify a group filter or selected paths");
-    int ids = search || mixed ? 0 : paths ? 1 : n - (groups ? 4 : 1);
+    int ids = search || mixed || r.usage ? 0 : paths ? 1 : n - (groups ? 4 : 1);
     char **scope = args + (paths ? 2 : groups ? 4 : 1);
     size_t count = ids ? (size_t)ids : p->count;
     bool *selected = calloc(p->count + 1, sizeof(*selected));
@@ -324,7 +471,7 @@ int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
             }
         }
     }
-    for (size_t i = 0; !mixed && i < count; i++) {
+    for (size_t i = 0; !mixed && !r.usage && i < count; i++) {
         if (q && !cc_search_source(q, i))
             continue;
         int id = ids ? cc_source_id(p, scope[i]) : (int)i;
@@ -350,8 +497,14 @@ int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
               "th{background:#193154;color:white;position:sticky;top:0}</style>"
               "<h1>CCurate project report</h1><table>\n",
               r.out);
-    if (!r.json && emit(&r, &(struct row){0}))
+    if (!r.json && !r.preview && emit(&r, &(struct row){0}))
         goto done;
+    if (r.usage) {
+        r.contributors = selected;
+        if (usage_report(&r, n, args, date))
+            goto done;
+        goto finish;
+    }
     struct row intro = {
         .type = "scope",
         .name = p->name,
@@ -427,6 +580,7 @@ int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
                         .total = &r.total};
     if (emit(&r, &total))
         goto done;
+finish:
     if (r.html)
         fputs("</table>\n", r.out);
     rc = fflush(r.out) || ferror(r.out) ? cc_fail(err, "Failed to flush report") : 0;

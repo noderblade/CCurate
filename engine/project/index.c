@@ -212,6 +212,39 @@ int cc_decision_order(const struct cc_decision *a, const struct cc_decision *b)
     return cmp ? cmp : strcmp(a->name ? a->name : "", b->name ? b->name : "");
 }
 
+size_t cc_decision_position(const struct cc_project *p, const struct cc_decision *key)
+{
+    size_t lo = 0, hi = p->n_decisions;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (cc_decision_order(p->decisions + mid, key) < 0)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo;
+}
+
+/* No stored rejection can be nested under another rejection. Only an
+ * exact or immediately preceding entry can cover the requested path. */
+const char *cc_rejection(const struct cc_project *p, size_t source, const char *path)
+{
+    struct cc_decision key = {.source = source, .path = (char *)path, .kind = CC_REJECTED};
+    size_t i = cc_decision_position(p, &key);
+    if (i < p->n_decisions && !cc_subject_order(&key, p->decisions + i))
+        return p->decisions[i].path;
+    if (!i)
+        return NULL;
+    const struct cc_decision *d = p->decisions + i - 1;
+    return d->kind == CC_REJECTED && d->source == source && cc_under(d->path, path)
+               ? d->path : NULL;
+}
+
+bool cc_rejected(const struct cc_project *p, size_t source, const char *path)
+{
+    return p->n_decisions && cc_rejection(p, source, path);
+}
+
 void cc_decision_clear(struct cc_decision *d)
 {
     free(d->key);

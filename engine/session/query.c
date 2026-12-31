@@ -610,11 +610,15 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
             goto bad;
         return cc_content(p, offset, limit, show_content, p, err);
     }
-    if (!strcmp(op, "compare-archive") && (n == 1 || n == 3)) {
+    if (!strcmp(op, "compare-archive")) {
+        bool live = n > 1 && !strcmp(args[n - 1], "--verify");
+        if (live)
+            --n;
         limit = 100;
-        if (n == 3 && (cc_decimal(args[1], &offset) || cc_decimal(args[2], &limit)))
+        if ((n != 1 && n != 3) ||
+            (n == 3 && (cc_decimal(args[1], &offset) || cc_decimal(args[2], &limit))))
             goto bad;
-        return cc_compare_archive(p, args[0], offset, limit, cc_output(), err);
+        return cc_compare_archive(p, args[0], offset, limit, live, cc_output(), err);
     }
     if (!strcmp(op, "plan-tree") && (n == 3 || n == 4)) {
         if (cc_decimal(args[1], &offset) || cc_decimal(args[2], &limit))

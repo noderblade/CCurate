@@ -28,7 +28,7 @@ The Windows command accepts the same scope choices.
 
 Use exact relative names with forward slashes. The source and catalog directory must support stable handle identity and directory observations. The writer refuses existing destinations, builds a private sibling, checks the complete catalog and publishes the verified handle without replacement. Failed or cancelled listings cannot replace an existing catalog. Keep sufficient free space on the catalog volume for the temporary index runs. A filesystem unable to support these operations requires another location.
 
-The scanner checks the primary stream with SHA-512 under a read handle that excludes writers and deletion. It records Windows file attributes, available timestamps at 100 ns precision, projected Linux modes, local destination ownership and bounded embedded fields. Numeric POSIX owners are unavailable. Windows ACLs and alternate streams are excluded. Reparse points and devices are recorded as special entries without following them. A locked or unreadable file stays unverified and shows its last cause in Details. Reconnect or close writers, then refresh to retry these observations. Native in-place updates, individual retries, project editing and transfer writes are unavailable.
+The scanner checks the primary stream with SHA-512 under a read handle that excludes writers and deletion. It records Windows file attributes, available timestamps at 100 ns precision, projected Linux modes, local destination ownership and bounded embedded fields. Numeric POSIX owners are unavailable. Windows ACLs and alternate streams are excluded. Reparse points and devices are recorded as special entries without following them. A locked or unreadable file stays unverified and shows its last cause in Details. Reconnect or close writers, then refresh to retry these observations. Native in-place updates, individual retries, editing already saved projects and transfer writes are unavailable.
 
 ## Refresh a Windows catalog
 
@@ -46,13 +46,39 @@ For the CLI, read the publication from the first command. Substitute it for TOKE
 
 The scan result lists file count, logical bytes, unverified files and reused hashes. The request and review must agree on the prior publication, observed root state, destination and hashing mode.
 
+## Review incomplete observations
+
+**Needs attention** lists each affected path once. Read the separate content, attribute and embedded-field reasons, then select the path to inspect all recorded details. A malformed optional header can coexist with a verified primary file hash. **Prepare retry by refresh** opens the reviewed refresh form for a Windows catalog with recorded root evidence. It rechecks the saved scope and enables reuse when supported. Review the current root and a new filename before confirming. For other catalogs use the platform that made the scan.
+
+~~~powershell
+.\out\ccurate-reader.exe issues C:\Catalogs\photos.cci 0 100
+~~~
+
+The response includes the path, observed bytes and separate content, attribute and header reasons. The issue total counts affected paths once, even when multiple fields were unavailable.
+
+## Prepare an offline project draft
+
+Open **New project and virtual output**. Choose a title and an unused absolute .ccp path outside all source folders. Use **Attach open catalog** to include the catalog you are inspecting. To select a file or a complete folder, click its name and choose **Add to new draft** in Recorded details. This also attaches its catalog. Open another catalog to continue selecting across sources. The draft keeps each explicit publication and its selections as you browse.
+
+Edit the destination beside each selection. These are virtual paths with forward slashes and the reader's percent escapes. Use **Remove choice** or **Detach from draft** to undo selections before saving. Neither operation changes files on disk. **Review draft** validates the catalogs, rejects conflicting names and reports the planned size and repeated placements. One nonempty payload appears only once. The first selection keeps its name and metadata preference. Empty files remain individual. **Create draft** verifies the newly encoded project before publishing it without replacement, then opens it for inspection.
+
+The CLI supports the same operation. Use the publication shown by <code>info</code> in place of TOKEN. Repeat the catalog group to add sources, or omit all groups for an empty project.
+
+~~~powershell
+.\out\ccurate-reader.exe info C:\Catalogs\photos.cci
+.\out\ccurate-reader.exe preview-draft C:\Plans\trip.ccp "Trips" --catalog C:\Catalogs\photos.cci TOKEN --place Family Photos/Family
+.\out\ccurate-reader.exe new-draft C:\Plans\trip.ccp "Trips" --catalog C:\Catalogs\photos.cci TOKEN --place Family Photos/Family
+~~~
+
+Both commands verify only the explicitly chosen catalogs. Neither opens original files or reconnects a stored binding. The application rejects unverified files and special objects in a placement. Limit very large selections to complete folders where possible, because Windows limits the length of a command line. The draft records portable catalog paths such as <code>/C:/Catalogs/photos.cci</code> with empty source bindings. On Linux, use **Locate catalog** for each source and explicitly bind the live roots before approval and copying. The Linux workspace can undo the selection as one edit. Windows can inspect a saved project but cannot approve, modify or execute it.
+
 ## Browse in GTK
 
 Select **Browse** and choose a source catalog, then **Open catalog**. The first column shows source details, content totals and exclusions. Select **Open folder** to descend into a folder, **Up** to return or **Root** to start over. Pages contain up to 100 entries. Select a name to inspect metadata, permissions and a recorded SHA-512. **Known locations** lists occurrences within this catalog. **Verify catalog** checks the database offline. It cannot verify the current contents of a disconnected source.
 
 Choose a saved project and select **Open project**. The first column shows the approval state saved in that file, notes, totals and recorded aliases. **Virtual output** opens the plan tree, including implicit parent directories. Select a planned file for its original, destination, hash and saved metadata. **Recorded originals** shows the preferred source name and alternate paths retained at approval. **Source contributions** compares the planned bytes, recorded origin counts, represented bytes and sole-source bytes. **Decisions** lists reviews, rejections, tags and collections. **Verify project** runs structural, checksum and plan validation entirely offline.
 
-Choose a closed portable archive index with **Open ledger**. Browse the recorded archive tree and choose a placement for its executed and current paths, supplier, timestamp, metadata and original names. **Recorded sources** shows which original sources supplied the recorded copies. **Mapping history** lists moves and removals. **Verify ledger** reads and checks the ledger alone. Use an attached archive on Linux for payload verification and restoration. Use a detached export from a quiescent archive rather than copying a live database.
+Choose a closed portable archive index with **Open ledger**. Browse the recorded archive tree and choose a placement for its executed and current paths, supplier, timestamp, metadata and original names. **Recorded sources** shows which original sources supplied the recorded copies. **Mapping history** lists moves and removals. **Verify ledger** reads and checks the ledger alone. Use a detached export from a quiescent archive. For a full audit including metadata, or for restoration, use an attached archive on Linux.
 
 **Find paths** searches the complete catalog, archive index or virtual output for literal, case-sensitive text. A project search includes recorded alternate names and gives one result per matching placement. **Repeated files** returns one representative per repeated nonempty content group in a catalog, or placements with several recorded origins in a project. Empty markers stay separate. CLI equivalents are `find CATALOG TEXT`, `repeats CATALOG`, `project-find PROJECT TEXT` and `project-repeats PROJECT`. Append `OFFSET LIMIT` to page results. Catalog searches accept up to 10,000 rows per request.
 
@@ -69,6 +95,17 @@ The interface calls the adjacent reader executable asynchronously. Each operatio
 ~~~
 
 Path arguments use the escaped values printed by the reader. A literal percent sign is represented by <code>%25</code>. None of these commands opens a path from within the ledger.
+
+### Compare live file bytes
+
+Supply a separate local drive path under **Optional live check**. Choose **Check all file bytes**, or select a recorded file and choose **Check this file's bytes**. **Cancel** stops a pending read. **Inspect first failure** opens the recorded placement when a file fails. Editing the root clears the previous result.
+
+~~~powershell
+.\out\ccurate-reader.exe archive-payload offline.ccr 'Pictures/100%25.jpg' E:\Archive
+.\out\ccurate-reader.exe archive-payloads offline.ccr E:\Archive
+~~~
+
+The active ledger under the selected folder must match the open index exactly. The reader opens current destinations one component at a time under that folder. It rejects reparse points, alternate streams, additional hard links, short aliases, changed files and names the volume cannot represent. A successful result covers the byte count and SHA-512 of each selected file at read time. It does not certify metadata, untracked files or migration completeness. See [Archive](../../docs/nextgen/Archive.md) for the full check scope.
 
 ## Build
 
@@ -127,7 +164,7 @@ The examples use a catalog called `archive.cci`, a catalog-relative path and, fo
 
 Rows contain tab-separated kind, catalog path, size, content verification flag, SHA-512, octal mode, UID, GID and modification time. Non-ASCII bytes, controls and percent signs are escaped as `%HH`. Copy the printed path into a query to address arbitrary Linux names. UTF-8 input works directly. Escape a literal percent sign as `%25`. Catalog separators are forward slashes.
 
-The reader never treats a stored root, name or symlink as a local filesystem instruction. The Windows adapter opens explicit inputs read-only, rejects final reparse points and alternate streams, and denies simultaneous writers during a read. Errors and mismatches return a nonzero exit status. Check it before relying on output, especially when streaming results.
+Offline queries never treat a stored root, name or symlink as a local filesystem instruction. The Windows adapter opens explicit inputs read-only, rejects final reparse points and alternate streams, and denies simultaneous writers during a read. Errors and mismatches return a nonzero exit status. Check it before relying on output, especially when streaming results.
 
 ## Interoperability test
 

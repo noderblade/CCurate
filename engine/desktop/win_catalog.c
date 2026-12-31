@@ -10,12 +10,14 @@
 enum reader_op {
     reader_info, reader_list, reader_show, reader_locations, reader_verify,
     reader_find, reader_repeats, reader_sources, reader_decisions, reader_scope, reader_scan,
-    reader_refresh_review
+    reader_refresh_review, reader_payload, reader_payloads, reader_draft_review, reader_draft_create,
+    reader_issues
 };
 
 struct catalog_view {
     GtkWidget *body, *entry, *controls, *summary, *table, *properties;
     GtkWidget *status, *spinner, *cancel, *term;
+    GtkWidget *archive_root, *payload_result;
     char *reader, *file, *token, *directory, *item, *pattern;
     guint64 offset;
     enum reader_op op;
@@ -27,7 +29,10 @@ struct catalog_view {
     char *ticket;
     GHashTable *rules, *checks;
     GDataInputStream *progress;
-    gboolean changing, reviewed;
+    gboolean changing, reviewed, draft_ready, can_refresh, can_reuse;
+    GtkWidget *draft, *draft_name, *draft_file, *draft_attach, *draft_confirm, *draft_open;
+    GtkWidget *draft_totals, *draft_list;
+    GPtrArray *draft_sources;
 };
 
 static char *reader_executable(void)
@@ -59,6 +64,7 @@ static void free_catalog_view(gpointer data)
     g_clear_object(&v->progress);
     g_hash_table_unref(v->rules);
     g_hash_table_unref(v->checks);
+    g_ptr_array_unref(v->draft_sources);
     g_free(v->reader);
     g_free(v->file);
     g_free(v->token);
@@ -70,6 +76,7 @@ static void free_catalog_view(gpointer data)
 }
 
 static void read_catalog(struct catalog_view *v, enum reader_op op);
+static void launch_reader(struct catalog_view *v, const char *const *args, enum reader_op op);
 
 static void cancel_reader(GtkWidget *button, gpointer data)
 {
@@ -88,8 +95,12 @@ static void reset_catalog(GtkEditable *entry, gpointer data)
     if (v->child)
         cancel_reader(v->cancel, v);
     g_clear_pointer(&v->token, g_free);
+    v->can_refresh = v->can_reuse = FALSE;
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(v->incremental), FALSE);
     gtk_check_button_set_active(GTK_CHECK_BUTTON(v->refresh), FALSE);
     gtk_widget_set_sensitive(v->refresh, FALSE);
+    gtk_widget_set_sensitive(v->draft_attach, FALSE);
+    v->archive_root = v->payload_result = NULL;
     clear_box(v->summary);
     clear_box(v->table);
     clear_box(v->properties);
@@ -121,7 +132,8 @@ static void reader_clicked(GtkWidget *button, gpointer data)
     } else if (op == reader_show)
         replace(&v->item, path);
     else if (op == reader_list || op == reader_locations || op == reader_sources ||
-             op == reader_decisions || op == reader_find || op == reader_repeats) {
+             op == reader_decisions || op == reader_find || op == reader_repeats ||
+             op == reader_issues) {
         if (op == reader_list)
             replace(&v->directory, path);
         guint64 *offset = g_object_get_data(G_OBJECT(button), "offset");
@@ -166,15 +178,66 @@ static void property(GtkWidget *box, const char *key, const char *value)
     gtk_label_set_selectable(GTK_LABEL(text), TRUE);
 }
 
+static void invalidate_payload(GtkEditable *entry, gpointer data)
+{
+    (void)entry;
+    struct catalog_view *v = data;
+    if (v->payload_result)
+        clear_box(v->payload_result);
+    if (v->op == reader_payload || v->op == reader_payloads) {
+        if (v->child)
+            cancel_reader(v->cancel, v);
+        gtk_label_set_text(GTK_LABEL(v->status), "Root changed. Check the file bytes again.");
+    }
+}
+
+static void payload_report(struct catalog_view *v, const char *response, gboolean success)
+{
+    if (!v->payload_result || !response || !*response)
+        return;
+    GtkWidget *box = v->payload_result;
+    caption(box, success ? "strong" : "gold",
+            success ? "Last byte check" : "Last byte check needs attention");
+    g_auto(GStrv) lines = g_strsplit(response, "\n", -1);
+    for (guint i = 0; lines[i]; ++i) {
+        size_t n = strlen(lines[i]);
+        if (n && lines[i][n - 1] == '\r')
+            lines[i][n - 1] = 0;
+        g_auto(GStrv) part = fields(lines[i], 2);
+        if (!part)
+            continue;
+        property(box, part[0], part[1]);
+        if (!strcmp(part[0], "first_failure")) {
+            const char *raw = strchr(lines[i], '\t');
+            if (raw)
+                reader_button(v, box, "Inspect first failure", reader_show, raw + 1);
+        }
+    }
+}
+
 static void show_summary(struct catalog_view *v, char **lines)
 {
     GtkWidget *box = v->summary;
+    if (v->ledger) {
+        caption(box, "strong", "Optional live check");
+        GtkWidget *line = row(box, 6);
+        v->archive_root = input(line, "Local archive root", "");
+        choose(line, v->archive_root, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
+        reader_button(v, box, "Check all file bytes", reader_payloads, NULL);
+        caption(box, "sub", "Requires this exact active ledger. No metadata checks.");
+        v->payload_result = column(box, 4);
+        g_signal_connect(v->archive_root, "changed", G_CALLBACK(invalidate_payload), v);
+    }
     for (guint i = 0; lines[i]; ++i) {
         g_auto(GStrv) entry = fields(lines[i], 2);
         if (!entry)
             continue;
         if (!strcmp(entry[0], "publication"))
             replace(&v->token, entry[1]);
+        if (!strcmp(entry[0], "windows_refresh")) {
+            v->can_reuse = !strcmp(entry[1], "incremental or rehash");
+            v->can_refresh = v->can_reuse || !strcmp(entry[1], "rehash");
+        }
         if (!strcmp(entry[0], "label")) {
             g_autofree char *display = cc_display_path(entry[1]);
             caption(box, "title", "%s", display);
@@ -188,22 +251,216 @@ static void show_summary(struct catalog_view *v, char **lines)
     }
 }
 
+/* Each group owns the selected filename and publication, followed by
+ * original/destination pairs in the lossless reader representation.
+ * Opening a different file never silently retargets these choices. */
+static void invalidate_draft(GtkWidget *widget, gpointer data)
+{
+    struct catalog_view *v = data;
+    if (v->child && v->op == reader_draft_review)
+        cancel_reader(v->cancel, v);
+    v->draft_ready = FALSE;
+    gtk_button_set_label(GTK_BUTTON(v->draft_confirm), "Review draft");
+    gtk_label_set_text(GTK_LABEL(v->draft_totals), "");
+    if (widget && g_object_get_data(G_OBJECT(widget), "group")) {
+        GPtrArray *group = g_object_get_data(G_OBJECT(widget), "group");
+        guint item = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(widget), "item"));
+        g_free(group->pdata[item]);
+        group->pdata[item] = g_strdup(gtk_editable_get_text(GTK_EDITABLE(widget)));
+    }
+}
+
+static void draft_rows(struct catalog_view *v);
+
+static void draft_remove(GtkWidget *button, gpointer data)
+{
+    struct catalog_view *v = data;
+    GPtrArray *group = g_object_get_data(G_OBJECT(button), "group");
+    guint item = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "item"));
+    if (item)
+        g_ptr_array_remove_range(group, item, 2);
+    else
+        g_ptr_array_remove(v->draft_sources, group);
+    draft_rows(v);
+}
+
+static void draft_rows(struct catalog_view *v)
+{
+    invalidate_draft(NULL, v);
+    clear_box(v->draft_list);
+    for (guint i = 0; i < v->draft_sources->len; ++i) {
+        GPtrArray *group = v->draft_sources->pdata[i];
+        for (guint j = 0; j < group->len; j += 2) {
+            GtkWidget *line = row(v->draft_list, 6);
+            const char *path = group->pdata[j];
+            GtkWidget *name = caption(line, j ? "mono" : "strong", "%s", path);
+            gtk_label_set_selectable(GTK_LABEL(name), TRUE);
+            gtk_label_set_max_width_chars(GTK_LABEL(name), 45);
+            if (j) {
+                GtkWidget *dest = input(line, "Virtual output path", group->pdata[j + 1]);
+                g_object_set_data(G_OBJECT(dest), "group", group);
+                g_object_set_data(G_OBJECT(dest), "item", GUINT_TO_POINTER(j + 1));
+                g_signal_connect(dest, "changed", G_CALLBACK(invalidate_draft), v);
+            } else {
+                stretch(name);
+            }
+            GtkWidget *drop = action(line, j ? "Remove choice" : "Detach from draft", "link",
+                                     G_CALLBACK(draft_remove), v);
+            g_object_set_data(G_OBJECT(drop), "group", group);
+            g_object_set_data(G_OBJECT(drop), "item", GUINT_TO_POINTER(j));
+        }
+    }
+    if (!v->draft_sources->len)
+        caption(v->draft_list, "sub", "Attach an open catalog, or select a file or folder in "
+                                      "Recorded details. You can also create an empty draft.");
+}
+
+static void draft_add(GtkWidget *button, gpointer data)
+{
+    struct catalog_view *v = data;
+    if (!v->token || v->project || v->ledger || v->child)
+        return;
+    gtk_expander_set_expanded(GTK_EXPANDER(v->scan), FALSE);
+    gtk_expander_set_expanded(GTK_EXPANDER(v->draft), TRUE);
+    GPtrArray *group = NULL;
+    for (guint i = 0; i < v->draft_sources->len; ++i) {
+        GPtrArray *current = v->draft_sources->pdata[i];
+        if (!strcmp(current->pdata[0], v->file)) {
+            if (strcmp(current->pdata[1], v->token)) {
+                gtk_label_set_text(GTK_LABEL(v->status),
+                                   "Catalog changed. Detach the prior selection before adding it again.");
+                return;
+            }
+            group = current;
+            break;
+        }
+    }
+    if (!group) {
+        group = g_ptr_array_new_with_free_func(g_free);
+        g_ptr_array_add(group, g_strdup(v->file));
+        g_ptr_array_add(group, g_strdup(v->token));
+        g_ptr_array_add(v->draft_sources, group);
+    }
+    if (button != v->draft_attach) {
+        for (guint j = 2; j < group->len; j += 2) {
+            if (!strcmp(group->pdata[j], v->item)) {
+                gtk_label_set_text(GTK_LABEL(v->status), "This path is already in your selection.");
+                return;
+            }
+        }
+        g_ptr_array_add(group, g_strdup(v->item));
+        g_ptr_array_add(group, g_strdup(v->item));
+    }
+    draft_rows(v);
+    gtk_label_set_text(GTK_LABEL(v->status), "Draft selection updated. Review before creating a project.");
+}
+
+static void draft_result(struct catalog_view *v, char **lines)
+{
+    g_autoptr(GString) result = g_string_new(NULL);
+    for (guint i = 0; lines[i]; ++i) {
+        g_auto(GStrv) entry = g_strsplit(lines[i], "\t", -1);
+        guint count = g_strv_length(entry);
+        if (count == 5 && !strcmp(entry[0], "draft")) {
+            g_autofree char *size = size_text(entry[3]);
+            g_string_append_printf(result, "%s sources    /    %s placements    /    %s\n"
+                                   "%s repeated selections already covered (up to 20 shown)",
+                                   entry[1], entry[2], size, entry[4]);
+            v->draft_ready = TRUE;
+        } else if (count == 3 && !strcmp(entry[0], "covered")) {
+            g_string_append_printf(result, "\n%s   →   %s", entry[1], entry[2]);
+        }
+    }
+    if (v->draft_ready) {
+        gtk_label_set_text(GTK_LABEL(v->draft_totals), result->str);
+        gtk_button_set_label(GTK_BUTTON(v->draft_confirm), "Create draft");
+        gtk_label_set_text(GTK_LABEL(v->status),
+                           "Review the selections. Create draft writes only a new project file.");
+    } else {
+        gtk_label_set_text(GTK_LABEL(v->status), "The reader did not confirm the draft.");
+    }
+}
+
+static void review_draft(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct catalog_view *v = data;
+    const char *file = gtk_editable_get_text(GTK_EDITABLE(v->draft_file));
+    const char *name = gtk_editable_get_text(GTK_EDITABLE(v->draft_name));
+    if (!*name || !g_path_is_absolute(file)) {
+        gtk_label_set_text(GTK_LABEL(v->status), "Choose a project title and an unused absolute filename.");
+        return;
+    }
+    g_autoptr(GPtrArray) args = g_ptr_array_new();
+    g_ptr_array_add(args, v->reader);
+    g_ptr_array_add(args, v->draft_ready ? "new-draft" : "preview-draft");
+    g_ptr_array_add(args, (gpointer)file);
+    g_ptr_array_add(args, (gpointer)name);
+    for (guint i = 0; i < v->draft_sources->len; ++i) {
+        GPtrArray *group = v->draft_sources->pdata[i];
+        for (guint j = 0; j < group->len; j += 2) {
+            g_ptr_array_add(args, j ? "--place" : "--catalog");
+            g_ptr_array_add(args, group->pdata[j]);
+            g_ptr_array_add(args, group->pdata[j + 1]);
+        }
+    }
+    g_ptr_array_add(args, NULL);
+    launch_reader(v, (const char *const *)args->pdata,
+                  v->draft_ready ? reader_draft_create : reader_draft_review);
+    if (v->draft_ready)
+        invalidate_draft(NULL, v);
+}
+
+static void draft_form(struct catalog_view *v)
+{
+    v->draft_sources = g_ptr_array_new_with_free_func((GDestroyNotify)g_ptr_array_unref);
+    v->draft = put(v->body, gtk_expander_new("New project and virtual output"), NULL);
+    GtkWidget *form = column(NULL, 5);
+    gtk_expander_set_child(GTK_EXPANDER(v->draft), form);
+    GtkWidget *line = row(form, 6);
+    v->draft_name = input(line, "Project title", "");
+    v->draft_file = input(line, "Unused .ccp outside the sources", "");
+    choose(line, v->draft_file, GTK_FILE_CHOOSER_ACTION_SAVE);
+    v->draft_attach = action(line, "Attach open catalog", "border", G_CALLBACK(draft_add), v);
+    gtk_widget_set_sensitive(v->draft_attach, FALSE);
+    v->draft_confirm = action(line, "Review draft", "primary", G_CALLBACK(review_draft), v);
+    caption(form, "sub", "Select files or folders in Recorded details, then edit their virtual "
+                         "paths here. Use / between folders and %%25 for a percent sign.");
+    GtkWidget *columns = row(form, 8);
+    v->draft_list = column(NULL, 4);
+    gtk_widget_set_size_request(scroll(columns, v->draft_list), 350, 115);
+    v->draft_totals = caption(NULL, "mono", "%s", "");
+    gtk_label_set_selectable(GTK_LABEL(v->draft_totals), TRUE);
+    gtk_label_set_ellipsize(GTK_LABEL(v->draft_totals), PANGO_ELLIPSIZE_NONE);
+    gtk_label_set_wrap(GTK_LABEL(v->draft_totals), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(v->draft_totals), PANGO_WRAP_WORD_CHAR);
+    gtk_widget_set_size_request(scroll(columns, v->draft_totals), 200, 115);
+    g_signal_connect(v->draft_file, "changed", G_CALLBACK(invalidate_draft), v);
+    g_signal_connect(v->draft_name, "changed", G_CALLBACK(invalidate_draft), v);
+    draft_rows(v);
+}
+
 static void show_file(struct catalog_view *v, char **lines)
 {
     GtkWidget *box = v->properties;
     clear_box(box);
     if (v->project || v->ledger) {
         caption(box, "strong", v->ledger ? "Recorded archive placement" : "Planned placement");
+        gboolean file = FALSE, complete = FALSE;
         for (guint i = 0; lines[i]; ++i) {
             g_auto(GStrv) part = fields(lines[i], 2);
             if (!part)
                 continue;
             property(box, part[0], part[1]);
+            file |= !strcmp(part[0], "kind") && !strcmp(part[1], "file");
+            complete |= !strcmp(part[0], "state") && !strcmp(part[1], "complete");
             if (!strcmp(part[0], "recorded_origins") && strcmp(part[1], "0"))
                 reader_button(v, box, "Recorded originals", reader_locations, NULL);
         }
+        if (v->ledger && file && complete)
+            reader_button(v, box, "Check this file's bytes", reader_payload, NULL);
         caption(box, "sub", v->ledger
-                ? "Ledger record only. Neither archived bytes nor original files were read."
+                ? "Recorded metadata. Byte checks appear separately under Optional live check."
                 : "Saved project data only. Current source and archive contents are unknown.");
         return;
     }
@@ -213,6 +470,8 @@ static void show_file(struct catalog_view *v, char **lines)
     caption(box, "strong", "Recorded details");
     property(box, "Path", f[1]);
     property(box, "Reader path", v->item);
+    if (!strcmp(f[0], "dir") || (!strcmp(f[0], "file") && atoi(f[3])))
+        action(box, "Add to new draft", "border", G_CALLBACK(draft_add), v);
     property(box, "Kind", f[0]);
     property(box, "Bytes", f[2]);
     gboolean windows_source = FALSE;
@@ -349,6 +608,55 @@ static void show_project_rows(struct catalog_view *v, char **lines)
     }
 }
 
+static void retry_issues(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct catalog_view *v = data;
+    gtk_expander_set_expanded(GTK_EXPANDER(v->draft), FALSE);
+    gtk_expander_set_expanded(GTK_EXPANDER(v->scan), TRUE);
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(v->refresh), TRUE);
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(v->incremental), v->can_reuse);
+    gtk_widget_grab_focus(v->root_path);
+    gtk_label_set_text(GTK_LABEL(v->status),
+                       "Choose the current root and a new catalog path. Review the saved scope before retrying.");
+}
+
+static void issue_page(struct catalog_view *v, char **lines, guint64 count)
+{
+    GtkWidget *box = v->table;
+    clear_box(v->properties);
+    if (!count) {
+        caption(box, "sub", "No unverified files or incomplete metadata recorded.");
+        return;
+    }
+    caption(v->properties, "sub", "Select a path to inspect the recorded details. A metadata "
+                                   "issue alone does not invalidate a verified SHA-512.");
+    if (v->can_refresh) {
+        action(box, "Prepare retry by refresh", "border", G_CALLBACK(retry_issues), v);
+        caption(box, "sub", "Recheck the source after closing writers or restoring access. "
+                            "A refresh visits the full saved scope.");
+    } else {
+        caption(box, "sub", "Refresh on the original platform. This catalog has no Windows root evidence.");
+    }
+    for (guint i = 1; lines[i]; ++i) {
+        g_auto(GStrv) entry = fields(lines[i], 6);
+        if (!entry || strcmp(entry[0], "issue"))
+            continue;
+        g_auto(GStrv) raw = g_strsplit(lines[i], "\t", 3);
+        g_autofree char *name = cc_display_path(entry[1]);
+        g_autofree char *bytes = size_text(entry[2]);
+        GtkWidget *line = row(box, 6);
+        stretch(reader_button(v, line, name, reader_show, raw[1]));
+        caption(line, "sub", "%s", bytes);
+        if (*entry[3])
+            property(box, "Content", entry[3]);
+        if (*entry[4])
+            property(box, "Attributes", entry[4]);
+        if (*entry[5])
+            property(box, "Embedded", entry[5]);
+    }
+}
+
 static void show_page(struct catalog_view *v, char **lines)
 {
     GtkWidget *box = v->table;
@@ -366,7 +674,9 @@ static void show_page(struct catalog_view *v, char **lines)
                 ? "Select an archive record to inspect the recorded originals and supplier."
                 : v->project ? "Select an output to inspect its origins at approval."
                 : "Select a file, then choose Known locations to inspect matching names.");
-    } else if (v->op == reader_sources)
+    } else if (v->op == reader_issues)
+        caption(box, "strong", "Unverified files and incomplete metadata");
+    else if (v->op == reader_sources)
         caption(box, "strong", v->ledger ? "Recorded sources" : "Source contributions");
     else if (v->op == reader_decisions)
         caption(box, "strong", v->ledger ? "Mapping history" : "Saved decisions");
@@ -396,6 +706,10 @@ static void show_page(struct catalog_view *v, char **lines)
         page_button(v, nav, "Previous", v->offset - MIN(v->offset, 100));
     if (v->offset < count && count - v->offset > 100)
         page_button(v, nav, "Next", v->offset + 100);
+    if (v->op == reader_issues) {
+        issue_page(v, lines, count);
+        return;
+    }
     if ((v->project || v->ledger) && v->op != reader_list && !filtered) {
         show_project_rows(v, lines);
         return;
@@ -490,11 +804,29 @@ static void reader_complete(GObject *source, GAsyncResult *result, gpointer data
         if (v->op == reader_scan && !v->stopped && !error) {
             return;
         }
+        if (!v->stopped && !error && (v->op == reader_payload || v->op == reader_payloads))
+            payload_report(v, response, FALSE);
         const char *failure = v->stopped                            ? "Cancelled"
                               : error                               ? error->message
                               : diagnostic_text && *diagnostic_text ? diagnostic_text
                                                                     : "Reader failed";
         gtk_label_set_text(GTK_LABEL(v->status), failure);
+        return;
+    }
+    if (v->op == reader_payload || v->op == reader_payloads) {
+        payload_report(v, response, TRUE);
+        gtk_label_set_text(GTK_LABEL(v->status),
+                           "File bytes matched. Metadata and originals were not checked.");
+        return;
+    }
+    if (v->op == reader_draft_create) {
+        gtk_expander_set_expanded(GTK_EXPANDER(v->draft), FALSE);
+        gtk_editable_set_text(GTK_EDITABLE(v->entry), gtk_editable_get_text(GTK_EDITABLE(v->draft_file)));
+        g_ptr_array_set_size(v->draft_sources, 0);
+        draft_rows(v);
+        gtk_editable_set_text(GTK_EDITABLE(v->draft_name), "");
+        gtk_editable_set_text(GTK_EDITABLE(v->draft_file), "");
+        g_signal_emit_by_name(v->draft_open, "clicked");
         return;
     }
     if (v->op == reader_scan) {
@@ -508,6 +840,10 @@ static void reader_complete(GObject *source, GAsyncResult *result, gpointer data
         size_t n = strlen(lines[i]);
         if (n && lines[i][n - 1] == '\r')
             lines[i][n - 1] = 0;
+    }
+    if (v->op == reader_draft_review) {
+        draft_result(v, lines);
+        return;
     }
     if (v->op == reader_scope) {
         show_scope(v, lines);
@@ -523,7 +859,9 @@ static void reader_complete(GObject *source, GAsyncResult *result, gpointer data
             gtk_label_set_text(GTK_LABEL(v->status), "This file did not supply a publication.");
             return;
         }
-        gtk_widget_set_sensitive(v->refresh, !v->project && !v->ledger);
+        gtk_widget_set_sensitive(v->refresh, v->can_refresh);
+        gtk_widget_set_sensitive(v->incremental, v->can_reuse);
+        gtk_widget_set_sensitive(v->draft_attach, !v->project && !v->ledger);
         GtkWidget *nav = row(v->controls, 6);
         reader_button(v, nav, v->ledger ? "Archive index" : v->project ? "Virtual output" : "Root",
                       reader_list, ".");
@@ -535,6 +873,8 @@ static void reader_complete(GObject *source, GAsyncResult *result, gpointer data
         } else if (v->project) {
             reader_button(v, nav, "Source contributions", reader_sources, NULL);
             reader_button(v, nav, "Decisions", reader_decisions, NULL);
+        } else {
+            reader_button(v, nav, "Needs attention", reader_issues, NULL);
         }
         GtkWidget *filter = row(v->controls, 8);
         v->term = input(filter, "Part of a path, case sensitive", "");
@@ -549,7 +889,7 @@ static void reader_complete(GObject *source, GAsyncResult *result, gpointer data
         show_file(v, lines);
     else if (v->op != reader_verify)
         show_page(v, lines);
-    const char *status = v->ledger ? "Offline ledger    /    Payloads unchecked"
+    const char *status = v->ledger ? "Browsing ledger    /    Recorded details"
                          : v->project ? "Offline project    /    Read only"
                                     : "Offline catalog    /    Read only";
     if (v->op == reader_verify)
@@ -599,7 +939,8 @@ static void launch_reader(struct catalog_view *v, const char *const *args, enum 
     gtk_widget_set_sensitive(v->body, FALSE);
     gtk_spinner_start(GTK_SPINNER(v->spinner));
     gtk_label_set_text(GTK_LABEL(v->status),
-                       op == reader_verify ? "Checking the file…" : "Reading…");
+                       op == reader_payload || op == reader_payloads ? "Checking live file bytes…"
+                       : op == reader_verify ? "Checking the file…" : "Reading…");
     GWeakRef *ref = g_new(GWeakRef, 1);
     g_weak_ref_init(ref, G_OBJECT(gtk_widget_get_parent(v->body)));
     if (op == reader_scan) {
@@ -614,7 +955,7 @@ static void launch_reader(struct catalog_view *v, const char *const *args, enum 
 static void read_catalog(struct catalog_view *v, enum reader_op op)
 {
     static const char *verbs[] = {"info", "list", "show", "locations", "verify",
-                                  "find", "repeats"};
+                                  "find", "repeats", [reader_issues] = "issues"};
     static const char *project_verbs[] = {"project-info", "project-plan", "project-show",
                                           "project-origins", "project-verify",
                                           "project-find", "project-repeats",
@@ -627,6 +968,24 @@ static void read_catalog(struct catalog_view *v, enum reader_op op)
     if (op != reader_info) {
         args[i++] = "--publication";
         args[i++] = v->token;
+    }
+    if (op == reader_payload || op == reader_payloads) {
+        if (!v->ledger || !v->archive_root || !v->token)
+            return;
+        clear_box(v->payload_result);
+        const char *base = gtk_editable_get_text(GTK_EDITABLE(v->archive_root));
+        if (!g_path_is_absolute(base)) {
+            gtk_widget_grab_focus(v->archive_root);
+            gtk_label_set_text(GTK_LABEL(v->status), "Choose the local archive root first.");
+            return;
+        }
+        args[i++] = op == reader_payload ? "archive-payload" : "archive-payloads";
+        args[i++] = v->file;
+        if (op == reader_payload)
+            args[i++] = v->item;
+        args[i++] = base;
+        launch_reader(v, args, op);
+        return;
     }
     args[i++] = v->ledger ? ledger_verbs[op] : v->project ? project_verbs[op] : verbs[op];
     args[i++] = v->file;
@@ -935,19 +1294,21 @@ void win_catalog_home(struct desk *d)
     v->body = column(d->home, 12);
     gtk_widget_set_vexpand(v->body, TRUE);
     gtk_widget_add_css_class(v->body, "pad");
-    caption(v->body, "title", "CCurate    /    Offline workspace");
+    caption(v->body, "title", "CCurate    /    Catalogs, projects and archives");
     caption(v->body, "sub",
-            "Create a catalog or inspect a project, catalog or portable ledger. "
-            "Project edits and copying are unavailable in this Windows build.");
+            "Create catalogs and project drafts, or inspect a saved project or portable ledger. "
+            "Existing project edits, approval and copying are unavailable in this Windows build.");
     GtkWidget *line = row(v->body, 8);
     v->entry = input(line, "Project (.ccp), catalog (.cci) or ledger (.ccr)", "");
     choose(line, v->entry, GTK_FILE_CHOOSER_ACTION_OPEN);
     GtkWidget *open = v->open = reader_button(v, line, "Open catalog", reader_info, NULL);
-    GtkWidget *open_project = reader_button(v, line, "Open project", reader_info, NULL);
+    GtkWidget *open_project = v->draft_open =
+        reader_button(v, line, "Open project", reader_info, NULL);
     g_object_set_data(G_OBJECT(open_project), "project", GINT_TO_POINTER(1));
     GtkWidget *open_ledger = reader_button(v, line, "Open ledger", reader_info, NULL);
     g_object_set_data(G_OBJECT(open_ledger), "ledger", GINT_TO_POINTER(1));
     scan_form(v);
+    draft_form(v);
     v->controls = row(v->body, 6);
     GtkWidget *columns = row(v->body, 12);
     gtk_widget_set_vexpand(columns, TRUE);

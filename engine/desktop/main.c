@@ -258,7 +258,18 @@ static gboolean workspace_key(GtkEventControllerKey *keys, guint key, guint code
          gdk_keyval_to_lower(key) == GDK_KEY_l ||
          ((state & GDK_SHIFT_MASK) && (gdk_keyval_to_lower(key) == GDK_KEY_d ||
                                        gdk_keyval_to_lower(key) == GDK_KEY_t)));
-    if (!custom && (state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SHIFT_MASK)) !=
+    gboolean arrows = key == GDK_KEY_Left || key == GDK_KEY_Right || key == GDK_KEY_Down ||
+                      key == GDK_KEY_Up || key == GDK_KEY_Home || key == GDK_KEY_End ||
+                      key == GDK_KEY_Page_Down || key == GDK_KEY_Page_Up;
+    gboolean inspect = p && (p->type == preview || p->type == file_details);
+    gboolean pan = p && arrows &&
+                   ((state & GDK_ALT_MASK) || inspect ||
+                    (p->type == jobs && focus && focus == p->activity_text));
+    gboolean move = p && (p->type == files || p->type == search) &&
+                    (key == GDK_KEY_Left || key == GDK_KEY_Right) && focus &&
+                    (focus == d->books[d->active] ||
+                     (p->table && gtk_widget_is_ancestor(focus, p->table)));
+    if (!pan && !move && !(inspect && key == GDK_KEY_Escape) && !custom && (state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SHIFT_MASK)) !=
             (GDK_CONTROL_MASK | GDK_ALT_MASK) &&
         key != GDK_KEY_F10 && key != GDK_KEY_F1 && key != GDK_KEY_F2 && key != GDK_KEY_F9 &&
         !tab && !sort) {
@@ -907,14 +918,27 @@ static struct page *inspector(struct desk *d, enum view type, gboolean explicit_
     return follower;
 }
 
+static struct page *inspect_from(struct desk *d, enum view type, gboolean explicit_focus)
+{
+    struct page *owner = current(d, d->active);
+    guint64 serial = !owner ? 0
+                     : owner->type == preview || owner->type == file_details ? owner->action_owner
+                     : owner->layout_serial;
+    struct page *view = inspector(d, type, explicit_focus);
+    if (view && serial && !view->pinned) {
+        view->action_owner = serial;
+    }
+    return view;
+}
+
 struct page *show_preview(struct desk *d, gboolean explicit_focus)
 {
-    return inspector(d, preview, explicit_focus);
+    return inspect_from(d, preview, explicit_focus);
 }
 
 struct page *show_details(struct desk *d, gboolean explicit_focus)
 {
-    return inspector(d, file_details, explicit_focus);
+    return inspect_from(d, file_details, explicit_focus);
 }
 
 struct page *cc_new_tab(struct desk *d, enum view type, const char *id, int pane)
@@ -3209,6 +3233,7 @@ static void context_help(GtkWidget *popover, gpointer data)
     caption(box, "small", "WORKSPACE    /    Ctrl+Alt+N   Save a named layout");
     caption(box, "sub", "Ctrl+Tab    Recent tab   ·   Ctrl+Alt+P    Pin tab   ·   Ctrl+W    Close");
     caption(box, "sub", "Ctrl+Shift+T    Reopen a closed tab   ·   F9    Type a command");
+    caption(box, "sub", "Alt+Left / Right    Pan files   ·   Alt+Shift+Left / Right    History");
     caption(box, "sub", "Ctrl+Alt+I    Show project and catalog sizes");
     caption(box, "sub", "Ctrl+Alt+H    Show or hide Explorer   ·   Ctrl+Alt+J    Focus Explorer");
     caption(box, "sub", "Ctrl+Alt+Arrow    Split   ·   Ctrl+Alt+Z    Undo layout change");
@@ -3227,6 +3252,45 @@ static void context_help(GtkWidget *popover, gpointer data)
     caption(box, "sub", "≥    Partial counts   ·   *    Incomplete metadata");
     caption(box, "sub", "Planned    Included in the virtual output. Verify the copy separately.");
     cc_menu_content(popover, box);
+}
+
+static gboolean pan_content(GtkWidget *frame, guint key)
+{
+    if (!frame || !GTK_IS_SCROLLED_WINDOW(frame))
+        return FALSE;
+    GtkScrolledWindow *scroll = GTK_SCROLLED_WINDOW(frame);
+    gboolean horizontal = key == GDK_KEY_Left || key == GDK_KEY_Right;
+    GtkAdjustment *pos = horizontal ? gtk_scrolled_window_get_hadjustment(scroll)
+                                    : gtk_scrolled_window_get_vadjustment(scroll);
+    double value = gtk_adjustment_get_value(pos);
+    double step = MAX(gtk_adjustment_get_step_increment(pos), 24.);
+    double page = gtk_adjustment_get_page_size(pos);
+    switch (key) {
+    case GDK_KEY_Left:
+    case GDK_KEY_Up:
+        value -= step;
+        break;
+    case GDK_KEY_Right:
+    case GDK_KEY_Down:
+        value += step;
+        break;
+    case GDK_KEY_Page_Up:
+        value -= page;
+        break;
+    case GDK_KEY_Page_Down:
+        value += page;
+        break;
+    case GDK_KEY_Home:
+        value = gtk_adjustment_get_lower(pos);
+        break;
+    case GDK_KEY_End:
+        value = gtk_adjustment_get_upper(pos) - page;
+        break;
+    default:
+        return FALSE;
+    }
+    gtk_adjustment_set_value(pos, value);
+    return TRUE;
 }
 
 static gboolean home_key(struct desk *d, guint key, GdkModifierType state)
@@ -3507,8 +3571,16 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
         cc_activity_focus(p, key);
         return TRUE;
     }
-    if (p && p->type == preview && key == GDK_KEY_F3 && !modifiers) {
-        return focus_recent(d, TRUE);
+    if (p && !editing && !modifiers && (p->type == preview || p->type == file_details)) {
+        if (key == GDK_KEY_Escape || (key == GDK_KEY_F3 && p->type == preview)) {
+            return cc_subject(p, TRUE) || focus_recent(d, TRUE);
+        }
+        if (pan_content(p->scroller, key))
+            return TRUE;
+    }
+    if (p && p->type == jobs && focus && focus == p->activity_text && !modifiers &&
+        pan_content(gtk_widget_get_ancestor(focus, GTK_TYPE_SCROLLED_WINDOW), key)) {
+        return TRUE;
     }
     if (p && p->type == commands && key == GDK_KEY_Escape) {
         if (!cc_subject(p, TRUE)) {
@@ -3647,10 +3719,14 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
             return TRUE;
         }
     }
-    if ((state & GDK_ALT_MASK) && p && p->type == files &&
+    if (!editing && p && (p->type == files || p->type == search) &&
         (key == GDK_KEY_Left || key == GDK_KEY_Right)) {
-        history(p, key == GDK_KEY_Right);
-        return TRUE;
+        if (modifiers == GDK_ALT_MASK)
+            return pan_content(p->scroller, key);
+        if (p->type == files && modifiers == (GDK_ALT_MASK | GDK_SHIFT_MASK)) {
+            history(p, key == GDK_KEY_Right);
+            return TRUE;
+        }
     }
     if (state & GDK_CONTROL_MASK) {
         switch (key) {
@@ -3893,6 +3969,7 @@ int main(int argc, char **argv)
                    : argc > 1                              ? g_canonicalize_filename(argv[1], NULL)
                                                            : g_strdup("");
     g_signal_connect(app, "activate", G_CALLBACK(activate), &desk);
+    g_signal_connect(app, "window-removed", G_CALLBACK(cc_window_removed), &desk);
     int status = g_application_run(G_APPLICATION(app), 1, argv);
     forget_layout(&desk);
     release_project_cache();

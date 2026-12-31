@@ -88,6 +88,8 @@ struct desk {
     GHashTable *stats, *expanded, *layouts, *searches;
     char *pending_name, *pending_layout;
     struct operation *writer;
+    GSList *operations;
+    gboolean stopped;
     char *new_id, *log_path;
     guint job_token;
     gboolean log_failed;
@@ -235,6 +237,8 @@ void request(struct desk *desk, struct page *page, response_fn done, const char 
 void submit(struct desk *desk, struct page *page, response_fn done, const char **argv);
 void job_controls(struct page *p);
 void sync_job(struct page *p);
+void cc_background(GTask *task, GTaskThreadFunc run);
+void cc_window_removed(GtkApplication *app, GtkWindow *window, gpointer data);
 void release_project_cache(void);
 void export_report(struct desk *desk, const char *path, const char *archive_root,
                    const char *format);

@@ -34,7 +34,8 @@ def create(cli, directory):
         (root / "Family").mkdir(parents=True)
         (root / original).write_bytes(payload)
         (root / alternate).write_bytes(payload)
-        (root / "alias.bin").write_bytes(b"case matters")
+        # Distinct primary data with an incomplete optional header.
+        (root / "alias.bin").write_bytes(b"\x89PNG\r\n\x1a\ncase matters")
         (root / "empty").touch()
         (root / "empty2").touch()
         (root / "skip").write_bytes(b"excluded")
@@ -293,6 +294,9 @@ def check_native_scan(reader):
         run(reader, "verify", target)
         info = dict(run(reader, "info", target))
         assert info["files"] == "264" and info["unverified"] == "1", info
+        problems = run(reader, "issues", target)
+        assert info["issues"] == "1" and problems[1][1] == "busy", problems
+        assert "Locked" in problems[1][3] and problems[1][4:] == ["", ""], problems
         assert info["excluded"] == "skip" and info["empty"] == "1"
         assert unquote_to_bytes(info["label"]).decode() == "Żaba"
         record = run(reader, "show", target, "Żaba/100%25.jpg")
@@ -330,6 +334,7 @@ def check_native_scan(reader):
         for field in ("source", "label", "comment", "excluded", "files"):
             assert new[field] == info[field], field
         run(reader, "verify", updated)
+        assert run(reader, "issues", updated) == [["page", "0", "0"]]
         assert run(reader, "show", updated, "alias")[0][4] == hashlib.sha512(b"fresh").hexdigest()
         assert run(reader, "show", updated, "busy")[0][4] == hashlib.sha512(b"busy").hexdigest()
         run(reader, "show", updated, "skip/ignored", fail=True)
@@ -341,7 +346,51 @@ def check_native_scan(reader):
         assert dict(run(reader, "info", checked))["source"] == info["source"]
         run(reader, "verify", checked)
         assert target.read_bytes() == data and len(list(Path(work).iterdir())) == 5
+        attached = ["--catalog", target, info["publication"]]
+        run(reader, "new-draft", source / "unsafe.ccp", "Invalid", *attached, fail=True)
+        run(reader, "new-draft", Path(work) / "blocked.ccp", "Invalid", *attached,
+            "--place", "busy", "blocked", fail=True)
+        draft = Path(work) / "two-sources.ccp"
+        run(reader, "new-draft", draft, "New", *attached, "--place", "alias", "a",
+            "--catalog", second, dict(run(reader, "info", second))["publication"],
+            "--place", "alias", "b")
+        summary = dict(run(reader, "project-info", draft))
+        assert summary["sources"] == "2" and summary["placements"] == "1", summary
         print("Native scan, refresh, rehash, busy file retry and no-replace publication passed.")
+
+
+def check_draft(reader, catalog, token, encoded):
+    with tempfile.TemporaryDirectory() as work:
+        draft = Path(work) / "Projekt Ś.ccp"
+        attached = [draft, "Test", "--catalog", catalog, token]
+        run(reader, "new-draft", draft, "Test", "--place", "Alias.bin", "a", fail=True)
+        run(reader, "new-draft", draft, "Test", "--catalog", catalog, "obsolete", fail=True)
+        run(reader, "new-draft", *attached, "--catalog", catalog, token, fail=True)
+        run(reader, "new-draft", *attached, "--place", "Alias.bin", "../escape", fail=True)
+        run(reader, "new-draft", *attached, "--place", "Alias.bin", ".ccurate/x", fail=True)
+        run(reader, "new-draft", *attached, "--place", "Alias.bin", "a",
+            "--place", "alias.bin", "a", fail=True)
+        choices = [*attached, "--place", "Alias.bin", "Selected/first",
+                   "--place", original, "Other", "--place", "empty", "Selected/zero",
+                   "--place", encoded, encoded, "--place", "dir", "Images"]
+        preview = run(reader, "preview-draft", *choices)
+        assert not draft.exists() and not list(Path(work).iterdir())
+        assert ["covered", "Other", "Selected/first"] in preview, preview
+        run(reader, "new-draft", *choices)
+        data = draft.read_bytes()
+        run(reader, "new-draft", *choices, fail=True)
+        assert data == draft.read_bytes()
+        run(reader, "project-verify", draft)
+        summary = dict(run(reader, "project-info", draft))
+        assert summary["sources"] == "1" and summary["state"] == "draft"
+        assert summary["placements"] == "304" and summary["empty"] == "1", summary
+        run(reader, "project-show", draft, "Images/photo-299")
+        run(reader, "project-show", draft, encoded)
+        run(reader, "project-show", draft, "Other", fail=True)
+        run(reader, "project-show", draft, "Selected/first")
+        run(reader, "new-draft", Path(work) / "empty.ccp", "Empty")
+        assert dict(run(reader, "project-info", Path(work) / "empty.ccp"))["sources"] == "0"
+    print("New checked drafts, explicit attachment, folder placement and duplicate review passed.")
 
 
 def check(reader, directory):
@@ -359,6 +408,12 @@ def check(reader, directory):
         assert run(reader, "verify", catalog) == [["Catalog verified"]]
         info = dict(run(reader, "info", catalog))
         assert info["files"] == "306" and info["empty"] == "2", info
+        assert info["metadata_partial"] == info["issues"] == "1", info
+        problems = run(reader, "issues", catalog, "0", "1")
+        assert problems[0] == ["page", "1", "0"] and problems[1][1] == "alias.bin", problems
+        assert problems[1][3:5] == ["", ""] and "embedded" in problems[1][5], problems
+        assert run(reader, "issues", catalog, "1", "100") == [["page", "1", "1"]]
+        run(reader, "issues", catalog, "0", "0", fail=True)
         assert info["distinct_nonempty"] == "303" and info["unverified"] == "0", info
         assert info["excluded"] == "skip"
         assert unquote_to_bytes(info["label"]).decode() == "Łąka"
@@ -367,6 +422,7 @@ def check(reader, directory):
         assert rows[0] == ["page", "7", "0"], rows
         encoded = next(r[1] for r in rows[1:] if unquote_to_bytes(r[1]) == raw_path)
         assert run(reader, "show", catalog, encoded)[0][1] == encoded
+        check_draft(reader, catalog, info["publication"], encoded)
         assert run(reader, "show", catalog, original)[0][4] == digest
         assert dict(run(reader, "show", catalog, original)[1:])["format_hint"] == "unknown"
         assert run(reader, "show", catalog, alternate)[0][4] == digest

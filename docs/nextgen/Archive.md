@@ -81,6 +81,27 @@ Each total includes a count and logical bytes. Never sum name, metadata and cont
 
 Only differences have detail rows. The offset and limit select these rows across categories. Each contains `diff`, category, source UUID, percent-escaped original path, percent-escaped destination and logical bytes. A new key uses one representative path. A missing catalog uses empty paths. Limit zero returns totals only. Large comparisons retain decoded ledger evidence, an alias lookup index and a temporary map for each catalog with shared content.
 
+### Compare against live archive outputs
+
+Select **Compare with live check** in Archive or run **ccurate compare-archive PROJECT TARGET 0 100 --verify**. This optional read needs an active archive root. An exported ledger or an unchecked import is insufficient. Use **Stop archive job** to cancel. No source files are opened and no approval, project change or schedule update is needed.
+
+This mode reads all recorded, completed outputs and checks their bytes, selected metadata and identity. The header reports **live**. Each result describes the observation during that pass. Source names and original metadata still come from the saved catalogs and ledger. Untracked files are outside this comparison. Use **Inspect archive** to include them.
+
+| Total | Meaning during a live comparison |
+| --- | --- |
+| covered | Distinct matching source keys whose archived bytes were verified |
+| archive-only | Distinct verified archive keys absent from complete source evidence |
+| unconfirmed | Distinct source keys with matching records but no confirmed live bytes |
+| live-ok | Completed outputs matching the selected checks |
+| live-access | Missing or inaccessible outputs |
+| live-bytes | Outputs whose type, bytes or length could not be verified |
+| live-metadata | Stable content or directory type with a metadata discrepancy |
+| live-unstable | An output lost its identity during the check |
+
+A metadata discrepancy preserves evidence of successfully checked bytes. A damaged or missing copy remains a recorded key, so it does not inflate **new-content**. Its detail row identifies the affected output and original name. Live failures appear before catalog differences. An incomplete read of the archive itself, cancellation or a changed ledger invalidates the comparison. A completed comparison returns zero even if it reports differences.
+
+The CLI checks every completed output on each explicit live invocation, including a totals-only request. The desktop retains ten pages of differences from one check. Moving beyond those pages requires an explicit recheck and may reflect a changed archive.
+
 ## Inspecting a job after restart
 
 Connect the bound destination and open the saved, approved project. Both read-only commands below can run with all original drives disconnected and all source catalogs unavailable. Use the same destination root as the initial execution. A different archive UUID fails the check. Neither command starts copying, scanning or manual analysis.
@@ -183,7 +204,7 @@ ccurate-reader archive-sources offline.ccr 0 100
 ccurate-reader archive-events offline.ccr 0 100
 ~~~
 
-The reader validates the complete ledger, including publication slots, block checksums, operation sequences and mapping changes. All commands are read-only. The reader opens only the ledger file you selected. It never follows saved source, staging or destination paths. A complete placement describes a recorded result. To confirm the physical data, audit the mounted archive separately.
+The reader validates the complete ledger, including publication slots, block checksums, operation sequences and mapping changes. All commands are read-only. These browsing commands open only the ledger you selected. They never follow saved source, staging or destination paths. A complete placement describes a recorded result. To confirm the physical data, audit the mounted archive separately.
 
 Use the publication value from **archive-info** with **ccurate-reader --publication TOKEN archive-list offline.ccr** to reject a changed publication. Paths use forward slashes and percent-escaped bytes. Use **%25** for a literal percent sign. Search accepts literal case-sensitive text and checks current outputs, originally executed names and all original paths. A page reports the total matches and zero-based offset. The default limit is 100.
 
@@ -191,6 +212,19 @@ Use the publication value from **archive-info** with **ccurate-reader --publicat
 - **archive-show** distinguishes the current output, original execution path, preferred metadata and supplier. Reused content has no original byte supplier.
 - **archive-origins** marks the preferred original, aliases and the actual supplier for this placement. **archive-repeats** selects nonempty payloads with multiple recorded originals.
 - **archive-sources** reports registered original roots, name counts and the number and logical bytes of completed placements supplied by each source. **archive-events** shows mapping changes and removals, with the original path, new path when present and Unix time.
+
+## Compare live file bytes in the portable reader
+
+Open a portable index, enter an absolute path under **Optional live check** and select **Check all file bytes**. For one file, open its recorded placement and select **Check this file's bytes**. The first failing name links back to its ledger details. **Cancel** stops the read. A changed root clears the displayed results.
+
+~~~powershell
+ccurate-reader archive-payload offline.ccr 'Pictures/100%25.jpg' E:\Archive
+ccurate-reader archive-payloads offline.ccr E:\Archive
+~~~
+
+Both commands first compare the active <code>.ccurate/archive.ccr</code> with the open publication byte for byte. An unchecked import, a different revision or a missing ledger cannot authorize the read. The check uses each current destination relative to the selected root. A file must be complete, regular, unlinked to other names and on the same volume. A link, reparse point or inaccessible name fails the check. Windows requires a local drive-letter path and exact long names.
+
+Results identify the archive, selected root, matched and failed counts, and first failing path when available. Any failure returns a nonzero exit status. A match means the primary file bytes passed a length and SHA-512 comparison during this read. Empty markers are checked for zero length. No source path, recorded metadata, directory contents or untracked file is checked. These commands do not update a schedule, activate an index, mark a migration complete or restore files.
 
 ## Browse, export and reactivate a portable index
 

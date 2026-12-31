@@ -1,6 +1,14 @@
 # Offline project reports
 
-Use **Report** in the comparison scope, an open group, an applied global search or a source directory with marked paths. Choose a new file outside source and archive trees. The desktop stages output before publishing a completed file and refuses to replace an existing file. Reports may contain private names, paths and SHA-512 digests. Source disks can stay offline. Every selected catalog file must be accessible.
+Use **Report** in a grouped Disk Usage chart, the comparison scope, an open group, an applied global search or a source directory with marked paths. Choose a new file outside source and archive trees. The desktop stages output before publishing a completed file and refuses to replace an existing file. Reports may contain private names, paths and SHA-512 digests. Source disks can stay offline. Every selected catalog file must be accessible.
+
+## Export a grouped chart
+
+1. Open **Usage** from Find with a query such as `? ext:raw,cr2 year:2008..2015 sources:1 plan:out`. Choose **Modified year (UTC)** and **Distinct bytes**, then press **Apply**.
+2. Open **Report** on the chart for all buckets. To limit the report to one bucket, open that group first. The preview shows the applied filters, measure, count, byte totals, unresolved files, estimated growth and up to five example paths.
+3. Choose CSV, JSONL or HTML. The report includes all matching paths across all pages. Apply any pending chart edits before saving.
+
+Each `selection` row records the source, path, bucket, available scan time, verification and plan status. The `bucket` rows contain separate totals. The final `total` recomputes the union by length and full SHA-512. Identical bytes under two names can appear in both buckets and only once in the union. `potential_growth` estimates additional verified bytes outside the plan. `unverified_bytes` are unresolved and do not count as repeated or distinct. The scope row's source count describes the requested catalogs. The total counts contributing sources.
 
 ## Command line
 
@@ -11,12 +19,16 @@ ccurate report PROJECT html --groups min-sources 2 UUID_A UUID_B
 ccurate report PROJECT jsonl --groups only UUID_A,UUID_B
 ccurate report PROJECT csv --paths UUID_A photos/one.jpg photos/two.jpg
 ccurate report PROJECT jsonl --mixed UUID_A photos/one.jpg UUID_B work/two.jpg
+ccurate report PROJECT preview --usage --all "" year distinct all "? sources:1 plan:out" ""
+ccurate report PROJECT csv --usage --all "" year distinct all "? sources:1 plan:out" "" 2015
+ccurate report PROJECT html --usage UUID_A photos extension growth eligible "" ""
 ```
 
 All commands stream to standard output. Discard partial output on a nonzero exit. Each format accepts the same scope.
 
 - With no UUIDs, include the project. Supplying UUIDs restricts the source inventory and planned locations to the specified sources. A plan row appears when its chosen source is in scope. Recorded aliases from the same scope may follow it.
 - `--search` takes one [literal or combined query](Search.md) and exports every matching path. Source and path filters count verified locations in the project. Distinct content in the total counts only matching results.
+- `--usage` takes a catalog UUID or `--all`, a directory, a grouping, a measure, `all` or `eligible`, a Find expression, an immediate child name filter and an optional bucket. Use empty strings for unused filters. `eligible` excludes rejected paths. Directory and child-name restrictions need a single source. The grouping and measure names appear in `ccurate help report` and `ccurate help usage-groups`. Source buckets use the catalog UUID. Folder buckets use the UUID followed by a slash and the relative directory.
 - `--groups` accepts the same dimensions and values as `groups`, including `sources`, `paths`, `min-sources`, `min-paths` and `only`. It walks the entire filtered result, independent of page size. Each group shows one representative location, a full SHA-512, file and source multiplicities, distinct bytes and logical bytes. Inventory rows provide context on the selected catalogs, including unresolved files that cannot be assigned to groups.
 - `--paths` includes only exact, distinct path names from one source. Use `--mixed` for exact UUID and path pairs from different sources. The marked-results menu in Find uses this form. A marked directory represents its own entry. Selecting it does not implicitly include descendants. Duplicate content at several selected paths counts once in the distinct totals.
 

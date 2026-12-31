@@ -339,7 +339,7 @@ static void read_paused(GtkWidget *button, gpointer data)
     cc_manual_busy(p, FALSE);
     g_autoptr(GTask) task = g_task_new(NULL, m->reading, prefix_loaded, NULL);
     g_task_set_task_data(task, req, free_request);
-    g_task_run_in_thread(task, load_prefix);
+    cc_background(task, load_prefix);
 }
 
 static void discard(GtkWidget *button, gpointer data)

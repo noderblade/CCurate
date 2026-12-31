@@ -1,3 +1,114 @@
+static void check_usage_report(struct page *p)
+{
+    GtkWidget *menu = NULL;
+    for (GtkWidget *w = gtk_widget_get_first_child(p->header); w;
+         w = gtk_widget_get_next_sibling(w))
+        if (GTK_IS_MENU_BUTTON(w) &&
+            !g_strcmp0(gtk_menu_button_get_label(GTK_MENU_BUTTON(w)), "Report"))
+            menu = w;
+    g_assert_nonnull(menu);
+    gtk_menu_button_popup(GTK_MENU_BUTTON(menu));
+    GtkWidget *popover = GTK_WIDGET(gtk_menu_button_get_popover(GTK_MENU_BUTTON(menu)));
+    GtkWidget *save;
+    while (!(save = find_widget(popover, "Export jsonl", TRUE)))
+        pump("filtered usage report preview");
+    g_assert_nonnull(find_widget(popover, "1 files    /    6 logical bytes", FALSE));
+    g_assert_nonnull(find_widget(popover, "Secondary    /    alias", FALSE));
+    g_assert_nonnull(find_widget(popover, "Only this group", FALSE));
+    GtkEditable *file = g_object_get_data(G_OBJECT(save), "file");
+    g_autofree char *path = g_canonicalize_filename("usage-selection.jsonl", NULL);
+    gtk_editable_set_text(file, path);
+    g_signal_emit_by_name(save, "clicked");
+    settle();
+    g_autofree char *text = NULL;
+    g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+    g_assert_nonnull(strstr(text, "\"measure\":\"distinct\""));
+    g_assert_nonnull(strstr(text, "\"path\":\"alias\""));
+    g_assert_null(strstr(text, "original"));
+    g_assert_null(strstr(text, "future-"));
+}
+
+static void apply_grouped_usage(struct page *p, guint group, guint measure)
+{
+    GtkWidget *apply = find_widget(p->header, "Apply", TRUE);
+    g_assert_nonnull(apply);
+    GtkDropDown *mode = g_object_get_data(G_OBJECT(apply), "mode");
+    g_assert_true(gtk_widget_get_visible(GTK_WIDGET(mode)));
+    gtk_drop_down_set_selected(mode, group);
+    gtk_drop_down_set_selected(g_object_get_data(G_OBJECT(apply), "measure"), measure);
+    g_signal_emit_by_name(apply, "clicked");
+}
+
+static void check_grouped_usage(struct desk *d)
+{
+    char **second = g_ptr_array_index(d->sources, 1);
+    g_autofree char *second_id = g_strdup(second[uuid]);
+    struct page *results = cc_new_tab(d, search, NULL, main_group);
+    const char *expression = "? path:alias sources:2 plan:out";
+    replace(&results->path, expression);
+    render(results);
+    settle();
+    cc_inspect_usage(results);
+    struct page *p = current(d, main_group);
+    g_assert_cmpint(p->type, ==, usage);
+    apply_grouped_usage(p, 5, 1);
+    await_widget(p, "1 files", FALSE);
+    apply_grouped_usage(p, 5, 2);
+    await_widget(p, "Groups may overlap.", FALSE);
+    click(p, "2 sources");
+    await_widget(p, "Matching    /    ? path:alias", FALSE);
+    click(p, "alias");
+    struct page *inspector = current(d, lower_group);
+    g_assert_cmpstr(inspector->path, ==, second_id);
+    g_assert_cmpstr(inspector->selection, ==, "alias");
+    close_tab(NULL, inspector);
+    click(p, "Back to groups");
+    apply_grouped_usage(p, 8, 2);
+    click(p, "Secondary    [");
+    await_widget(p, "alias", TRUE);
+    g_assert_null(find_widget(p->content, "original", TRUE));
+    check_usage_report(p);
+    close_tab(NULL, p);
+    d->active = main_group;
+    p = cc_new_tab(d, usage, NULL, side_group);
+    render(p);
+    GtkWidget *menu = g_object_get_data(G_OBJECT(p->header), "usage-menu");
+    g_assert_nonnull(menu);
+    GtkWidget *follow = find_widget(menu, "Follow navigation", TRUE);
+    g_assert_nonnull(follow);
+    g_signal_emit_by_name(follow, "clicked");
+    d->active = main_group;
+    cc_usage_follow(results);
+    apply_grouped_usage(p, 9, 2);
+    await_widget(p, "Secondary    [", TRUE);
+    g_signal_emit_by_name(find_widget(p->header, "Pin", TRUE), "clicked");
+    g_assert_true(p->pinned);
+    replace(&results->path, "? path:original sources:2 plan:out");
+    render(results);
+    settle();
+    cc_usage_follow(results);
+    g_assert_cmpstr(p->folder_filter, ==, expression);
+    g_signal_emit_by_name(find_widget(p->header, "Unpin", TRUE), "clicked");
+    cc_usage_follow(results);
+    g_assert_cmpuint(p->usage_measure, ==, 2);
+    g_assert_cmpuint(p->usage_mode, ==, 9);
+    await_widget(p, "Primary    [", TRUE);
+    struct page *src = cc_new_tab(d, files, second_id, main_group);
+    replace(&src->folder_filter, "alias");
+    g_object_set_data(G_OBJECT(src->box), "pending-only", GINT_TO_POINTER(1));
+    render(src);
+    settle();
+    cc_usage_follow(src);
+    await_widget(p, "Project rejections excluded", FALSE);
+    await_widget(p, "Child names containing alias", FALSE);
+    click(p, "Secondary    [");
+    await_widget(p, "alias", TRUE);
+    g_assert_null(find_widget(p->content, "skip/nested", TRUE));
+    close_tab(NULL, p);
+    close_tab(NULL, src);
+    close_tab(NULL, results);
+}
+
 /* Uses the production GTK signal handlers and the live second test source.
  * Return to the same project/plan before testing decisions and transfer. */
 static void check_statistics(struct desk *d)
@@ -121,5 +232,6 @@ static void check_statistics(struct desk *d)
     g_assert_nonnull(find_widget(empty_scope->content,
                                  "All catalogs    /    Applied    no-such-entry-here", FALSE));
     close_tab(NULL, empty_scope);
+    check_grouped_usage(d);
     g_assert_cmpuint(d->placements, ==, placements);
 }

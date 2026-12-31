@@ -437,5 +437,5 @@ void cc_attempt_list(struct page *p, GtkWidget *box)
     g_object_set_data(G_OBJECT(box), "load", history);
     g_autoptr(GTask) task = g_task_new(NULL, NULL, display_notices, NULL);
     g_task_set_task_data(task, history, free_notice_page);
-    g_task_run_in_thread(task, load_notices);
+    cc_background(task, load_notices);
 }

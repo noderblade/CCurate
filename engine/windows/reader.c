@@ -28,7 +28,7 @@ static const char help[] =
 #endif
     "ccurate-reader info|verify CATALOG\n"
     "ccurate-reader find CATALOG TEXT [OFFSET LIMIT]\n"
-    "ccurate-reader repeats CATALOG [OFFSET LIMIT]\n"
+    "ccurate-reader repeats|issues CATALOG [OFFSET LIMIT]\n"
     "ccurate-reader list CATALOG [DIRECTORY [OFFSET LIMIT]]\n"
     "ccurate-reader show CATALOG PATH\n"
     "ccurate-reader locations CATALOG PATH [OFFSET LIMIT]\n"
@@ -41,6 +41,8 @@ static const char help[] =
     "ccurate-reader archive-payload LEDGER DESTINATION ARCHIVE_ROOT\n"
     "ccurate-reader archive-payloads LEDGER ARCHIVE_ROOT\n"
     "ccurate-reader archive-origins LEDGER DESTINATION [OFFSET LIMIT]\n"
+    "ccurate-reader preview-draft|new-draft NEW_PROJECT NAME [--catalog CATALOG TOKEN "
+    "[--place PATH DESTINATION] ...] ...\n"
     "ccurate-reader project-info|project-verify PROJECT\n"
     "ccurate-reader project-plan PROJECT [DIRECTORY [OFFSET LIMIT]]\n"
     "ccurate-reader project-find PROJECT TEXT [OFFSET LIMIT]\n"
@@ -48,7 +50,7 @@ static const char help[] =
     "ccurate-reader project-show PROJECT DESTINATION\n"
     "ccurate-reader project-origins PROJECT DESTINATION [OFFSET LIMIT]\n"
     "ccurate-reader project-sources|project-decisions PROJECT [OFFSET LIMIT]\n"
-    "Prefix any command with --publication TOKEN to require the same publication as info.\n"
+    "Prefix a query with --publication TOKEN to require the same publication as info.\n"
     "Use . for the catalog root. Paths inside the catalog use / and %HH byte escapes.\n"
     "Use %25 for a percent sign. Pages default to 100 entries with zero-based offsets.\n"
     "Rows show type, path, length, verification flag, SHA-512, mode, UID, GID and mtime (ns).\n"
@@ -115,6 +117,7 @@ static void info(const struct cc_info *m)
            "\nempty\t%" PRIu64 "\nunverified\t%" PRIu64 "\n",
            m->scanned, m->files, m->dirs, m->logical_bytes, m->unique_bytes, m->groups, m->empty,
            m->unverified);
+    printf("metadata_partial\t%" PRIu64 "\nissues\t%" PRIu64 "\n", m->metadata_partial, m->issues);
     for (size_t i = 0; i < m->n_exclude; ++i)
         cc_reader_field("excluded", m->exclude[i]);
 }
@@ -213,6 +216,43 @@ static int page(struct cc_catalog *catalog, const char *directory, const struct 
             return cc_fail(err, "Unable to write the result page");
     }
     return 0;
+}
+
+/* One row per path, including every independent reason. Incomplete
+ * optional fields do not invalidate a stable primary-stream digest. */
+static int issues(struct cc_catalog *catalog, int n, char **args, struct cc_error *err)
+{
+    uint64_t offset = 0, limit = 100;
+    if (n && (n != 2 || cc_reader_decimal(args[0], &offset) ||
+              cc_reader_decimal(args[1], &limit) || !limit || limit > 10000))
+        return cc_fail(err, "Use a nonnegative offset and a page size from 1 through 10000");
+    const struct cc_info *m = cc_catalog_info(catalog);
+    printf("page\t%" PRIu64 "\t%" PRIu64 "\n", m->issues, offset);
+    if (offset >= m->issues)
+        return 0;
+    uint64_t needed = m->issues - offset < limit ? m->issues - offset : limit;
+    for (uint64_t i = 0; i < m->rows; ++i) {
+        struct cc_entry e;
+        if (cc_row_meta(catalog, i, &e, err))
+            return -1;
+        bool pending = e.kind == CC_FILE && !e.verified;
+        if (pending || (e.meta_flags & CC_META_INCOMPLETE)) {
+            if (offset) {
+                --offset;
+            } else {
+                fputs("issue\t", stdout);
+                cc_reader_escape(e.path);
+                printf("\t%" PRIu64 "\t%s\t%s\t%s\n", e.key.size,
+                       pending ? cc_read_problem(&e) : "", cc_attribute_problem(&e),
+                       cc_header_problem(&e));
+                --needed;
+            }
+        }
+        cc_entry_clear(&e);
+        if (!needed)
+            return 0;
+    }
+    return cc_fail(err, "The recorded issue count differs from the available observations");
 }
 
 /* Count all matches but retain only the result page. Group browsing reads
@@ -327,10 +367,19 @@ static int query(struct cc_catalog *catalog, const char *op, int n, char **args,
     }
     if (!strcmp(op, "info") && !n) {
         info(cc_catalog_info(catalog));
+#ifdef _WIN32
+        int mode = cc_windows_refresh_mode(catalog, err);
+        if (mode < 0)
+            return -1;
+        cc_reader_field("windows_refresh", mode == 2 ? "incremental or rehash"
+                                          : mode == 1 ? "rehash" : "unavailable");
+#endif
         return 0;
     }
     if (!strcmp(op, "find") && n && *args[0])
         return filtered(catalog, args[0], n - 1, args + 1, err);
+    if (!strcmp(op, "issues"))
+        return issues(catalog, n, args, err);
     if (!strcmp(op, "repeats"))
         return filtered(catalog, NULL, n, args, err);
     if (!strcmp(op, "list")) {
@@ -389,7 +438,9 @@ int main(int argc, char **argv)
         rc = cc_windows_scope(argv[2], argv[3], argv[4], &err);
     } else
 #endif
-    if (!strncmp(argv[1], "archive-", 8)) {
+    if (!publication && (!strcmp(argv[1], "preview-draft") || !strcmp(argv[1], "new-draft"))) {
+        rc = cc_new_draft(!strcmp(argv[1], "preview-draft"), argc - 2, argv + 2, &err);
+    } else if (!strncmp(argv[1], "archive-", 8)) {
         rc = cc_read_archive(argv[2], publication, argv[1] + 8, argc - 3, argv + 3, &err);
     } else if (!strncmp(argv[1], "project-", 8)) {
         rc = cc_read_project(argv[2], publication, argv[1] + 8, argc - 3, argv + 3, &err);

@@ -206,7 +206,7 @@ static void inspect(struct picker *p, gboolean accept)
     g_weak_ref_init(&request_data->window, G_OBJECT(p->window));
     g_autoptr(GTask) task = g_task_new(NULL, p->reading, loaded, NULL);
     g_task_set_task_data(task, request_data, release_listing);
-    g_task_run_in_thread(task, read_folder);
+    cc_background(task, read_folder);
 }
 
 static void path_changed(GtkEditable *entry, gpointer data)

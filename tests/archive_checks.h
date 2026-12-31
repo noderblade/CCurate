@@ -49,6 +49,26 @@ static void check_folder_picker(struct page *queue, const char *target_path)
     g_assert_cmpstr(gtk_editable_get_text(entry), ==, target_path);
 }
 
+static void check_live_comparison(struct page *physical, const char *target_path)
+{
+    g_autofree char *item = g_build_filename(target_path, "Sorted", "result-000", NULL);
+    g_autofree char *aside = g_strconcat(item, ".aside", NULL);
+    g_assert_cmpint(rename(item, aside), ==, 0);
+    click(physical, "Compare with live check");
+    g_assert_true(gtk_widget_get_sensitive(physical->stop));
+    await_widget(physical, "LIVE COMPARISON", FALSE);
+    await_widget(physical, "Source content verified in archive", FALSE);
+    await_widget(physical, "Archive    Sorted/result-000", FALSE);
+    g_assert_cmpint(rename(aside, item), ==, 0);
+    /* Navigation preserves the observation and cannot silently rehash. */
+    click(physical, "Next");
+    g_assert_false(physical->desk->busy);
+    await_widget(physical, "DIFFERENCES    /    PAGE 2", FALSE);
+    click(physical, "Previous");
+    g_assert_false(physical->desk->busy);
+    await_widget(physical, "Archive    Sorted/result-000", FALSE);
+}
+
 static void check_integrity(struct page *schedule, const char *target)
 {
     GtkWidget *scope_history = await_widget(schedule, "Last full-scope success", FALSE);

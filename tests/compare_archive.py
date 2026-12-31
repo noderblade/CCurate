@@ -8,10 +8,12 @@ from urllib.parse import unquote_to_bytes
 from system import first_copy, rows, run, scan
 
 
-def comparison(archive, *page):
-    result = rows('compare-archive', 'work', archive, *page)
+def comparison(archive, *page, live=False):
+    flags = ['--verify'] if live else []
+    result = rows('compare-archive', 'work', archive, *page, *flags)
     header = result[0]
-    assert header[0] == 'archive' and len(header[1]) == 36 and header[2] == 'ledger-only'
+    assert header[0] == 'archive' and len(header[1]) == 36
+    assert header[2] == ('live' if live else 'ledger-only')
     totals, page_rows = {}, []
     for row in result[1:]:
         if row[0] == 'diff':
@@ -21,8 +23,12 @@ def comparison(archive, *page):
         else:
             assert len(row) == 3 and row[0] not in totals
             totals[row[0]] = int(row[1]), int(row[2])
-    assert set(totals) == {'covered', 'new-content', 'archive-only', 'new-name', 'metadata',
-                           'new-marker', 'archive-marker', 'unknown', 'pending'}
+    expected = {'covered', 'new-content', 'archive-only', 'new-name', 'metadata',
+                'new-marker', 'archive-marker', 'unknown', 'pending'}
+    if live:
+        expected.update(['unconfirmed', 'live-ok', 'live-access', 'live-bytes',
+                         'live-metadata', 'live-unstable'])
+    assert set(totals) == expected
     return header, totals, page_rows
 
 
@@ -52,6 +58,17 @@ def changed_collection():
     assert header[-1] == '0' and not entries, (totals, entries)
     assert totals['covered'] == (2, 7)
     assert comparison('detached.ccr') == (header, totals, entries)
+    run('compare-archive', 'work', 'detached.ccr', '--verify', expected=1)
+    run('compare-archive', 'work', 'target', '--verify', 'bad', expected=1)
+    _, checked, issues = comparison('target', live=True)
+    assert checked['covered'] == (2, 7) and checked['live-ok'] == (5, 7), checked
+    assert checked['unconfirmed'] == (0, 0) and not issues
+    Path('target/selected').chmod(0o644)
+    _, checked, issues = comparison('target', live=True)
+    assert checked['covered'] == (2, 7)
+    assert checked['live-metadata'] == (1, 4)
+    assert issues == [('live-metadata', a, b'video', b'selected', 4)]
+    Path('target/selected').chmod(0o600)
 
     # Same path with different bytes, same bytes with new paths, changed
     # metadata, an added directory and an absent repeated empty marker.
@@ -86,6 +103,18 @@ def changed_collection():
     Path('target/selected').write_bytes(b'bad!')
     run('audit', 'target', expected=1)
     assert comparison('target') == (header, totals, entries)
+    _, checked, issues = comparison('target', live=True)
+    assert checked['live-bytes'] == checked['unconfirmed'] == (1, 4)
+    assert checked['covered'] == (0, 0) and checked['new-content'] == (1, 3)
+    assert ('live-bytes', a, b'video', b'selected', 4) in issues
+    assert ('new-name', b, b'alias%\t', b'selected', 4) in issues
+    assert comparison('target', '1', '3', live=True)[2] == issues[1:4]
+    Path('target/prior').rename('missing-prior')
+    _, checked, issues = comparison('target', live=True)
+    assert checked['archive-only'] == (0, 0) and checked['live-access'] == (1, 3)
+    assert ('live-access', a, b'other', b'prior', 3) in issues
+    Path('missing-prior').rename('target/prior')
+    assert ledger.read_bytes() == saved
     Path('target').rename('offline')
     assert comparison('detached.ccr') == (header, totals, entries)
     assert comparison('detached.ccr', '0', '0') == (header, totals, [])
@@ -123,6 +152,9 @@ def pending_and_unknown():
     assert totals['pending'] == (1, 0) and totals['new-content'] == (1, 4)
     assert ('unknown', b, b'locked', b'', 4) in entries
     assert ('pending', a, b'd', b'dir', 0) in entries
+    _, verified, details = comparison('target', live=True)
+    assert verified['pending'] == (1, 0) and verified['live-ok'] == (0, 0)
+    assert ('pending', a, b'd', b'dir', 0) in details
 
 
 for exercise in (changed_collection, pending_and_unknown):
@@ -133,4 +165,4 @@ for exercise in (changed_collection, pending_and_unknown):
             exercise()
         finally:
             os.chdir(start)
-print('Offline archive comparison, aliases, metadata, missing evidence and paging passed')
+print('Offline and verified live comparison, aliases, metadata, missing evidence and paging passed')

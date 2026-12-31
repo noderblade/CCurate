@@ -46,6 +46,40 @@ struct operation {
 static struct cc_project_cache project_cache;
 #endif
 
+/* A split can submit a fresh request in the same event that closes the
+ * last window. Keep the application and its engine alive until even those
+ * workers have returned and their main-context callbacks have finished. */
+static void background_finished(GObject *task, GParamSpec *property, gpointer data)
+{
+    (void)task;
+    (void)property;
+    g_application_release(data);
+}
+
+void cc_background(GTask *task, GTaskThreadFunc run)
+{
+    GApplication *app = g_application_get_default();
+    if (app) {
+        g_application_hold(app);
+        g_signal_connect(task, "notify::completed", G_CALLBACK(background_finished), app);
+    }
+    g_task_run_in_thread(task, run);
+}
+
+void cc_window_removed(GtkApplication *app, GtkWindow *window, gpointer data)
+{
+    (void)app;
+    struct desk *d = data;
+    if (GTK_WIDGET(window) != d->window)
+        return;
+    d->stopped = TRUE;
+    for (GSList *link = d->operations; link; link = link->next) {
+        struct operation *op = link->data;
+        if (!op->mutation && !op->report)
+            atomic_store(&op->cancelled, 1);
+    }
+}
+
 void release_project_cache(void)
 {
 #ifdef G_OS_UNIX
@@ -309,6 +343,8 @@ static void check_started(struct page *p)
 static gboolean progress_tick(gpointer data)
 {
     struct operation *op = data;
+    if (op->desk->stopped)
+        return G_SOURCE_CONTINUE;
     g_mutex_lock(&op->mutex);
     g_autofree char *line = g_steal_pointer(&op->progress);
     g_mutex_unlock(&op->mutex);
@@ -403,6 +439,7 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
     g_auto(GStrv) lines = NULL;
     (void)source;
     (void)g_task_propagate_boolean(G_TASK(result), NULL);
+    d->operations = g_slist_remove(d->operations, op);
     if (p && p->directory_request == op) {
         p->directory_request = NULL;
         if (op->directory && p->serial == op->serial && d->generation == op->generation)
@@ -426,13 +463,16 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
         if (op->batch && (!d->writer || d->writer->batch != op->batch))
             cc_scan_batch_free(op->batch);
 #endif
-        sync_jobs(d, TRUE);
-        if (d->generation == op->generation && op->args[2])
+        if (!d->stopped)
+            sync_jobs(d, TRUE);
+        if (!d->stopped && d->generation == op->generation && op->args[2])
             cc_order_event(d, op->args[1], op->args[3], FALSE,
                            op->error && !op->result ? -1 : op->result);
-        if (!d->busy)
+        if (!d->stopped && !d->busy)
             gtk_spinner_stop(GTK_SPINNER(d->activity));
     }
+    if (d->stopped)
+        goto cleanup;
     gboolean current = !op->serial || (p && p->serial == op->serial);
     if (d->generation == op->generation && op->mutation && op->error) {
         const char *subject = op->tag ? op->args[5] : op->args[1];
@@ -445,7 +485,6 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
     if (d->generation == op->generation && !cc_attempt_saved(op->attempt)) {
         diagnostic(d, "WARN", "Could not save this job's local recovery notice.");
     }
-    cc_attempt_release(op->attempt);
     if (op->hint) {
         if (d->generation == op->generation && widget && gtk_widget_get_root(GTK_WIDGET(widget)) &&
             !op->error && op->text && !d->closing && !strcmp(op->snapshot, d->snapshot)) {
@@ -512,6 +551,8 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
         else
             op->done(d, current ? p : NULL, lines, op->error);
     }
+cleanup:
+    cc_attempt_release(op->attempt);
     g_clear_pointer(&op->source_rows, g_array_unref);
     release_review(op->target);
     g_weak_ref_clear(&op->page);
@@ -669,6 +710,8 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
 static void launch(struct desk *d, struct page *p, response_fn done, const char **argv,
                    const char *report, GtkWidget *hint)
 {
+    if (d->stopped)
+        return;
     bool manual = !strcmp(argv[1], "quality") || !strcmp(argv[1], "similarity");
     gboolean loss = !strcmp(argv[1], "exposure");
     /* A mount notification invalidates the GUI's old binding snapshot.
@@ -789,6 +832,8 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         p = NULL;
     }
     gboolean stats = !strcmp(argv[1], "scope");
+    gboolean report_preview = p && !strcmp(argv[1], "report") &&
+                              argv[2] && argv[3] && !strcmp(argv[3], "preview");
     gboolean ordered = !strcmp(argv[1], "directory") || !strcmp(argv[1], "search") ||
                        !strcmp(argv[1], "content") || !strcmp(argv[1], "groups") ||
                        !strcmp(argv[1], "pair") || !strcmp(argv[1], "single");
@@ -804,7 +849,7 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         !strcmp(argv[1], "labels") || !strcmp(argv[1], "decisions") ||
         !strcmp(argv[1], "members") || !strcmp(argv[1], "coverage") ||
         !strcmp(argv[1], "folder-rank") || !strcmp(argv[1], "folder-diff") ||
-        !strcmp(argv[1], "usage") || !strcmp(argv[1], "usage-groups") ||
+        report_preview || !strcmp(argv[1], "usage") || !strcmp(argv[1], "usage-groups") ||
         !strcmp(argv[1], "review-originals") || !strcmp(argv[1], "scope") ||
         !strcmp(argv[1], "originals") || !strcmp(argv[1], "replacement"))
         g_strlcpy(op->snapshot, d->snapshot, sizeof(op->snapshot));
@@ -819,7 +864,12 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
     g_weak_ref_init(&op->page, hint ? hint : p ? p->box : NULL);
     g_mutex_init(&op->mutex);
     atomic_init(&op->cancelled, 0);
-    if (p && ordered) {
+    if (report_preview) {
+        /* The popover has its own progress message. The chart's initial
+         * loading label has already been removed by the time it opens. */
+        stop_directory(p);
+        p->directory_request = op;
+    } else if (p && ordered) {
         stop_directory(p);
         /* Move the last order into the worker. A superseded worker releases
          * its private order when it finishes, even if its tab was closed. */
@@ -868,7 +918,8 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
     }
     g_autoptr(GTask) task = g_task_new(NULL, NULL, completed, op);
     g_task_set_task_data(task, op, NULL);
-    g_task_run_in_thread(task, process_job);
+    d->operations = g_slist_prepend(d->operations, op);
+    cc_background(task, process_job);
 }
 
 void request_locations_hint(struct desk *d, GtkWidget *button)

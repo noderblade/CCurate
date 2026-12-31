@@ -26,6 +26,29 @@ const char *cc_usage_source(struct page *p)
     return subject(p) == LOCAL || subject(p) == MARKED ? p->id : "";
 }
 
+gboolean cc_usage_groups_enabled(const struct page *p)
+{
+    guint mode = subject(p);
+    return mode == LOCAL || mode == WHOLE || mode == RESULTS;
+}
+
+const char *cc_usage_child(const struct page *p)
+{
+    return subject(p) == LOCAL && p->folder_filter && *p->folder_filter ? p->folder_filter : NULL;
+}
+
+gboolean cc_usage_editable(const struct page *p)
+{
+    return cc_usage_groups_enabled(p) && subject(p) != RESULTS && !cc_usage_child(p);
+}
+
+const char *cc_usage_expression(const struct page *p)
+{
+    if (subject(p) == RESULTS)
+        return p->folder_filter ? p->folder_filter : "";
+    return cc_usage_editable(p) && p->usage_query ? p->usage_query : "";
+}
+
 void cc_usage_reset(struct page *p)
 {
     g_object_set_data(G_OBJECT(p->box), "ancestors", NULL);
@@ -45,6 +68,7 @@ static void reset_scope(struct page *p, guint scope)
     g_hash_table_remove_all(p->marks);
     g_clear_pointer(&p->publication, g_free);
     replace(&p->folder_filter, "");
+    replace(&p->usage_query, "");
     replace(&p->selection_id, "");
     replace(&p->path, "");
     p->usage_scope = scope;
@@ -73,7 +97,12 @@ static void copy_scope(struct page *tab, struct page *src, gboolean follow)
                  : src->type == output  ? VIRTUAL
                  : src->type == search  ? RESULTS
                                         : WHOLE;
+    guint grouping = tab->usage_mode, measure = tab->usage_measure;
     reset_scope(tab, mode | (follow ? FOLLOW : 0));
+    if (follow && cc_usage_groups_enabled(tab)) {
+        tab->usage_mode = grouping;
+        tab->usage_measure = measure;
+    }
     if (mode == MARKED) {
         GHashTableIter iter;
         gpointer value;
@@ -94,6 +123,8 @@ static void copy_scope(struct page *tab, struct page *src, gboolean follow)
         replace(&tab->selection_id, src->id);
         replace(&tab->path, src->path);
         replace(&tab->folder_filter, src->folder_filter);
+        if (g_object_get_data(G_OBJECT(src->box), "pending-only"))
+            tab->sort_key |= ELIGIBLE;
     } else if (mode == CHECKED) {
         /* Persist the explicit inclusion set, so a new source cannot silently
          * enter a comparison that the user previously pinned. */
@@ -121,6 +152,29 @@ static gboolean transferable(const struct page *p)
     return p->type == files || p->type == compare || p->type == output || p->type == overview;
 }
 
+static struct page *visible(struct desk *d, int i)
+{
+    GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
+    int selected = gtk_notebook_get_current_page(book);
+    GtkWidget *w = selected < 0 ? NULL : gtk_notebook_get_nth_page(book, selected);
+    return w ? g_object_get_data(G_OBJECT(w), "page") : NULL;
+}
+
+static gboolean resume_following(struct page *p)
+{
+    struct page *last = NULL;
+    for (int i = 0; i < p->desk->n_groups; ++i) {
+        struct page *candidate = visible(p->desk, i);
+        if (candidate && transferable(candidate) &&
+            (!last || candidate->visit_order > last->visit_order))
+            last = candidate;
+    }
+    if (!last)
+        return FALSE;
+    copy_scope(p, last, TRUE);
+    return TRUE;
+}
+
 void cc_usage_follow(struct page *p)
 {
     struct desk *d = p->desk;
@@ -128,10 +182,7 @@ void cc_usage_follow(struct page *p)
         return;
     }
     for (int i = 0; i < d->n_groups; ++i) {
-        GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
-        int selected = gtk_notebook_get_current_page(book);
-        GtkWidget *w = selected < 0 ? NULL : gtk_notebook_get_nth_page(book, selected);
-        struct page *tab = w ? g_object_get_data(G_OBJECT(w), "page") : NULL;
+        struct page *tab = visible(d, i);
         if (tab && tab->type == usage && !tab->pinned && !*tab->id && (tab->usage_scope & FOLLOW)) {
             copy_scope(tab, p, TRUE);
         }
@@ -171,11 +222,12 @@ static void switch_subject(GtkWidget *button, gpointer data)
     guint mode = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "subject"));
     GtkWidget *menu = gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER);
     gtk_popover_popdown(GTK_POPOVER(menu));
-    if (*p->id || p->pinned) {
-        p = show(p->desk, usage, NULL, main_group);
-    }
-    reset_scope(p, mode);
+    if (*p->id || p->pinned)
+        p = cc_new_tab(p->desk, usage, NULL, main_group);
     p->pinned = FALSE;
+    if ((mode & FOLLOW) && resume_following(p))
+        return;
+    reset_scope(p, mode);
     render(p);
 }
 
@@ -185,8 +237,8 @@ static void pin(GtkWidget *button, gpointer data)
     struct page *p = data;
     p->pinned = !p->pinned;
     if (p->usage_scope & FOLLOW) {
-        p->usage_scope &= ~FOLLOW;
-        render(p);
+        if (p->pinned || !resume_following(p))
+            render(p);
     } else {
         gtk_button_set_label(GTK_BUTTON(button), p->pinned ? "Unpin" : "Pin");
     }
@@ -248,12 +300,14 @@ void cc_usage_controls(struct page *p)
         p->sort_key = 0;
     }
     GtkWidget *picker = put(p->header, gtk_menu_button_new(), NULL);
-    gtk_menu_button_set_label(GTK_MENU_BUTTON(picker),
-                              p->usage_scope & FOLLOW ? "Following" : names[subject(p)]);
+    gtk_menu_button_set_label(GTK_MENU_BUTTON(picker), !p->pinned && (p->usage_scope & FOLLOW)
+                                                           ? "Following"
+                                                           : names[subject(p)]);
     GtkWidget *menu = gtk_popover_new();
     GtkWidget *box = column(NULL, 4);
     cc_menu_content(menu, box);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(picker), menu);
+    g_object_set_data(G_OBJECT(p->header), "usage-menu", box);
     const guint actions[] = {WHOLE, VIRTUAL, WHOLE | FOLLOW};
     for (guint i = 0; i < G_N_ELEMENTS(actions); i++) {
         const char *title = actions[i] & FOLLOW ? "Follow navigation" : names[actions[i]];
@@ -262,13 +316,12 @@ void cc_usage_controls(struct page *p)
     }
     caption(box, "sub", "Use Usage in Files, Find or Compare for a specific scope.");
     action(p->header, p->pinned ? "Unpin" : "Pin", "border", G_CALLBACK(pin), p);
+    if (subject(p) != VIRTUAL) {
+        GtkWidget *filter = action(p->header, p->sort_key & ELIGIBLE ? "Eligible" : "All", "border",
+                                   G_CALLBACK(candidates), p);
+        gtk_widget_set_tooltip_text(filter, "Include or exclude project rejections    /    Ctrl+F");
+    }
     if (!p->usage_mode) {
-        if (subject(p) != VIRTUAL) {
-            GtkWidget *filter = action(p->header, p->sort_key & ELIGIBLE ? "Eligible" : "All",
-                                       "border", G_CALLBACK(candidates), p);
-            gtk_widget_set_tooltip_text(filter,
-                                        "Include or exclude project rejections    /    Ctrl+F");
-        }
         GtkWidget *depth = put(p->header, gtk_spin_button_new_with_range(1, 5, 1), NULL);
         gtk_widget_set_tooltip_text(depth, "Chart depth    /    1 to 5 levels    /    [ and ]");
         gtk_spin_button_set_value(GTK_SPIN_BUTTON(depth), p->usage_depth);
@@ -455,8 +508,8 @@ static void breadcrumbs(struct page *p)
         caption(line, "sub", "%u selected", g_hash_table_size(p->omit));
     } else if (subject(p) == LOCAL && p->folder_filter && *p->folder_filter) {
         stretch(caption(line, "mono", "Child names containing %s", p->folder_filter));
-    } else if (subject(p) == RESULTS) {
-        stretch(caption(line, "mono", "%s", p->folder_filter ? p->folder_filter : ""));
+    } else if (*cc_usage_expression(p)) {
+        stretch(caption(line, "mono", "%s", cc_usage_expression(p)));
     }
     if (p->sort_key & ELIGIBLE) {
         caption(line, "gold", "Project rejections excluded");
@@ -536,6 +589,7 @@ void cc_usage_start(struct page *p)
     g_autofree char *depth = g_strdup_printf("%u", p->usage_depth);
     g_autofree char *order = g_strconcat(p->sort_key & REVERSE_ORDER ? "reverse-" : "",
                                          orders[p->sort_key & ORDER_MASK], NULL);
+    const char *expression = cc_usage_expression(p);
     const char *values[] = {d->cli,
                             "usage",
                             d->project,
@@ -544,13 +598,15 @@ void cc_usage_start(struct page *p)
                             order,
                             p->sort_key & ELIGIBLE ? "eligible" : "all",
                             cursor,
-                            modes[subject(p)],
+                            *expression ? modes[RESULTS] : modes[subject(p)],
                             *id ? id : "-",
                             p->path};
     for (guint i = 0; i < G_N_ELEMENTS(values); ++i) {
         g_ptr_array_add(args, g_strdup(values[i]));
     }
-    if (!append_scope(p, args)) {
+    if (*expression) {
+        g_ptr_array_add(args, g_strdup(expression));
+    } else if (!append_scope(p, args)) {
         clear_box(p->content);
         caption(p->content, "gold", "Selection unavailable. Choose the scope again.");
         return;
@@ -570,6 +626,8 @@ gboolean cc_usage_key(struct page *p, guint key, GdkModifierType state)
     if (key == GDK_KEY_Escape && p->directory_request) {
         stop_directory(p);
         message(p->desk, "Stopping Disk Usage…");
+    } else if (ctrl && lower == GDK_KEY_f && subject(p) != VIRTUAL) {
+        candidates(NULL, p);
     } else if (p->usage_mode) {
         return FALSE;
     } else if (ctrl && alt && (lower == GDK_KEY_l || lower == GDK_KEY_c || lower == GDK_KEY_w)) {

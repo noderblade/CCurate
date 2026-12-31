@@ -85,15 +85,15 @@ int cc_archive_verify(const char *target, bool audit, struct cc_error *err);
 /* Inventory the live archive against the ledger without a project. A matching
  * untracked file is evidence only. Return 2 for discrepancies, -1 on error. */
 int cc_archive_inspect(const char *target, uint64_t offset, uint64_t limit, struct cc_error *err);
-/* Compare the open source catalogs with a target directory or a detached
- * ledger. No live payload or source is read. No approval is required. */
 struct cc_project;
 /* With no target, show the full plan. A bound target restricts suggestions
  * to unfulfilled source reads. A UUID filter applies only to detail rows. */
 int cc_source_order(struct cc_project *p, uint64_t slots, const char *target, uint64_t offset,
                     uint64_t limit, const char *source, struct cc_error *err);
+/* Compare catalog observations without opening source files. Only an
+ * explicit live check reads completed outputs from an active archive. */
 int cc_compare_archive(struct cc_project *p, const char *target, uint64_t offset, uint64_t limit,
-                       FILE *out, struct cc_error *err);
+                       bool live, FILE *out, struct cc_error *err);
 /* An audit covers recorded operations. Migration verification additionally
  * reconciles the complete approved plan and actual files under the root.
  * 0 exact match, 2 discrepancies, -1 unable to complete the check. */

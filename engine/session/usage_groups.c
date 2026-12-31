@@ -1,3 +1,4 @@
+#include "usage_groups.h"
 #include "../compare/members.h"
 #include "internal.h"
 #include "search.h"
@@ -17,14 +18,8 @@ enum dimension {
     by_source,
     by_folder
 };
-struct bucket {
-    const char *name;
-    uint64_t bytes, files, distinct, pending, growth, stamp;
-    uint32_t next;
-};
-
 struct usage_table {
-    struct bucket *rows;
+    struct cc_usage_bucket *rows;
     uint32_t *head;
     size_t count, capacity;
 };
@@ -45,7 +40,7 @@ static uint32_t intern(struct usage_table *t, const char *name)
         size_t cap = t->capacity ? 2 * t->capacity : 64;
         if (cap > SIZE_MAX / sizeof(*t->rows) || t->count == UINT32_MAX)
             return 0;
-        struct bucket *rows = realloc(t->rows, cap * sizeof(*rows));
+        struct cc_usage_bucket *rows = realloc(t->rows, cap * sizeof(*rows));
         if (!rows)
             return 0;
         t->rows = rows;
@@ -68,7 +63,7 @@ static uint32_t intern(struct usage_table *t, const char *name)
     char *copy = strdup(name);
     if (!copy)
         return 0;
-    t->rows[t->count++] = (struct bucket){.name = copy, .next = t->head[h]};
+    t->rows[t->count++] = (struct cc_usage_bucket){.name = copy, .next = t->head[h]};
     return t->head[h] = t->count;
 }
 
@@ -136,7 +131,7 @@ static const char *classify(enum dimension mode, const struct cc_entry *e, size_
 
 static int by_usage(const void *x, const void *y)
 {
-    const struct bucket *a = x, *b = y;
+    const struct cc_usage_bucket *a = x, *b = y;
     return a->bytes == b->bytes ? strcmp(a->name, b->name) : a->bytes > b->bytes ? -1 : 1;
 }
 
@@ -157,12 +152,13 @@ struct projection {
 
 struct report {
     struct cc_project *p;
+    const struct cc_usage_writer *writer;
     int id;
     const char *dir, *filter, *child;
     enum dimension mode;
     struct usage_table table;
     struct projection *labels;
-    struct bucket total;
+    struct cc_usage_bucket total;
     uint64_t unknown, offset, limit, serial;
     bool extended, eligible;
 };
@@ -192,9 +188,11 @@ static int remember(struct projection *v, uint64_t groups, uint32_t group, uint3
     return 0;
 }
 
-static void add_path(struct bucket *b, const struct cc_entry *row)
+static void add_path(struct cc_usage_bucket *b, const struct cc_entry *row)
 {
     b->files++;
+    b->unknown += !row->verified;
+    b->empty += row->verified && !row->key.size;
     b->bytes += row->key.size;
     if (!row->verified)
         b->pending += row->key.size;
@@ -222,7 +220,16 @@ static int measure(void *data, size_t source, const struct cc_entry *row, uint64
     const char *name = classify(r->mode, row, sources, covered, s->uuid, buf, &copy);
     if (!name)
         return cc_fail(err, "Cannot copy usage label");
-    if (r->filter) {
+    if (r->writer) {
+        if (r->filter && strcmp(r->filter, name)) {
+            free(copy);
+            return 0;
+        }
+        if (r->writer->member(r->writer->context, s, row, name, covered)) {
+            free(copy);
+            return -1;
+        }
+    } else if (r->filter) {
         if (!strcmp(r->filter, name)) {
             if (r->offset)
                 --r->offset;
@@ -253,10 +260,12 @@ static int measure(void *data, size_t source, const struct cc_entry *row, uint64
     return remember(r->labels + source, s->info->groups, group, label, err);
 }
 
-static void add_distinct(struct bucket *b, uint64_t serial, uint64_t bytes, bool outside)
+static void add_distinct(struct cc_usage_bucket *b, uint64_t serial, uint64_t bytes, bool outside)
 {
     if (b->stamp != serial) {
         b->stamp = serial;
+        b->groups++;
+        b->outside += outside;
         b->distinct += bytes;
         if (outside)
             b->growth += bytes;
@@ -327,7 +336,8 @@ static int collect(struct report *r, const char *expression, struct cc_error *er
         struct cc_search *q = cc_search_open(r->p, expression ? expression : "", err);
         if (!q)
             return -1;
-        int rc = cc_search_collect(q, false, r->mode == copies, r->mode == status, measure, r, err);
+        int rc = cc_search_collect(q, false, r->mode == copies, r->mode == status || r->writer,
+                                   measure, r, err);
         cc_search_close(q);
         return rc;
     }
@@ -338,9 +348,10 @@ static int collect(struct report *r, const char *expression, struct cc_error *er
             return cc_fail(err, "Cancelled");
         if (!(i % 100000))
             cc_progress("Disk usage    %" PRIu64 " of %" PRIu64 "\n", i, s->info->rows);
-        if ((r->mode == status ? cc_row : cc_row_meta)(s->catalog, i, &e, err))
+        bool plan = r->mode == status || r->writer;
+        if ((plan ? cc_row : cc_row_meta)(s->catalog, i, &e, err))
             return -1;
-        int rc = measure(r, r->id, &e, 0, 0, r->mode == status && cc_covered(r->p, &e, r->id), err);
+        int rc = measure(r, r->id, &e, 0, 0, plan && cc_covered(r->p, &e, r->id), err);
         cc_entry_clear(&e);
         if (rc)
             return rc;
@@ -353,7 +364,7 @@ static void output(const struct report *r)
     const struct usage_table *t = &r->table;
     if (t->count)
         qsort(t->rows, t->count, sizeof(*t->rows), by_usage);
-    const struct bucket *all = &r->total;
+    const struct cc_usage_bucket *all = &r->total;
     fprintf(cc_output(), "totals\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%zu\t%" PRIu64, all->bytes,
             all->files, all->distinct, t->count, r->unknown);
     if (r->extended)
@@ -361,7 +372,7 @@ static void output(const struct report *r)
                 all->bytes - all->distinct - all->pending, all->growth, all->pending);
     fputc('\n', cc_output());
     for (uint64_t i = r->offset; i < t->count && i - r->offset < r->limit; ++i) {
-        const struct bucket *b = t->rows + i;
+        const struct cc_usage_bucket *b = t->rows + i;
         fputs("bucket\t", cc_output());
         escaped(b->name);
         fprintf(cc_output(), "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64, b->bytes, b->files,
@@ -373,9 +384,10 @@ static void output(const struct report *r)
     }
 }
 
-int cc_usage_groups(struct cc_project *p, int id, const char *dir, const char *mode_name,
-                    uint64_t offset, uint64_t limit, const char *filter, const char *expression,
-                    bool eligible, const char *child, struct cc_error *err)
+static int run_usage(struct cc_project *p, int id, const char *dir, const char *mode_name,
+                     uint64_t offset, uint64_t limit, const char *filter, const char *expression,
+                     bool eligible, const char *child, const struct cc_usage_writer *writer,
+                     struct cc_error *err)
 {
     const char *names[] = {"extension", "year",   "created", "size",   "copies",
                            "status",    "format", "source",  "folder", NULL};
@@ -395,12 +407,22 @@ int cc_usage_groups(struct cc_project *p, int id, const char *dir, const char *m
                        .filter = filter,
                        .extended = expression != NULL,
                        .eligible = eligible,
-                       .child = child};
+                       .child = child,
+                       .writer = writer};
     r.labels = calloc(p->count + 1, sizeof(*r.labels));
     if (!r.labels)
         return cc_fail(err, "Cannot allocate usage index");
     int rc = collect(&r, expression, err);
-    if (!rc && !filter && !(rc = distinct(&r, err)))
+    if (!rc && (writer || !filter))
+        rc = distinct(&r, err);
+    if (!rc && writer) {
+        if (r.table.count)
+            qsort(r.table.rows, r.table.count, sizeof(*r.table.rows), by_usage);
+        for (size_t i = 0; !rc && i < r.table.count; ++i)
+            rc = writer->summary(writer->context, r.table.rows + i);
+        if (!rc)
+            rc = writer->summary(writer->context, &r.total);
+    } else if (!rc && !filter)
         output(&r);
     for (size_t i = 0; i < r.table.count; ++i)
         free((char *)r.table.rows[i].name);
@@ -412,4 +434,20 @@ int cc_usage_groups(struct cc_project *p, int id, const char *dir, const char *m
     }
     free(r.labels);
     return rc;
+}
+
+int cc_usage_groups(struct cc_project *p, int id, const char *dir, const char *mode,
+                    uint64_t offset, uint64_t limit, const char *filter, const char *expression,
+                    bool eligible, const char *child, struct cc_error *err)
+{
+    return run_usage(p, id, dir, mode, offset, limit, filter, expression, eligible, child, NULL,
+                     err);
+}
+
+int cc_usage_export(struct cc_project *p, int id, const char *dir, const char *mode,
+                    const char *filter, const char *expression, bool eligible, const char *child,
+                    const struct cc_usage_writer *writer, struct cc_error *err)
+{
+    return run_usage(p, id, dir, mode, 0, UINT64_MAX, filter, expression, eligible, child, writer,
+                     err);
 }

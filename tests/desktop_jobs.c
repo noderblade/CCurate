@@ -1209,6 +1209,26 @@ static gint64 first_paint(GtkWidget *widget)
     return stamp;
 }
 
+/* Prove that shutdown waits even for a request whose main-context
+ * callback cannot run until after gtk_window_destroy() returns. */
+static gboolean drained;
+
+static void finish_after_close(GTask *task, gpointer object, gpointer data, GCancellable *cancel)
+{
+    (void)object;
+    (void)data;
+    (void)cancel;
+    g_task_return_boolean(task, TRUE);
+}
+
+static void check_drained(GObject *source, GAsyncResult *result, gpointer data)
+{
+    (void)source;
+    struct desk *d = data;
+    g_assert_true(d->stopped);
+    drained = g_task_propagate_boolean(G_TASK(result), NULL);
+}
+
 static void large_workspace(struct desk *d)
 {
     g_assert_cmpuint(d->sources->len, ==, 10);
@@ -1303,6 +1323,8 @@ static gboolean exercise(gpointer data)
     }
     if (g_getenv("CC_TEST_MANY_TABS")) {
         large_workspace(d);
+        g_autoptr(GTask) last = g_task_new(NULL, NULL, check_drained, d);
+        cc_background(last, finish_after_close);
         gtk_window_destroy(GTK_WINDOW(d->window));
         return G_SOURCE_REMOVE;
     }
@@ -1561,6 +1583,7 @@ static gboolean exercise(gpointer data)
     await_widget(physical, "DIFFERENCES    /    PAGE 2", FALSE);
     click(physical, "Previous");
     await_widget(physical, "DIFFERENCES    /    PAGE 1", FALSE);
+    check_live_comparison(physical, target);
     g_autofree char *ledger = g_build_filename(target, ".ccurate", "archive.ccr", NULL);
     gtk_editable_set_text(GTK_EDITABLE(physical->entry), ledger);
     click(physical, "Compare archive");
@@ -1610,7 +1633,14 @@ int main(int argc, char **argv)
 {
     g_assert_cmpint(argc, ==, 2);
     started = g_get_monotonic_time();
-    deadline = started + 255 * G_TIME_SPAN_SECOND;
+    const char *limit = g_getenv("CC_DESKTOP_TIMEOUT");
+    gint64 seconds = 255;
+    if (limit)
+        g_assert_true(g_ascii_string_to_signed(limit, 10, 1, 3600, &seconds, NULL));
+    deadline = started + seconds * G_TIME_SPAN_SECOND;
     g_timeout_add(20, exercise, NULL);
-    return desktop_entry(argc, argv);
+    int status = desktop_entry(argc, argv);
+    if (g_getenv("CC_TEST_MANY_TABS"))
+        g_assert_true(drained);
+    return status;
 }

@@ -7,6 +7,9 @@ void cc_reader_escape(const char *text);
 void cc_reader_field(const char *name, const char *value);
 int cc_reader_path(char *path, struct cc_error *err);
 int cc_reader_decimal(const char *text, uint64_t *value);
+struct cc_project;
+int cc_draft_image(struct cc_project *p, FILE *file, struct cc_error *err);
+int cc_new_draft(bool preview, int n, char **args, struct cc_error *err);
 struct cc_book;
 int cc_read_payloads(const struct cc_book *book, const char *path, const char *root,
                      struct cc_error *err);
