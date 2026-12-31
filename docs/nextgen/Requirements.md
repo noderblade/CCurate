@@ -2,9 +2,9 @@
 
 **UX review 03** · Linux primary · Windows and macOS required · Baseline [bee5084](https://github.com/noderblade/CCurate/tree/bee50845f3f2f652d89e62382eb362ad714d96de)
 
-[UX proposal](README.md) · [Retained behavior](Continuity.md) · [Scale and measurement](Scale.md) · [Research](Research.md)
+[Approved UX](README.md) · [Retained behavior](Continuity.md) · [Scale and measurement](Scale.md) · [Research](Research.md)
 
-**Review status.** The approved [workspace](CCurate-Nextgen-UX.pdf) remains the baseline. The [updated screens](CCurate-Nextgen-UX-03.pdf) show the 21 additional requirements in [section 8](#8-decisions-across-the-collection). This document specifies observable outcomes and acceptance criteria. The updated experience awaits review before technical design. Implementation requires a separate approval.
+**Review status.** The approved [workspace](CCurate-Nextgen-UX.pdf) remains the baseline. The [updated screens](CCurate-Nextgen-UX-03.pdf) show the 21 additional requirements in [section 8](#8-decisions-across-the-collection). This document specifies observable outcomes and acceptance criteria. UX 03 is approved. [Architecture proposal 01](architecture/README.md) awaits a separate decision before implementation.
 
 ## 1. What the user owns
 

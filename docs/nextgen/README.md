@@ -1,6 +1,6 @@
 # CCurate · A project for every collection
 
-**UX review 03** · [Open the updated screens](CCurate-Nextgen-UX-03.pdf) · [Requirements](Requirements.md#8-decisions-across-the-collection) · [Actions](Actions.md) · [Trials](Usability.md)
+**UX 03 approved** · [Architecture proposal 01](architecture/README.md) · [Open the updated screens](CCurate-Nextgen-UX-03.pdf) · [Requirements](Requirements.md#8-decisions-across-the-collection) · [Actions](Actions.md) · [Trials](Usability.md)
 
 A project brings together independent catalogs, a single virtual output, your decisions and the arrangement of your views. Before you select a destination, find out how much different content exists, how much is already in the plan and which files depend on a particular source.
 
@@ -191,4 +191,4 @@ The archive records what actually happened. The file on page 25 was selected on 
 
 Linux defines the functional baseline. Windows and macOS builds are required. Bring platform gaps back for an explicit decision before narrowing any behavior. The [platform review](Requirements.md#platform-issues-to-bring-back-to-the-owner) records known Windows gaps and unverified macOS parity.
 
-The base workspace is approved. The additional views are ready for review. Technical design and implementation remain separate decisions.
+UX 03 and its retained workspace are approved. [Architecture proposal 01](architecture/README.md) awaits owner review. Implementation remains on hold.

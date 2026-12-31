@@ -1,0 +1,49 @@
+# CCurate · Integrity and recovery review
+
+Architecture proposal for UX v03. These are acceptance conditions. Platform support, cost and timing still require tests.
+
+## Three different lifetimes
+
+| Record | Authority | What survives a change |
+|---|---|---|
+| Source catalog | Latest stable observation for each included path | One current fact, coverage and exclusions. No accessible earlier versions. |
+| Approved placement | User's fixed decision | Desired output, full digest and length, chosen metadata, origin set at approval and eligibility decisions. A change can block execution. |
+| Destination provenance | Confirmed physical events | Approval facts, actual donor or reuse, exact path, metadata outcome, verification and subsequent placement events. Must work without the laptop. |
+
+An approval must own the relevant exact paths, names and per-occurrence metadata. A reference to a mutable source row cannot reconstruct a lost tree. Deduplicate strings, metadata and path segments inside each owning file. Charge this space separately. Invalidate affected approvals after exclusion. Purge invalidated references from active project results and never use an old approval to revive an excluded entry. Preserve already executed provenance.
+
+## Catalog lifecycle and scale
+
+1. **Fence the writer.** Serialize publishers across file replacement. A lock solely on the old file can be stranded after replacement. Pin readers to a checked committed manifest. Identify caches by source UUID, unique publication token and scope. Detect divergent copies of one catalog even when their counters match. Never treat a row ordinal as a persistent identity.
+2. **Publish a consistent generation.** Stage bounded batches of changed blocks. Flush data before committing a checked root. Validate bounds, counts, checksums and offsets before dereferencing. Recovery may discard an incomplete publication. Corruption of committed data must surface as damage, never as a silent return to stale facts. If a changed source cannot be recorded, stop affected work and mark the catalog stale until refreshed.
+3. **Choose a cost policy.** Rewriting a sorted file on every correction amplifies small updates. Prefer a compact base with a bounded current-state change index inside the file. Merge on measured read or space pressure. An alternative is full sibling rebuild for every publication, simpler but expensive on large catalogs. Both need reserved temporary space. Budget the old file, new file, sorting runs and pinned readers together.
+4. **Distinguish logical removal and physical reclamation.** Block replacement can leave unreachable bytes. For an explicit purge, rebuild the surviving records and derived indexes, drain old readers, durably replace and retire scratch copies before reporting completion. Keep the exclusion rule. Removing the rule requires a scan. The proposed clean-close policy requires a compact seal after changes. Measure the time and space for that seal. No claim of secure erasure on backups or storage media. A closed file must travel alone.
+5. **Compare offline.** Merge sorted streams across pinned catalogs. Group verified nonempty content by length and full SHA-512. Count a given content once per distinct source pair, regardless of repeated paths. Stream or spill long occurrence lists. Use checked totals. Preserve empty markers and directories separately. A new generation invalidates affected query results and rechecks supplier eligibility. Keep an unchanged approval usable via an eligible verified alternate. Affected exclusions and changed outputs require review. Test 170 million distinct entries and a single group spanning millions of paths.
+
+## Truth and portability
+
+A mount point locates a candidate. Confirm the binding before modifying a catalog or resuming a job. Keep device identifiers out of identity, metadata comparisons and change reports. A stable size and timestamp permit an incremental scan hint only. Show recorded evidence separately from live verification. Unstable reads and partial directory listings cannot establish a match or deletion.
+
+Store exact component sequences with encoding tags for POSIX bytes and Windows UTF-16. Preserve precision, original metadata and per-field failures. Use reversible display escapes. Validate every destination component, including Windows [reserved names and separators](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file), case and normalization conflicts. Require approval for mappings. Never execute an original path from an imported file unchecked.
+
+Identical main streams do not establish equivalence of [named streams](https://learn.microsoft.com/en-us/windows/win32/fileio/file-streams), forks or permissions. Preserve required auxiliary payloads separately with origin links and verification. Missing required payloads block full success. A verified donor B can supply the main bytes while A determines the output name and metadata. Report unresolved differences before restore, including unavailable fields and permissions unsafe to apply.
+
+## Publication and restart
+
+**Before writing**, check the whole selected destination, including unindexed paths. Block on unreadable areas, existing duplicate groups or conflicting matches. Require a quiescent destination during execution. Exclusivity between CCurate writers cannot prevent arbitrary third-party edits. Recheck affected scope after interruptions or detected interference.
+
+**During execution**, give each approved placement a stable operation ID. Persist the local job and a destination intent with origin data before publishing. Open a private exclusive temporary file under a validated, pinned parent. Hash the stable donor read, compare against approval, flush, independently reread and verify the output. Check applied metadata separately. Persist supplier and verification evidence before publishing without replacement. Flush the containing directory, commit destination provenance, then acknowledge local progress. Previously verified outputs remain usable on cancellation.
+
+**On restart**, revalidate the destination and reconcile each unsettled operation with the actual files and destination record. A matching name or hash alone cannot establish ownership. If publication is ambiguous, block for review. Never remove an unknown file. Guarded removal defaults to Cancel, requires a fresh verified accessible source and destination, and protects archive-only content. Recover staged removals without resuming deletion. Preserve both files on a recovery collision. Recheck uncertain outputs before counting them. Replay a committed acknowledgement once. Apply the same safeguards to restore, relocation and guarded removal.
+
+Linux retains [confined traversal](https://man7.org/linux/man-pages/man2/openat2.2.html), [exclusive publication](https://man7.org/linux/man-pages/man2/rename.2.html) and [directory synchronization](https://man7.org/linux/man-pages/man2/fsync.2.html). Network errors can leave rename outcomes uncertain. Test [Windows flush](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers) and [move](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw) semantics and [Apple synchronization](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/fsync.2.html) independently. Escalate unsupported guarantees to the owner before accepting any reduced behavior.
+
+## Release blockers
+
+| Injected failure | Required observation |
+|---|---|
+| Kill or exhaust space at each flush, publication and acknowledgement boundary | Consistent catalog or explicit damage. No false completion, overwritten file or duplicate execution. |
+| Swap targets at the same path, redirect a parent through a link, race the final name | Zero writes to a substitute or escaped location. Existing bytes survive. |
+| Change A while preserving size and time, unplug B mid-copy | Refresh verified changes on A. Wait or retry against the approved digest. Record only the actual successful donor. |
+| Purge offline with open tabs, restart, remove the rule | No stale result or eligible donor. Affected placements require review. Rescan required. |
+| Remove all projects and sources, restore from the archive | Original aliases, empty entries, metadata outcomes and verified content remain inspectable and recoverable within recorded coverage. |
