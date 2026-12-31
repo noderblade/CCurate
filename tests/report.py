@@ -42,6 +42,18 @@ with tempfile.TemporaryDirectory() as temp:
     Path('a').rename('offline')
     Path('b').rename('offline-b')
     report = rows()
+    preview = run('report', 'p', 'preview').splitlines()
+    assert preview[-2:] == ['coverage\t1\t522\t4\t1\t2\t0',
+                            'summary\t525\t1053\t1045\t0\t\t1041']
+    assert len(preview) <= 7
+    preview = run('report', 'p', 'preview', '--search', '? path:file plan:out').splitlines()
+    assert len(preview) == 7 and preview[0] == f'example\t{a}\tfile0'
+    assert preview[-1] == 'summary\t520\t1040\t1040\t0\t\t1040'
+    preview = run('report', 'p', 'preview', '--mixed', a, 'alias', b, 'other').splitlines()
+    assert preview[:2] == [f'example\t{a}\talias', f'example\t{b}\tother']
+    assert preview[-1] == 'summary\t2\t8\t4\t0\t\t0'
+    preview = run('report', 'p', 'preview', '--groups', 'sources', '1', a, b).splitlines()
+    assert len(preview) == 7 and preview[-1] == 'summary\t521\t1041\t1041\t0\t\t1041'
     assert report[0]['filter'] == 'project' and report[0]['utc'].endswith('Z')
     assert report[0]['units'] == 'bytes'
     assert report[0]['verification'] == 'indexed facts only, live bytes and copies unchecked'
@@ -65,6 +77,26 @@ with tempfile.TemporaryDirectory() as temp:
     assert 'file0' not in str(selected)
     assert all(r['verification'] == 'indexed SHA-512' for r in selected if r['type'] == 'selection')
     assert all('metadata_partial' not in r for r in selected)
+    # Symbolic marks use the same path semantics as small explicit selections.
+    folder = ('--matches', 'directory', a, '', 'file', 'all')
+    stream = rows(*folder)
+    assert stream[0]['value'] == 'file' and stream[0]['uuid'] == a
+    assert {r['path'] for r in stream if r['type'] == 'selection'} == {
+        f'file{i}' for i in range(520)}
+    assert stream[-1]['logical_bytes'] == stream[-1]['bytes'] == 1040
+    assert run('report', 'p', 'preview', *folder).splitlines()[-1] == (
+        'summary\t520\t1040\t1040\t0\t\t1040')
+    all_rows = rows('--matches', 'directory', a, '', '', 'all')
+    assert all_rows[-1] == rows(a)[-1]
+    pending = rows('--matches', 'directory', a, '', '', 'eligible')
+    assert not pending[-1]['covered_groups'] and pending[-1]['bytes'] == 1040
+    pair = rows('--matches', 'pair', b, a)
+    assert pair[-2]['uuid'] == b and pair[-2]['path'] == 'other'
+    assert pair[-1]['logical_bytes'] == pair[-1]['covered_bytes'] == 4
+    assert rows('--matches', 'single', b)[-1]['bytes'] == 1
+    assert rows('--matches', 'content')[-1]['files'] == 522
+    exact = rows('--matches', 'groups', 'only', f'{a},{b}')
+    assert exact[-1]['logical_bytes'] == exact[-1]['bytes'] == 4
     filtered = rows('--groups', 'sources', '1', a, b)
     matches = [r for r in filtered if r['type'] == 'group']
     assert len(matches) == filtered[-1]['groups'] == 521
@@ -80,7 +112,9 @@ with tempfile.TemporaryDirectory() as temp:
     html = run('report', 'p', 'html')
     assert '<script>' not in html and '&lt;script&gt;' in html and 'ę' in html
     for args in [(a, a), ('--paths', a, 'x'), ('--paths', a, 'alias', 'alias'),
-                 ('--groups', 'sources', '0')]:
+                 ('--groups', 'sources', '0'), ('--matches', 'directory', b),
+                 ('--matches', 'pair', a, a), ('--matches', 'content', b),
+                 ('--matches', 'directory', b, '', '', 'invalid')]:
         run('report', 'p', 'jsonl', *args, expected=1)
     # Reports reuse the chart expression and member projection across all pages.
     usage = ('--usage', '--all', '', 'source', 'distinct', 'all', '? size:1..', '')
@@ -120,5 +154,7 @@ with tempfile.TemporaryDirectory() as temp:
     Path('a.cci').rename('missing')
     run('report', 'p', 'jsonl', expected=1)
     assert rows(b)[-1]['groups'] == 2
+    assert rows('--matches', 'directory', b, '', '', 'all')[-1]['groups'] == 2
+    run('report', 'p', 'jsonl', '--matches', 'single', b, expected=1)
     os.chdir('/')
 print('Project reports, filtered totals across pages, explicit selection and escaping passed')

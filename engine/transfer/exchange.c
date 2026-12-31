@@ -204,18 +204,32 @@ struct name {
     const struct cc_origin *origin;
     const char *leaf;
     size_t length;
-    bool directory;
+    bool directory, mapped;
 };
 
-static int compare_name(const void *a, const void *b)
+static int compare_leaf(const struct name *x, const struct name *y)
 {
-    const struct name *x = a, *y = b;
     size_t n = x->length < y->length ? x->length : y->length;
     int order = memcmp(x->leaf, y->leaf, n);
     if (order) {
         return order;
     }
     return (x->length > y->length) - (x->length < y->length);
+}
+
+/* A folder may appear both as a mapped directory and as a prefix of many
+ * file paths. Keep each explicit placement before any implied parent row. */
+static int compare_name(const void *a, const void *b)
+{
+    const struct name *x = a, *y = b;
+    int order = compare_leaf(x, y);
+    if (order)
+        return order;
+    if (x->mapped != y->mapped)
+        return x->mapped ? -1 : 1;
+    if ((x->op->state == CC_COMPLETE) != (y->op->state == CC_COMPLETE))
+        return x->op->state == CC_COMPLETE ? -1 : 1;
+    return (x->op->serial > y->op->serial) - (x->op->serial < y->op->serial);
 }
 
 static void field(const char *s, size_t length)
@@ -299,7 +313,7 @@ static const char *check_mapping(int root, const struct cc_operation *op)
     case CC_CHECK_ACCESS:
         return "inaccessible";
     case CC_CHECK_BYTES:
-        return "content";
+        return op->item.origins->entry.kind == CC_DIR ? "type" : "content";
     case CC_CHECK_METADATA:
         return "metadata";
     default:
@@ -363,7 +377,8 @@ int cc_archive_names(const char *target, const char *uuid, const char *folder,
                 cap = next;
             }
             names[n++] = (struct name){op, o, leaf, slash ? (size_t)(slash - leaf) : strlen(leaf),
-                                      !*uuid || slash || o->entry.kind == CC_DIR};
+                                      !*uuid || slash || o->entry.kind == CC_DIR,
+                                      *uuid && !slash};
         }
     }
     if (!rc && n) {
@@ -376,7 +391,7 @@ int cc_archive_names(const char *target, const char *uuid, const char *folder,
             rc = cc_fail(err, "Original name check cancelled");
             break;
         }
-        if (i && name->directory && !compare_name(name, name - 1)) {
+        if (i && !name->mapped && !compare_leaf(name, name - 1)) {
             continue;
         }
         if (count++ < offset || count - offset > limit) {
@@ -391,12 +406,12 @@ int cc_archive_names(const char *target, const char *uuid, const char *folder,
         fputc('\t', cc_output());
         field(name->origin->label, strlen(name->origin->label));
         fputc('\t', cc_output());
-        if (!name->directory) {
+        if (name->mapped) {
             field(op->item.dest, strlen(op->item.dest));
         }
         fprintf(cc_output(), "\t%s\t%" PRIu64 "\t%" PRIu64, state,
                 name->directory ? 0 : name->origin->entry.key.size, op->completed);
-        if (identity && !name->directory) {
+        if (identity && name->mapped) {
             size_t k = 0;
             while (k < checked && seen[k].op != op)
                 ++k;

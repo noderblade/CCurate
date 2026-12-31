@@ -23,7 +23,7 @@ struct stream {
  * scalar in every placement used to dominate opening an approved plan. */
 static int flush_block(struct stream *s)
 {
-    if (fwrite(s->buffer, 1, s->pos, s->f) != s->pos ||
+    if ((s->f && fwrite(s->buffer, 1, s->pos, s->f) != s->pos) ||
         EVP_DigestUpdate(s->ctx, s->buffer, s->pos) != 1)
         return -1;
     s->pos = 0;
@@ -445,7 +445,7 @@ static int codec(FILE *file, bool write_mode, uint64_t length, struct cc_project
         (!write_mode || !flush_block(&s)) && EVP_DigestFinal_ex(s.ctx, checksum, &n) == 1 &&
         n == 32) {
         if (write_mode)
-            rc = fwrite(checksum, 1, n, file) == n ? 0 : -1;
+            rc = !file || fwrite(checksum, 1, n, file) == n ? 0 : -1;
         else if (!s.left && fread(expected, 1, n, file) == n && !memcmp(expected, checksum, n) &&
                  fgetc(file) == EOF && !ferror(file))
             rc = 0;
@@ -471,4 +471,11 @@ int cc_project_decode(FILE *file, uint64_t length, struct cc_project *p, struct 
 int cc_project_encode(FILE *file, struct cc_project *p, uint8_t digest[32])
 {
     return codec(file, true, UINT64_MAX, p, digest);
+}
+
+/* A dry run over the exact wire image. Do not write a project into a
+ * temporary directory or publish anything while the user is reviewing. */
+int cc_project_digest(struct cc_project *p, uint8_t digest[32])
+{
+    return codec(NULL, true, UINT64_MAX, p, digest);
 }

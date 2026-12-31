@@ -828,16 +828,25 @@ static void check_reports(struct page *p)
 {
     struct desk *d = p->desk;
     GtkWidget *menu = NULL;
-    for (GtkWidget *w = gtk_widget_get_first_child(p->header); w;
-         w = gtk_widget_get_next_sibling(w))
-        if (GTK_IS_MENU_BUTTON(w) &&
-            !g_strcmp0(gtk_menu_button_get_label(GTK_MENU_BUTTON(w)), "Report"))
-            menu = w;
-    g_assert_nonnull(menu);
+    while (!menu) {
+        for (GtkWidget *w = gtk_widget_get_first_child(p->header); w;
+             w = gtk_widget_get_next_sibling(w))
+            if (GTK_IS_MENU_BUTTON(w) &&
+                !g_strcmp0(gtk_menu_button_get_label(GTK_MENU_BUTTON(w)), "Report"))
+                menu = w;
+        if (!menu)
+            pump("report menu");
+    }
     gtk_menu_button_popup(GTK_MENU_BUTTON(menu));
     GtkWidget *popover = GTK_WIDGET(gtk_menu_button_get_popover(GTK_MENU_BUTTON(menu)));
-    GtkWidget *export = find_widget(popover, "Export jsonl", TRUE);
-    g_assert_nonnull(export);
+    GtkWidget *export;
+    while (!(export = find_widget(popover, "Export jsonl", TRUE)))
+        pump("validated report scope");
+    g_assert_nonnull(find_widget(popover, "Up to five example paths", FALSE));
+    if (p->type == search) {
+        g_assert_nonnull(find_widget(popover, "101 files    /", FALSE));
+        g_assert_nonnull(find_widget(popover, "Primary    /    private-000", FALSE));
+    }
     GtkEditable *file = g_object_get_data(G_OBJECT(export), "file");
     g_autofree char *path =
         g_canonicalize_filename(p->type == search ? "search.jsonl" : "project.jsonl", NULL);
@@ -1440,6 +1449,10 @@ static gboolean exercise(gpointer data)
     await_widget(queue, "101 pending reads", FALSE);
     click(queue, "Offline progress");
     await_widget(queue, "0 of 101 placements recorded", FALSE);
+    await_widget(queue, "Recorded finished", FALSE);
+    await_widget(queue, "Waiting for a source or child files", FALSE);
+    await_widget(queue, "Pending verification", FALSE);
+    await_widget(queue, "Uncertain or failed", FALSE);
     click(queue, "Order remaining reads");
     await_widget(queue, "101 OUTPUTS", FALSE);
     click(queue, "Primary");
@@ -1456,6 +1469,7 @@ static gboolean exercise(gpointer data)
     await_widget(queue, "Sorted/result-100", FALSE);
     click(queue, "Previous");
     await_widget(queue, "Sorted/result-000", FALSE);
+    check_waiting_controls(queue);
     char **source = g_ptr_array_index(d->sources, 0);
     g_autofree char *bound_source = g_strdup(source[uuid]);
     request(d, NULL, changed, "bind", d->project, bound_source, a, NULL);
@@ -1474,6 +1488,12 @@ static gboolean exercise(gpointer data)
     click(queue, "Stop following");
     g_assert_null(find_widget(queue->content, "0 pending reads", FALSE));
     g_assert_nonnull(find_widget(queue->content, "All approved placements verified", FALSE));
+    render(queue);
+    await_widget(queue, "101 finished    /    0 waiting    /    0 pending verification", FALSE);
+    g_assert_null(g_object_get_data(G_OBJECT(queue->box), "follow-order"));
+    g_assert_null(g_object_get_data(G_OBJECT(queue->box), "checked-target"));
+    click(queue, "Dismiss");
+    g_assert_null(find_widget(queue->content, "Last local checkpoint", FALSE));
     click(queue, "Offline progress");
     await_widget(queue, "101 copied    /    0 reused", FALSE);
     click(queue, "Order remaining reads");

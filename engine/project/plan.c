@@ -242,114 +242,6 @@ int cc_prefer(struct cc_project *p, const char *dest, const char *uuid, const ch
     return cc_prefer_many(p, 1, args, err);
 }
 
-void cc_drop_placement(struct cc_placement *item)
-{
-    for (size_t i = 0; i < item->count; i++)
-        cc_entry_clear(&item->origins[i].entry);
-    free(item->origins);
-    *item = (struct cc_placement){0};
-}
-
-static int matching_origins(struct cc_project *p, const struct cc_key *key,
-                            struct cc_placement *item, uint64_t *paths, uint64_t *sources,
-                            struct cc_row_sources *labels, struct cc_error *err)
-{
-    *paths = *sources = 0;
-    for (size_t i = 0; i < p->count; i++) {
-        struct cc_source *s = p->sources + i;
-        if (!s->catalog)
-            continue;
-        struct cc_group g = {0};
-        int rc = cc_find(s->catalog, key, &g, err);
-        if (rc < 0)
-            return -1;
-        if (rc)
-            continue;
-        if (labels && labels->count < CC_ROW_SOURCES) {
-            labels->index[labels->count++] = (uint32_t)i;
-        }
-        (*sources)++;
-        *paths += g.count;
-        if (!item)
-            continue;
-        if (*paths > SIZE_MAX / sizeof(*item->origins))
-            return cc_fail(err, "Too many origins");
-        struct cc_origin *list = realloc(item->origins, *paths * sizeof(*list));
-        if (!list)
-            return cc_fail(err, "Out of memory");
-        item->origins = list;
-        for (uint64_t nth = 0; nth < g.count; nth++) {
-            if (cc_cancelled)
-                return cc_fail(err, "Origin lookup cancelled");
-            uint64_t row;
-            struct cc_origin *o = list + item->count++;
-            *o = (struct cc_origin){.root = (char *)s->info->root,
-                                    .label = (char *)s->info->label,
-                                    .live = s->online ? s->binding : NULL,
-                                    .eligible = true};
-            memcpy(o->uuid, s->uuid, 37);
-            if (cc_occurrence(s->catalog, &g, nth, &row, err) ||
-                cc_row(s->catalog, row, &o->entry, err) || !o->entry.verified ||
-                cc_key_cmp(&o->entry.key, key))
-                return cc_fail(err, "Inconsistent occurrence list");
-        }
-    }
-    return 0;
-}
-
-int cc_matches(struct cc_project *p, const struct cc_key *key, struct cc_placement *item,
-               uint64_t *paths, uint64_t *sources, struct cc_error *err)
-{
-    return matching_origins(p, key, item, paths, sources, NULL, err);
-}
-
-int cc_matching_sources(struct cc_project *p, const struct cc_key *key, uint64_t *paths,
-                        uint64_t *sources, struct cc_row_sources *labels, struct cc_error *err)
-{
-    if (labels) {
-        labels->count = 0;
-    }
-    return matching_origins(p, key, NULL, paths, sources, labels, err);
-}
-
-static int resolve(struct cc_project *p, struct cc_selection *a, struct cc_placement *item,
-                   struct cc_error *err)
-{
-    if (cc_rejected(p, a->source, a->path))
-        return cc_fail(err, "Review rejected origin: %s", a->path);
-    struct cc_source *s = p->sources + a->source;
-    item->dest = a->dest;
-    if (a->kind == CC_FILE && a->key.size) {
-        uint64_t paths, sources;
-        if (cc_matches(p, &a->key, item, &paths, &sources, err))
-            return -1;
-        for (size_t i = 0; i < item->count; i++) {
-            struct cc_origin *o = item->origins + i;
-            if (!strcmp(o->uuid, s->uuid) && !strcmp(o->entry.path, a->path)) {
-                struct cc_origin first = item->origins[0];
-                item->origins[0] = *o;
-                *o = first;
-                return 0;
-            }
-        }
-    } else {
-        item->origins = calloc(1, sizeof(*item->origins));
-        if (!item->origins)
-            return cc_fail(err, "Out of memory");
-        item->count = 1;
-        struct cc_origin *o = item->origins;
-        memcpy(o->uuid, s->uuid, 37);
-        o->label = (char *)s->info->label;
-        o->root = (char *)s->info->root;
-        o->live = s->online ? s->binding : NULL;
-        o->eligible = true;
-        if (!cc_lookup(s->catalog, a->path, &o->entry, err) && a->kind == (uint32_t)o->entry.kind &&
-            (a->kind == CC_DIR || (o->entry.verified && !cc_key_cmp(&o->entry.key, &a->key))))
-            return 0;
-    }
-    return cc_fail(err, "Review required: chosen origin missing or changed: %s", a->path);
-}
-
 struct publication {
     struct cc_project *project;
     const char *file;
@@ -526,27 +418,6 @@ int cc_plan_verify(struct cc_project *p, const char *target, int fd, struct cc_m
 
 /* Both offline review and approval capture facts on a private project.
  * Review discards its image and can therefore list several failing rows. */
-int cc_prepare_selection(struct cc_project *p, struct cc_selection *a, struct cc_error *err)
-{
-    if (cc_cancelled || p->image || p->missing) {
-        return cc_fail(err, "Approval cancelled or a catalog is unavailable");
-    }
-    if (a->source == CC_NO_SOURCE) {
-        return 0;
-    }
-    if (a->n_facts) {
-        int available = cc_any_donor(p, a, NULL, err);
-        if (available < 0) {
-            return -1;
-        }
-        return available ? 0 : cc_fail(err, "Review changed input for %s", a->dest);
-    }
-    struct cc_placement item = {0};
-    int bad = resolve(p, a, &item, err) || cc_capture(p, a, &item, err);
-    cc_drop_placement(&item);
-    return bad ? -1 : 0;
-}
-
 int cc_plan_run(struct cc_project *p, const struct cc_target *target, struct cc_error *err)
 {
     if (p->image)
@@ -555,19 +426,8 @@ int cc_plan_run(struct cc_project *p, const struct cc_target *target, struct cc_
         return cc_fail(err, "No placements or a linked catalog is missing");
     if (target && !p->approved)
         return cc_fail(err, "Review and approve the current plan first");
-    if (!target) {
-        /* Recapture only decisions that the user changed. In particular,
-         * a second approval must not rewrite already executed provenance. */
-        for (size_t i = 0; i < p->n; i++) {
-            if (cc_prepare_selection(p, p->items + i, err)) {
-                return -1;
-            }
-        }
-        /* Approving frozen placements does not verify a newer shared
-         * catalog against this project's saved mount observations. */
-        p->approved = true;
-        return 0;
-    }
+    if (!target)
+        return cc_approve_selections(p, err);
     struct cc_placement *items = placements(p, true, err);
     if (!items)
         return -1;

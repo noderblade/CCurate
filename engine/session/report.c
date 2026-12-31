@@ -4,6 +4,7 @@
 #include "ccurate/embedded.h"
 #include "internal.h"
 #include "search.h"
+#include "selection.h"
 #include "usage_groups.h"
 #include <inttypes.h>
 #include <stdlib.h>
@@ -16,6 +17,7 @@ struct report {
     struct cc_error *err;
     bool html, json, usage, preview;
     unsigned examples;
+    uint64_t unresolved;
     bool *contributors;
     size_t sources;
     struct cc_totals total;
@@ -47,15 +49,26 @@ static int emit(struct report *r, const struct row *row)
 {
     FILE *out = r->out;
     if (r->preview) {
-        if (row->path && !strcmp(row->type, "selection") && r->examples < 5) {
-            fprintf(out, "example\t%s\t", row->uuid);
+        if (!strcmp(row->type, "source"))
+            r->unresolved += row->unknown;
+        if (row->path && *row->path && strcmp(row->type, "scope") && r->examples < 5) {
+            fprintf(out, "example\t%s\t", row->uuid ? row->uuid : "");
             escaped(row->path);
             fputc('\n', out);
             ++r->examples;
         } else if (!strcmp(row->type, "total")) {
-            fprintf(out, "summary\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64
-                    "\t%" PRIu64 "\t%" PRIu64 "\n", row->files, row->logical,
-                    row->total->bytes, row->unknown, row->usage->pending, row->usage->growth);
+            const struct cc_totals *t = row->total;
+            if (!r->usage)
+                fprintf(out,
+                        "coverage\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64
+                        "\t%" PRIu64 "\n",
+                        t->covered_groups, t->groups, t->covered_bytes, row->empty, row->sources,
+                        r->unresolved);
+            fprintf(out, "summary\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t",
+                    row->files, row->logical, t->bytes, row->unknown);
+            if (row->usage)
+                fprintf(out, "%" PRIu64, row->usage->pending);
+            fprintf(out, "\t%" PRIu64 "\n", t->bytes - t->covered_bytes);
         }
         return cc_cancelled ? cc_fail(r->err, "Report preview cancelled") : 0;
     }
@@ -219,6 +232,54 @@ static int search_row(const char *uuid, struct cc_entry *e, uint64_t paths, size
                       void *context)
 {
     return file_row(context, uuid, e, paths, sources, false);
+}
+
+struct result_scope {
+    struct report *r;
+    const struct cc_source *directory;
+    uint8_t *seen;
+};
+
+/* A group result already has one row per key. A directory can have many
+ * names for the same key, so keep one bit per local group, never paths. */
+static int selected_row(const char *uuid, struct cc_entry *e, uint64_t paths, size_t sources,
+                        void *context)
+{
+    struct result_scope *scope = context;
+    struct report *r = scope->r;
+    if (file_row(r, uuid, e, paths, sources, false))
+        return -1;
+    if (e->kind != CC_FILE || !e->verified || !e->key.size)
+        return 0;
+    if (scope->directory) {
+        uint32_t group;
+        if (cc_group_ref(scope->directory->catalog, e->row, &group, r->err) ||
+            group >= scope->directory->info->groups)
+            return cc_fail(r->err, "Invalid selected directory content");
+        uint8_t mask = 1u << (group % 8);
+        if (scope->seen[group / 8] & mask)
+            return 0;
+        scope->seen[group / 8] |= mask;
+    }
+    add_key(r, &e->key);
+    return 0;
+}
+
+static int selected_results(struct report *r, int n, char **args, bool directory)
+{
+    struct result_scope scope = {.r = r};
+    if (directory) {
+        int id = cc_source_id(r->p, args[1]);
+        if (id < 0 || !r->p->sources[id].info)
+            return cc_fail(r->err, "Selected catalog unavailable");
+        scope.directory = &r->p->sources[id];
+        uint64_t groups = scope.directory->info->groups;
+        if (groups > UINT32_MAX || !(scope.seen = calloc(groups / 8 + 1, 1)))
+            return cc_fail(r->err, "Cannot allocate the directory report index");
+    }
+    int rc = cc_visit_selected(r->p, n, args, selected_row, &scope, r->err);
+    free(scope.seen);
+    return rc;
 }
 
 struct selected_path {
@@ -436,19 +497,30 @@ int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
                        .json = !strcmp(args[0], "jsonl"),
                        .html = !strcmp(args[0], "html")};
     r.usage = n > 1 && !strcmp(args[1], "--usage");
-    r.preview = r.usage && !strcmp(args[0], "preview");
+    r.preview = !strcmp(args[0], "preview");
     if (!r.preview && !r.json && !r.html && strcmp(args[0], "csv"))
         return cc_fail(err, "Expected csv, jsonl or html");
     bool groups = n > 1 && !strcmp(args[1], "--groups"),
          mixed = n > 1 && !strcmp(args[1], "--mixed"),
          paths = mixed || (n > 1 && !strcmp(args[1], "--paths")),
          search = n > 1 && !strcmp(args[1], "--search");
+    bool matches = n > 1 && !strcmp(args[1], "--matches");
+    const char *kind = matches && n > 2 ? args[2] : "";
+    bool directory = !strcmp(kind, "directory"), pair = !strcmp(kind, "pair"),
+         single = !strcmp(kind, "single"), marked_groups = !strcmp(kind, "groups");
+    if (matches && !((directory && n == 7) || (pair && n == 5) || (single && n == 4) ||
+                     (marked_groups && n >= 5) || (!strcmp(kind, "content") && n == 3)))
+        return cc_fail(err, "Specify a directory, group, pair, single or content selection");
     if (search && n != 3)
         return cc_fail(err, "Specify one global search query");
     if (((groups || paths) && n < 4) || (mixed && n % 2))
         return cc_fail(err, "Specify a group filter or selected paths");
     int ids = search || mixed || r.usage ? 0 : paths ? 1 : n - (groups ? 4 : 1);
     char **scope = args + (paths ? 2 : groups ? 4 : 1);
+    if (matches) {
+        scope = args + (marked_groups ? 5 : 3);
+        ids = directory ? 1 : pair ? 2 : marked_groups ? n - 5 : 0;
+    }
     size_t count = ids ? (size_t)ids : p->count;
     bool *selected = calloc(p->count + 1, sizeof(*selected));
     if (!selected)
@@ -512,17 +584,28 @@ int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
         .sources = included,
         .units = "bytes",
         .verification = "indexed facts only, live bytes and copies unchecked",
-        .filter = groups   ? args[2]
-                  : search ? "search"
-                  : paths  ? "exact paths"
-                  : ids    ? "selected sources"
-                           : "project",
-        .value = groups   ? args[3]
-                 : search ? args[2]
-                          : NULL,
-        .state = "Bytes. Coverage means planned content. No copies confirmed by this report."};
+        .uuid = directory || pair || single ? args[3] : NULL,
+        .path = directory ? args[4] : NULL,
+        .filter = marked_groups ? args[3]
+                  : matches     ? kind
+                  : groups      ? args[2]
+                  : search      ? "search"
+                  : paths       ? "exact paths"
+                  : ids         ? "selected sources"
+                                : "project",
+        .value = directory               ? args[5]
+                 : pair || marked_groups ? args[4]
+                 : groups                ? args[3]
+                 : search                ? args[2]
+                                         : NULL,
+        .state =
+            directory ? args[6]
+            : matches
+                ? "One representative path per matching group"
+                : "Bytes. Coverage means planned content. No copies confirmed by this report."};
     if (emit(&r, &intro))
         goto done;
+    const bool exact = paths || search || matches;
     for (size_t i = 0; i < count; i++) {
         int id = ids ? cc_source_id(p, scope[i]) : (int)i;
         if (!selected[id])
@@ -538,26 +621,31 @@ int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
         struct row source = {.type = "source",
                              .scanned = dated ? full_scan : "full scan required",
                              .availability = s->volume_conflict ? "binding conflict"
-                                             : s->online ? "connected" : "offline",
-                             .verification = paths || search ? "see selected paths"
-                                             : m->unverified ? "partial" : "indexed SHA-512",
+                                             : s->online        ? "connected"
+                                                                : "offline",
+                             .verification = exact           ? "see selected paths"
+                                             : m->unverified ? "partial"
+                                                             : "indexed SHA-512",
                              .partial = m->metadata_partial,
                              .uuid = m->uuid,
                              .name = m->label,
                              .state = strcmp(m->token, p->sources[id].token) ? "catalog changed"
                                                                              : "catalog",
-                             .inventory = !paths && !search,
+                             .inventory = !exact,
                              .files = m->files,
                              .logical = m->logical_bytes,
-                             .total = paths || search ? NULL : &t,
+                             .total = exact ? NULL : &t,
                              .unknown = m->unverified,
                              .empty = m->empty};
         if (emit(&r, &source) ||
-            (!groups && !paths && !search &&
+            (!groups && !exact &&
              inventory(&r, m->files, m->logical_bytes, m->unverified, m->empty)))
             goto done;
     }
-    if (search) {
+    if (matches) {
+        if (selected_results(&r, n - 2, args + 2, directory))
+            goto done;
+    } else if (search) {
         if (cc_search_run(q, 0, UINT64_MAX, search_row, &r, &r.total, err))
             goto done;
     } else if (paths) {

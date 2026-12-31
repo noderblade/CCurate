@@ -157,17 +157,21 @@ done:
 
 /* One latency sample includes all requested catalogs and row materialization.
  * Misses share every byte except the last with a real digest or basename. */
-static int replica_queries(struct cc_source *sources, unsigned count, struct cc_error *err)
+static int lookup_queries(struct cc_source *sources, unsigned count, bool independent,
+                          struct cc_error *err)
 {
     for (unsigned by_path = 0; by_path <= 1; ++by_path) {
         double latency[2][800];
         unsigned n[2] = {0, 0};
+        uint32_t seed = 0x5ca1e;
         for (unsigned i = 0; i < 1000; ++i) {
-            unsigned id = (unsigned)(((uint64_t)i * 358043) % rows);
+            seed = seed * 1664525u + 1013904223u;
+            unsigned id = independent ? seed % rows : (unsigned)(((uint64_t)i * 358043) % rows);
+            unsigned origin = independent && id >= rows / 2 ? (i / 5) % count : 0;
             int miss = i % 5 == 4;
             char name[64];
             struct cc_entry wanted = {0};
-            if (fill(id, &wanted, name)) {
+            if (fill(id + origin * rows, &wanted, name)) {
                 return -1;
             }
             if (miss) {
@@ -190,8 +194,10 @@ static int replica_queries(struct cc_source *sources, unsigned count, struct cc_
                         return -1;
                     }
                 }
-                bool valid = found == miss && (miss || (e.row == id && !strcmp(name, e.path) &&
-                                                        !cc_key_cmp(&wanted.key, &e.key)));
+                bool absent = miss || (independent && id >= rows / 2 && origin != j);
+                bool valid = found == (int)absent &&
+                             (absent || (e.row == id && !strcmp(name, e.path) &&
+                                         !cc_key_cmp(&wanted.key, &e.key)));
                 cc_entry_clear(&e);
                 if (!valid) {
                     return cc_fail(err, "Unexpected query result at row %u", id);
@@ -203,8 +209,9 @@ static int replica_queries(struct cc_source *sources, unsigned count, struct cc_
             double *v = latency[miss];
             unsigned m = n[miss];
             qsort(v, m, sizeof(*v), compare_latency);
-            printf("%u replica %s %s n=%u p50=%.3fms p95=%.3fms p99=%.3fms\n", count,
-                   by_path ? "path" : "digest", miss ? "miss" : "hit", m, v[m / 2 - 1],
+            printf("%u %s %s %s n=%u p50=%.3fms p95=%.3fms p99=%.3fms\n", count,
+                   independent ? "independent" : "replica", by_path ? "path" : "digest",
+                   miss ? "miss" : "hit", m, v[m / 2 - 1],
                    v[95 * m / 100 - 1], v[99 * m / 100 - 1]);
         }
     }
@@ -430,7 +437,7 @@ static int full_overlap(unsigned count, struct cc_error *err)
         rc = usage_queries(&project, err);
     }
     if (!rc) {
-        rc = replica_queries(sources, count, err);
+        rc = lookup_queries(sources, count, false, err);
     }
 done:
     free(project.index);
@@ -440,8 +447,45 @@ done:
     return rc;
 }
 
+/* Reuse the ten publications already built by the workspace test. No
+ * project state is read or written. Inputs are in generator volume order. */
+static int independent_queries(char **paths)
+{
+    struct cc_source sources[10] = {0};
+    struct cc_error err = {0};
+    double started = now();
+    int rc = -1;
+    for (unsigned i = 0; i < 10; ++i) {
+        if (cc_catalog_open(paths[i], &sources[i].catalog, &err))
+            goto done;
+        const struct cc_info *info = cc_catalog_info(sources[i].catalog);
+        if (!i)
+            rows = (unsigned)info->rows;
+        if (rows < 2 || rows > 99999999 || info->rows != rows || info->groups != rows) {
+            cc_fail(&err, "Expected ten equally sized synthetic catalogs");
+            goto done;
+        }
+        for (unsigned j = 0; j < i; ++j) {
+            if (!strcmp(info->uuid, cc_catalog_info(sources[j].catalog)->uuid)) {
+                cc_fail(&err, "Repeated volume identity");
+                goto done;
+            }
+        }
+    }
+    printf("Opened ten complete routing tables in %.3f s\n", now() - started);
+    rc = lookup_queries(sources, 10, true, &err);
+done:
+    for (unsigned i = 0; i < 10; ++i)
+        cc_catalog_close(sources[i].catalog);
+    if (rc)
+        fprintf(stderr, "%s\n", err.message);
+    return rc ? EXIT_FAILURE : EXIT_SUCCESS;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 12 && !strcmp(argv[1], "--probe-volumes"))
+        return independent_queries(argv + 2);
     if (argc == 4 && !strcmp(argv[1], "--volume")) {
         uint64_t count, number;
         if (cc_decimal(argv[2], &count) || count < 2 || count > 99999999 ||

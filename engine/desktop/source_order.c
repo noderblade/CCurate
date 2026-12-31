@@ -11,6 +11,16 @@ struct order_scope {
 
 static void read_order(GtkWidget *button, gpointer data);
 
+GtkWidget *cc_source_reads(GtkWidget *box, struct page *p, const char *id, const char *title)
+{
+    GtkWidget *button = action(box, title, "link", G_CALLBACK(read_order), p);
+    if (id && *id) {
+        g_object_set_data_full(G_OBJECT(button), "supplier", g_strdup(id), g_free);
+        gtk_widget_set_tooltip_text(button, "List remaining outputs that this source can supply");
+    }
+    return button;
+}
+
 static const char *source_name(struct desk *d, const char *id)
 {
     char **s = lookup(d, id);
@@ -25,11 +35,13 @@ static void donor_row(struct page *p, GtkWidget *box, char **r)
         caption(line, "mint", "Round %s    /    Slot %s", r[10], r[11]);
     else
         caption(line, "sub", "%s", eligible ? "Optional" : "No reads needed");
-    GtkWidget *name =
-        stretch(action(line, source_name(p->desk, r[1]), "link", G_CALLBACK(read_order), p));
-    g_object_set_data_full(G_OBJECT(name), "supplier", g_strdup(r[1]), g_free);
-    gtk_widget_set_tooltip_text(name, "List remaining outputs that this source can supply");
-    caption(line, atoi(r[2]) ? "mint" : "sub", "%s", atoi(r[2]) ? "Bound" : "Offline");
+    stretch(cc_source_reads(line, p, r[1], source_name(p->desk, r[1])));
+    char **source = lookup(p->desk, r[1]);
+    gboolean bound = atoi(r[2]) && !binding_conflict(source);
+    caption(line, bound ? "mint" : "sub", "%s",
+            binding_conflict(source) ? "Mount conflict" : bound ? "Bound" : "Offline");
+    if (eligible && !bound && source)
+        link_view(line, p->desk, scan, r[1], "Locate", "link");
     g_autofree char *added = size_text(r[9]);
     if (eligible) {
         caption(line, "strong", "+ %s files    /    %s", r[8], added);
@@ -48,7 +60,8 @@ static void display_dependency(struct desk *d, GtkWidget *box, char **r)
     for (guint i = 0; ids[i]; i++)
         g_string_append_printf(names, "%s%s", i ? ", " : "", source_name(d, ids[i]));
     GtkWidget *line = row(box, 8);
-    stretch(caption(line, "mono", "%s", r[1]));
+    g_autofree char *display = cc_display_path(r[1]);
+    stretch(caption(line, "mono", "%s", display));
     caption(line, "sub", "%s", bytes);
     caption(line, !strcmp(r[4], "replaceable") ? "sub" : "gold", "%s", r[4]);
     caption(box, "sub", "Metadata    %s       Read from    %s", source_name(d, r[3]),
@@ -103,6 +116,8 @@ static void show_order(struct desk *d, struct page *p, char **lines, const char 
             }
         }
     }
+    if (p->type == jobs && count)
+        cc_waiting_actions(p, box, scope->source);
     GtkWidget *nav = row(box, 6);
     stretch(caption(nav, "small", "%" G_GUINT64_FORMAT " OUTPUTS    /    %s", count,
                     *scope->source ? source_name(d, scope->source) : "All sources"));

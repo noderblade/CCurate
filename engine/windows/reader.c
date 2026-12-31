@@ -42,9 +42,13 @@ static const char help[] =
     "ccurate-reader archive-payloads LEDGER ARCHIVE_ROOT\n"
     "ccurate-reader archive-origins LEDGER DESTINATION [OFFSET LIMIT]\n"
     "ccurate-reader preview-draft|new-draft NEW_PROJECT NAME [--from DRAFT PUBLICATION "
-    "[--move OLD NEW | --remove DESTINATION] ...] [--notes TEXT] [--folder PATH] ... "
-    "[--catalog CATALOG TOKEN "
-    "[--place PATH DESTINATION] ...] ...\n"
+    "[--undo COUNT|--redo COUNT] [--move OLD NEW | --remove DESTINATION] ...] "
+    "[--goal all|subset|decide] [--notes TEXT] [--folder PATH] ... "
+    "[--catalog CATALOG TOKEN [--review|--reject PATH on|off] ... "
+    "[--tag|--collection PATH path|content NAME on|off] ... [--place PATH DESTINATION] ...] ...\n"
+    "ccurate-reader review-approval DRAFT PUBLICATION NEW_PROJECT [--catalog CATALOG TOKEN] ...\n"
+    "ccurate-reader approve-draft DRAFT PUBLICATION NEW_PROJECT REVIEW "
+    "[--catalog CATALOG TOKEN] ...\n"
     "ccurate-reader project-info|project-verify PROJECT\n"
     "ccurate-reader project-plan PROJECT [DIRECTORY [OFFSET LIMIT]]\n"
     "ccurate-reader project-find PROJECT TEXT [OFFSET LIMIT]\n"
@@ -442,6 +446,9 @@ int main(int argc, char **argv)
 #endif
     if (!publication && (!strcmp(argv[1], "preview-draft") || !strcmp(argv[1], "new-draft"))) {
         rc = cc_new_draft(!strcmp(argv[1], "preview-draft"), argc - 2, argv + 2, &err);
+    } else if (!publication &&
+               (!strcmp(argv[1], "review-approval") || !strcmp(argv[1], "approve-draft"))) {
+        rc = cc_review_approval(!strcmp(argv[1], "review-approval"), argc - 2, argv + 2, &err);
     } else if (!strncmp(argv[1], "archive-", 8)) {
         rc = cc_read_archive(argv[2], publication, argv[1] + 8, argc - 3, argv + 3, &err);
     } else if (!strncmp(argv[1], "project-", 8)) {

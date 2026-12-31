@@ -7,10 +7,12 @@ struct watch {
     GWeakRef owner;
     GVolumeMonitor *mounts;
     guint timer;
+    gboolean opening;
 };
 
 static void stop(struct watch *w)
 {
+    w->opening = FALSE;
     if (w->timer) {
         g_source_remove(w->timer);
         w->timer = 0;
@@ -51,6 +53,13 @@ static void dismiss(GtkWidget *button, gpointer data)
     stop(w);
 }
 
+void cc_order_pause(struct page *p)
+{
+    struct watch *w = panel(p);
+    if (w)
+        dismiss(NULL, w);
+}
+
 static void show_summary(struct watch *w, struct page *p, char **lines)
 {
     GtkWidget *box = w->query.box;
@@ -78,15 +87,17 @@ static void show_summary(struct watch *w, struct page *p, char **lines)
         } else if (!strcmp(f[0], "donor") && g_strv_length(f) >= 12) {
             char **src = lookup(p->desk, f[1]);
             GtkWidget *line = row(box, 6);
-            stretch(caption(line, "mono", "%s", src ? src[label] : f[1]));
             guint64 files_left = g_ascii_strtoull(f[3], NULL, 10) +
                                  g_ascii_strtoull(f[5], NULL, 10);
+            const char *name = src ? src[label] : f[1];
+            if (files_left)
+                stretch(cc_source_reads(line, p, f[1], name));
+            else
+                stretch(caption(line, "mono", "%s", name));
             if (strcmp(f[7], "0")) {
                 g_autofree char *added = size_text(f[9]);
                 caption(line, atoi(f[2]) ? "mint" : "gold", "Round %s    /    %s    /    +%s",
                         f[10], atoi(f[2]) ? "Connected" : "Connect", added);
-                if (src && !atoi(f[2]))
-                    link_view(line, p->desk, scan, src[uuid], "Locate", "link");
             } else if (files_left) {
                 caption(line, "sub", "Optional    /    Other sources cover these reads");
             } else if (uncertain || staged) {
@@ -94,9 +105,46 @@ static void show_summary(struct watch *w, struct page *p, char **lines)
             } else {
                 caption(line, "mint", "Finished reading this source");
             }
+            if (files_left && src && !atoi(f[2])) {
+                link_view(line, p->desk, scan, src[uuid], "Locate", "link");
+                if (*src[note])
+                    caption(box, "sub", "%s", src[note]);
+            }
         }
     }
     caption(box, "sub", "Keep originals. Wait for all jobs to stop and use the system eject action.");
+}
+
+static void local_summary(struct watch *w, char **lines, const char *error)
+{
+    gboolean first = w->opening;
+    dismiss(NULL, w);
+    GtkWidget *box = w->query.box;
+    if (!first)
+        caption(box, "gold", "Source usage unconfirmed. Recheck the destination before resuming.");
+    g_auto(GStrv) h = !error && lines && *lines ? fields(*lines, 12) : NULL;
+    if (!h || strcmp(h[0], "history")) {
+        if (error)
+            caption(box, "gold", "%s", error);
+        return;
+    }
+    if (strcmp(h[3], "same-revision")) {
+        caption(box, "sub", "Only an older revision has a local checkpoint. Check the archive.");
+        return;
+    }
+    g_auto(GStrv) totals = lines[1] ? fields(lines[1], 9) : NULL;
+    if (!totals || strcmp(totals[0], "states"))
+        return;
+    g_autoptr(GDateTime) stamp = g_date_time_new_from_unix_local(g_ascii_strtoll(h[2], NULL, 10));
+    g_autofree char *when = stamp ? g_date_time_format(stamp, "%Y-%m-%d %H:%M:%S %Z") : NULL;
+    GtkWidget *bar = row(box, 6);
+    stretch(caption(bar, "strong", "Last local checkpoint    /    %s    /    %s",
+                    when ? when : "Unknown date", h[4]));
+    action(bar, "Dismiss", "link", G_CALLBACK(dismiss), w);
+    caption(box, "sub", "%s finished    /    %s waiting    /    %s pending verification    /    "
+                        "%s uncertain or failed", totals[1], totals[3], totals[5], totals[7]);
+    caption(box, "gold", "Historical counts may lag. Use Offline progress for affected paths. "
+                         "Verify migration to check the current files.");
 }
 
 static void updated(struct desk *d, struct page *query, char **lines, const char *error)
@@ -105,20 +153,10 @@ static void updated(struct desk *d, struct page *query, char **lines, const char
     struct watch *w = g_object_get_data(G_OBJECT(query->box), "order-observer");
     g_autoptr(GObject) owner = g_weak_ref_get(&w->owner);
     struct page *p = owner ? g_object_get_data(owner, "page") : NULL;
-    if (!p || panel(p) != w || !g_object_get_data(owner, "follow-order"))
+    if (!p || panel(p) != w || (!w->opening && !g_object_get_data(owner, "follow-order")))
         return;
-    if (g_object_get_data(owner, "order-local")) {
-        dismiss(NULL, w);
-        GtkWidget *box = query->box;
-        caption(box, "gold", "Source usage unconfirmed. Recheck the destination before resuming.");
-        g_auto(GStrv) h = !error && lines && *lines ? fields(*lines, 12) : NULL;
-        if (h && !strcmp(h[0], "history") && !strcmp(h[3], "same-revision")) {
-            guint64 done = g_ascii_strtoull(h[7], NULL, 10) + g_ascii_strtoull(h[9], NULL, 10) +
-                           g_ascii_strtoull(h[11], NULL, 10);
-            caption(box, "sub", "Last local checkpoint    /    %" G_GUINT64_FORMAT
-                    " of %s placements recorded. Open Offline progress for affected paths.",
-                    done, h[5]);
-        }
+    if (w->opening || g_object_get_data(owner, "order-local")) {
+        local_summary(w, lines, error);
         return;
     }
     if (error || !lines || !*lines) {
@@ -136,17 +174,23 @@ static gboolean refresh(gpointer data)
     g_autoptr(GObject) owner = g_weak_ref_get(&w->owner);
     struct page *p = owner ? g_object_get_data(owner, "page") : NULL;
     const char *target = owner ? g_object_get_data(owner, "follow-order") : NULL;
-    if (!target || !p || panel(p) != w || p->desk->closing || !p->desk->approved ||
+    if (!p || panel(p) != w || p->desk->closing || !p->desk->approved ||
         !gtk_widget_get_root(p->box) ||
-        strcmp(target, gtk_editable_get_text(GTK_EDITABLE(p->entry)))) {
+        (!w->opening && (!target || strcmp(target, gtk_editable_get_text(GTK_EDITABLE(p->entry)))))) {
         w->timer = 0;
         return G_SOURCE_REMOVE;
     }
     if (p->desk->busy || p->desk->loading || p->desk->restoring)
         return G_SOURCE_CONTINUE;
     w->timer = 0;
-    if (g_object_get_data(owner, "order-local")) {
-        request(p->desk, &w->query, updated, "job-progress", p->desk->project, NULL);
+    if (w->opening || g_object_get_data(owner, "order-local")) {
+        if (w->opening) {
+            GtkWidget *bar = row(w->query.box, 6);
+            caption(bar, "sub", "Reading the local copy record…");
+            action(bar, "Cancel local check", "link", G_CALLBACK(dismiss), w);
+        }
+        request(p->desk, &w->query, updated, "job-progress", p->desk->project,
+                "--states", "--if-present", NULL);
         return G_SOURCE_REMOVE;
     }
     GtkSpinButton *slots = g_object_get_data(owner, "order-slots");
@@ -250,8 +294,14 @@ void cc_order_panel(struct page *p, GtkWidget *box, GtkWidget *slots)
     g_signal_connect_object(w->mounts, "mount-added", G_CALLBACK(mount_event), w->query.box, 0);
     g_signal_connect_object(w->mounts, "mount-removed", G_CALLBACK(mount_event), w->query.box, 0);
     const char *target = g_object_get_data(G_OBJECT(p->box), "follow-order");
-    if (target && !strcmp(target, gtk_editable_get_text(GTK_EDITABLE(p->entry))))
+    if (target && !strcmp(target, gtk_editable_get_text(GTK_EDITABLE(p->entry)))) {
         queue_update(w);
+    } else if (!target && !g_object_get_data(G_OBJECT(p->box), "order-started")) {
+        /* Opening a tab reads the project and local checkpoint only. A
+         * saved target or source path never authorizes a live query. */
+        w->opening = TRUE;
+        w->timer = g_timeout_add(350, refresh, w);
+    }
 }
 
 void cc_order_observed(struct page *p, char **lines)

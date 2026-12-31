@@ -279,6 +279,8 @@ def checkpoints():
     run('mkdir', 'p', 'standalone')
     run('approve', 'p')
     run('job-progress', 'p', expected=1)
+    assert rows('job-progress', 'p', '--states', '--if-present') == []
+    run('job-progress', 'p', '--states', '--states', expected=1)
     run('preflight', 'p', 'out')
     assert not state.exists()
     first_copy('p', 'out', expected=2)
@@ -293,6 +295,7 @@ def checkpoints():
     assert state_header == history
     totals = ['states', '3', '7', '1', '5', '0', '0', '0', '0']
     assert rows('job-progress', 'p', '--states') == [history, totals]
+    assert rows('job-progress', 'p', '--if-present', '--states') == [history, totals]
     assert rows('job-progress', 'p', '0', '100', '--states') == [history, totals, remaining]
     assert rows('job-progress', 'p', '1', '100', '--states') == [history, totals]
     assert remaining == ['unfinished', 'later', '5', 'Waiting for a verified source', b]
@@ -302,6 +305,7 @@ def checkpoints():
     intact = item.read_bytes()
     item.write_bytes(intact[:-1] + bytes((intact[-1] ^ 16,)))
     run('job-progress', 'p', '0', '3', expected=1)
+    run('job-progress', 'p', '--if-present', expected=1)
     item.write_bytes(intact)
     Path('out').mkdir()
     run('execute', 'p', 'out', expected=1)
@@ -324,6 +328,7 @@ def checkpoints():
     run('job-progress', 'p', expected=1)
     run('verify-migration', 'p', 'out')
     item.unlink()
+    assert rows('job-progress', 'p', '--states', '--if-present') == []
     os.environ['XDG_STATE_HOME'] = str(Path('A/local').resolve())
     run('execute', 'p', 'out')
     assert not Path('A/local').exists()

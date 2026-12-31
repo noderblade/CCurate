@@ -78,13 +78,17 @@ static int open_directory(const char *file, char name[65], const struct cc_local
             (!mkdirat(directory, part, 0700) || errno == EEXIST)) {
             sub = openat(directory, part, flags);
         }
+        int reason = errno;
         close(directory);
         directory = sub;
+        if (directory < 0)
+            errno = reason;
     }
     free(path);
     if (directory >= 0 && !private_directory(directory)) {
         close(directory);
         directory = -1;
+        errno = EACCES;
     }
     return directory;
 }
@@ -238,16 +242,21 @@ static int unfinished(const struct cc_project *p, const uint8_t *map, uint64_t o
 }
 
 int cc_job_details(const char *file, const struct cc_project *p, uint64_t offset, uint64_t limit,
-                   bool totals, struct cc_error *err)
+                   unsigned options, struct cc_error *err)
 {
+    bool optional = options & CC_JOB_IF_PRESENT;
+    if (optional && !*p->archive)
+        return 0;
     char name[65];
+    errno = 0;
     int dir = open_directory(file, name, NULL);
-    if (dir < 0) {
-        return cc_fail(err, "No local job evidence here. Inspect the connected archive");
-    }
-    int fd = openat(dir, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-    close(dir);
+    int fd = dir < 0 ? -1 : openat(dir, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    int reason = errno;
+    if (dir >= 0)
+        close(dir);
     if (fd < 0) {
+        if (optional && reason == ENOENT)
+            return 0;
         return cc_fail(err, "No local job evidence here. Inspect the connected archive");
     }
     struct stat s;
@@ -302,7 +311,7 @@ int cc_job_details(const char *file, const struct cc_project *p, uint64_t offset
         fprintf(cc_output(), "\t%" PRIu64, v[i]);
     }
     fputc('\n', cc_output());
-    if (same && totals) {
+    if (same && (options & CC_JOB_TOTALS)) {
         const enum cc_record_state order[] = {CC_FINISHED, CC_NEED_SOURCE, CC_OUTSTANDING,
                                               CC_UNSETTLED};
         fputs("states", cc_output());
@@ -319,5 +328,5 @@ int cc_job_details(const char *file, const struct cc_project *p, uint64_t offset
 int cc_job_history(const char *file, const struct cc_project *p, uint64_t offset, uint64_t limit,
                    struct cc_error *err)
 {
-    return cc_job_details(file, p, offset, limit, false, err);
+    return cc_job_details(file, p, offset, limit, 0, err);
 }

@@ -11,7 +11,11 @@ enum reader_op {
     reader_info, reader_list, reader_show, reader_locations, reader_verify,
     reader_find, reader_repeats, reader_sources, reader_decisions, reader_scope, reader_scan,
     reader_refresh_review, reader_payload, reader_payloads, reader_draft_review, reader_draft_create,
-    reader_issues
+    reader_issues, reader_approval_review, reader_approval_create
+};
+
+struct draft_link {
+    GPtrArray *placements, *choices;
 };
 
 struct catalog_view {
@@ -31,9 +35,11 @@ struct catalog_view {
     GDataInputStream *progress;
     gboolean changing, reviewed, draft_ready, can_refresh, can_reuse;
     GtkWidget *draft, *draft_name, *draft_file, *draft_attach, *draft_confirm, *draft_open;
-    GtkWidget *draft_totals, *draft_list, *draft_folder, *draft_notes;
+    GtkWidget *draft_totals, *draft_list, *draft_folder, *draft_notes, *draft_approval;
     GPtrArray *draft_sources, *draft_edits;
-    char *base_file, *base_token;
+    GtkWidget *draft_goal;
+    int base_undo, base_redo, draft_steps;
+    char *base_file, *base_token, *base_title, *approval_token;
 };
 
 static char *reader_executable(void)
@@ -69,6 +75,8 @@ static void free_catalog_view(gpointer data)
     g_ptr_array_unref(v->draft_edits);
     g_free(v->base_file);
     g_free(v->base_token);
+    g_free(v->base_title);
+    g_free(v->approval_token);
     g_free(v->reader);
     g_free(v->file);
     g_free(v->token);
@@ -231,6 +239,7 @@ static void show_summary(struct catalog_view *v, char **lines)
 {
     GtkWidget *box = v->summary;
     gboolean draft = FALSE, unbound = FALSE;
+    int undo = 0, redo = 0;
     g_autofree char *title = NULL;
     if (v->ledger) {
         caption(box, "strong", "Optional live check");
@@ -248,6 +257,10 @@ static void show_summary(struct catalog_view *v, char **lines)
             continue;
         if (!strcmp(entry[0], "publication"))
             replace(&v->token, entry[1]);
+        if (!strcmp(entry[0], "undo"))
+            undo = atoi(entry[1]);
+        if (!strcmp(entry[0], "redo"))
+            redo = atoi(entry[1]);
         if (!strcmp(entry[0], "state"))
             draft = !strcmp(entry[1], "draft");
         if (!strcmp(entry[0], "archive"))
@@ -271,18 +284,30 @@ static void show_summary(struct catalog_view *v, char **lines)
     if (v->project && draft && unbound) {
         GtkWidget *use = action(box, "Continue open draft", "border", G_CALLBACK(draft_continue), v);
         g_object_set_data_full(G_OBJECT(use), "title", g_steal_pointer(&title), g_free);
+        g_object_set_data(G_OBJECT(use), "undo", GINT_TO_POINTER(undo));
+        g_object_set_data(G_OBJECT(use), "redo", GINT_TO_POINTER(redo));
     }
 }
 
 /* Each group owns the selected filename and publication, followed by
  * original/destination pairs in the lossless reader representation.
  * Opening a different file never silently retargets these choices. */
+static void free_draft_link(gpointer data)
+{
+    struct draft_link *link = data;
+    g_ptr_array_unref(link->placements);
+    g_ptr_array_unref(link->choices);
+    g_free(link);
+}
+
 static void invalidate_draft(GtkWidget *widget, gpointer data)
 {
     struct catalog_view *v = data;
-    if (v->child && v->op == reader_draft_review)
+    if (v->child && (v->op == reader_draft_review || v->op == reader_approval_review))
         cancel_reader(v->cancel, v);
     v->draft_ready = FALSE;
+    g_clear_pointer(&v->approval_token, g_free);
+    gtk_button_set_label(GTK_BUTTON(v->draft_approval), "Validate for approval");
     gtk_button_set_label(GTK_BUTTON(v->draft_confirm), "Review draft");
     gtk_label_set_text(GTK_LABEL(v->draft_totals), "");
     if (widget && g_object_get_data(G_OBJECT(widget), "group")) {
@@ -305,10 +330,13 @@ static void draft_continue(GtkWidget *button, gpointer data)
     }
     replace(&v->base_file, v->file);
     replace(&v->base_token, v->token);
+    replace(&v->base_title, g_object_get_data(G_OBJECT(button), "title"));
+    v->base_undo = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "undo"));
+    v->base_redo = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "redo"));
     gtk_expander_set_expanded(GTK_EXPANDER(v->scan), FALSE);
     gtk_expander_set_expanded(GTK_EXPANDER(v->draft), TRUE);
     if (!*gtk_editable_get_text(GTK_EDITABLE(v->draft_name)))
-        gtk_editable_set_text(GTK_EDITABLE(v->draft_name), g_object_get_data(G_OBJECT(button), "title"));
+        gtk_editable_set_text(GTK_EDITABLE(v->draft_name), v->base_title);
     draft_rows(v);
     v->offset = 0;
     read_catalog(v, reader_sources);
@@ -351,7 +379,9 @@ static void draft_clear_base(struct catalog_view *v)
 {
     g_clear_pointer(&v->base_file, g_free);
     g_clear_pointer(&v->base_token, g_free);
+    g_clear_pointer(&v->base_title, g_free);
     g_ptr_array_set_size(v->draft_edits, 0);
+    v->draft_steps = 0;
 }
 
 static void draft_remove(GtkWidget *button, gpointer data)
@@ -359,23 +389,55 @@ static void draft_remove(GtkWidget *button, gpointer data)
     struct catalog_view *v = data;
     GPtrArray *group = g_object_get_data(G_OBJECT(button), "group");
     guint item = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "item"));
-    if (!group)
+    struct draft_link *link = g_object_get_data(G_OBJECT(button), "link");
+    if (link && !group)
+        g_ptr_array_remove_index(link->choices, item);
+    else if (!group)
         draft_clear_base(v);
     else if (item || group == v->draft_edits)
         g_ptr_array_remove_range(group, item, 2);
     else
-        g_ptr_array_remove(v->draft_sources, group);
+        g_ptr_array_remove(v->draft_sources, link);
     draft_rows(v);
+}
+
+static void draft_step(GtkWidget *button, gpointer data)
+{
+    struct catalog_view *v = data;
+    int step = g_object_get_data(G_OBJECT(button), "redo") ? 1 : -1;
+    v->draft_steps = CLAMP(v->draft_steps + step, -v->base_undo, v->base_redo);
+    draft_rows(v);
+}
+
+static void draft_goal_changed(GObject *owner, GParamSpec *param, gpointer data)
+{
+    (void)owner;
+    (void)param;
+    invalidate_draft(NULL, data);
 }
 
 static void draft_rows(struct catalog_view *v)
 {
     invalidate_draft(NULL, v);
     clear_box(v->draft_list);
+    gtk_widget_set_visible(v->draft_approval, v->base_file != NULL);
     if (v->base_file) {
         GtkWidget *base = row(v->draft_list, 6);
         stretch(caption(base, "strong", "Continue    %s", v->base_file));
         action(base, "Remove base and edits", "link", G_CALLBACK(draft_remove), v);
+        if (v->base_undo || v->base_redo) {
+            GtkWidget *line = row(v->draft_list, 6);
+            GtkWidget *undo = action(line, "Undo saved edit", "link", G_CALLBACK(draft_step), v);
+            GtkWidget *redo = action(line, "Redo saved edit", "link", G_CALLBACK(draft_step), v);
+            g_object_set_data(G_OBJECT(redo), "redo", GINT_TO_POINTER(1));
+            gtk_widget_set_sensitive(undo, v->draft_steps > -v->base_undo);
+            gtk_widget_set_sensitive(redo, v->draft_steps < v->base_redo);
+            if (v->draft_steps)
+                caption(line, "strong", "%s %d before new edits",
+                        v->draft_steps > 0 ? "Redo" : "Undo", ABS(v->draft_steps));
+            else
+                caption(line, "sub", "%d undo    /    %d redo", v->base_undo, v->base_redo);
+        }
         caption(v->draft_list, "sub", "Confirm every original catalog under Source contributions, "
                                      "or open the matching catalog and attach it here.");
     }
@@ -390,7 +452,8 @@ static void draft_rows(struct catalog_view *v)
         g_object_set_data(G_OBJECT(undo), "item", GUINT_TO_POINTER(i));
     }
     for (guint i = 0; i < v->draft_sources->len; ++i) {
-        GPtrArray *group = v->draft_sources->pdata[i];
+        struct draft_link *link = v->draft_sources->pdata[i];
+        GPtrArray *group = link->placements;
         for (guint j = 0; j < group->len; j += 2) {
             GtkWidget *line = row(v->draft_list, 6);
             const char *path = group->pdata[j];
@@ -407,7 +470,17 @@ static void draft_rows(struct catalog_view *v)
             }
             GtkWidget *drop = action(line, j ? "Remove choice" : "Detach from draft", "link",
                                      G_CALLBACK(draft_remove), v);
+            g_object_set_data(G_OBJECT(drop), "link", link);
             g_object_set_data(G_OBJECT(drop), "group", group);
+            g_object_set_data(G_OBJECT(drop), "item", GUINT_TO_POINTER(j));
+        }
+        for (guint j = 0; j < link->choices->len; ++j) {
+            GtkWidget *line = row(v->draft_list, 6);
+            char **entry = link->choices->pdata[j];
+            g_autofree char *description = g_strjoinv("    /    ", entry + 1);
+            stretch(caption(line, "mono", "%s    /    %s", entry[0] + 2, description));
+            GtkWidget *drop = action(line, "Remove decision", "link", G_CALLBACK(draft_remove), v);
+            g_object_set_data(G_OBJECT(drop), "link", link);
             g_object_set_data(G_OBJECT(drop), "item", GUINT_TO_POINTER(j));
         }
     }
@@ -426,26 +499,50 @@ static void draft_add(GtkWidget *button, gpointer data)
         return;
     gtk_expander_set_expanded(GTK_EXPANDER(v->scan), FALSE);
     gtk_expander_set_expanded(GTK_EXPANDER(v->draft), TRUE);
-    GPtrArray *group = NULL;
+    GtkWidget *choice = g_object_get_data(G_OBJECT(button), "decision");
+    guint action_index = choice ? gtk_drop_down_get_selected(GTK_DROP_DOWN(choice)) : 0;
+    GtkWidget *label_input = g_object_get_data(G_OBJECT(button), "label-entry");
+    const char *name = label_input ? gtk_editable_get_text(GTK_EDITABLE(label_input)) : NULL;
+    if (choice && action_index >= 2 && (!name || !*name)) {
+        gtk_label_set_text(GTK_LABEL(v->status), "Enter a tag or collection name first.");
+        return;
+    }
+    struct draft_link *link = NULL;
     for (guint i = 0; i < v->draft_sources->len; ++i) {
-        GPtrArray *current = v->draft_sources->pdata[i];
+        struct draft_link *candidate = v->draft_sources->pdata[i];
+        GPtrArray *current = candidate->placements;
         if (!strcmp(current->pdata[0], file)) {
             if (strcmp(current->pdata[1], token)) {
                 gtk_label_set_text(GTK_LABEL(v->status),
                                    "Catalog changed. Detach the prior selection before adding it again.");
                 return;
             }
-            group = current;
+            link = candidate;
             break;
         }
     }
-    if (!group) {
-        group = g_ptr_array_new_with_free_func(g_free);
-        g_ptr_array_add(group, g_strdup(file));
-        g_ptr_array_add(group, g_strdup(token));
-        g_ptr_array_add(v->draft_sources, group);
+    if (!link) {
+        link = g_new0(struct draft_link, 1);
+        link->placements = g_ptr_array_new_with_free_func(g_free);
+        link->choices = g_ptr_array_new_with_free_func((GDestroyNotify)g_strfreev);
+        g_ptr_array_add(link->placements, g_strdup(file));
+        g_ptr_array_add(link->placements, g_strdup(token));
+        g_ptr_array_add(v->draft_sources, link);
     }
-    if (!recorded && button != v->draft_attach) {
+    GPtrArray *group = link->placements;
+    if (choice) {
+        const char *op = action_index == 0 ? "--review" : action_index == 1 ? "--reject" :
+                         action_index % 2 ? "--collection" : "--tag";
+        char **entry = g_new0(char *, 6);
+        entry[0] = g_strdup(op);
+        entry[1] = g_strdup(v->item);
+        if (action_index >= 2) {
+            entry[2] = g_strdup(action_index >= 4 ? "content" : "path");
+            entry[3] = g_strdup(name);
+        }
+        entry[action_index >= 2 ? 4 : 2] = g_strdup(g_object_get_data(G_OBJECT(button), "state"));
+        g_ptr_array_add(link->choices, entry);
+    } else if (!recorded && button != v->draft_attach) {
         for (guint j = 2; j < group->len; j += 2) {
             if (!strcmp(group->pdata[j], v->item)) {
                 gtk_label_set_text(GTK_LABEL(v->status), "This path is already in your selection.");
@@ -471,6 +568,11 @@ static void draft_result(struct catalog_view *v, char **lines)
                                    "%s repeated selections already covered (up to 20 shown)",
                                    entry[1], entry[2], size, entry[4]);
             v->draft_ready = TRUE;
+        } else if (count == 2 && !strcmp(entry[0], "decisions")) {
+            g_string_append_printf(result, "\n%s saved review decisions and labels", entry[1]);
+        } else if (count == 5 && !strcmp(entry[0], "history")) {
+            g_string_append_printf(result, "%s    %s    /    %s placements    /    %s\n",
+                                   entry[1], entry[2], entry[3], entry[4]);
         } else if (count == 6 && !strcmp(entry[0], "result")) {
             g_autofree char *size = size_text(entry[5]);
             g_string_append_printf(result, "\n%s files    /    %s folders    /    %s empty files"
@@ -492,12 +594,101 @@ static void draft_result(struct catalog_view *v, char **lines)
     }
 }
 
+static void approval_result(struct catalog_view *v, const char *response, gboolean success)
+{
+    if (!response)
+        return;
+    g_auto(GStrv) lines = g_strsplit(response, "\n", -1);
+    g_autoptr(GString) result = g_string_new("Offline validation");
+    for (guint i = 0; lines[i]; ++i) {
+        size_t n = strlen(lines[i]);
+        if (n && lines[i][n - 1] == '\r')
+            lines[i][n - 1] = 0;
+        g_auto(GStrv) entry = g_strsplit(lines[i], "\t", -1);
+        guint count = g_strv_length(entry);
+        if (count == 11 && !strcmp(entry[0], "validation")) {
+            g_string_append_printf(result, "\n%s ready    /    %s blocked    /    %s folders"
+                                   " (%s virtual)    /    %s empty files"
+                                   "\n%s recorded paths    /    %s metadata bytes    /    %s partial"
+                                   "\n%s need a live source    /    %s have alternate sources",
+                                   entry[1], entry[2], entry[3], entry[4], entry[5],
+                                   entry[6], entry[7], entry[8], entry[9], entry[10]);
+        } else if (count == 5 && !strcmp(entry[0], "dependency")) {
+            g_string_append_printf(result, "\n%s    /    %s chosen    /    %s available in catalog",
+                                   entry[1], entry[2], entry[3]);
+        } else if (count == 6 && !strcmp(entry[0], "invalid")) {
+            g_string_append_printf(result, "\nBlocked    %s    /    %s    /    %s",
+                                   entry[1], entry[3], entry[4]);
+        } else if (count == 2 && !strcmp(entry[0], "planned_bytes")) {
+            g_autofree char *size = size_text(entry[1]);
+            g_string_append_printf(result, "\nPlanned size    %s", size);
+        } else if (success && count == 2 && !strcmp(entry[0], "review") && strlen(entry[1]) == 64) {
+            replace(&v->approval_token, entry[1]);
+        }
+    }
+    gtk_label_set_text(GTK_LABEL(v->draft_totals), result->str);
+    if (v->approval_token) {
+        gtk_button_set_label(GTK_BUTTON(v->draft_approval), "Approve as new file");
+        gtk_label_set_text(GTK_LABEL(v->status),
+                           "Review this plan. Approval saves a new project only. "
+                           "Source and destination files were not checked.");
+    } else if (success) {
+        gtk_label_set_text(GTK_LABEL(v->status), "The reader did not confirm the approval review.");
+    }
+}
+
+static void review_approval(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct catalog_view *v = data;
+    const char *file = gtk_editable_get_text(GTK_EDITABLE(v->draft_file));
+    if (!v->base_file || !g_path_is_absolute(file)) {
+        gtk_label_set_text(GTK_LABEL(v->status), "Continue a saved draft and choose a new project path.");
+        return;
+    }
+    gboolean edited = v->draft_edits->len || v->draft_steps ||
+                      gtk_drop_down_get_selected(GTK_DROP_DOWN(v->draft_goal)) ||
+                      g_strcmp0(v->base_title, gtk_editable_get_text(GTK_EDITABLE(v->draft_name))) ||
+                      *gtk_editable_get_text(GTK_EDITABLE(v->draft_notes)) ||
+                      *gtk_editable_get_text(GTK_EDITABLE(v->draft_folder));
+    g_autoptr(GPtrArray) args = g_ptr_array_new();
+    g_ptr_array_add(args, v->reader);
+    g_ptr_array_add(args, v->approval_token ? "approve-draft" : "review-approval");
+    g_ptr_array_add(args, v->base_file);
+    g_ptr_array_add(args, v->base_token);
+    g_ptr_array_add(args, (gpointer)file);
+    if (v->approval_token)
+        g_ptr_array_add(args, v->approval_token);
+    for (guint i = 0; i < v->draft_sources->len; ++i) {
+        struct draft_link *link = v->draft_sources->pdata[i];
+        GPtrArray *group = link->placements;
+        edited |= group->len != 2 || link->choices->len;
+        g_ptr_array_add(args, "--catalog");
+        g_ptr_array_add(args, group->pdata[0]);
+        g_ptr_array_add(args, group->pdata[1]);
+    }
+    if (edited) {
+        gtk_label_set_text(GTK_LABEL(v->status),
+                           "Save the changes as a draft before validating for approval.");
+        return;
+    }
+    if (!v->approval_token)
+        invalidate_draft(NULL, v);
+    g_ptr_array_add(args, NULL);
+    launch_reader(v, (const char *const *)args->pdata,
+                  v->approval_token ? reader_approval_create : reader_approval_review);
+    if (v->approval_token)
+        invalidate_draft(NULL, v);
+}
+
 static void review_draft(GtkWidget *button, gpointer data)
 {
     (void)button;
     struct catalog_view *v = data;
     const char *file = gtk_editable_get_text(GTK_EDITABLE(v->draft_file));
     const char *name = gtk_editable_get_text(GTK_EDITABLE(v->draft_name));
+    if (v->approval_token)
+        invalidate_draft(NULL, v);
     if (!*name || !g_path_is_absolute(file)) {
         gtk_label_set_text(GTK_LABEL(v->status), "Choose a project title and an unused absolute filename.");
         return;
@@ -511,6 +702,17 @@ static void review_draft(GtkWidget *button, gpointer data)
         g_ptr_array_add(args, "--from");
         g_ptr_array_add(args, v->base_file);
         g_ptr_array_add(args, v->base_token);
+    }
+    g_autofree char *steps = g_strdup_printf("%d", ABS(v->draft_steps));
+    if (v->draft_steps) {
+        g_ptr_array_add(args, v->draft_steps > 0 ? "--redo" : "--undo");
+        g_ptr_array_add(args, steps);
+    }
+    static char *const goals[] = {NULL, "all", "subset", "decide"};
+    guint goal = gtk_drop_down_get_selected(GTK_DROP_DOWN(v->draft_goal));
+    if (goal && goal < G_N_ELEMENTS(goals)) {
+        g_ptr_array_add(args, "--goal");
+        g_ptr_array_add(args, goals[goal]);
     }
     const char *notes = gtk_editable_get_text(GTK_EDITABLE(v->draft_notes));
     if (*notes) {
@@ -527,11 +729,17 @@ static void review_draft(GtkWidget *button, gpointer data)
             g_ptr_array_add(args, to);
     }
     for (guint i = 0; i < v->draft_sources->len; ++i) {
-        GPtrArray *group = v->draft_sources->pdata[i];
+        struct draft_link *link = v->draft_sources->pdata[i];
+        GPtrArray *group = link->placements;
         for (guint j = 0; j < group->len; j += 2) {
             g_ptr_array_add(args, j ? "--place" : "--catalog");
             g_ptr_array_add(args, group->pdata[j]);
             g_ptr_array_add(args, group->pdata[j + 1]);
+        }
+        for (guint j = 0; j < link->choices->len; ++j) {
+            char **entry = link->choices->pdata[j];
+            for (guint k = 0; entry[k]; ++k)
+                g_ptr_array_add(args, entry[k]);
         }
     }
     g_ptr_array_add(args, NULL);
@@ -543,7 +751,7 @@ static void review_draft(GtkWidget *button, gpointer data)
 
 static void draft_form(struct catalog_view *v)
 {
-    v->draft_sources = g_ptr_array_new_with_free_func((GDestroyNotify)g_ptr_array_unref);
+    v->draft_sources = g_ptr_array_new_with_free_func(free_draft_link);
     v->draft_edits = g_ptr_array_new_with_free_func(g_free);
     v->draft = put(v->body, gtk_expander_new("New project and virtual output"), NULL);
     GtkWidget *form = column(NULL, 5);
@@ -559,8 +767,14 @@ static void draft_form(struct catalog_view *v)
     v->draft_notes = input(extras, "Project notes (blank keeps existing notes)", "");
     v->draft_folder = input(extras, "New virtual folder path", "");
     action(extras, "Add virtual folder", "border", G_CALLBACK(draft_new_folder), v);
-    caption(form, "sub", "Select files or folders in Recorded details, then edit their virtual "
-                         "paths here. Use / between folders and %%25 for a percent sign.");
+    v->draft_approval = action(extras, "Validate for approval", "border", G_CALLBACK(review_approval), v);
+    GtkWidget *policy = row(form, 6);
+    static const char *const goals[] = {"Keep goal", "All content", "Selected subset", "Decide later", NULL};
+    caption(policy, "sub", "Project goal");
+    v->draft_goal = put(policy, gtk_drop_down_new_from_strings(goals), NULL);
+    g_signal_connect(v->draft_goal, "notify::selected", G_CALLBACK(draft_goal_changed), v);
+    caption(policy, "sub", "Choose files and decisions in Recorded details. "
+                           "Use / between folders and %%25 for a percent sign.");
     GtkWidget *columns = row(form, 8);
     v->draft_list = column(NULL, 4);
     gtk_widget_set_size_request(scroll(columns, v->draft_list), 350, 115);
@@ -573,7 +787,29 @@ static void draft_form(struct catalog_view *v)
     g_signal_connect(v->draft_file, "changed", G_CALLBACK(invalidate_draft), v);
     g_signal_connect(v->draft_name, "changed", G_CALLBACK(invalidate_draft), v);
     g_signal_connect(v->draft_notes, "changed", G_CALLBACK(invalidate_draft), v);
+    g_signal_connect(v->draft_folder, "changed", G_CALLBACK(invalidate_draft), v);
     draft_rows(v);
+}
+
+static void decision_controls(GtkWidget *box, struct catalog_view *v, gboolean content)
+{
+    GtkWidget *panel = put(box, gtk_expander_new("Project decisions"), NULL);
+    GtkWidget *form = column(NULL, 5);
+    gtk_expander_set_child(GTK_EXPANDER(panel), form);
+    const char *kinds[] = {"Reviewed", "Reject path and descendants", "Tag this path",
+                           "Collect this path", content ? "Tag matching content" : NULL,
+                           "Collect matching content", NULL};
+    GtkWidget *choice = put(form, gtk_drop_down_new_from_strings(kinds), NULL);
+    GtkWidget *label_input = input(form, "Tag or collection name", "");
+    for (int i = 0; i < 2; ++i) {
+        GtkWidget *button = action(form, i ? "Clear in draft" : "Apply to draft", "border",
+                                   G_CALLBACK(draft_add), v);
+        g_object_set_data(G_OBJECT(button), "decision", choice);
+        g_object_set_data(G_OBJECT(button), "label-entry", label_input);
+        g_object_set_data(G_OBJECT(button), "state", i ? "off" : "on");
+    }
+    caption(form, "sub", "Applies to the new project file only. Rejecting a path can block "
+                         "its placements at approval.");
 }
 
 static void show_file(struct catalog_view *v, char **lines)
@@ -614,6 +850,7 @@ static void show_file(struct catalog_view *v, char **lines)
     property(box, "Reader path", v->item);
     if (!strcmp(f[0], "dir") || (!strcmp(f[0], "file") && atoi(f[3])))
         action(box, "Add to new draft", "border", G_CALLBACK(draft_add), v);
+    decision_controls(box, v, atoi(f[3]) && strcmp(f[2], "0"));
     property(box, "Kind", f[0]);
     property(box, "Bytes", f[2]);
     gboolean windows_source = FALSE;
@@ -961,6 +1198,8 @@ static void reader_complete(GObject *source, GAsyncResult *result, gpointer data
         }
         if (!v->stopped && !error && (v->op == reader_payload || v->op == reader_payloads))
             payload_report(v, response, FALSE);
+        if (!v->stopped && !error && v->op == reader_approval_review)
+            approval_result(v, response, FALSE);
         const char *failure = v->stopped                            ? "Cancelled"
                               : error                               ? error->message
                               : diagnostic_text && *diagnostic_text ? diagnostic_text
@@ -974,12 +1213,17 @@ static void reader_complete(GObject *source, GAsyncResult *result, gpointer data
                            "File bytes matched. Metadata and originals were not checked.");
         return;
     }
-    if (v->op == reader_draft_create) {
+    if (v->op == reader_approval_review) {
+        approval_result(v, response, TRUE);
+        return;
+    }
+    if (v->op == reader_draft_create || v->op == reader_approval_create) {
         gtk_expander_set_expanded(GTK_EXPANDER(v->draft), FALSE);
         gtk_editable_set_text(GTK_EDITABLE(v->entry), gtk_editable_get_text(GTK_EDITABLE(v->draft_file)));
         g_ptr_array_set_size(v->draft_sources, 0);
         draft_clear_base(v);
         draft_rows(v);
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(v->draft_goal), 0);
         gtk_editable_set_text(GTK_EDITABLE(v->draft_name), "");
         gtk_editable_set_text(GTK_EDITABLE(v->draft_notes), "");
         gtk_editable_set_text(GTK_EDITABLE(v->draft_folder), "");
@@ -1455,7 +1699,7 @@ void win_catalog_home(struct desk *d)
     caption(v->body, "title", "CCurate    /    Catalogs, projects and archives");
     caption(v->body, "sub",
             "Create catalogs and project drafts, or inspect a saved project or portable ledger. "
-            "Save revisions as new files. Approval and copying are unavailable in this Windows build.");
+            "Drafts and approvals save new project files. Physical copying is unavailable on Windows.");
     GtkWidget *line = row(v->body, 8);
     v->entry = input(line, "Project (.ccp), catalog (.cci) or ledger (.ccr)", "");
     choose(line, v->entry, GTK_FILE_CHOOSER_ACTION_OPEN);

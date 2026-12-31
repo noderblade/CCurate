@@ -11,6 +11,8 @@
 struct selected {
     struct cc_project *p;
     struct cc_batch *batch;
+    cc_match_fn visit;
+    void *ctx;
     struct cc_result_source source;
     size_t marks, bytes;
     bool whole;
@@ -89,9 +91,13 @@ static int group(void *data, size_t id, const struct cc_group *g, uint64_t paths
     struct cc_entry e;
     if (cc_row(catalog, row, &e, err))
         return -1;
-    int rc = e.verified && !cc_key_cmp(&g->key, &e.key)
-                 ? remember(s, id, row, e.path, err)
-                 : cc_fail(err, "Invalid selected representative");
+    int rc;
+    if (!e.verified || cc_key_cmp(&g->key, &e.key))
+        rc = cc_fail(err, "Invalid selected representative");
+    else if (s->visit)
+        rc = s->visit(s->p->sources[id].uuid, &e, 1, 1, s->ctx);
+    else
+        rc = remember(s, id, row, e.path, err);
     cc_entry_clear(&e);
     return rc;
 }
@@ -111,17 +117,31 @@ static int directory(struct selected *s, char **args, struct cc_error *err)
         struct cc_entry e;
         if (cc_cancelled)
             return cc_fail(err, "Selection cancelled");
-        if ((eligible ? cc_row : cc_row_meta)(catalog, first + i, &e, err))
+        if ((eligible || s->visit ? cc_row : cc_row_meta)(catalog, first + i, &e, err))
             return -1;
         const char *base = strrchr(e.path, '/');
         bool hit = !*args[3] || strstr(base ? base + 1 : e.path, args[3]);
         int pending = hit && eligible ? cc_unplanned_entry(s->p, id, &e, err) : (int)hit;
-        int rc = pending > 0 ? remember(s, id, first + i, e.path, err) : pending;
+        int rc = pending;
+        if (pending > 0)
+            rc = s->visit ? s->visit(s->p->sources[id].uuid, &e, 1, 1, s->ctx)
+                          : remember(s, id, first + i, e.path, err);
         cc_entry_clear(&e);
         if (rc)
             return rc;
     }
     return 0;
+}
+
+/* An export of marked groups is a selection of representative paths. A
+ * marked folder means the row itself, without recursive plan expansion. */
+int cc_visit_selected(struct cc_project *p, int n, char **args, cc_match_fn visit, void *ctx,
+                      struct cc_error *err)
+{
+    struct selected s = {.p = p, .visit = visit, .ctx = ctx};
+    if (n == 5 && !strcmp(args[0], "directory"))
+        return directory(&s, args, err);
+    return cc_match_groups(p, n, args, group, &s, err);
 }
 
 int cc_result_selection(struct cc_project *p, int n, char **args, struct cc_batch *batch,

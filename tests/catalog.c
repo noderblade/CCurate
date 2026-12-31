@@ -1,6 +1,7 @@
 #include "ccurate/catalog.h"
 
 #include <fcntl.h>
+#include <openssl/evp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -375,6 +376,71 @@ static double now(void)
     return t.tv_sec + t.tv_nsec / 1e9;
 }
 
+/* Rewrite every payload while keeping path lengths, mtimes, content
+ * cardinality and logical lengths fixed. The catalog must contain exactly
+ * this pass's full keys and no occurrence from any earlier generation. */
+static void test_current_inventory(void)
+{
+    enum { files = 1000, rounds = 8 };
+    struct cc_key *keys = calloc(files * rounds, sizeof(*keys));
+    char name[96], value[64], id[37] = {0}, token[37] = {0};
+    struct timespec stamps[2] = {{1700000000, 0}, {1700000000, 0}};
+    off_t base_size = 0;
+    check(keys && !mkdir("disk", 0700));
+    for (unsigned i = 0; i < files / 100; ++i) {
+        snprintf(name, sizeof(name), "disk/album%02u", i);
+        check(!mkdir(name, 0700));
+    }
+    for (unsigned pass = 0; pass < rounds; ++pass) {
+        for (unsigned i = 0; i < files; ++i) {
+            snprintf(name, sizeof(name), "disk/album%02u/%032u", i / 100, i);
+            int length = snprintf(value, sizeof(value), "pass-%03u-item-%08u", pass, i);
+            write_file(name, value);
+            check(!utimensat(AT_FDCWD, name, stamps, 0));
+            struct cc_key *key = keys + pass * files + i;
+            key->size = (uint64_t)length;
+            check(EVP_Digest(value, (size_t)length, key->sha512, NULL, EVP_sha512(), NULL) == 1);
+        }
+        check(!cc_scan_confirmed("source.ccs", "disk", NULL, NULL, NULL, 0, true, &problem));
+        struct cc_catalog *c = catalog();
+        const struct cc_info *info = cc_catalog_info(c);
+        check(info->files == files && info->dirs == files / 100 && info->groups == files);
+        check(!info->unverified && !info->empty && info->logical_bytes == keys[0].size * files);
+        if (!pass)
+            memcpy(id, info->uuid, sizeof(id));
+        check(!strcmp(id, info->uuid) && strcmp(token, info->token));
+        memcpy(token, info->token, sizeof(token));
+        for (unsigned i = 0; i < (pass + 1) * files; ++i) {
+            struct cc_group g;
+            int rc = cc_find(c, keys + i, &g, &problem);
+            if (i < pass * files)
+                check(rc == 1);
+            else
+                check(rc == 0 && g.count == 1);
+        }
+        cc_catalog_close(c);
+        struct stat st;
+        check(!stat("source.ccs", &st));
+        if (!pass)
+            base_size = st.st_size;
+        /* Allow frame compression and page alignment to vary. Keeping an
+         * earlier generation's 1,000 full digests alone costs 64,000 bytes. */
+        check(st.st_size <= base_size + 4 * 4096);
+        printf("Inventory %u of %u, %lld bytes for %u current files\n", pass + 1, rounds,
+               (long long)st.st_size, files);
+    }
+    for (unsigned i = 0; i < files; ++i) {
+        snprintf(name, sizeof(name), "disk/album%02u/%032u", i / 100, i);
+        check(!unlink(name));
+        if (i % 100 == 99) {
+            snprintf(name, sizeof(name), "disk/album%02u", i / 100);
+            check(!rmdir(name));
+        }
+    }
+    check(!rmdir("disk") && !unlink("source.ccs"));
+    free(keys);
+}
+
 static void test_large(unsigned n)
 {
     check(!mkdir("disk", 0700));
@@ -430,6 +496,7 @@ int main(int argc, char **argv)
     test_unstable_retry();
     test_correction();
     test_name_boundaries();
+    test_current_inventory();
     test_large(argc == 2 ? (unsigned)strtoul(argv[1], NULL, 10) : 4096);
     check(!chdir("/") && !rmdir(temp));
     free(temp);

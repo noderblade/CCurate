@@ -3995,6 +3995,11 @@ static void activate(GtkApplication *app, gpointer data)
 
 int main(int argc, char **argv)
 {
+#ifdef G_OS_WIN32
+    /* Some VM display adapters expose a graphics API without a usable
+     * presentation surface. Honor a renderer chosen by the operator. */
+    g_setenv("GSK_RENDERER", "cairo", FALSE);
+#endif
     struct desk desk = {0};
     g_autoptr(GtkApplication) app =
         gtk_application_new("org.ccurate.desktop", G_APPLICATION_NON_UNIQUE);

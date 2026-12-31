@@ -2,6 +2,8 @@
 #define CC_DESKTOP_MARKS_H
 #include "ui.h"
 
+GStrv cc_result_scope(const struct page *p);
+gboolean cc_result_applied(struct page *p);
 void cc_mark_matches(GtkWidget *button, gpointer data);
 void cc_marks_reset(struct page *p);
 void cc_marks_validate(struct page *p);

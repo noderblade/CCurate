@@ -1,6 +1,6 @@
+#include "marks.h"
 #include "ui.h"
 #include "usage.h"
-#include "marks.h"
 
 static const char *usage_measure(const struct page *p)
 {
@@ -40,7 +40,7 @@ static gboolean append_usage(struct page *p, GPtrArray *args)
 
 static void preview_ready(struct desk *d, struct page *p, char **lines, const char *error)
 {
-    GtkWidget *box = g_object_get_data(G_OBJECT(p->header), "usage-report");
+    GtkWidget *box = g_object_get_data(G_OBJECT(p->header), "report-preview");
     if (!box)
         return;
     clear_box(box);
@@ -55,19 +55,30 @@ static void preview_ready(struct desk *d, struct page *p, char **lines, const ch
         if (!strcmp(item[0], "example")) {
             char **s = lookup(d, item[1]);
             caption(box, "mono", "%s    /    %s", s ? s[label] : item[1], item[2]);
+        } else if (!strcmp(item[0], "coverage") && g_strv_length(item) >= 7) {
+            caption(box, "sub", "%s sources    /    %s empty files    /    %s of %s groups planned",
+                    item[5], item[4], item[1], item[2]);
+            caption(box, "sub", "%s verified bytes in the plan", item[3]);
+            if (strcmp(item[6], "0"))
+                caption(box, "gold", "%s unresolved files across the input catalogs", item[6]);
         } else if (!strcmp(item[0], "summary") && g_strv_length(item) >= 7) {
             caption(box, "strong", "%s files    /    %s logical bytes    /    %s distinct bytes",
                     item[1], item[2], item[3]);
-            caption(box, "sub",
-                    "%s unverified files (%s bytes)    /    %s estimated additional bytes", item[4],
-                    item[5], item[6]);
+            if (*item[5])
+                caption(box, "sub",
+                        "%s unverified files (%s bytes)    /    %s estimated additional bytes",
+                        item[4], item[5], item[6]);
+            else
+                caption(box, "sub",
+                        "%s unverified files    /    %s verified bytes outside the plan", item[4],
+                        item[6]);
             GtkWidget *buttons = g_object_get_data(G_OBJECT(box), "buttons");
             gtk_widget_set_sensitive(buttons, TRUE);
         }
     }
 }
 
-static void preview_usage(struct page *p, GtkWidget *box, GtkWidget *buttons)
+static void usage_scope(struct page *p, GtkWidget *box)
 {
     const char *id = cc_usage_source(p);
     char **s = lookup(p->desk, id);
@@ -82,50 +93,55 @@ static void preview_usage(struct page *p, GtkWidget *box, GtkWidget *buttons)
     if (p->selection && *p->selection)
         caption(box, "sub", "Only this group    /    %s", p->selection);
     caption(box, "sub", "All matching paths across all pages. First five shown below.");
-    GtkWidget *sample = column(box, 4);
-    g_object_set_data_full(G_OBJECT(p->header), "usage-report", g_object_ref(sample),
-                           g_object_unref);
-    g_object_set_data_full(G_OBJECT(sample), "buttons", g_object_ref(buttons), g_object_unref);
-    gtk_widget_set_sensitive(buttons, FALSE);
-    g_autoptr(GPtrArray) args = g_ptr_array_new();
-    g_ptr_array_add(args, p->desk->cli);
-    g_ptr_array_add(args, "report");
-    g_ptr_array_add(args, p->desk->project);
-    g_ptr_array_add(args, "preview");
-    if (!append_usage(p, args)) {
-        caption(sample, "gold", "Apply the chart changes before exporting.");
-        return;
-    }
-    g_ptr_array_add(args, NULL);
-    caption(sample, "sub", "Checking all matching paths…");
-    submit(p->desk, p, preview_ready, (const char **)args->pdata);
 }
 
-static void save_report(GtkWidget *button, gpointer data)
+/* Preview and export share the exact same arguments. Freeze a copy so a
+ * later edit or new publication cannot silently change the rows on save. */
+static GStrv report_scope(struct page *p, gboolean marked)
 {
-    struct page *p = data;
     struct desk *d = p->desk;
-    GtkEditable *entry = g_object_get_data(G_OBJECT(button), "file");
-    const char *path = gtk_editable_get_text(entry);
+    if (p->impact_pending) {
+        message(d, "Wait for the current review before exporting.");
+        return NULL;
+    }
     g_autoptr(GPtrArray) args = g_ptr_array_new();
     g_auto(GStrv) parts = NULL;
     g_ptr_array_add(args, d->cli);
     g_ptr_array_add(args, "report");
     g_ptr_array_add(args, d->project);
-    g_ptr_array_add(args, g_object_get_data(G_OBJECT(button), "format"));
+    g_ptr_array_add(args, "preview");
     g_autoptr(GPtrArray) ids = g_ptr_array_new_with_free_func(g_free);
-    gboolean marked = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "marked"));
-    if ((marked || p->type == files) && !cc_marks_ready(p))
-        return;
-    if (p->type == usage) {
+    GStrv whole = marked ? cc_whole_marks(p) : NULL;
+    if ((p->type == files || p->type == search) && (!p->table || !cc_result_applied(p)))
+        return NULL;
+    if (marked && !whole && !cc_marks_ready(p))
+        return NULL;
+    if (whole || (!marked && p->type == search)) {
+        parts = cc_result_scope(p);
+        if (whole && !g_strv_equal((const char *const *)parts, (const char *const *)whole)) {
+            message(d, "Scope changed. Mark the current matches again.");
+            return NULL;
+        }
+        guint first = 2;
+        if (!strcmp(parts[1], "search"))
+            g_ptr_array_add(args, "--search");
+        else if (!marked && *p->id && !strcmp(parts[1], "groups"))
+            g_ptr_array_add(args, "--groups");
+        else {
+            g_ptr_array_add(args, "--matches");
+            first = 1;
+        }
+        for (guint i = first; parts[i]; ++i)
+            g_ptr_array_add(args, parts[i]);
+    } else if (p->type == usage) {
         if (!append_usage(p, args)) {
             message(d, "Apply the chart changes and review the report scope first.");
-            return;
+            return NULL;
         }
     } else if (marked && p->type == search) {
         if (!p->table || !g_hash_table_size(p->marks)) {
             message(d, "Load the results and mark paths before exporting.");
-            return;
+            return NULL;
         }
         g_ptr_array_add(args, "--mixed");
         GHashTableIter iter;
@@ -135,7 +151,7 @@ static void save_report(GtkWidget *button, gpointer data)
             const char *key = value;
             if (strlen(key) < 38 || key[36] != ':') {
                 message(d, "Invalid source selection. Clear the marks and try again.");
-                return;
+                return NULL;
             }
             char *id = g_strndup(key, 36);
             g_ptr_array_add(ids, id);
@@ -145,7 +161,7 @@ static void save_report(GtkWidget *button, gpointer data)
     } else if (p->type == files) {
         if (!p->table || !g_hash_table_size(p->marks)) {
             message(d, "Load the directory and mark at least one path.");
-            return;
+            return NULL;
         }
         g_ptr_array_add(args, "--paths");
         g_ptr_array_add(args, p->id);
@@ -153,23 +169,6 @@ static void save_report(GtkWidget *button, gpointer data)
             g_list_sort(g_hash_table_get_keys(p->marks), (GCompareFunc)g_strcmp0);
         for (GList *item = paths; item; item = item->next)
             g_ptr_array_add(args, item->data);
-    } else if (p->type == search && !*p->id) {
-        GtkEditable *query = g_object_get_data(G_OBJECT(p->header), "query");
-        if (!p->table || !query || strcmp(gtk_editable_get_text(query), p->path)) {
-            message(d, "Apply the query and wait for results before exporting.");
-            return;
-        }
-        g_ptr_array_add(args, "--search");
-        g_ptr_array_add(args, p->path);
-    } else if (p->type == search) {
-        parts = g_strsplit(p->path, ":", -1);
-        if (g_strv_length(parts) < 4 || strcmp(parts[0], "@groups")) {
-            message(d, "Reopen the comparison group first.");
-            return;
-        }
-        g_ptr_array_add(args, "--groups");
-        for (guint i = 1; parts[i]; ++i)
-            g_ptr_array_add(args, parts[i]);
     } else {
         for (guint i = 0; i < d->sources->len; ++i) {
             char **s = g_ptr_array_index(d->sources, i);
@@ -178,13 +177,84 @@ static void save_report(GtkWidget *button, gpointer data)
         }
         if (args->len == 4) {
             message(d, "Apply a selection of at least one source first.");
-            return;
+            return NULL;
         }
     }
     g_ptr_array_add(args, NULL);
-    project_report(d, path, (const char **)args->pdata);
+    return g_strdupv((GStrv)args->pdata);
+}
+
+static void preview_report(struct page *p, GtkWidget *box, GtkWidget *buttons, gboolean marked)
+{
+    GtkWidget *sample = column(box, 4);
+    g_object_set_data_full(G_OBJECT(p->header), "report-preview", g_object_ref(sample),
+                           g_object_unref);
+    g_object_set_data_full(G_OBJECT(sample), "buttons", g_object_ref(buttons), g_object_unref);
+    gtk_widget_set_sensitive(buttons, FALSE);
+    GStrv args = report_scope(p, marked);
+    if (!args) {
+        caption(sample, "gold",
+                "Apply the current scope and review the selection before exporting.");
+        return;
+    }
+    g_object_set_data_full(G_OBJECT(sample), "scope", args, (GDestroyNotify)g_strfreev);
+    g_object_set_data_full(G_OBJECT(sample), "snapshot", g_strdup(p->desk->snapshot), g_free);
+    caption(sample, "sub", "Checking all matching paths…");
+    submit(p->desk, p, preview_ready, (const char **)args);
+}
+
+static void save_report(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    struct desk *d = p->desk;
+    GtkEditable *entry = g_object_get_data(G_OBJECT(button), "file");
+    const char *path = gtk_editable_get_text(entry);
+    gboolean marked = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "marked"));
+    g_auto(GStrv) args = report_scope(p, marked);
+    GtkWidget *sample = g_object_get_data(G_OBJECT(p->header), "report-preview");
+    GStrv scope = sample ? g_object_get_data(G_OBJECT(sample), "scope") : NULL;
+    if (!args || !scope || !g_strv_equal((const char *const *)args, (const char *const *)scope) ||
+        g_strcmp0(g_object_get_data(G_OBJECT(sample), "snapshot"), d->snapshot)) {
+        message(d, "Scope or project changed. Reopen the report to check it again.");
+        return;
+    }
+    replace(&args[3], g_object_get_data(G_OBJECT(button), "format"));
+    project_report(d, path, (const char **)args);
     if (d->busy)
         gtk_popover_popdown(GTK_POPOVER(gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER)));
+}
+
+static void comparison_scope(struct page *p, GtkWidget *box)
+{
+    g_auto(GStrv) group = p->type == search ? g_strsplit(p->path, ":", -1) : NULL;
+    g_autoptr(GHashTable) ids = g_hash_table_new(g_str_hash, g_str_equal);
+    if (group && !g_str_has_prefix(p->path, "@groups:")) {
+        char **a = lookup(p->desk, p->id);
+        char **b = *p->path ? lookup(p->desk, p->path) : NULL;
+        caption(box, "strong", "%s    /    %s", a ? a[label] : p->id,
+                b ? b[label] : "One source, outside plan");
+        caption(box, "sub", "One representative path per matching group");
+        return;
+    }
+    if (group && g_strv_length(group) >= 4) {
+        for (guint i = 3; group[i]; ++i)
+            g_hash_table_add(ids, group[i]);
+        caption(box, "strong", "All matching groups    /    %s    %s", group[1], group[2]);
+    } else {
+        caption(box, "strong", "Source inventory and planned paths in the applied scope");
+    }
+    g_autoptr(GString) names = g_string_new(NULL);
+    guint count = 0;
+    for (guint i = 0; i < p->desk->sources->len; ++i) {
+        char **s = g_ptr_array_index(p->desk->sources, i);
+        if (group ? !g_hash_table_contains(ids, s[uuid]) : g_hash_table_contains(p->omit, s[uuid]))
+            continue;
+        if (++count <= 5)
+            g_string_append_printf(names, "%s%s", count == 1 ? "" : ", ", s[label]);
+    }
+    if (count > 5)
+        g_string_append_printf(names, " and %u more", count - 5);
+    caption(box, "sub", "%s", names->str);
 }
 
 static void report_options(GtkWidget *menu, gpointer data)
@@ -195,17 +265,41 @@ static void report_options(GtkWidget *menu, gpointer data)
     gboolean marked = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(menu), "marked"));
     GtkWidget *buttons = row(NULL, 6);
     if (p->type == usage)
-        preview_usage(p, box, buttons);
-    else if (p->type == files || marked)
+        usage_scope(p, box);
+    else if (marked && cc_whole_marks(p)) {
+        guint64 *count = g_object_get_data(G_OBJECT(p->box), "result-count");
+        caption(box, "strong", "All %" G_GUINT64_FORMAT " marked paths across all pages",
+                count ? *count : 0);
+        if (p->type == files) {
+            char **s = lookup(p->desk, p->id);
+            caption(box, "sub", "%s    /%s    ·    Immediate children only", s ? s[label] : p->id,
+                    p->path);
+            if (p->folder_filter && *p->folder_filter)
+                caption(box, "mono", "Child names containing %s", p->folder_filter);
+            if (g_object_get_data(G_OBJECT(p->box), "pending-only"))
+                caption(box, "sub", "Pending only");
+        } else if (*p->id) {
+            comparison_scope(p, box);
+        } else if (*p->path)
+            caption(box, "mono", "%s", p->path);
+        else
+            caption(box, "sub", "One representative path per verified group");
+    } else if (marked)
         caption(box, "strong", "%u marked paths, including marks outside this page",
                 g_hash_table_size(p->marks));
     else if (p->type == search && !*p->id) {
-        caption(box, "strong", "All matching paths across all pages");
-        caption(box, "sub", "%s", p->path);
-    } else if (p->type == search)
-        caption(box, "strong", "All results for this group, across all pages");
-    else
-        caption(box, "strong", "Source inventory and planned paths in the applied scope");
+        if (*p->path) {
+            caption(box, "strong", "All matching paths across all pages");
+            caption(box, "sub", "%s", p->path);
+        } else
+            caption(box, "strong", "Distinct content across all available catalogs");
+    } else
+        comparison_scope(p, box);
+    if (p->type == search && !*p->id && !*p->path && p->desk->unavailable)
+        caption(box, "gold", "Partial coverage. Missing catalogs are excluded.");
+    if (p->type != usage)
+        caption(box, "sub", "Up to five example paths from the applied scope.");
+    preview_report(p, box, buttons, marked);
     caption(box, "sub",
             "Save outside source and archive folders. Reports can include private paths.");
     GtkWidget *line = row(box, 6);

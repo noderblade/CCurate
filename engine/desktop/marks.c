@@ -1,6 +1,6 @@
 #include "marks.h"
 
-static GStrv capture(const struct page *p)
+GStrv cc_result_scope(const struct page *p)
 {
     GPtrArray *args = g_ptr_array_new_with_free_func(g_free);
     g_ptr_array_add(args, g_strdup(p->desk->snapshot));
@@ -56,7 +56,7 @@ static gboolean same_scope(const struct page *p, char **scope)
 {
     if (!scope)
         return FALSE;
-    g_auto(GStrv) current = capture(p);
+    g_auto(GStrv) current = cc_result_scope(p);
     for (guint i = 0;; ++i) {
         if (g_strcmp0(current[i], scope[i]))
             return FALSE;
@@ -114,6 +114,21 @@ static void ready(struct desk *d, struct page *p, char **lines, const char *erro
     render(p);
 }
 
+gboolean cc_result_applied(struct page *p)
+{
+    for (GtkWidget *w = gtk_widget_get_first_child(p->header); w;
+         w = gtk_widget_get_next_sibling(w)) {
+        if (!GTK_IS_ENTRY(w))
+            continue;
+        const char *applied = p->type == search ? p->path : p->folder_filter;
+        if (strcmp(gtk_editable_get_text(GTK_EDITABLE(w)), applied ? applied : "")) {
+            message(p->desk, "Press Enter to apply the edited filter first.");
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
 void cc_mark_matches(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
@@ -127,17 +142,9 @@ void cc_mark_matches(GtkWidget *button, gpointer data)
         message(p->desk, "Apply a nonempty result and clear prior marks first.");
         return;
     }
-    for (GtkWidget *w = gtk_widget_get_first_child(p->header); w;
-         w = gtk_widget_get_next_sibling(w)) {
-        if (!GTK_IS_ENTRY(w))
-            continue;
-        const char *applied = p->type == search ? p->path : p->folder_filter;
-        if (strcmp(gtk_editable_get_text(GTK_EDITABLE(w)), applied ? applied : "")) {
-            message(p->desk, "Press Enter to apply the filter before marking all matches.");
-            return;
-        }
-    }
-    GStrv scope = capture(p);
+    if (!cc_result_applied(p))
+        return;
+    GStrv scope = cc_result_scope(p);
     /* Large scopes remain constant-size even on the first and last pages of
      * an index with millions of paths. No full result scan on this action. */
     if (*count > 512) {

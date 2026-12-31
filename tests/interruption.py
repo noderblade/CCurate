@@ -264,6 +264,12 @@ def exercise(tool, case):
         if case != 'linked':
             local = rows('job-progress', 'session', '0', '10')
             assert local[0][3:5] == ['same-revision', 'attention'], local
+            summary = rows('job-progress', 'session', '--states')
+            completed = int(case == 'metadata')
+            assert summary == [local[0], [
+                'states', str(completed), str(completed * len(data)), '0', '0',
+                str(1 - completed), '0', '1', str((1 - completed) * len(data))
+            ]], summary
             expected = {'limited': 'Staging incomplete', 'permissions': 'Bytes checked. Metadata',
                         'bytes': 'Payload verification failed',
                         'metadata': 'Directory metadata incomplete'}[case]

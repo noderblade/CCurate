@@ -7,7 +7,10 @@
  * resolve or access catalog paths, source roots or destination names. */
 int cc_project_decode(FILE *file, uint64_t length, struct cc_project *p, struct cc_error *err);
 int cc_project_encode(FILE *file, struct cc_project *p, uint8_t digest[32]);
+int cc_project_digest(struct cc_project *p, uint8_t digest[32]);
 void cc_project_release(struct cc_project *p);
+int cc_check_selections(struct cc_project *p, void (*escaped)(const char *), struct cc_error *err);
+int cc_approve_selections(struct cc_project *p, struct cc_error *err);
 
 size_t cc_slot_for(struct cc_project *p, const struct cc_key *key);
 int cc_index_item(struct cc_project *p, size_t i, struct cc_error *err);

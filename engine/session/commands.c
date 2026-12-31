@@ -373,13 +373,19 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         return -1;
     if (is("job-progress")) {
         uint64_t offset = 0, limit = 0;
-        bool totals = n && !strcmp(v[n - 1], "--states");
-        if (totals)
+        unsigned options = 0;
+        while (n) {
+            unsigned flag = !strcmp(v[n - 1], "--states") ? CC_JOB_TOTALS
+                            : !strcmp(v[n - 1], "--if-present") ? CC_JOB_IF_PRESENT : 0;
+            if (!flag || (options & flag))
+                break;
+            options |= flag;
             --n;
-        if (n && (n != 2 || cc_decimal(v[0], &offset) || cc_decimal(v[1], &limit))) {
-            return cc_fail(err, "Use job-progress PROJECT [OFFSET LIMIT] [--states]");
         }
-        return cc_job_details(file, p, offset, limit, totals, err);
+        if (n && (n != 2 || cc_decimal(v[0], &offset) || cc_decimal(v[1], &limit))) {
+            return cc_fail(err, "Use job-progress PROJECT [OFFSET LIMIT] [--states] [--if-present]");
+        }
+        return cc_job_details(file, p, offset, limit, options, err);
     }
     /* Verify the frozen revision independently of any now-missing catalogs. */
     if ((is("verify-migration") && n == 1) || (is("job-status") && (n == 1 || n == 3))) {

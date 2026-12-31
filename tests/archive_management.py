@@ -183,16 +183,28 @@ with tempfile.TemporaryDirectory() as work:
     run('archive-names', 'other', *arguments[:-1], uid, expected=1)
     run('archive-names', 'other', uid, 'source/sub', '0', '101', '--verify', identity,
         expected=1)
+    folder_args = [uid, '', '1', '1', '--verify', identity]
+    # The explicitly mapped parent is listed once despite its descendants.
+    parent, summary = run('archive-names', 'other', *folder_args, expected=2).splitlines()
+    assert parent.split('\t')[1:7] == ['dir', uid, 'source', 'drive', 'current', 'unchecked']
+    assert parent.endswith('\tinaccessible') and summary.split('\t')[1:] == ['2', identity, '1', '1']
     absent = run('archive-names', 'other', *arguments, expected=2).splitlines()
     assert absent[0].split('\t')[9] == 'inaccessible' and absent[1].endswith('\t1\t1')
     assert not Path('other/.ccurate/archive.ccr').exists()
     shutil.copytree('archive/current', 'other/current', copy_function=shutil.copy2)
     shutil.copy2('archive/extra', 'other/extra')
+    assert rows('archive-names', 'other', *folder_args)[0][-1] == 'matched'
     checked = rows('archive-names', 'other', *arguments)
     assert checked[0][6] == 'unchecked' and checked[0][9] == 'matched'
     assert not Path('other/.ccurate/archive.ccr').exists()
     run('archive-activate', 'other')
     run('audit', 'other')
+    current_dir = Path('other/current')
+    original_mode = current_dir.stat().st_mode
+    current_dir.chmod(original_mode ^ 0o001)
+    mismatch = run('archive-names', 'other', *folder_args, expected=2)
+    assert mismatch.splitlines()[0].endswith('\tmetadata')
+    current_dir.chmod(original_mode)
     current_file = Path('other/current/sub/two')
     current_file.chmod(current_file.stat().st_mode ^ 0o100)
     mismatch = run('archive-names', 'other', *arguments, expected=2)
@@ -208,3 +220,23 @@ with tempfile.TemporaryDirectory() as work:
     run('archive-import', 'empty', 'bad.ccr', expected=1)
     assert not list(Path('empty').iterdir())
     print('Detached index, original browsing, no overwrite and mandatory live audit passed')
+
+
+with tempfile.TemporaryDirectory() as work:
+    os.chdir(work)
+    Path('drive/empty').mkdir(parents=True)
+    Path('archive').mkdir()
+    run('init', 'p', 'Repeated original folder')
+    uid = scan('p', 'drive')
+    run('add', 'p', uid, 'empty', 'first', 'empty', 'second')
+    run('approve', 'p')
+    first_copy('p', 'archive')
+    identity = rows('archive-names', 'archive')[-1][2]
+    Path('archive/second').rmdir()
+    Path('archive/second').touch()
+    args = [uid, '', '0', '10', '--verify', identity]
+    a, b, totals = run('archive-names', 'archive', *args, expected=2).splitlines()
+    assert a.split('\t')[3:6] == ['empty', 'drive', 'first'] and a.endswith('\tmatched')
+    assert b.split('\t')[3:6] == ['empty', 'drive', 'second'] and b.endswith('\ttype')
+    assert totals.split('\t')[1:] == ['2', identity, '2', '1']
+    print('Repeated empty directory placements and wrong physical type passed')

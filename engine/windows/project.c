@@ -48,6 +48,7 @@ static void summary(const struct cc_project *p, const char *token)
     cc_reader_field("notes", p->notes);
     cc_reader_field("revision", p->revision);
     cc_reader_field("archive", p->archive);
+    printf("undo\t%zu\nredo\t%zu\n", p->history.cursor, p->history.count - p->history.cursor);
     printf("sources\t%zu\nplacements\t%zu\nplanned_bytes\t%" PRIu64
            "\nfiles\t%zu\nempty\t%zu\nexplicit_directories\t%zu\ndecisions\t%zu\n"
            "placements_with_facts\t%zu\nadditional_originals\t%zu\n",

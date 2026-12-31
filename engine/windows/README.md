@@ -4,15 +4,9 @@
 
 ## Run the prebuilt reader
 
-Extract both executables into one directory. Install the runtime dependencies in MSYS2 UCRT64, then start the application from that shell.
+Extract the complete **windows-catalog-reader** artifact. Keep the **bin** and **share** directories together. Start **bin/ccurate-gui.exe** or use **bin/ccurate-reader.exe --help** in a terminal. The Windows GUI requests Cairo by default to support virtual graphics adapters. An explicit GSK_RENDERER environment setting takes precedence.
 
-```sh
-pacman -S --needed mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-zstd mingw-w64-ucrt-x86_64-gtk4
-./ccurate-gui.exe
-./ccurate-reader.exe --help
-```
-
-The commands below assume a source build. When using the prebuilt archive, omit the `out/` component.
+The commands below assume a source build. When using the prebuilt archive, substitute the bin directory for out. A Windows source build can create the same application directory with **make package** from a UCRT64 shell. The build refuses to merge a previous runtime with the new one. The native CI check opens the bundled reader and starts GTK without the UCRT64 binary directory on the search path.
 
 ## Scan a Windows source
 
@@ -72,7 +66,7 @@ The CLI supports the same operation. Use the publication shown by <code>info</co
 .\out\ccurate-reader.exe new-draft C:\Plans\trip.ccp "Trips" --catalog C:\Catalogs\photos.cci TOKEN --place Family Photos/Family
 ~~~
 
-Both commands verify only the explicitly chosen catalogs. Neither opens original files or reconnects a stored binding. The application rejects unverified files and special objects in a placement. Limit very large selections to complete folders where possible, because Windows limits the length of a command line. The draft records portable catalog paths such as <code>/C:/Catalogs/photos.cci</code> with empty source bindings. On Linux, use **Locate catalog** for each source and explicitly bind the live roots before approval and copying. The Linux workspace can undo the selection as one edit. Windows can continue an unapproved draft as a separate version. Approval and execution remain unavailable on Windows.
+Both commands verify only the explicitly chosen catalogs. Neither opens original files or reconnects a stored binding. The application rejects unverified files and special objects in a placement. Limit very large selections to complete folders where possible, because Windows limits the length of a command line. The draft records portable catalog paths such as <code>/C:/Catalogs/photos.cci</code> with empty source bindings. On Linux, use **Locate catalog** for each source and explicitly bind the live roots before copying. The Linux workspace can undo the selection as one edit. Windows can continue or approve an unbound draft as a separate version. Physical copying remains unavailable on Windows.
 
 ### Continue a draft
 
@@ -88,6 +82,33 @@ For example, use the publication from <code>project-info</code> as BASE and the 
 ~~~
 
 Use <code>--remove DESTINATION</code> to omit a placement from the new version. A different project publication or catalog token prevents the edit. Review a replacement catalog in the main workspace first. Approved projects and projects with a bound archive remain read-only in this view.
+
+### Undo, redo and project decisions
+
+When continuing a saved draft, use **Undo saved edit** or **Redo saved edit** to select a point in its placement history. **Review draft** lists the steps, affected placement counts and the first path in each batch. Saving the result to a new file leaves the original edit history intact. New placement edits follow the selected step and cut off the redo branch in the new version. **Undo choice** only cancels a pending change.
+
+Choose a project goal beside the draft fields. **Keep goal** retains the saved choice or uses all content in a new project. In a catalog, select an entry and expand **Project decisions** in Recorded details. Choose reviewed, rejected, tag or collection. For a tag or collection, enter a name and choose the exact path or matching content. Content choices require verified, nonempty files with the same SHA-512 and byte count. **Apply to draft** adds a decision and **Clear in draft** removes it. These controls also attach this catalog if needed. Use **Remove decision** to cancel a pending decision. Rejecting a folder affects its descendants and can block approval of a planned file. Inspect saved choices under **Decisions** in the project.
+
+In the CLI, put <code>--undo COUNT</code> or <code>--redo COUNT</code> immediately after the base publication. Give the goal before attaching catalogs. Place each decision after its catalog. Use <code>on</code> or <code>off</code>. Path choices use the reader's percent escapes. Tag and collection names are literal text.
+
+~~~powershell
+.\out\ccurate-reader.exe preview-draft C:\Plans\review.ccp "Trips" --from C:\Plans\trip.ccp BASE --undo 1 --goal subset --catalog C:\Catalogs\photos.cci TOKEN --review Family on --reject Family off --tag Family/river.jpg content Summer on --collection Family path Trips on
+~~~
+
+Change the command to <code>new-draft</code> to save the reviewed choices. For a decision about a folder or file, choose a path present in the confirmed catalog.
+
+### Approve a saved draft
+
+Save any pending edits first. Open the saved draft and choose **Continue open draft**. Confirm every catalog as described above, choose another unused project filename, then select **Validate for approval**. Review the placements, empty files, source dependencies, alternate paths, metadata counts and any blocked entries. **Approve as new file** repeats validation and saves a verified project with a new revision. Opening either project leaves the other file unchanged.
+
+For the CLI, take BASE from the draft's **project-info** output. Repeat the catalog group for each source. Inspect the validation report and copy its final review value into REVIEW for the same draft, catalogs and project filename.
+
+~~~powershell
+.\out\ccurate-reader.exe review-approval C:\Plans\next.ccp BASE C:\Plans\ready.ccp --catalog C:\Catalogs\photos.cci TOKEN
+.\out\ccurate-reader.exe approve-draft C:\Plans\next.ccp BASE C:\Plans\ready.ccp REVIEW --catalog C:\Catalogs\photos.cci TOKEN
+~~~
+
+Approval records the planned paths, chosen metadata and eligible source occurrences. The same rules apply as in the main workspace. A different project publication, catalog publication, confirmed catalog location or output filename invalidates the review. Offline validation cannot confirm live files, free space or destination compatibility. Check the current sources and run preflight in the main workspace before starting a physical copy. A changed catalog cannot add donors to an approved placement. If the last eligible copy disappears from the current catalogs, review and approve the plan again.
 
 ## Browse in GTK
 

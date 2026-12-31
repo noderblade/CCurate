@@ -139,9 +139,14 @@ endif
 install: all
 	install -d "$(DESTDIR)$(PREFIX)/bin"
 	install -m 755 $(programs) "$(DESTDIR)$(PREFIX)/bin/"
+ifeq ($(OS),Windows_NT)
+package: all
+	bash packaging/windows/package.sh "$(OUT)" dist/CCurate-Windows
+else
 package: all
 	mkdir -p dist
 	tar -czf dist/ccurate-$(shell uname -s)-$(shell uname -m).tar.gz README.md THIRD_PARTY.md packaging/linux docs/nextgen engine/catalog/FORMAT.md engine/project/FORMAT.md engine/windows/README.md -C $(OUT) $(notdir $(programs))
+endif
 clean:
 	$(RM) -r -- "$(OUT)"
 -include $(core:.o=.d) $(cli:.o=.d) $(desktop:.o=.d) $(media:.o=.d)

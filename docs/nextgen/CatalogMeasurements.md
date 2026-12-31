@@ -285,3 +285,11 @@ CC_WORKSPACE_ROUNDS=5 CC_WORKSPACE_ROWS=17000000 CC_WORKSPACE_WORKERS=1 \
 ~~~
 
 The driver checks generated totals and all 45 intersections, last-page names and supplier lists, then opens the saved 25-tab workspace on each restart. After the last process exits, it recomputes the plan and full comparison and requires identical results. Set CC_DESKTOP_TIMEOUT to a number of seconds between 1 and 3600 for instrumentation or slower hosts. This changes the test deadline only.
+
+For deterministic lookup trials, set CC_WORKSPACE_PROBES=1. Each of the two modes uses 1,000 requests over all ten open catalogs, including 200 misses. Every matching row must return the expected full name, length and digest. A private entry must also be absent from the other nine volumes. The trial reports the hit and miss distributions separately.
+
+To reuse ten completed synthetic inputs, set CC_WORKSPACE_ROWS to their row count and CC_WORKSPACE_INPUTS to the ten filenames in volume order, separated by the platform path separator. The driver creates a new temporary project. It does not remove these files. Each input must have been produced by the catalog-scale executable with --volume, its row count and the zero-based volume number.
+
+## Full source replacement
+
+The Linux catalog regression rewrote 1,000 actual files in ten directories on eight successive passes. Each filename had 32 decimal digits. Payloads were distinct and changed on every pass, with length and modification time held constant. Each forced scan produced a new publication under the same source UUID. All eight catalogs measured 110,592 bytes apiece. At every generation the test verified the whole catalog, found the 1,000 new SHA-512 keys exactly once each and checked the absence of all earlier keys. This result excludes archive provenance. Compression varies with the path and metadata distribution.

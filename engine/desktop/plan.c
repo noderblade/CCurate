@@ -1,4 +1,5 @@
 #include "confirmation.h"
+#include "order_watch.h"
 #include "replacement.h"
 
 static void verify_result(struct desk *d, struct page *p, char **lines, const char *error)
@@ -33,6 +34,22 @@ static void preflight(GtkWidget *button, gpointer data);
 
 static void read_local(GtkWidget *button, gpointer data);
 
+static void checkpoint_totals(GtkWidget *box, const char *line)
+{
+    g_auto(GStrv) summary = line ? fields(line, 9) : NULL;
+    if (!summary || strcmp(summary[0], "states"))
+        return;
+    const char *categories[] = {"Recorded finished", "Waiting for a source or child files",
+                                "Pending verification", "Uncertain or failed"};
+    for (guint i = 0; i < G_N_ELEMENTS(categories); ++i) {
+        const char *count = summary[2 * i + 1];
+        g_autofree char *size = size_text(summary[2 * i + 2]);
+        GtkWidget *item = row(box, 6);
+        stretch(caption(item, "sub", "%s", categories[i]));
+        caption(item, i && strcmp(count, "0") ? "gold" : "mono", "%s items    /    %s", count, size);
+    }
+}
+
 static void local_evidence(struct desk *d, struct page *p, char **lines, const char *error)
 {
     GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
@@ -59,6 +76,7 @@ static void local_evidence(struct desk *d, struct page *p, char **lines, const c
     caption(box, "sub", "%s copied    /    %s reused    /    %s folders", result[7], result[9], result[11]);
     caption(box, "sub", "%" G_GUINT64_FORMAT " unfinished    /    %" G_GUINT64_FORMAT " bytes remaining",
             planned - count, bytes - recorded);
+    checkpoint_totals(box, lines[1]);
     caption(box, "gold", "Historical evidence only. Reconnect and verify the current migration.");
     if (count == planned || strcmp(result[3], "same-revision")) {
         return;
@@ -66,6 +84,8 @@ static void local_evidence(struct desk *d, struct page *p, char **lines, const c
     if (!strcmp(result[4], "copying")) {
         caption(box, "gold", "No final checkpoint. These rows may lag behind the archive.");
     }
+    if (d->approved && p->entry)
+        cc_waiting_actions(p, box, NULL);
     GtkWidget *nav = row(box, 8);
     stretch(caption(nav, "small", "UNFINISHED AT LAST CHECKPOINT    /    PAGE %" G_GUINT64_FORMAT,
                     1 + p->offset / job_page));
@@ -126,16 +146,38 @@ static void read_local(GtkWidget *button, gpointer data)
     g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
     g_object_set_data(G_OBJECT(p->box), "checked-target", NULL);
     clear_box(g_object_get_data(G_OBJECT(p->box), "report"));
-    request(p->desk, p, local_evidence, "job-progress", p->desk->project, start, "100", NULL);
+    request(p->desk, p, local_evidence, "job-progress", p->desk->project, start, "100",
+            "--states", NULL);
 }
 
 static void defer_queue(GtkWidget *button, gpointer data)
 {
-    (void)button;
     struct page *p = data;
+    if (p->desk->busy || p->desk->loading) {
+        message(p->desk, "Use Stop copy or check for a running operation.");
+        return;
+    }
+    g_autofree char *source = g_strdup(g_object_get_data(G_OBJECT(button), "supplier"));
+    cc_order_pause(p);
+    stop_directory(p);
+    ++p->serial;
+    g_object_set_data(G_OBJECT(p->box), "checked-target", NULL);
     GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
     clear_box(box);
     caption(box, "sub", "Paused. Reconnect a source and check the target to continue.");
+    cc_source_reads(box, p, source, "Retry");
+}
+
+void cc_waiting_actions(struct page *p, GtkWidget *box, const char *source)
+{
+    caption(box, "sub", "Retry refreshes source needs. Work on available files checks the target "
+                        "for the whole plan. Copying needs a separate confirmation.");
+    GtkWidget *line = row(box, 6);
+    cc_source_reads(line, p, source, "Retry");
+    action(line, "Work on available files", "border", G_CALLBACK(preflight), p);
+    GtkWidget *pause = action(line, "Pause", "border", G_CALLBACK(defer_queue), p);
+    if (source && *source)
+        g_object_set_data_full(G_OBJECT(pause), "supplier", g_strdup(source), g_free);
 }
 
 static void check_queue(GtkWidget *button, gpointer data);
@@ -178,9 +220,12 @@ static void queue_result(struct desk *d, struct page *p, char **lines, const cha
             stretch(link_view(line, d, scan, s[uuid], s[label], "link"));
         else
             stretch(caption(line, "mono", "%s", entry[1]));
-        caption(line, "sub", "%s    /    %s items    /    %s", s && *s[root] ? "Bound" : "Offline",
-                entry[2], size);
-        if (s && !*s[root]) {
+        const char *state = binding_conflict(s) ? "Mount conflict"
+                            : s && *s[root]     ? "Bound"
+                                                : "Offline";
+        caption(line, "sub", "%s    /    %s items    /    %s", state, entry[2], size);
+        cc_source_reads(line, p, entry[1], "Affected outputs");
+        if (s && (!*s[root] || binding_conflict(s))) {
             link_view(line, d, scan, s[uuid], "Locate", "link");
             if (*s[note]) {
                 caption(box, "sub", "%s", s[note]);
@@ -194,14 +239,10 @@ static void queue_result(struct desk *d, struct page *p, char **lines, const cha
     }
     if (next_source) {
         caption(box, "strong", "Most pending bytes on an offline source    /    %s", next_source[label]);
-        caption(box, "sub", "Retry and Work on available files both check the target before copying.");
-        GtkWidget *line = row(box, 6);
-        action(line, "Retry", "border", G_CALLBACK(preflight), p);
-        action(line, "Work on available files", "border", G_CALLBACK(preflight), p);
-        action(line, "Pause", "border", G_CALLBACK(defer_queue), p);
     }
     if (!total)
         return;
+    cc_waiting_actions(p, box, NULL);
     GtkWidget *nav = row(box, 8);
     stretch(caption(nav, "small", "UNFINISHED    /    PAGE %" G_GUINT64_FORMAT,
                     1 + p->offset / job_page));
@@ -219,9 +260,14 @@ static void queue_result(struct desk *d, struct page *p, char **lines, const cha
             continue;
         g_autofree char *size = size_text(entry[2]);
         GtkWidget *line = row(box, 10);
-        stretch(caption(line, "mono", "%s", entry[1]));
+        g_autofree char *display = cc_display_path(entry[1]);
+        const char *status = !strcmp(entry[3], "new")      ? "Pending"
+                             : !strcmp(entry[3], "intent") ? "Started, awaiting verification"
+                             : !strcmp(entry[3], "ready")  ? "Staged, verify publication"
+                                                           : "Approval conflict";
+        stretch(caption(line, "mono", "%s", display));
         caption(line, "sub", "%s", size);
-        caption(line, "gold", "%s", entry[3]);
+        caption(line, "gold", "%s", status);
         if (*entry[4]) {
             g_auto(GStrv) ids = g_strsplit(entry[4], ",", -1);
             g_autoptr(GString) names = g_string_new("Eligible    /    ");
@@ -919,8 +965,8 @@ static void preflight(GtkWidget *button, gpointer data)
         message(d, "Select an absolute path for the target");
         return;
     }
-    if (d->busy) {
-        message(d, "Wait for the current job before checking a destination.");
+    if (d->busy || d->loading || !d->approved) {
+        message(d, "Wait for pending changes and approve the plan before checking a destination.");
         return;
     }
     g_object_set_data(G_OBJECT(p->box), "checked-target", NULL);

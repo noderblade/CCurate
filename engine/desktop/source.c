@@ -357,17 +357,23 @@ static void free_listing(struct listing *list)
 
 static void list_folder(GtkWidget *box, GFile *folder, const char *relative);
 
+static void scope_changed(GtkCheckButton *button, gpointer data);
+
 static void expand_directory(GtkExpander *expander, GParamSpec *spec, gpointer data)
 {
     GtkWidget *box = gtk_expander_get_child(expander);
     (void)spec;
-    if (!gtk_expander_get_expanded(expander) || gtk_widget_get_first_child(box))
+    if (!gtk_expander_get_expanded(expander))
         return;
-    list_folder(box, data, g_object_get_data(G_OBJECT(expander), "relative"));
+    if (gtk_widget_get_first_child(box)) {
+        scope_changed(NULL, GTK_WIDGET(expander));
+    } else if (!g_object_get_data(G_OBJECT(expander), "listing-started")) {
+        g_object_set_data(G_OBJECT(expander), "listing-started", GINT_TO_POINTER(1));
+        list_folder(box, data, g_object_get_data(G_OBJECT(expander), "relative"));
+    }
 }
 
 static void more_files(GtkWidget *button, gpointer data);
-static void scope_changed(GtkCheckButton *button, gpointer data);
 
 static void list_ready(GObject *source, GAsyncResult *result, gpointer data)
 {
@@ -384,7 +390,7 @@ static void list_ready(GObject *source, GAsyncResult *result, gpointer data)
         GtkWidget *line = row(GTK_WIDGET(box), 5);
         GtkWidget *check = put(line, gtk_check_button_new(), NULL);
         g_object_set_data_full(G_OBJECT(check), "exclude", g_strdup(path), g_free);
-        gtk_widget_set_tooltip_text(check, "Exclude from this catalog");
+        g_object_set_data(G_OBJECT(check), "scope-row", GINT_TO_POINTER(1));
         g_signal_connect(check, "toggled", G_CALLBACK(scope_changed), NULL);
         const char *name = g_file_info_get_display_name(info);
         if (g_file_info_get_file_type(info) == G_FILE_TYPE_DIRECTORY) {
@@ -399,12 +405,10 @@ static void list_ready(GObject *source, GAsyncResult *result, gpointer data)
             caption(line, "sub", "%s", name);
         }
     }
-    if (box && !*list->relative && !error) {
-        GtkWidget *tree = gtk_widget_get_parent(GTK_WIDGET(box));
-        if (tree && g_object_get_data(G_OBJECT(tree), "scan-summary")) {
+    if (box) {
+        if (!*list->relative && !error)
             g_object_set_data(box, "ready", GINT_TO_POINTER(1));
-            scope_changed(NULL, tree);
-        }
+        scope_changed(NULL, GTK_WIDGET(box));
     }
     if (box && items) {
         GtkWidget *button =
@@ -496,28 +500,77 @@ static void exclusions(GtkWidget *button, gpointer data)
     }
 }
 
-static void gather(GtkWidget *parent, GPtrArray *args)
+/* A collapsed expander can unparent its child. Retain the checked paths
+ * and show their effect even when a saved rule has no visible row yet. */
+static void collect_checks(GtkWidget *widget, GPtrArray *checks)
 {
-    GtkCheckButton *owner = g_object_get_data(G_OBJECT(parent), "parent-check");
-    if (owner && gtk_check_button_get_active(owner)) {
-        gtk_check_button_set_inconsistent(owner, FALSE);
-        gtk_widget_set_sensitive(parent, FALSE);
-        return;
+    if (g_object_get_data(G_OBJECT(widget), "exclude")) {
+        g_ptr_array_add(checks, widget);
+    } else if (g_object_get_data(G_OBJECT(widget), "parent-check")) {
+        collect_checks(gtk_expander_get_child(GTK_EXPANDER(widget)), checks);
+    } else {
+        for (GtkWidget *child = gtk_widget_get_first_child(widget); child;
+             child = gtk_widget_get_next_sibling(child))
+            collect_checks(child, checks);
     }
-    guint before = args->len;
-    const char *path = g_object_get_data(G_OBJECT(parent), "exclude");
-    if (path && gtk_check_button_get_active(GTK_CHECK_BUTTON(parent)))
-        g_ptr_array_add(args, (gpointer)path);
-    if (owner) {
-        /* GTK unparents the content of a collapsed expander. Its selections
-         * still belong to this scan, even while the rows are hidden. */
-        gather(gtk_expander_get_child(GTK_EXPANDER(parent)), args);
-        gtk_widget_set_sensitive(parent, TRUE);
-        gtk_check_button_set_inconsistent(owner, args->len != before);
-    } else
-        for (GtkWidget *w = gtk_widget_get_first_child(parent); w;
-             w = gtk_widget_get_next_sibling(w))
-            gather(w, args);
+}
+
+static void gather(GtkWidget *tree, GPtrArray *args)
+{
+    g_autoptr(GPtrArray) checks = g_ptr_array_new();
+    g_autoptr(GHashTable) rules = g_hash_table_new(g_str_hash, g_str_equal);
+    g_autoptr(GHashTable) mixed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    collect_checks(tree, checks);
+    for (guint i = 0; i < checks->len; ++i) {
+        GtkCheckButton *check = g_ptr_array_index(checks, i);
+        if (!gtk_check_button_get_active(check))
+            continue;
+        char *path = g_object_get_data(G_OBJECT(check), "exclude");
+        g_hash_table_insert(rules, path, check);
+        g_autofree char *copy = g_strdup(path);
+        for (char *slash = strrchr(copy, '/'); slash; slash = strrchr(copy, '/')) {
+            *slash = 0;
+            if (!g_hash_table_add(mixed, g_strdup(copy)))
+                break;
+        }
+    }
+    for (guint i = 0; i < checks->len; ++i) {
+        GtkCheckButton *check = g_ptr_array_index(checks, i);
+        char *path = g_object_get_data(G_OBJECT(check), "exclude");
+        GtkCheckButton *owner = g_hash_table_lookup(rules, path);
+        gboolean inherited = FALSE;
+        g_autofree char *copy = g_strdup(path);
+        for (char *slash = strrchr(copy, '/'); slash; slash = strrchr(copy, '/')) {
+            *slash = 0;
+            if (g_hash_table_contains(rules, copy)) {
+                inherited = TRUE;
+                break;
+            }
+        }
+        if (!inherited && owner == check)
+            g_ptr_array_add(args, path);
+        if (!g_object_get_data(G_OBJECT(check), "scope-row"))
+            continue;
+        gboolean partial = !inherited && !owner && g_hash_table_contains(mixed, path);
+        gboolean saved = owner && owner != check;
+        const char *state = inherited ? "Inherited" : saved ? "Saved" : partial ? "Mixed"
+                                                     : owner ? "Excluded" : "Included";
+        const char *hint = inherited ? "A parent folder excludes this path"
+                           : saved ? "Uncheck the saved exclusion below to include this path"
+                           : partial ? "Only some paths below this folder are excluded"
+                           : owner ? "Uncheck to include this path"
+                                   : "Check to exclude this path";
+        gtk_check_button_set_inconsistent(check, partial);
+        gtk_widget_set_sensitive(GTK_WIDGET(check), !inherited && !saved);
+        if (g_strcmp0(state, gtk_check_button_get_label(check))) {
+            gtk_check_button_set_label(check, state);
+            gtk_widget_set_tooltip_text(GTK_WIDGET(check), hint);
+            g_autofree char *display = cc_display_path(path);
+            g_autofree char *text = g_strdup_printf("%s    %s", state, display);
+            gtk_accessible_update_property(GTK_ACCESSIBLE(check), GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                           text, -1);
+        }
+    }
 }
 
 static void scope_changed(GtkCheckButton *button, gpointer data)
@@ -578,13 +631,6 @@ static void start_scan(GtkWidget *button, gpointer data)
     g_ptr_array_add(args, (gpointer)value(button, "name"));
     g_ptr_array_add(args, (gpointer)value(button, "comment"));
     gather(tree, args);
-    g_autoptr(GHashTable) seen = g_hash_table_new(g_str_hash, g_str_equal);
-    guint out = 7;
-    for (guint i = 7; i < args->len; ++i) {
-        if (g_hash_table_add(seen, args->pdata[i]))
-            args->pdata[out++] = args->pdata[i];
-    }
-    g_ptr_array_set_size(args, out);
     g_ptr_array_add(args, NULL);
     guint before = d->job_token;
     submit(d, NULL, changed, (const char **)args->pdata);

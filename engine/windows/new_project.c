@@ -2,6 +2,7 @@
  * line. It neither follows recorded bindings nor opens source files. */
 #include "reader.h"
 #include "../project/portable.h"
+#include "../project/decisions.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -149,6 +150,111 @@ static int attach_catalog(struct cc_project *p, const char *file, const char *to
     return 0;
 }
 
+static int publish_project(struct cc_project *p, const char *path, bool preview,
+                           struct cc_error *err)
+{
+#ifdef _WIN32
+    return cc_windows_save_draft(p, path, preview, err);
+#else
+    return save_draft(p, path, preview, err);
+#endif
+}
+
+static FILE *open_draft(const char *file, const char *publication, struct cc_project *p,
+                        struct cc_error *err)
+{
+    FILE *base = cc_open_project_image(file, p, err);
+    if (!base)
+        return NULL;
+    char digest[65];
+    cc_hex(p->prior, sizeof(p->prior), digest);
+    if (strcmp(digest, publication))
+        cc_fail(err, "The saved project changed. Reopen it before editing");
+    else if (p->approved || *p->archive)
+        cc_fail(err, "Only unapproved drafts without a bound archive can be continued");
+    else
+        return base;
+    fclose(base);
+    return NULL;
+}
+
+/* Resolve every explicit link before replaying history. Undo can restore
+ * a preferred origin and must recheck it against the confirmed catalog. */
+struct draft_change {
+    char **args;
+    char *source;
+    int width;
+};
+
+static int option_width(const char *op, bool continuing, bool linked)
+{
+    if (!strcmp(op, "--catalog"))
+        return 3;
+    if (linked) {
+        if (!strcmp(op, "--place") || !strcmp(op, "--review") || !strcmp(op, "--reject"))
+            return 3;
+        if (!strcmp(op, "--tag") || !strcmp(op, "--collection"))
+            return 5;
+    } else {
+        if (!strcmp(op, "--notes") || !strcmp(op, "--folder") || !strcmp(op, "--goal") ||
+            (continuing && !strcmp(op, "--remove")))
+            return 2;
+        if (continuing && !strcmp(op, "--move"))
+            return 3;
+    }
+    return 0;
+}
+
+static int draft_edit(struct cc_project *p, const struct draft_change *change, struct cc_error *err)
+{
+    char **args = change->args;
+    if (!strcmp(args[0], "--notes")) {
+        free(p->notes);
+        p->notes = strdup(args[1]);
+        return p->notes ? 0 : cc_fail(err, "Cannot store project notes");
+    }
+    if (!strcmp(args[0], "--goal"))
+        return cc_set_goal(p, args[1], err);
+    if (cc_reader_path(args[1], err))
+        return -1;
+    if (change->source) {
+        int id = cc_source_id(p, change->source);
+        struct cc_entry e = {0};
+        if (id < 0 || cc_lookup(p->sources[id].catalog, args[1], &e, err))
+            return cc_fail(err, "Cannot locate the selected entry");
+        int rc = cc_set_decision(p, args[0] + 2, id, &e, change->width - 2, args + 2, err);
+        cc_entry_clear(&e);
+        return rc;
+    }
+    if (!strcmp(args[0], "--folder"))
+        return cc_plan_mkdir(p, args[1], err);
+    char *dest = !strcmp(args[0], "--move") ? args[2] : NULL;
+    if (dest && cc_reader_path(dest, err))
+        return -1;
+    return cc_plan_edit(p, args[1], dest, err);
+}
+
+static void preview_step(const struct cc_project *p, bool redo)
+{
+    const struct cc_history *history = &p->history;
+    if (redo ? history->cursor == history->count : !history->cursor)
+        return;
+    const struct cc_delta *d = history->edits + (redo ? history->cursor : history->cursor - 1);
+    static const char *const operation[] = {"", "Remove", "Restore", "Rename",
+                                            "Change origin", "Replace"};
+    const char *first = d->op == CC_EDIT_RESTORE ? d->saved[0].dest :
+                        d->op == CC_EDIT_RENAME ? d->from : p->items[d->spans[0].first].dest;
+    printf("history\t%s\t%s\t%zu\t", redo ? "Redo" : "Undo", operation[d->op], d->n);
+    cc_reader_escape(first);
+    if (d->op == CC_EDIT_RENAME) {
+        fputs(" -> ", stdout);
+        cc_reader_escape(d->to);
+    } else if (d->n > 1) {
+        fputs(" ...", stdout);
+    }
+    putchar('\n');
+}
+
 int cc_new_draft(bool preview, int n, char **args, struct cc_error *err)
 {
     if (n < 2 || !*args[1])
@@ -156,22 +262,23 @@ int cc_new_draft(bool preview, int n, char **args, struct cc_error *err)
     struct cc_project p = {0};
     struct cc_batch batch = {.preview = preview, .limit = 20};
     char **pairs = calloc((size_t)n, sizeof(*pairs));
+    struct draft_change *changes = calloc((size_t)n, sizeof(*changes));
     char *active = NULL;
-    int count = 0, rc = 0, i = 2;
+    int count = 0, edits = 0, rc = 0, i = 2;
+    uint64_t steps = 0;
+    bool redo = false;
     FILE *base = NULL;
     if (n >= 5 && !strcmp(args[2], "--from")) {
-        base = cc_open_project_image(args[3], &p, err);
-        if (!base) {
+        base = open_draft(args[3], args[4], &p, err);
+        if (!base)
             rc = -1;
-        } else {
-            char digest[65];
-            cc_hex(p.prior, sizeof(p.prior), digest);
-            if (strcmp(digest, args[4]))
-                rc = cc_fail(err, "The saved project changed. Reopen it before editing");
-            else if (p.approved || *p.archive)
-                rc = cc_fail(err, "Only unapproved drafts without a bound archive can be continued");
-        }
         i = 5;
+        if (!rc && n >= 7 && (!strcmp(args[i], "--undo") || !strcmp(args[i], "--redo"))) {
+            redo = !strcmp(args[i], "--redo");
+            if (cc_reader_decimal(args[i + 1], &steps) || !steps || steps > CC_MAX_EDITS)
+                rc = cc_fail(err, "Choose a positive number of saved edits to reverse");
+            i += 2;
+        }
     } else {
         p.notes = strdup("");
         p.layout = strdup("");
@@ -179,30 +286,13 @@ int cc_new_draft(bool preview, int n, char **args, struct cc_error *err)
     if (!rc) {
         free(p.name);
         p.name = strdup(args[1]);
-        if (!p.name || !p.notes || !p.layout || !pairs || cc_uuid(p.revision, err))
+        if (!p.name || !p.notes || !p.layout || !pairs || !changes || cc_uuid(p.revision, err))
             rc = cc_fail(err, "Cannot prepare the draft");
     }
     while (!rc && i < n) {
-        bool remove = !strcmp(args[i], "--remove");
-        bool folder = !strcmp(args[i], "--folder");
-        bool notes = !strcmp(args[i], "--notes");
-        int width = remove || folder || notes ? 2 : 3;
-        if (n - i < width) {
-            rc = cc_fail(err, "Supply complete catalog, edit and placement arguments");
-        } else if (!active && notes) {
-            free(p.notes);
-            p.notes = strdup(args[i + 1]);
-            if (!p.notes)
-                rc = cc_fail(err, "Cannot store project notes");
-        } else if (!active && folder) {
-            if (cc_reader_path(args[i + 1], err) || cc_plan_mkdir(&p, args[i + 1], err))
-                rc = -1;
-        } else if (base && !active && (remove || !strcmp(args[i], "--move"))) {
-            char *dest = remove ? NULL : args[i + 2];
-            if (cc_reader_path(args[i + 1], err) || (dest && cc_reader_path(dest, err)))
-                rc = -1;
-            else
-                rc = cc_plan_edit(&p, args[i + 1], dest, err);
+        int width = option_width(args[i], base != NULL, active != NULL);
+        if (!width || n - i < width) {
+            rc = cc_fail(err, "Supply complete edits first, then catalog groups and path choices");
         } else if (!strcmp(args[i], "--catalog")) {
             rc = attach_catalog(&p, args[i + 1], args[i + 2], &active, err);
         } else if (active && !strcmp(args[i], "--place")) {
@@ -214,18 +304,26 @@ int cc_new_draft(bool preview, int n, char **args, struct cc_error *err)
             pairs[count++] = args[i + 1];
             pairs[count++] = args[i + 2];
         } else {
-            rc = cc_fail(err, "Edit saved paths first, then attach catalogs before adding files");
+            changes[edits++] = (struct draft_change){args + i, active, width};
         }
         i += width;
     }
     for (size_t j = 0; !rc && j < p.count; ++j)
         if (!p.sources[j].catalog)
             rc = cc_fail(err, "Confirm the catalog for source %s before saving", p.sources[j].uuid);
+    for (uint64_t j = 0; !rc && j < steps; ++j) {
+        if (preview)
+            preview_step(&p, redo);
+        rc = cc_plan_swap(&p, redo, err);
+    }
+    for (int j = 0; !rc && j < edits; ++j)
+        rc = draft_edit(&p, changes + j, err);
     if (!rc && count)
         rc = cc_plan_mixed(&p, &batch, count, pairs, err);
     if (!rc && preview) {
         printf("draft\t%zu\t%zu\t%llu\t%zu\n", p.count, p.n,
                (unsigned long long)p.planned_bytes, p.duplicates);
+        printf("decisions\t%zu\n", p.n_decisions);
         size_t empty = 0, directories = 0;
         for (size_t j = 0; j < p.n; ++j) {
             empty += p.items[j].kind == CC_FILE && !p.items[j].key.size;
@@ -242,17 +340,80 @@ int cc_new_draft(bool preview, int n, char **args, struct cc_error *err)
             putchar('\n');
         }
     }
-    if (!rc) {
-#ifdef _WIN32
-        rc = cc_windows_save_draft(&p, args[0], preview, err);
-#else
-        rc = save_draft(&p, args[0], preview, err);
-#endif
-    }
+    if (!rc)
+        rc = publish_project(&p, args[0], preview, err);
     if (base)
         fclose(base);
     cc_batch_clear(&batch);
     cc_project_release(&p);
     free(pairs);
+    free(changes);
+    return rc;
+}
+
+/* Tie the second step to the saved draft, the complete approved image
+ * including frozen facts and confirmed catalog locations, and both file
+ * names. Assign a new revision only after matching the reviewed image. */
+static int approval_token(struct cc_project *p, const char *base, const char *target,
+                          char token[65], struct cc_error *err)
+{
+    uint8_t fields[4][32], digest[32];
+    memcpy(fields[0], p->prior, 32);
+    if (cc_project_digest(p, fields[1]) || cc_sha256(base, strlen(base), fields[2]) ||
+        cc_sha256(target, strlen(target), fields[3]) || cc_sha256(fields, sizeof(fields), digest))
+        return cc_fail(err, "Cannot identify the reviewed project");
+    cc_hex(digest, sizeof(digest), token);
+    return 0;
+}
+
+int cc_review_approval(bool preview, int n, char **args, struct cc_error *err)
+{
+    int first = preview ? 3 : 4;
+    if (n < first || (n - first) % 3)
+        return cc_fail(err, "Supply the draft publication, output file and complete catalog links");
+    struct cc_project p = {0};
+    FILE *base = open_draft(args[0], args[1], &p, err);
+    int rc = -1;
+    if (!base)
+        goto done;
+    size_t links = p.count;
+    if ((size_t)(n - first) / 3 != links) {
+        cc_fail(err, "Confirm every linked catalog before approval");
+        goto done;
+    }
+    for (int i = first; i < n; i += 3) {
+        char *active;
+        if (strcmp(args[i], "--catalog")) {
+            cc_fail(err, "Save any project edits separately before approval");
+            goto done;
+        }
+        if (attach_catalog(&p, args[i + 1], args[i + 2], &active, err))
+            goto done;
+        if (p.count != links) {
+            cc_fail(err, "A catalog does not belong to this draft");
+            goto done;
+        }
+    }
+    char token[65];
+    if (cc_check_selections(&p, cc_reader_escape, err) || cc_approve_selections(&p, err) ||
+        approval_token(&p, args[0], args[2], token, err))
+        goto done;
+    if (!preview) {
+        if (strcmp(token, args[3])) {
+            cc_fail(err, "The approval review changed. Validate the saved draft again");
+            goto done;
+        }
+        if (cc_uuid(p.revision, err))
+            goto done;
+    }
+    rc = publish_project(&p, args[2], preview, err);
+    if (!rc && preview) {
+        printf("planned_bytes\t%llu\n", (unsigned long long)p.planned_bytes);
+        cc_reader_field("review", token);
+    }
+done:
+    if (base)
+        fclose(base);
+    cc_project_release(&p);
     return rc;
 }

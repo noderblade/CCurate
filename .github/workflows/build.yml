@@ -58,6 +58,8 @@ jobs:
         timeout-minutes: 9
         run: |
           xvfb-run -a -s '-screen 0 1600x900x24' make check-desktop-jobs
+          make out/catalog-scale
+          CC_WORKSPACE_ROWS=4097 CC_WORKSPACE_PROBES=1 xvfb-run -a -s '-screen 0 1600x900x24' python3 tests/desktop_jobs.py out --workspace-only
           xvfb-run -a -s '-screen 0 1600x900x24' make check-desktop
           xvfb-run -a -s '-screen 0 1280x720x24' python3 tests/next_gui_e2e.py out --home
           xvfb-run -a -s '-screen 0 1280x800x24' python3 tests/next_gui_e2e.py out --scale
@@ -123,10 +125,12 @@ jobs:
           GSK_RENDERER=cairo GTK_A11Y=none out/ccurate-gui.exe --smoke
           GSK_RENDERER=cairo GTK_A11Y=none make check-reader-gui
 
+      - name: Stage and start the GTK bundle without the MSYS2 runtime path
+        run: |
+          make package
+          bash tests/windows_bundle.sh dist/CCurate-Windows fixture/offline.cci
       - uses: actions/upload-artifact@v4
         with:
           name: windows-catalog-reader
-          path: |
-            out/ccurate-reader.exe
-            out/ccurate-gui.exe
+          path: dist/CCurate-Windows/
           if-no-files-found: error

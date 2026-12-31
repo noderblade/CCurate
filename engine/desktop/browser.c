@@ -156,7 +156,6 @@ static void mark_state(struct page *p)
         gtk_button_set_label(GTK_BUTTON(p->apply), "F5    Review all matches");
         gtk_widget_set_sensitive(p->entry, FALSE);
         gtk_widget_set_visible(g_object_get_data(G_OBJECT(p->review), "marked-paths"), FALSE);
-        gtk_widget_set_visible(g_object_get_data(G_OBJECT(p->review), "summary-anchor"), FALSE);
         return;
     }
     gtk_button_set_label(GTK_BUTTON(p->apply), n ? "F5    Review marked" : "F5    Add to plan");
@@ -2893,6 +2892,7 @@ void browse(struct page *p)
         char **a = lookup(d, p->id), **b = lookup(d, p->path);
         caption(bar, "strong", "%s    /    %s", a[label],
                 b ? b[label] : "One source, outside plan");
+        report_menu(p, bar);
         if (b)
             request(d, p, listing, "pair", d->project, p->id, p->path, sort, offset, "100", NULL);
         else if (!*p->path)
@@ -2908,8 +2908,8 @@ void browse(struct page *p)
         saved_searches(p, bar, query);
         cc_usage_button(bar, p);
         gtk_widget_grab_focus(query);
+        report_menu(p, bar);
         if (*p->path) {
-            report_menu(p, bar);
             g_autoptr(GString) expression = search_expression(p->path);
             request(d, p, listing, "search", d->project, expression->str, sort, offset, "100",
                     NULL);

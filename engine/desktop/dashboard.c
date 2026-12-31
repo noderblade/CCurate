@@ -705,6 +705,8 @@ static void compare_rows(struct desk *d, struct page *p, char **lines)
             partial |= missing_catalog(s) || strcmp(s[pending], "0");
         }
     }
+    if (available == selected)
+        report_menu(p, p->header);
     if (available < selected) {
         caption(box, "gold",
                 "%u of %u checked catalogs available. Missing contributions are unknown.",
@@ -1708,8 +1710,6 @@ void dashboard(struct page *p)
                 caption(p->content, "gold", "Select at least one source");
             return;
         }
-        if (available == selected)
-            report_menu(p, p->header);
         g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
         g_ptr_array_insert(args, 3, "--sets");
         g_ptr_array_insert(args, 4, offset);

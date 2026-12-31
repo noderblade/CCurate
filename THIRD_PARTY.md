@@ -14,4 +14,7 @@ Raven is preserved for evaluation only and is excluded from all build targets.
 The nextgen application links the system versions of OpenSSL libcrypto,
 libzstd and GTK 4 with its platform dependencies. The media reader uses
 GdkPixbuf, Poppler GLib, FFmpeg and libarchive. Their licenses apply when redistributing
-software built with them. The repository does not bundle these libraries.
+software built with them. The repository does not contain copies of these libraries. The Windows CI
+artifact stages the UCRT64 runtime beside the executables. It includes
+the toolchain notices in share/licenses and the UCRT64 package versions
+in build-packages.txt.

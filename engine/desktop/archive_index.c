@@ -99,6 +99,8 @@ static const char *check_label(const char *state)
         return "Matches recorded facts";
     if (!strcmp(state, "inaccessible"))
         return "Missing or inaccessible copy";
+    if (!strcmp(state, "type"))
+        return "Expected a folder";
     if (!strcmp(state, "content"))
         return "Content check failed";
     if (!strcmp(state, "metadata"))
@@ -133,10 +135,9 @@ static void names_ready(struct desk *d, struct page *p, char **lines, const char
         return;
     }
     clear_box(list);
-    gboolean complete = FALSE, files_shown = FALSE;
+    gboolean complete = FALSE, mappings = FALSE, folders = FALSE;
     for (size_t i = 0; lines && lines[i]; ++i) {
         complete |= g_str_has_prefix(lines[i], "page\t");
-        files_shown |= g_str_has_prefix(lines[i], "name\tfile\t");
     }
     if (!complete) {
         caption(list, "gold", "%s", error ? error : "Read the original names again.");
@@ -170,23 +171,24 @@ static void names_ready(struct desk *d, struct page *p, char **lines, const char
             }
             g_object_set_data_full(obj, "archive-uuid", g_strdup(entry[2]), g_free);
             caption(summary, "mono", "Archive    %s", entry[2]);
-            if (files_shown) {
+            if (mappings) {
                 GtkWidget *verify = link_folder(nav, "Verify this page", p, scope[1], scope[2],
                                                 offset);
                 g_object_set_data_full(G_OBJECT(verify), "verify", g_strdup(entry[2]), g_free);
             }
             if (g_strv_length(entry) >= 5) {
                 caption(summary, error ? "gold" : "mint",
-                        "Visible file mappings    /    %s checked    /    %s need attention",
-                        entry[3], entry[4]);
-                caption(summary, "sub", "One check per distinct output. Folders and other pages "
-                                        "are outside this check. Imports stay inactive.");
+                        "%s    /    %s checked    /    %s need attention",
+                        folders ? "Visible mappings" : "Visible file mappings", entry[3], entry[4]);
+                caption(summary, "sub", "One check per distinct output. Implied parents and other "
+                                        "pages are outside this check. Imports stay inactive.");
             }
             continue;
         }
         if (strcmp(entry[0], "name") || g_strv_length(entry) < 9) {
             continue;
         }
+        mappings |= *entry[5] != 0;
         GtkWidget *line = row(list, 8);
         g_autofree char *name = cc_display_path(entry[3]);
         if (!strcmp(entry[1], "source")) {
@@ -196,6 +198,14 @@ static void names_ready(struct desk *d, struct page *p, char **lines, const char
         } else if (!strcmp(entry[1], "dir")) {
             g_autofree char *path = g_strconcat(scope[2], *scope[2] ? "/" : "", entry[3], NULL);
             link_folder(line, name, p, entry[2], path, 0);
+            if (*entry[5]) {
+                folders = TRUE;
+                g_autofree char *target_path = cc_display_path(entry[5]);
+                stretch(caption(line, "mono", "→ %s", target_path));
+                if (entry[9])
+                    caption(line, !strcmp(entry[9], "matched") ? "mint" : "gold",
+                            "%s", check_label(entry[9]));
+            }
         } else {
             g_autofree char *path = cc_display_path(entry[5]);
             g_autofree char *bytes = size_text(entry[7]);
@@ -261,7 +271,7 @@ static void load_names(GtkWidget *button, gpointer data)
     clear_box(list);
     if (verify) {
         GtkWidget *bar = row(list, 6);
-        caption(bar, "sub", "Checking visible files against the archive…");
+        caption(bar, "sub", "Checking visible mappings against the archive…");
         action(bar, "Cancel page check", "border", G_CALLBACK(cancel_page_check), p);
     } else {
         caption(list, "sub", "Reading original names…");

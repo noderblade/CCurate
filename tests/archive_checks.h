@@ -49,6 +49,27 @@ static void check_folder_picker(struct page *queue, const char *target_path)
     g_assert_cmpstr(gtk_editable_get_text(entry), ==, target_path);
 }
 
+static void check_waiting_controls(struct page *queue)
+{
+    click(queue, "Affected outputs");
+    await_widget(queue, "101 OUTPUTS    /    Primary", FALSE);
+    g_assert_nonnull(find_widget(queue->content, "Locate", TRUE));
+    g_assert_nonnull(g_object_get_data(G_OBJECT(queue->box), "follow-order"));
+    click(queue, "Pause");
+    await_widget(queue, "Paused. Reconnect", FALSE);
+    g_assert_null(g_object_get_data(G_OBJECT(queue->box), "follow-order"));
+    g_assert_null(g_object_get_data(G_OBJECT(queue->box), "checked-target"));
+    g_assert_false(queue->desk->busy);
+    click(queue, "Retry");
+    await_widget(queue, "101 OUTPUTS    /    Primary", FALSE);
+    g_assert_null(find_widget(queue->content, "Start or resume copy", TRUE));
+    click(queue, "Work on available files");
+    await_widget(queue, "Write the approved plan", FALSE);
+    click(queue, "Release target");
+    g_assert_null(g_object_get_data(G_OBJECT(queue->box), "checked-target"));
+    g_assert_false(queue->desk->busy);
+}
+
 static void check_live_comparison(struct page *physical, const char *target_path)
 {
     g_autofree char *item = g_build_filename(target_path, "Sorted", "result-000", NULL);

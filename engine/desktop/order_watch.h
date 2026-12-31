@@ -3,6 +3,9 @@
 
 #include "ui.h"
 
+GtkWidget *cc_source_reads(GtkWidget *box, struct page *p, const char *id, const char *title);
+void cc_waiting_actions(struct page *p, GtkWidget *box, const char *source);
+void cc_order_pause(struct page *p);
 void cc_order_panel(struct page *p, GtkWidget *box, GtkWidget *slots);
 void cc_order_event(struct desk *d, const char *verb, const char *target, gboolean starting,
                     int result);

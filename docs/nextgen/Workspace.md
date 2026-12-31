@@ -132,3 +132,7 @@ In the folder tree, press **Ctrl+S** to choose an order and **Ctrl+Shift+S** to 
 Use **Right** or **Space** on a tree entry to expand its children. **Right** on an expanded entry focuses its first child. **Left** collapses the branch or returns to its parent. **Enter** opens the folder or shows a file's locations. **Ctrl+Enter** reveals the focused entry in Files or the virtual output. **Ctrl+D** focuses the chart details. **Tab** moves between a focused branch and its details. **Shift+Tab** leaves the pair in reverse focus order.
 
 The chart and tree show the share of the parent in the active measure, either bytes or file count. Hovering over a branch leaves the selected path intact. Click **Up**, press **Backspace**, or click the center of the rings to go up one level. **Alt+Left** returns to the preceding chart scope when a drill-down skipped intermediate levels.
+
+## Reviewing the scope of a new scan
+
+Use **Review exclusions** to load the first page. Expand a folder or load the next page without starting a scan. Check a path to exclude it. **Mixed** means there are narrower exclusions below that folder. **Inherited** means a checked parent already covers the path. Clear that parent to see the individual choices again. **Saved** means an earlier scan attempt supplied a rule. Clear **Keep saved exclusion** to remove that rule. A collapsed branch keeps its choices.

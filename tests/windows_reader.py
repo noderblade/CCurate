@@ -363,6 +363,16 @@ def check_native_scan(reader):
             summary["publication"], "--catalog", updated, new["publication"], "--catalog",
             second, dict(run(reader, "info", second))["publication"], fail=True)
         assert not (Path(work) / "replaced.ccp").exists()
+        approved = Path(work) / "approved.ccp"
+        links = [*attached, "--catalog", second, dict(run(reader, "info", second))["publication"]]
+        base = [draft, summary["publication"], approved]
+        run(reader, "review-approval", *base, *attached, *attached, fail=True)
+        run(reader, "review-approval", *base, "--catalog", updated, new["publication"],
+            *links[3:], fail=True)
+        review = run(reader, "review-approval", *base, *links)
+        assert review[0][0:3] == ["validation", "1", "0"] and review[0][-1] == "1", review
+        run(reader, "approve-draft", *base, review[-1][1], *links)
+        assert dict(run(reader, "project-info", approved))["state"] == "approved"
         print("Native scan, refresh, rehash, busy file retry and no-replace publication passed.")
 
 
@@ -395,6 +405,30 @@ def check_draft(reader, catalog, token, encoded):
         run(reader, "project-show", draft, encoded)
         run(reader, "project-show", draft, "Other", fail=True)
         run(reader, "project-show", draft, "Selected/first")
+        approved = Path(work) / "approved.ccp"
+        base = [draft, summary["publication"], approved]
+        links = attached[2:]
+        run(reader, "review-approval", *base, fail=True)
+        run(reader, "review-approval", draft, "wrong", approved, *links, fail=True)
+        run(reader, "review-approval", *base, "--catalog", catalog, "obsolete", fail=True)
+        review = run(reader, "review-approval", *base, *links)
+        assert review[0][:6] == ["validation", "304", "0", "1", "0", "1"], review
+        assert review[-1][0] == "review" and len(review[-1][1]) == 64, review
+        ticket = review[-1][1]
+        run(reader, "approve-draft", *base, "bad", *links, fail=True)
+        other = Path(work) / "other.ccp"
+        run(reader, "approve-draft", *base[:2], other, ticket, *links, fail=True)
+        moved = Path(work) / "relocated.cci"
+        shutil.copyfile(catalog, moved)
+        run(reader, "approve-draft", *base, ticket, "--catalog", moved, token, fail=True)
+        assert not approved.exists() and not other.exists()
+        run(reader, "approve-draft", *base, ticket, *links)
+        saved = dict(run(reader, "project-info", approved))
+        assert saved["state"] == "approved" and saved["revision"] != summary["revision"]
+        assert len(run(reader, "project-origins", approved, "Selected/first")) == 3
+        run(reader, "approve-draft", *base, ticket, *links, fail=True)
+        run(reader, "review-approval", approved, saved["publication"], other, *links, fail=True)
+        assert draft.read_bytes() == data and not other.exists()
         continued = Path(work) / "continued.ccp"
         base = [continued, "Continued", "--from", draft, summary["publication"]]
         run(reader, "new-draft", *base, fail=True)
@@ -416,6 +450,44 @@ def check_draft(reader, catalog, token, encoded):
         run(reader, "project-show", continued, "Images/photo-299", fail=True)
         run(reader, "project-show", continued, "Selected/zero", fail=True)
         run(reader, "project-show", continued, "other")
+        saved = continued.read_bytes()
+        restored = Path(work) / "restored.ccp"
+        step = [restored, "Reversed", "--from", continued, next_summary["publication"]]
+        run(reader, "new-draft", *step, "--undo", "5", *links, fail=True)
+        run(reader, "new-draft", *step, "--undo", "2", fail=True)
+        run(reader, "new-draft", *step, "--undo", "2", "--goal", "wrong", *links, fail=True)
+        run(reader, "new-draft", *step, "--undo", "2", *links,
+            "--tag", "empty", "content", "Invalid", "on", fail=True)
+        assert not restored.exists()
+        changes = [*step, "--undo", "2", "--goal", "subset", *links,
+                   "--review", encoded, "on", "--reject", "dir", "on",
+                   "--tag", alternate, "content", "Both paths", "on",
+                   "--collection", alternate, "path", "One path", "on"]
+        assert ["decisions", "4"] in run(reader, "preview-draft", *changes)
+        run(reader, "new-draft", *changes)
+        assert continued.read_bytes() == saved
+        state = dict(run(reader, "project-info", restored))
+        assert state["undo"] == "2" and state["redo"] == "2" and state["goal"] == "subset"
+        run(reader, "project-show", restored, "Selected/zero")
+        run(reader, "project-show", restored, "other", fail=True)
+        rows = run(reader, "project-decisions", restored)[1:]
+        assert {r[0] for r in rows} == {"review", "reject", "tag", "collection"}
+        assert next(r for r in rows if r[0] == "review")[2] == encoded
+        assert next(r for r in rows if r[0] == "tag")[1:3] == ["content", digest]
+        blocked = run(reader, "review-approval", restored, state["publication"],
+                      Path(work) / "blocked.ccp", *links, fail=True)
+        assert len([r for r in blocked if r[0] == "invalid"]) == 100
+        assert not any(r[0] == "review" for r in blocked)
+        redone = Path(work) / "redone.ccp"
+        repeat = [redone, "Reapplied", "--from", restored, state["publication"], "--redo", "2",
+                  *links, "--review", encoded, "off", "--reject", "dir", "off",
+                  "--tag", original, "content", "Both paths", "off",
+                  "--collection", alternate, "path", "One path", "off"]
+        run(reader, "new-draft", *repeat)
+        state = dict(run(reader, "project-info", redone))
+        assert state["undo"] == "4" and state["redo"] == "0" and state["decisions"] == "0"
+        run(reader, "project-show", redone, "other")
+        run(reader, "project-show", redone, "Selected/zero", fail=True)
         run(reader, "new-draft", Path(work) / "empty.ccp", "Empty")
         assert dict(run(reader, "project-info", Path(work) / "empty.ccp"))["sources"] == "0"
         folders = Path(work) / "folders.ccp"
@@ -459,11 +531,38 @@ def check_draft_facts(reader, cli):
         assert after == dict(before, destination="Next"), after
         assert dict(run(reader, "project-info", continued))["notes"] == "notes"
         assert run(reader, "project-decisions", project) == run(reader, "project-decisions", continued)
+        approved = Path(work) / "approved.ccp"
+        base = [continued, dict(run(reader, "project-info", continued))["publication"], approved]
+        links = ["--catalog", catalog, source["publication"]]
+        review = run(reader, "review-approval", *base, *links)
+        run(reader, "approve-draft", *base, review[-1][1], *links)
+        assert dict(run(reader, "project-show", approved, "Next")) == after
+        assert run(cli, "status", approved)[0][2] == "1"
+        target = Path(work) / "target"
+        target.mkdir()
+        run(cli, "preflight", approved, target)
+        assert not list(target.iterdir())
+        reversed_copy = Path(work) / "reversed.ccp"
+        run(reader, "new-draft", reversed_copy, "Review", "--from", *base[:2], "--undo", "1",
+            "--goal", "decide", *links, "--review", "file", "on",
+            "--collection", "file", "path", "Folder", "on")
+        assert run(cli, "goal", reversed_copy) == [["goal", "decide"]]
+        decisions = run(cli, "decisions", reversed_copy, uid, "file")
+        assert ["state", "1", "0"] in decisions and ["collection", "path", "Folder"] in decisions
+        run(cli, "redo", reversed_copy)
+        assert dict(run(reader, "project-show", reversed_copy, "Next")) == after
         run(cli, "undo", continued)
         assert dict(run(reader, "project-show", continued, "After")) == before
         run(cli, "undo", continued)
         assert dict(run(reader, "project-show", continued, "Before")) == dict(before, destination="Before")
-    print("Approved metadata, notes, labels and cross-application undo history passed.")
+        original_file.write_bytes(b"replacement")
+        run(cli, "incremental", project, uid)
+        assert run(cli, "status", approved)[0][2] == "0"
+        run(cli, "preflight", approved, target, fail=True)
+        assert not list(target.iterdir())
+        run(reader, "review-approval", continued, dict(run(reader, "project-info", continued))[
+            "publication"], Path(work) / "stale.ccp", *links, fail=True)
+    print("Portable approval, changed donors, frozen metadata, labels and undo history passed.")
 
 
 def check(reader, directory):

@@ -108,6 +108,24 @@ static void check_scan_attempts(struct desk *d)
     GtkWidget *rule = exclusion(tree, "skip/nested");
     g_assert_nonnull(rule);
     g_assert_true(gtk_check_button_get_active(GTK_CHECK_BUTTON(rule)));
+    GtkWidget *parent = exclusion(gtk_widget_get_first_child(tree), "skip");
+    g_assert_nonnull(parent);
+    g_assert_cmpstr(gtk_check_button_get_label(GTK_CHECK_BUTTON(parent)), ==, "Mixed");
+    GtkExpander *expander = GTK_EXPANDER(gtk_widget_get_next_sibling(parent));
+    gtk_expander_set_expanded(expander, TRUE);
+    GtkWidget *child;
+    while (!(child = exclusion(gtk_expander_get_child(expander), "skip/nested")))
+        pump("saved nested exclusion");
+    g_assert_cmpstr(gtk_check_button_get_label(GTK_CHECK_BUTTON(child)), ==, "Saved");
+    g_assert_false(gtk_widget_is_sensitive(child));
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(rule), FALSE);
+    g_assert_true(gtk_widget_is_sensitive(child));
+    g_assert_cmpstr(gtk_check_button_get_label(GTK_CHECK_BUTTON(parent)), ==, "Included");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(parent), TRUE);
+    g_assert_cmpstr(gtk_check_button_get_label(GTK_CHECK_BUTTON(child)), ==, "Inherited");
+    g_assert_false(gtk_widget_is_sensitive(child));
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(parent), FALSE);
+    g_assert_cmpstr(gtk_check_button_get_label(GTK_CHECK_BUTTON(child)), ==, "Included");
     close_tab(NULL, form);
     click(activity, "Dismiss notice");
     close_tab(NULL, activity);

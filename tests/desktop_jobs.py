@@ -122,6 +122,14 @@ def check_navigation(run, project, ids, count, common):
 
 
 def make_catalogs(count, folder, binaries, scratch):
+    # A prepared set can be reused after a long or interrupted benchmark.
+    # Only the temporary project and private desktop state are writable.
+    inputs = os.environ.get('CC_WORKSPACE_INPUTS')
+    if inputs:
+        paths = [Path(name).resolve(strict=True) for name in inputs.split(os.pathsep)]
+        if len(set(paths)) != 10 or len(paths) != 10 or any(not p.is_file() for p in paths):
+            raise ValueError('CC_WORKSPACE_INPUTS needs ten distinct catalog files in volume order')
+        return paths
     # Allow large runs to span scratch filesystems. Each generator owns
     # a private directory even if several entries use the same parent.
     parents = os.environ.get('CC_WORKSPACE_DIRS', '').split(os.pathsep)
@@ -156,6 +164,8 @@ def workspace_case(folder, binaries, scratch):
         return subprocess.check_output((engine, *args), cwd=folder, text=True, timeout=600 if count else 30).strip()
 
     count = int(os.environ.get('CC_WORKSPACE_ROWS', '0'))
+    if os.environ.get('CC_WORKSPACE_INPUTS') and not count:
+        raise ValueError('Specify CC_WORKSPACE_ROWS for the prepared catalogs')
     run('init', project, 'Ten offline sources')
     ids = []
     common = 'DSC_000000000.ARW' if count else 'shared'
@@ -163,6 +173,9 @@ def workspace_case(folder, binaries, scratch):
         paths = make_catalogs(count, folder, binaries, scratch)
         size = sum(path.stat().st_size for path in paths)
         print(f'Ten independent catalogs, {10 * count} paths, {size} bytes.', flush=True)
+        if os.environ.get('CC_WORKSPACE_PROBES'):
+            subprocess.run((binaries / 'catalog-scale', '--probe-volumes', *paths),
+                           cwd=folder, check=True, timeout=600)
         ids = [run('attach', project, path) for path in paths]
     else:
         for i in range(10):
@@ -176,6 +189,8 @@ def workspace_case(folder, binaries, scratch):
             source.rename(folder / f'detached-{i}')
     run('add', project, ids[0], common, 'Selected/shared')
     run('approve', project)
+    if count:
+        print(f'Approved project before layout, {project.stat().st_size} bytes.', flush=True)
     started = time.monotonic()
     before = run('plan', project), run('compare', project)
     if count:
@@ -201,6 +216,8 @@ def workspace_case(folder, binaries, scratch):
     env = dict(os.environ, XDG_CONFIG_HOME=str(folder / 'config'),
                XDG_STATE_HOME=str(folder / 'state'), GTK_A11Y='none', CC_TEST_MANY_TABS='1',
                GSK_RENDERER='cairo', G_DEBUG='fatal-criticals')
+    if count:
+        print(f'Approved project with layout, {project.stat().st_size} bytes.', flush=True)
     rounds = int(os.environ.get('CC_WORKSPACE_ROUNDS', '1'))
     assert rounds >= 1
     for _ in range(rounds):
