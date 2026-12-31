@@ -316,6 +316,10 @@ static void step(GtkWidget *button, gpointer data)
 static void navigate(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
+    if (p->type == search) {
+        const char *id = g_object_get_data(G_OBJECT(button), "uuid");
+        p = show(p->desk, files, id, main_group);
+    }
     g_ptr_array_add(p->back, current_folder(p));
     replace(&p->folder_filter, "");
     g_ptr_array_set_size(p->forward, 0);
@@ -499,6 +503,8 @@ static void find(GtkWidget *entry, gpointer data)
     replace(&p->path, gtk_editable_get_text(GTK_EDITABLE(entry)));
     p->offset = 0;
     replace(&p->selection, NULL);
+    replace(&p->selection_id, NULL);
+    p->sort_key = 0;
     render(p);
 }
 
@@ -884,6 +890,12 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
             caption(p->content, "gold",
                     "Partial coverage. Counts include only the available catalogs.");
     }
+    gboolean filtered = p->type == search && !*p->id && *p->path;
+    if (filtered) {
+        GtkWidget *scope =
+            caption(p->content, "sub", "All catalogs    /    Applied    %s", p->path);
+        gtk_label_set_selectable(GTK_LABEL(scope), TRUE);
+    }
     p->headings = row(p->content, 8);
     heading(p, 0, "NAME", 160);
     gboolean content = p->type == search && ((!*p->id && !*p->path) ||
@@ -891,11 +903,13 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
     if (p->type == search)
         heading(p, 1, "SOURCE", 120);
     heading(p, 2, "SIZE", 90);
-    if (p->type != search || content) {
+    if (p->type != search || content || filtered) {
         heading(p, 3, "PATHS", 74);
         heading(p, 4, "SOURCES", 90);
         heading(p, 5, "PLAN", 76);
     }
+    if (filtered)
+        heading(p, 6, "STATUS", 116);
     if (p->type == files) {
         heading(p, 1, p->show_created ? "CREATED" : "MODIFIED", 156);
         heading(p, 6, "STATUS", 116);
@@ -905,7 +919,7 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
     GtkWidget *list = p->table = column(p->content, 0);
     for (char **line = lines; *line; line++) {
         gboolean is_find = p->type == search;
-        g_auto(GStrv) entry = fields(*line, content ? 7 : is_find ? 4 : 15);
+        g_auto(GStrv) entry = fields(*line, filtered ? 10 : content ? 7 : is_find ? 4 : 15);
         if (!entry || strcmp(entry[0], is_find ? "match" : "row"))
             continue;
         n++;
@@ -914,7 +928,8 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
         char **s = lookup(d, id);
         if (!s)
             continue;
-        gboolean folder = !is_find && !strcmp(entry[1], "dir");
+        gboolean folder =
+            filtered ? !strcmp(entry[8], "dir") : !is_find && !strcmp(entry[1], "dir");
         GtkWidget *line_box = row(list, 8);
         GtkWidget *name_box = stretch(row(line_box, 4));
         g_autofree char *basename = is_find ? g_strdup(path) : g_path_get_basename(path);
@@ -935,6 +950,7 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
         }
         if (folder) {
             GtkWidget *open = action(name_box, "›", "gold", G_CALLBACK(navigate), p);
+            g_object_set_data_full(G_OBJECT(open), "uuid", g_strdup(id), g_free);
             g_object_set_data_full(G_OBJECT(open), "path", g_strdup(path), g_free);
             gtk_widget_set_tooltip_text(open, "Open folder");
         }
@@ -958,9 +974,9 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
         if (is_find)
             item->cells[1] = caption(line_box, "link", "%s", s[label]);
         item->cells[2] = caption(line_box, "mono", "%s", folder ? "Folder" : bytes);
-        if (content || !is_find) {
-            int idx = content ? 4 : 5;
-            gboolean valid = content || atoi(entry[4]);
+        if (content || filtered || !is_find) {
+            int idx = is_find ? 4 : 5;
+            gboolean valid = filtered ? strcmp(entry[4], "0") != 0 : content || atoi(entry[4]);
             gboolean partial = !is_find && entry[15] && !strcmp(entry[15], "partial-coverage");
             for (int j = 0; j < 3; j++)
                 item->numbers[3 + j] = g_ascii_strtoull(entry[idx + j], NULL, 10);
@@ -972,9 +988,28 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
                                      valid && !folder ? entry[idx + 1] : "—");
             gboolean planned = atoi(entry[idx + 2]);
             item->cells[5] = caption(line_box, planned ? "mint" : "sub", "%s",
-                                     planned           ? "Planned"
-                                     : valid || folder ? "Outside"
-                                                       : "—");
+                                     planned                                           ? "Planned"
+                                     : valid || folder || (filtered && atoi(entry[7])) ? "Outside"
+                                                                                       : "—");
+        }
+        if (filtered) {
+            gboolean unread = !strcmp(entry[8], "file") && !atoi(entry[7]);
+            const char *status = folder                         ? "Folder"
+                                 : !strcmp(entry[8], "link")    ? "Link"
+                                 : !strcmp(entry[8], "special") ? "Special"
+                                 : unread                       ? "Not scanned"
+                                 : !item->numbers[2]            ? "Empty"
+                                                                : "Verified";
+            item->numbers[6] = folder              ? 1
+                               : unread            ? 2
+                               : !atoi(entry[7])   ? 3
+                               : !item->numbers[2] ? 4
+                                                   : 5;
+            item->cells[6] = caption(line_box, unread ? "gold" : "sub", "%s", status);
+            g_autofree char *stamp = date_text(entry[9], FALSE, TRUE);
+            g_autofree char *tip =
+                g_strdup_printf("%s    /    %s\nModified    %s", s[label], name, stamp);
+            gtk_widget_set_tooltip_text(b, tip);
         }
         if (!is_find) {
             g_autofree char *stamp =
@@ -1323,17 +1358,25 @@ void browse(struct page *p)
         }
     } else {
         GtkWidget *query = input(bar, "Search all catalogs, then press Enter", p->path);
+        g_object_set_data(G_OBJECT(p->header), "query", query);
         g_signal_connect(query, "activate", G_CALLBACK(find), p);
         saved_searches(p, bar, query);
         gtk_widget_grab_focus(query);
-        if (*p->path)
-            request(d, p, listing, "search", d->project, p->path, offset, "100", NULL);
-        else {
+        if (*p->path) {
+            report_menu(p, bar);
+            g_autoptr(GString) expression = search_expression(p->path);
+            request(d, p, listing, "search", d->project, expression->str, offset, "100", NULL);
+            GtkWidget *loading = row(p->content, 8);
+            GtkWidget *progress = stretch(caption(loading, "sub", "Searching all catalogs…"));
+            g_object_set_data(G_OBJECT(p->header), "directory-progress", progress);
+            action(loading, "Cancel", "border", G_CALLBACK(cancel_folder), p);
+        } else {
             caption(bar, "sub", "Distinct verified files");
             request(d, p, listing, "content", d->project, offset, "100", NULL);
         }
     }
-    caption(p->content, "sub", "Loading catalog…");
+    if (!p->directory_request)
+        caption(p->content, "sub", "Loading catalog…");
     p->entry = input(p->actions,
                      g_hash_table_size(p->marks) ? "Destination folder   /   Root"
                                                  : "Relative output path",

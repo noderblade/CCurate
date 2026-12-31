@@ -41,6 +41,15 @@ def workspace(engine, project):
 
 def exercise_layouts(engine, project):
     plan = command(engine, "plan", project)
+    position = workspace(engine, project)["group0"].getint("pos")
+    command("xdotool", "mousemove", "333", "180", "mousedown", "1", "sleep", "0.2",
+            "mousemove", "373", "180", "sleep", "0.2", "mousemove", "411", "180",
+            "sleep", "0.2", "mouseup", "1")
+    key("ctrl+s")
+    wait_for(lambda: workspace(engine, project)["group0"].getint("pos") > position)
+    key("ctrl+alt+z")
+    key("ctrl+s")
+    wait_for(lambda: workspace(engine, project)["group0"].getint("pos") == position)
     for count, name in enumerate(["Files", "Overview"], start=1):
         if count == 2:
             key("ctrl+b")
@@ -54,12 +63,64 @@ def exercise_layouts(engine, project):
     key("ctrl+s")
     wait_for(lambda: workspace(engine, project)["group0"].getint("active") == 1)
     assert workspace(engine, project)["ui"].getint("presets") == 2
+    key("ctrl+alt+z")
+    key("ctrl+s")
+    wait_for(lambda: workspace(engine, project)["group0"].getint("active") == 0)
     click(420, 26)
     click(649, 226)
     assert workspace(engine, project)["ui"].getint("presets") == 2
     click(649, 226)
     wait_for(lambda: workspace(engine, project)["ui"].getint("presets") == 1)
     assert workspace(engine, project)["preset0"]["name"] == "Overview"
+    assert command(engine, "plan", project) == plan
+
+
+def exercise_group_lock(engine, project):
+    plan = command(engine, "plan", project)
+
+    def active_view(state, group):
+        index = state[f"group{group}"].getint("active")
+        return state[f"tab{group}.{index}"].getint("view") if index >= 0 else None
+
+    def saved_view(group, view):
+        key("ctrl+s")
+        wait_for(lambda: active_view(workspace(engine, project), group) == view)
+
+    # Main was locked in a previous process. Find gets the next available group.
+    key("ctrl+k")
+    saved_view(1, 9)
+    state = workspace(engine, project)
+    assert state["group0"].getboolean("locked")
+    assert active_view(state, 0) == 0
+    # A user move overrides a lock. Undo returns the original live Find tab.
+    key("ctrl+m")
+    saved_view(2, 9)
+    key("ctrl+m")
+    saved_view(0, 9)
+    key("ctrl+alt+z")
+    saved_view(2, 9)
+    assert active_view(workspace(engine, project), 0) == 0
+    key("ctrl+w")
+    key("ctrl+s")
+    wait_for(lambda: active_view(workspace(engine, project), 2) != 9)
+    key("ctrl+alt+z")
+    saved_view(2, 9)
+    # Lock lower, then open Jobs. The last unlocked group must remain available.
+    key("ctrl+alt+g")
+    key("ctrl+l")
+    saved_view(1, 7)
+    key("ctrl+alt+g")
+    key("ctrl+s")
+    state = workspace(engine, project)
+    assert state["group2"].getboolean("locked")
+    assert not state["group1"].getboolean("locked")
+    key("ctrl+alt+r")
+    key("ctrl+s")
+    wait_for(lambda: not workspace(engine, project)["group0"].getboolean("locked"))
+    key("ctrl+alt+z")
+    key("ctrl+s")
+    wait_for(lambda: workspace(engine, project)["group0"].getboolean("locked"))
+    assert workspace(engine, project)["group2"].getboolean("locked")
     assert command(engine, "plan", project) == plan
 
 
@@ -142,6 +203,16 @@ def exercise(root, bin_dir):
             print("Offline filter, date choice and checked paths survived restart.")
             exercise_layouts(engine, project)
             print("Named layout save, apply and delete passed.")
+        key("ctrl+b")
+        key("ctrl+alt+g")
+        key("ctrl+s")
+        wait_for(lambda: workspace(engine, project)["group0"].getboolean("locked"))
+        proc.terminate()
+        proc.wait(timeout=5)
+        proc = subprocess.Popen([gui, project], env=env)
+        focus_app(proc)
+        exercise_group_lock(engine, project)
+        print("Group locking, restart, explicit moves, tab close and layout undo passed.")
         key("F2")
         command("xdotool", "type", "--delay", "60", "Field drive")
         time.sleep(0.35)

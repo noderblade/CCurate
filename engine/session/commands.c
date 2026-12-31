@@ -584,7 +584,7 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
         "donors",       "exposure",        "layout-load", "exclusions",   "content",
         "pair",         "single",          "quality",     "similarity",   "groups",
         "folder-rank",  "folder-diff",     "originals",   "live-path",    "validate",
-        "report",       NULL};
+        "report",       "source-order",   NULL};
     bool writer = true;
     for (size_t i = 0; reads[i]; i++)
         if (!strcmp(op, reads[i]))

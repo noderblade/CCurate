@@ -295,13 +295,20 @@ static void check_reports(struct page *p)
     GtkWidget *export = find_widget(popover, "Export jsonl", TRUE);
     g_assert_nonnull(export);
     GtkEditable *file = g_object_get_data(G_OBJECT(export), "file");
-    g_autofree char *path = g_canonicalize_filename("project.jsonl", NULL);
+    g_autofree char *path =
+        g_canonicalize_filename(p->type == search ? "search.jsonl" : "project.jsonl", NULL);
     gtk_editable_set_text(file, path);
     g_signal_emit_by_name(export, "clicked");
     settle();
     g_autofree char *report = NULL;
     g_assert_true(g_file_get_contents(path, &report, NULL, NULL));
     g_assert_nonnull(strstr(report, "total"));
+    if (p->type == search) {
+        g_assert_nonnull(strstr(report, "private-000"));
+        g_assert_nonnull(strstr(report, "private-100"));
+        g_assert_null(strstr(report, "future-"));
+        return;
+    }
     const char *args[] = {d->cli, "report", d->project, "html", NULL};
     project_report(d, path, args);
     g_assert_false(d->busy);
@@ -314,6 +321,42 @@ static void check_reports(struct page *p)
     project_report(d, bad, invalid);
     settle();
     g_assert_false(g_file_test(bad, G_FILE_TEST_EXISTS));
+}
+
+static void check_search(struct desk *d)
+{
+    struct page *p = show(d, search, NULL, main_group);
+    GtkWidget *menu = NULL;
+    for (GtkWidget *w = gtk_widget_get_first_child(p->header); w;
+         w = gtk_widget_get_next_sibling(w))
+        if (GTK_IS_MENU_BUTTON(w) &&
+            !g_strcmp0(gtk_menu_button_get_label(GTK_MENU_BUTTON(w)), "Filters"))
+            menu = w;
+    g_assert_nonnull(menu);
+    gtk_menu_button_popup(GTK_MENU_BUTTON(menu));
+    GtkWidget *pop = GTK_WIDGET(gtk_menu_button_get_popover(GTK_MENU_BUTTON(menu)));
+    GtkWidget *form = gtk_popover_get_child(GTK_POPOVER(pop));
+    GtkWidget *field =
+        gtk_widget_get_next_sibling(gtk_widget_get_next_sibling(gtk_widget_get_first_child(form)));
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(field), 3);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(field), 10);
+    gtk_editable_set_text(g_object_get_data(G_OBJECT(p->header), "query"), "private-");
+    g_signal_emit_by_name(find_widget(pop, "Add filter and search", TRUE), "clicked");
+    g_assert_cmpstr(p->path, ==, "? path:\"private-\" plan:\"in\"");
+    await_widget(p, "private-000", TRUE);
+    await_widget(p, "Verified", FALSE);
+    check_reports(p);
+    click(p, "Next");
+    await_widget(p, "private-100", TRUE);
+    GtkEditable *entry = g_object_get_data(G_OBJECT(p->header), "query");
+    gtk_editable_set_text(entry, "? sources:2 paths:2 status:verified");
+    g_signal_emit_by_name(entry, "activate");
+    await_widget(p, "original", TRUE);
+    await_widget(p, "alias", TRUE);
+    g_assert_null(find_widget(p->content, "private-", TRUE));
+    g_autoptr(GString) escaped = search_expression("?? A\"\\B");
+    g_assert_cmpstr(escaped->str, ==, "? path:\"? A\\\"\\\\B\"");
+    close_tab(NULL, p);
 }
 
 static gboolean exercise(gpointer data)
@@ -348,6 +391,11 @@ static gboolean exercise(gpointer data)
     g_assert_cmpuint(d->sources->len, ==, 2);
     g_assert_true(g_uuid_string_is_valid(live_scan->id));
     g_assert_false(gtk_widget_get_sensitive(live_scan->stop));
+    check_search(d);
+    gtk_spin_button_set_value(g_object_get_data(G_OBJECT(advisory->box), "order-slots"), 2);
+    click(advisory, "Suggest source order");
+    await_widget(advisory, "2 slots", FALSE);
+    await_widget(advisory, "101 OUTPUTS", FALSE);
     struct page *graph = show(d, compare, NULL, main_group);
     check_reports(graph);
     check_intersection(graph, "Only these two");
@@ -393,6 +441,12 @@ static gboolean exercise(gpointer data)
     click(queue, "Verify migration");
     settle();
     await_widget(queue, "Migration incomplete or unconfirmed", FALSE);
+    click(queue, "Order remaining reads");
+    await_widget(queue, "101 OUTPUTS", FALSE);
+    click(queue, "Primary");
+    await_widget(queue, "101 OUTPUTS    /    Primary", FALSE);
+    click(queue, "Next");
+    await_widget(queue, "Sorted/result-100", FALSE);
     click(queue, "Inspect queue");
     await_widget(queue, "POTENTIAL SUPPLIERS", FALSE);
     click(queue, "Next");
@@ -408,6 +462,8 @@ static gboolean exercise(gpointer data)
     click(queue, "Verify migration");
     settle();
     await_widget(queue, "All approved placements verified", FALSE);
+    click(queue, "Order remaining reads");
+    await_widget(queue, "0 OUTPUTS", FALSE);
     gtk_drop_down_set_selected(GTK_DROP_DOWN(queue->log_filter), 1);
     g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(queue->activity_text)),
                             "Migration incomplete or unconfirmed"));

@@ -2,6 +2,7 @@
  * outcomes belong to the separate, destination-backed archive export. */
 #include "ccurate/report_text.h"
 #include "internal.h"
+#include "search.h"
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
@@ -161,6 +162,12 @@ static int group_row(const char *uuid, struct cc_entry *e, uint64_t paths, size_
     return 0;
 }
 
+static int search_row(const char *uuid, struct cc_entry *e, uint64_t paths, size_t sources,
+                      void *context)
+{
+    return file_row(context, uuid, e, paths, sources, false);
+}
+
 static int by_name(const void *x, const void *y)
 {
     return strcmp(*(char *const *)x, *(char *const *)y);
@@ -258,23 +265,33 @@ int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
     if (!r.json && !r.html && strcmp(args[0], "csv"))
         return cc_fail(err, "Expected csv, jsonl or html");
     bool groups = n > 1 && !strcmp(args[1], "--groups"),
-         paths = n > 1 && !strcmp(args[1], "--paths");
+         paths = n > 1 && !strcmp(args[1], "--paths"),
+         search = n > 1 && !strcmp(args[1], "--search");
+    if (search && n != 3)
+        return cc_fail(err, "Specify one global search query");
     if ((groups || paths) && n < 4)
         return cc_fail(err, "Specify a group filter or selected paths");
-    int ids = paths ? 1 : n - (groups ? 4 : 1);
+    int ids = search ? 0 : paths ? 1 : n - (groups ? 4 : 1);
     char **scope = args + (paths ? 2 : groups ? 4 : 1);
     size_t count = ids ? (size_t)ids : p->count;
     bool *selected = calloc(p->count + 1, sizeof(*selected));
     if (!selected)
         return cc_fail(err, "Cannot allocate report scope");
     int rc = -1;
+    struct cc_search *q = search ? cc_search_open(p, args[2], err) : NULL;
+    if (search && !q)
+        goto done;
+    size_t included = 0;
     for (size_t i = 0; i < count; i++) {
+        if (q && !cc_search_source(q, i))
+            continue;
         int id = ids ? cc_source_id(p, scope[i]) : (int)i;
         if (id < 0 || selected[id] || !p->sources[id].info) {
             cc_fail(err, "Choose distinct sources with available catalogs");
             goto done;
         }
         selected[id] = true;
+        included++;
     }
     time_t now = time(NULL);
     struct tm utc;
@@ -297,17 +314,22 @@ int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
         .type = "scope",
         .name = p->name,
         .time = date,
-        .sources = count,
-        .filter = groups  ? args[2]
-                  : paths ? "exact paths"
-                  : ids   ? "selected sources"
-                          : "project",
-        .value = groups ? args[3] : NULL,
+        .sources = included,
+        .filter = groups   ? args[2]
+                  : search ? "search"
+                  : paths  ? "exact paths"
+                  : ids    ? "selected sources"
+                           : "project",
+        .value = groups   ? args[3]
+                 : search ? args[2]
+                          : NULL,
         .state = "Bytes. Coverage means planned content. No copies confirmed by this report."};
     if (emit(&r, &intro))
         goto done;
     for (size_t i = 0; i < count; i++) {
         int id = ids ? cc_source_id(p, scope[i]) : (int)i;
+        if (!selected[id])
+            continue;
         const struct cc_info *m = p->sources[id].info;
         struct cc_totals t = {.groups = m->groups, .bytes = m->unique_bytes};
         struct row source = {.type = "source",
@@ -315,18 +337,21 @@ int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
                              .name = m->label,
                              .state = strcmp(m->token, p->sources[id].token) ? "catalog changed"
                                                                              : "catalog",
-                             .inventory = !paths,
+                             .inventory = !paths && !search,
                              .files = m->files,
                              .logical = m->logical_bytes,
-                             .total = paths ? NULL : &t,
+                             .total = paths || search ? NULL : &t,
                              .unknown = m->unverified,
                              .empty = m->empty};
         if (emit(&r, &source) ||
-            (!groups && !paths &&
+            (!groups && !paths && !search &&
              inventory(&r, m->files, m->logical_bytes, m->unverified, m->empty)))
             goto done;
     }
-    if (paths) {
+    if (search) {
+        if (cc_search_run(q, 0, UINT64_MAX, search_row, &r, &r.total, err))
+            goto done;
+    } else if (paths) {
         if (selection(&r, p->sources + cc_source_id(p, scope[0]), n - 3, args + 3))
             goto done;
     } else if (groups) {
@@ -337,7 +362,7 @@ int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
     struct row total = {.type = "total",
                         .state = "Distinct verified nonempty content",
                         .inventory = true,
-                        .sources = count,
+                        .sources = included,
                         .files = r.files,
                         .logical = r.logical,
                         .unknown = r.unknown,
@@ -349,6 +374,7 @@ int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
         fputs("</table>\n", r.out);
     rc = fflush(r.out) || ferror(r.out) ? cc_fail(err, "Failed to flush report") : 0;
 done:
+    cc_search_close(q);
     free(selected);
     return rc;
 }

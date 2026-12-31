@@ -130,6 +130,14 @@ struct cc_totals {
 };
 int cc_scope_totals(struct cc_project *p, int n, char **ids, struct cc_totals *out,
                     struct cc_error *err);
+/* Catalog-local group positions are meaningful only in this open publication. */
+struct cc_group_map {
+    uint16_t *sources;
+    uint64_t *paths;
+    uint8_t *marked;
+};
+int cc_group_maps(struct cc_project *p, struct cc_group_map *maps, struct cc_totals *marked,
+                  struct cc_error *err);
 int cc_compare(struct cc_project *p, int n, char **ids, struct cc_error *err);
 int cc_matches(struct cc_project *p, const struct cc_key *key, struct cc_placement *item,
                uint64_t *paths, uint64_t *sources, struct cc_error *err);

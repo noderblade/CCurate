@@ -91,6 +91,8 @@ check: cli $(OUT)/root-test $(OUT)/volume-test $(OUT)/catalog-test $(OUT)/transf
 	python3 tests/usage_groups.py $(OUT)/ccurate
 	python3 tests/exposure.py $(OUT)/ccurate
 	python3 tests/overlap.py $(OUT)/ccurate
+	python3 tests/search.py $(OUT)/ccurate
+	python3 tests/source_order.py $(OUT)/ccurate
 .PHONY: check-media
 check-media: cli media
 	python3 tests/media.py $(OUT)/ccurate

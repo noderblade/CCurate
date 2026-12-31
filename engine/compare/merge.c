@@ -6,7 +6,7 @@
 struct cursor {
     struct cc_source *s;
     struct cc_group current;
-    uint64_t next, remaining;
+    uint64_t next, remaining, ordinal;
     bool valid;
 };
 struct total {
@@ -171,6 +171,31 @@ static bool included(const struct group_filter *filter, const size_t *members, s
     return true;
 }
 
+struct annotation {
+    struct cc_group_map *maps;
+    bool marked_only;
+};
+
+/* Collect multiplicities or count a union of marked groups. The group
+ * numbers only address their own catalogs after full-key comparison. */
+static bool annotate(const struct annotation *a, const struct cursor *c,
+                     const size_t *members, size_t count, uint64_t paths)
+{
+    bool found = false;
+    for (size_t j = 0; j < count; j++) {
+        size_t id = members[j];
+        uint64_t i = c[id].ordinal;
+        const struct cc_group_map *m = a->maps + id;
+        if (m->sources)
+            m->sources[i] = count;
+        if (m->paths)
+            m->paths[i] = paths;
+        if (m->marked && (m->marked[i / 8] & (1u << (i % 8))))
+            found = true;
+    }
+    return found && a->marked_only;
+}
+
 /* Exact merge over independent streams. A cursor only advances if it
  * contributed to this key. Unrelated local row positions never line up. */
 static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint64_t limit,
@@ -278,6 +303,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
             if (!visit && !totals)
                 for (size_t j = 0; j < k; j++)
                     add(pairs + members[j] * count + i, key.size);
+            c[i].ordinal = c[i].current.index;
             members[k++] = i;
             if (merge_next(c + i, err))
                 goto done;
@@ -301,6 +327,8 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
             --limit;
             continue;
         }
+        if (totals && context && !annotate(context, c, members, k, occurrences))
+            continue;
         if (UINT64_MAX - all.bytes < key.size) {
             cc_fail(err, "Scope exceeds 64-bit totals");
             goto done;
@@ -420,6 +448,13 @@ int cc_scope_totals(struct cc_project *p, int n, char **ids, struct cc_totals *o
                     struct cc_error *err)
 {
     return merge(p, n, ids, 0, 0, NULL, NULL, false, NULL, out, err);
+}
+int cc_group_maps(struct cc_project *p, struct cc_group_map *maps, struct cc_totals *marked,
+                  struct cc_error *err)
+{
+    struct annotation a = {.maps = maps, .marked_only = marked != NULL};
+    struct cc_totals unused;
+    return merge(p, 0, NULL, 0, 0, NULL, &a, false, NULL, marked ? marked : &unused, err);
 }
 int cc_capacity(struct cc_project *p, int n, char **ids, struct cc_error *err)
 {

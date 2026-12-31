@@ -414,6 +414,7 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         !strcmp(argv[1], "capacity") || !strcmp(argv[1], "directory") ||
         !strcmp(argv[1], "impact") || !strcmp(argv[1], "preflight") ||
         !strcmp(argv[1], "validate") || !strcmp(argv[1], "job-status") ||
+        !strcmp(argv[1], "source-order") || !strcmp(argv[1], "search") ||
         !strcmp(argv[1], "live-path") || !strcmp(argv[1], "compare-archive") ||
         !strcmp(argv[1], "plan-tree") || !strcmp(argv[1], "labels") ||
         !strcmp(argv[1], "decisions") || !strcmp(argv[1], "members") ||
@@ -436,9 +437,11 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         op->directory = g_object_steal_data(G_OBJECT(p->box), "directory-cache");
         if (!op->directory)
             op->directory = g_new0(struct cc_directory_cache, 1);
-    } else if (p && (!strcmp(argv[1], "usage-groups") || !strcmp(argv[1], "usage")))
+    } else if (p && (!strcmp(argv[1], "usage-groups") || !strcmp(argv[1], "usage") ||
+                     !strcmp(argv[1], "search")))
         stop_directory(p);
-    if (p && (op->directory || !strcmp(argv[1], "usage-groups") || !strcmp(argv[1], "usage"))) {
+    if (p && (op->directory || !strcmp(argv[1], "usage-groups") || !strcmp(argv[1], "usage") ||
+              !strcmp(argv[1], "search"))) {
         p->directory_request = op;
         op->timer = g_timeout_add(200, progress_tick, op);
     }

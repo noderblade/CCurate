@@ -1,5 +1,6 @@
 #include "directory.h"
 #include "internal.h"
+#include "search.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -391,6 +392,15 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
         return cc_exposure(p, n, args, err);
     if (!strcmp(op, "donors") && n == 0)
         return cc_donors(p, err);
+    if (!strcmp(op, "source-order") && (n == 1 || n == 2 || n == 4 || n == 5)) {
+        uint64_t slots;
+        limit = 100;
+        if (cc_decimal(args[0], &slots) ||
+            (n >= 4 && (cc_decimal(args[2], &offset) || cc_decimal(args[3], &limit))))
+            goto bad;
+        const char *target = n >= 2 && strcmp(args[1], "-") ? args[1] : NULL;
+        return cc_source_order(p, slots, target, offset, limit, n == 5 ? args[4] : NULL, err);
+    }
     if (!strcmp(op, "capacity"))
         return cc_capacity(p, n, args, err);
     if (!strcmp(op, "report") && n > 0)
@@ -450,32 +460,14 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
         return 0;
     }
     if (!strcmp(op, "search") && n == 3) {
-        if (p->missing)
-            return cc_fail(err, "Search incomplete. Locate missing catalogs first");
         if (cc_decimal(args[1], &offset) || cc_decimal(args[2], &limit))
             goto bad;
-        for (size_t i = 0; i < p->count && limit; i++) {
-            struct cc_source *s = p->sources + i;
-            if (!s->catalog)
-                continue;
-            for (uint64_t j = 0; j < s->info->rows && limit; j++) {
-                if (cc_cancelled)
-                    return cc_fail(err, "Cancelled");
-                struct cc_entry e = {0};
-                if (cc_row_meta(s->catalog, j, &e, err))
-                    return -1;
-                if (strcasestr(e.path, args[0])) {
-                    if (offset)
-                        offset--;
-                    else {
-                        match(s->uuid, &e);
-                        limit--;
-                    }
-                }
-                cc_entry_clear(&e);
-            }
-        }
-        return 0;
+        struct cc_search *q = cc_search_open(p, args[0], err);
+        if (!q)
+            return -1;
+        int result = cc_search_run(q, offset, limit, NULL, NULL, NULL, err);
+        cc_search_close(q);
+        return result;
     }
     if (n < 1)
         goto bad;

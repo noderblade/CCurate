@@ -23,6 +23,14 @@ static void save_report(GtkWidget *button, gpointer data)
             g_list_sort(g_hash_table_get_keys(p->marks), (GCompareFunc)g_strcmp0);
         for (GList *item = paths; item; item = item->next)
             g_ptr_array_add(args, item->data);
+    } else if (p->type == search && !*p->id) {
+        GtkEditable *query = g_object_get_data(G_OBJECT(p->header), "query");
+        if (!p->table || !query || strcmp(gtk_editable_get_text(query), p->path)) {
+            message(d, "Apply the query and wait for results before exporting.");
+            return;
+        }
+        g_ptr_array_add(args, "--search");
+        g_ptr_array_add(args, p->path);
     } else if (p->type == search) {
         parts = g_strsplit(p->path, ":", -1);
         if (g_strv_length(parts) < 4 || strcmp(parts[0], "@groups")) {
@@ -57,7 +65,10 @@ static void report_options(GtkWidget *menu, gpointer data)
     if (p->type == files)
         caption(box, "strong", "%u marked paths, including marks outside this page",
                 g_hash_table_size(p->marks));
-    else if (p->type == search)
+    else if (p->type == search && !*p->id) {
+        caption(box, "strong", "All matching paths across all pages");
+        caption(box, "sub", "%s", p->path);
+    } else if (p->type == search)
         caption(box, "strong", "All results for this group, across all pages");
     else
         caption(box, "strong", "Source inventory and planned paths in the applied scope");

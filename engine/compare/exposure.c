@@ -1,4 +1,4 @@
-#include "ccurate/project.h"
+#include "suppliers.h"
 
 #include <inttypes.h>
 #include <stdlib.h>
@@ -251,7 +251,7 @@ struct donor {
     const struct cc_source *source;
     struct tally sole, replaceable, remaining, marginal;
     size_t rank;
-    bool covers;
+    bool covers, has_rejections;
 };
 
 struct supply_map {
@@ -295,7 +295,7 @@ static int grow(struct supply_map *map, struct cc_error *err)
 }
 
 static int add_set(struct supply_map *map, const size_t *ids, size_t n, uint64_t length,
-                   struct cc_error *err)
+                   const struct supply_set **group, struct cc_error *err)
 {
     if (map->used == map->capacity && grow(map, err)) {
         return -1;
@@ -303,6 +303,7 @@ static int add_set(struct supply_map *map, const size_t *ids, size_t n, uint64_t
     size_t i = hash_set(ids, n) % map->capacity;
     for (struct supply_set *set = map->slots[i]; set; set = set->next) {
         if (n == set->count && !memcmp(set->sources, ids, n * sizeof(*ids))) {
+            *group = set;
             return accumulate(&set->volume, 1, length, err);
         }
     }
@@ -319,6 +320,7 @@ static int add_set(struct supply_map *map, const size_t *ids, size_t n, uint64_t
     memcpy(set->sources, ids, n * sizeof(*ids));
     map->slots[i] = set;
     map->used++;
+    *group = set;
     return 0;
 }
 
@@ -400,14 +402,117 @@ static int by_rank(const void *x, const void *y)
     return (a->rank > b->rank) - (a->rank < b->rank);
 }
 
-int cc_donors(struct cc_project *p, struct cc_error *err)
+/* A draft may have a source-level hit whose every alias was rejected.
+ * Only decode names on sources with an active rejection. Empty markers
+ * always need a read of their exact originating occurrence. */
+static int draft_supplier(const struct cc_project *p, const struct cc_selection *item, size_t id,
+                          bool inspect_names, struct cc_error *err)
 {
-    if (check_scope(p, err)) {
-        return -1;
+    struct cc_catalog *catalog = p->sources[id].catalog;
+    if (!item->key.size) {
+        if (id != item->source || cc_rejected(p, id, item->path))
+            return 0;
+        struct cc_entry e = {0};
+        int rc = cc_lookup(catalog, item->path, &e, err);
+        bool match = !rc && e.kind == CC_FILE && e.verified && !cc_key_cmp(&item->key, &e.key);
+        cc_entry_clear(&e);
+        return rc < 0 ? -1 : (int)match;
     }
+    struct cc_group g;
+    int found = cc_find(catalog, &item->key, &g, err);
+    if (found)
+        return found < 0 ? -1 : 0;
+    if (!g.count || cc_key_cmp(&g.key, &item->key))
+        return cc_fail(err, "Invalid supplier content reference");
+    if (!inspect_names)
+        return 1;
+    for (uint64_t nth = 0; nth < g.count; nth++) {
+        struct cc_entry e = {0};
+        uint64_t row;
+        if (cc_cancelled || cc_occurrence(catalog, &g, nth, &row, err) ||
+            cc_row(catalog, row, &e, err) || e.kind != CC_FILE || !e.verified ||
+            cc_key_cmp(&e.key, &item->key)) {
+            cc_entry_clear(&e);
+            return cc_fail(err, "Cancelled or inconsistent donor alias");
+        }
+        bool usable = !cc_rejected(p, id, e.path);
+        cc_entry_clear(&e);
+        if (usable)
+            return 1;
+    }
+    return 0;
+}
+
+/* Retain a pointer to the interned set only for requested detail rows. */
+struct dependency {
+    const struct cc_selection *item;
+    const struct supply_set *group;
+};
+
+struct page {
+    struct dependency *items;
+    size_t size, capacity;
+    uint64_t count;
+};
+
+static int remember_dependency(struct page *page, const struct cc_queue *queue,
+                               const struct cc_selection *item, const struct supply_set *group,
+                               struct cc_error *err)
+{
+    if (queue->filter >= 0) {
+        size_t i = 0;
+        while (group && i < group->count && group->sources[i] != (size_t)queue->filter)
+            i++;
+        if (!group || i == group->count)
+            return 0;
+    }
+    if (page->count++ < queue->offset || page->size == queue->limit)
+        return 0;
+    if (page->size == page->capacity) {
+        size_t cap = page->capacity ? 2 * page->capacity : 32;
+        if (cap <= page->capacity || cap > SIZE_MAX / sizeof(*page->items))
+            return cc_fail(err, "Too many dependency rows");
+        struct dependency *tmp = realloc(page->items, cap * sizeof(*page->items));
+        if (!tmp)
+            return cc_fail(err, "Cannot allocate dependency page");
+        page->items = tmp;
+        page->capacity = cap;
+    }
+    page->items[page->size++] = (struct dependency){item, group};
+    return 0;
+}
+
+static void details(const struct cc_project *p, const struct page *page)
+{
+    FILE *out = cc_output();
+    for (size_t i = 0; i < page->size && !cc_cancelled; i++) {
+        const struct cc_selection *a = page->items[i].item;
+        const struct supply_set *g = page->items[i].group;
+        fputs("dependency\t", out);
+        for (const unsigned char *ch = (const unsigned char *)a->dest; *ch; ch++) {
+            if (*ch < 32 || *ch >= 127 || *ch == '%')
+                fprintf(out, "%%%02X", (unsigned)*ch);
+            else
+                fputc(*ch, out);
+        }
+        fprintf(out, "\t%" PRIu64 "\t%s\t%s\t", a->key.size, p->sources[a->source].uuid,
+                !g              ? "unavailable"
+                : g->count == 1 ? "sole"
+                                : "replaceable");
+        for (size_t j = 0; g && j < g->count; j++)
+            fprintf(out, "%s%s", j ? "," : "", p->sources[g->sources[j]].uuid);
+        fputc('\n', out);
+    }
+}
+
+int cc_rank_sources(struct cc_project *p, const struct cc_queue *queue, struct cc_error *err)
+{
+    if (check_scope(p, err))
+        return -1;
     struct supply_map map = {0};
+    struct page page = {0};
     struct tally planned = {0}, available = {0}, offline = {0}, missing = {0};
-    struct tally sole = {0}, alternatives = {0};
+    struct tally sole = {0}, alternatives = {0}, recorded = {0}, ready = {0}, remaining = {0};
     size_t *ids = calloc(p->count + 1, sizeof(*ids));
     struct donor *d = calloc(p->count + 1, sizeof(*d));
     int rc = -1;
@@ -415,17 +520,30 @@ int cc_donors(struct cc_project *p, struct cc_error *err)
         cc_fail(err, "Insufficient memory for supplier ranking");
         goto done;
     }
-    for (size_t i = 0; i < p->count; i++) {
+    for (size_t i = 0; i < p->count; i++)
         d[i].source = &p->sources[i];
-    }
+    for (size_t i = 0; i < p->n_decisions; i++)
+        if (p->decisions[i].kind == CC_REJECTED)
+            d[p->decisions[i].source].has_rejections = true;
     for (size_t j = 0; j < p->n; j++) {
-        const struct cc_selection *item = p->items + j;
+        const struct cc_selection *item =
+            queue && p->by_destination ? p->by_destination[j] : p->items + j;
         if (cc_cancelled) {
             cc_fail(err, "Supplier ranking cancelled");
             goto done;
         }
-        if (item->kind != CC_FILE || !item->key.size) {
+        if (item->kind != CC_FILE || (!queue && !item->key.size))
             continue;
+        uint64_t bytes = item->key.size;
+        if (accumulate(&planned, 1, bytes, err))
+            goto done;
+        if (queue && queue->states) {
+            uint8_t state = queue->states[item - p->items];
+            if (state != CC_READ_NEEDED) {
+                if (accumulate(state == CC_READ_READY ? &ready : &recorded, 1, bytes, err))
+                    goto done;
+                continue;
+            }
         }
         size_t count = 0;
         bool online = false;
@@ -441,73 +559,77 @@ int cc_donors(struct cc_project *p, struct cc_error *err)
             d[id].covers = usable;
         }
         for (size_t i = 0; i < p->count; i++) {
-            if (item->n_facts) {
-                if (d[i].covers) {
-                    ids[count++] = i;
-                    online |= p->sources[i].online;
-                    d[i].covers = false;
-                }
-                continue;
-            }
-            struct cc_group g;
-            int found = cc_find(p->sources[i].catalog, &item->key, &g, err);
-            if (found < 0) {
+            int usable = item->n_facts ? (int)d[i].covers
+                                       : draft_supplier(p, item, i, d[i].has_rejections, err);
+            if (usable < 0)
                 goto done;
-            }
-            if (!found) {
-                if (!g.count || cc_key_cmp(&g.key, &item->key)) {
-                    cc_fail(err, "Invalid supplier content reference");
-                    goto done;
-                }
+            if (usable) {
                 ids[count++] = i;
                 online |= p->sources[i].online;
+                d[i].covers = false;
             }
         }
-        uint64_t bytes = item->key.size;
-        if (accumulate(&planned, 1, bytes, err) || accumulate(!count   ? &missing
-                                                              : online ? &available
-                                                                       : &offline,
-                                                              1, bytes, err)) {
+        if (accumulate(&remaining, 1, bytes, err) || accumulate(!count   ? &missing
+                                                                : online ? &available
+                                                                         : &offline,
+                                                                1, bytes, err))
             goto done;
-        }
-        if (!count) {
-            continue;
-        }
-        if (accumulate(count == 1 ? &sole : &alternatives, 1, bytes, err) ||
-            add_set(&map, ids, count, bytes, err)) {
+        const struct supply_set *group = NULL;
+        if (count && (accumulate(count == 1 ? &sole : &alternatives, 1, bytes, err) ||
+                      add_set(&map, ids, count, bytes, &group, err)))
             goto done;
-        }
+        if (queue && remember_dependency(&page, queue, item, group, err))
+            goto done;
         for (size_t i = 0; i < count; i++) {
             struct donor *source = &d[ids[i]];
             if (accumulate(&source->remaining, 1, bytes, err) ||
-                accumulate(count == 1 ? &source->sole : &source->replaceable, 1, bytes, err)) {
+                accumulate(count == 1 ? &source->sole : &source->replaceable, 1, bytes, err))
                 goto done;
-            }
         }
-        if (!(j % 100000)) {
+        if (!(j % 100000))
             cc_progress("Checked suppliers for %zu placements", j + 1);
-        }
     }
-    if (rank_suppliers(&map, d, p->count, err)) {
+    if (rank_suppliers(&map, d, p->count, err))
         goto done;
-    }
     qsort(d, p->count, sizeof(*d), by_rank);
     report("planned", planned);
+    if (queue) {
+        report("recorded", recorded);
+        report("ready", ready);
+        report("remaining", remaining);
+    }
     report("available", available);
     report("offline", offline);
     report("unavailable", missing);
     report("sole", sole);
     report("replaceable", alternatives);
-    fprintf(cc_output(), "archive\tunknown\n");
+    FILE *out = cc_output();
+    fprintf(out, "archive\t%s\n", queue && queue->states ? p->archive : "unknown");
+    if (queue) {
+        size_t ranks = 0;
+        while (ranks < p->count && d[ranks].rank)
+            ranks++;
+        fprintf(out, "order\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\n", queue->slots,
+                ranks ? 1 + (ranks - 1) / queue->slots : 0, page.count);
+    }
     for (size_t i = 0; i < p->count; i++) {
-        fprintf(cc_output(),
+        fprintf(out,
                 "donor\t%s\t%d\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%zu\t%" PRIu64
-                "\t%" PRIu64 "\n",
+                "\t%" PRIu64,
                 d[i].source->uuid, d[i].source->online, d[i].sole.count, d[i].sole.bytes,
                 d[i].replaceable.count, d[i].replaceable.bytes, d[i].rank, d[i].marginal.count,
                 d[i].marginal.bytes);
+        if (queue)
+            fprintf(out, "\t%" PRIu64 "\t%" PRIu64,
+                    d[i].rank ? 1 + (d[i].rank - 1) / queue->slots : 0,
+                    d[i].rank ? 1 + (d[i].rank - 1) % queue->slots : 0);
+        fputc('\n', out);
     }
-    rc = ferror(cc_output()) ? cc_fail(err, "Cannot write supplier report") : 0;
+    if (queue)
+        details(p, &page);
+    rc = fflush(out) || ferror(out) || cc_cancelled
+             ? cc_fail(err, "Cannot complete supplier report")
+             : 0;
 done:
     for (size_t i = 0; i < map.capacity; i++) {
         struct supply_set *set = map.slots[i];
@@ -518,7 +640,13 @@ done:
         }
     }
     free(map.slots);
+    free(page.items);
     free(ids);
     free(d);
     return rc;
+}
+
+int cc_donors(struct cc_project *p, struct cc_error *err)
+{
+    return cc_rank_sources(p, NULL, err);
 }

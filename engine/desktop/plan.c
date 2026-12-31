@@ -215,13 +215,7 @@ static void report(struct desk *d, struct page *p, char **lines, const char *err
         if (!entry)
             continue;
         size_t n = g_strv_length(entry);
-        if (n == 10 && !strcmp(entry[0], "donor")) {
-            char **s = lookup(d, entry[1]);
-            g_autofree char *bytes = size_text(entry[9]);
-            caption(box, "strong", "%s    %s    /    %s    /    %s additional files (%s)",
-                    atoi(entry[7]) ? entry[7] : "Optional", s ? s[label] : entry[1],
-                    atoi(entry[2]) ? "Bound" : "Offline", entry[8], bytes);
-        } else if (n == 6 && !strcmp(entry[0], "example")) {
+        if (n == 6 && !strcmp(entry[0], "example")) {
             char **s = lookup(d, entry[4]);
             g_autofree char *bytes = size_text(entry[3]);
             g_autofree char *name = g_utf8_make_valid(entry[5], -1);
@@ -413,7 +407,7 @@ static void simulate(GtkWidget *button, gpointer data)
     GtkWidget *checks = g_object_get_data(G_OBJECT(button), "checks");
     g_autoptr(GPtrArray) args = g_ptr_array_new();
     g_ptr_array_add(args, d->cli);
-    g_ptr_array_add(args, checks ? "exposure" : "donors");
+    g_ptr_array_add(args, "exposure");
     g_ptr_array_add(args, d->project);
     if (checks) {
         for (GtkWidget *w = gtk_widget_get_first_child(checks); w;
@@ -667,7 +661,7 @@ void transfer(struct page *p)
         GtkWidget *simulate_btn =
             action(choices, "Simulate loss of selected sources", "border", G_CALLBACK(simulate), p);
         g_object_set_data(G_OBJECT(simulate_btn), "checks", checks);
-        action(choices, "Suggest source order", "border", G_CALLBACK(simulate), p);
+        source_order_controls(p, box);
     } else if (p->type == output) {
         stretch(caption(p->header, "gold", "VIRTUAL OUTPUT"));
         action(p->header, p->output_details ? "Folder tree" : "Placements", "border",
@@ -760,6 +754,7 @@ void transfer(struct page *p)
             action(line, "Check target", "primary", G_CALLBACK(preflight), p);
             action(box, "Inspect queue    /    Remaining files and eligible sources", "border",
                    G_CALLBACK(check_queue), p);
+            source_order_controls(p, box);
             action(box, "Verify migration    /    Plan, archive and physical files", "border",
                    G_CALLBACK(verify_migration), p);
         } else {

@@ -98,15 +98,23 @@ void cc_project_cache_clear(struct cc_project_cache *cache)
 
 /* A different project can publish new exclusions for a shared source.
  * The view may hide affected approvals but must never edit the retained
- * revision or another reader's facts. Only the row headers need copying. */
+ * revision or another reader's facts. Rebase the sorted view as well as
+ * the primary rows so both entry points see the same reconciled facts. */
 int cc_private_selections(struct cc_project *p, struct cc_error *err)
 {
     if (!p->image || !p->n || p->items != p->image->project.items)
         return 0;
     struct cc_selection *private = malloc(p->n * sizeof(*p->items));
-    if (!private)
+    struct cc_selection **order = malloc(p->n * sizeof(*order));
+    if (!private || !order) {
+        free(private);
+        free(order);
         return cc_fail(err, "Cannot reconcile shared approvals");
+    }
     memcpy(private, p->items, p->n * sizeof(*p->items));
+    for (size_t i = 0; i < p->n; i++)
+        order[i] = private + (p->by_destination[i] - p->items);
+    p->by_destination = order;
     p->items = private;
     return 0;
 }
@@ -118,8 +126,10 @@ void cc_project_close(struct cc_project *p)
             if (p->sources[i].catalog)
                 cc_catalog_close(p->sources[i].catalog);
         free(p->sources);
-        if (p->items != p->image->project.items)
+        if (p->items != p->image->project.items) {
             free(p->items);
+            free(p->by_destination);
+        }
         release_image(p->image);
         *p = (struct cc_project){0};
         return;

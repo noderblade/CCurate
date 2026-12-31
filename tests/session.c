@@ -363,6 +363,12 @@ static void test_shared_exclusion(void)
     check(!run("status", "p") && strstr(output, "Exclusions\t0\t2\t6\t"));
     check(!run("plan-details", "p") && strstr(output, "\tdraft\n"));
     check(cache.loads == 1 && cache.hits == 2);
+    cc_active_job = &job;
+    check(!cc_project_view("p", &p, &error));
+    check(!cc_open_sources(&p, &error));
+    check(cc_destination(&p, "y") == p.items + 1 && !p.items[1].n_facts);
+    cc_project_close(&p);
+    cc_active_job = NULL;
     cc_project_cache_clear(&cache);
     job.project_cache = NULL;
     check(run("preflight", "p", "out") < 0);

@@ -47,11 +47,19 @@ static void free_page(gpointer data)
     g_free(p);
 }
 
+static void remember_layout(struct desk *d);
+static void forget_layout(struct desk *d);
+static void set_group_lock(struct desk *d, int index, gboolean locked);
+static void toggle_lock(struct desk *d, int index);
+static void undo_layout(struct desk *d);
+static void finish_layout(struct desk *d);
+
 static void close_tab(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
     (void)button;
     GtkNotebook *book = GTK_NOTEBOOK(gtk_widget_get_ancestor(p->box, GTK_TYPE_NOTEBOOK));
+    remember_layout(p->desk);
     gtk_notebook_remove_page(book, gtk_notebook_page_num(book, p->box));
 }
 
@@ -79,6 +87,7 @@ static gboolean redock_window(GtkWindow *window, gpointer data)
     struct desk *d = data;
     for (int i = 1; i < group_count; ++i)
         if (d->floating[i] == GTK_WIDGET(window)) {
+            remember_layout(d);
             reattach(d, i);
             break;
         }
@@ -119,6 +128,7 @@ static void detach(struct desk *d, int index)
 
 static void toggle_group(struct desk *d, int index)
 {
+    remember_layout(d);
     if (d->floating[index])
         reattach(d, index);
     else
@@ -145,15 +155,14 @@ static void count_tabs(GtkNotebook *book, GtkWidget *child, guint page_num, gpoi
     }
 }
 
-static void move_tab(GtkWidget *button, gpointer data)
+static void place_tab(struct page *p, int index)
 {
-    struct page *p = data;
     struct desk *d = p->desk;
     GtkNotebook *old = GTK_NOTEBOOK(gtk_widget_get_ancestor(p->box, GTK_TYPE_NOTEBOOK));
-    GtkNotebook *next = GTK_NOTEBOOK(
-        d->books[(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(old), "group")) + 1) % group_count]);
+    GtkNotebook *next = GTK_NOTEBOOK(d->books[index]);
+    if (old == next)
+        return;
     GtkWidget *tab = gtk_notebook_get_tab_label(old, p->box);
-    (void)button;
     g_object_ref(tab);
     g_object_ref(p->box);
     gtk_notebook_remove_page(old, gtk_notebook_page_num(old, p->box));
@@ -163,12 +172,25 @@ static void move_tab(GtkWidget *button, gpointer data)
     gtk_notebook_set_current_page(next, n);
     g_object_unref(tab);
     g_object_unref(p->box);
+    d->active = index;
+    show_group(d, index);
+}
+
+static void move_tab(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct page *p = data;
+    GtkWidget *book = gtk_widget_get_ancestor(p->box, GTK_TYPE_NOTEBOOK);
+    int from = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(book), "group"));
+    remember_layout(p->desk);
+    place_tab(p, (from + 1) % group_count);
 }
 
 static struct page *new_tab(struct desk *d, enum view type, const char *id, int pane)
 {
     GtkNotebook *book = GTK_NOTEBOOK(d->books[pane]);
     struct page *p = g_new0(struct page, 1);
+    p->layout_serial = ++d->layout_serial;
     p->desk = d;
     p->omit = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     p->type = type;
@@ -208,6 +230,17 @@ static struct page *new_tab(struct desk *d, enum view type, const char *id, int 
     return p;
 }
 
+static int automatic_group(struct desk *d, int preferred)
+{
+    if (!d->locked[preferred])
+        return preferred;
+    /* A follow-up preview should leave the source visible when possible. */
+    for (int i = 0; i < group_count; ++i)
+        if (!d->locked[i] && (preferred != lower_group || i != d->active))
+            return i;
+    return d->active;
+}
+
 struct page *show(struct desk *d, enum view type, const char *id, int pane)
 {
     for (int i = 0; i < group_count; i++) {
@@ -216,6 +249,8 @@ struct page *show(struct desk *d, enum view type, const char *id, int pane)
             GtkWidget *w = gtk_notebook_get_nth_page(book, j);
             struct page *p = g_object_get_data(G_OBJECT(w), "page");
             if (p->type == type && !g_strcmp0(p->id, id ? id : "")) {
+                if (type == preview && d->locked[i] && j != gtk_notebook_get_current_page(book))
+                    continue;
                 gtk_notebook_set_current_page(book, j);
                 d->active = i;
                 show_group(d, i);
@@ -225,7 +260,7 @@ struct page *show(struct desk *d, enum view type, const char *id, int pane)
             }
         }
     }
-    struct page *p = new_tab(d, type, id, pane);
+    struct page *p = new_tab(d, type, id, automatic_group(d, pane));
     /* rank_folder supplies the selected subtree before the first full merge. */
     if (type != folder_compare)
         render(p);
@@ -420,6 +455,8 @@ static void status_done(struct desk *d, struct page *p, char **lines, const char
         message(d, "Could not read project status");
         return;
     }
+    /* A closed view retained for undo belongs to its original revision. */
+    forget_layout(d);
     replace(&d->name, head[1]);
     g_strlcpy(d->snapshot, head[5] ? head[5] : "", sizeof(d->snapshot));
     d->approved = atoi(head[2]);
@@ -514,6 +551,9 @@ void reset_tabs(struct desk *d)
     if (d->busy)
         return;
     d->generation++;
+    forget_layout(d);
+    for (int i = 0; i < group_count; ++i)
+        set_group_lock(d, i, FALSE);
     release_project_cache();
     d->restoring = TRUE;
     d->loading = 0;
@@ -632,6 +672,7 @@ static GKeyFile *capture_layout(struct desk *d, gboolean session)
         g_autofree char *group = g_strdup_printf("group%d", i);
         int n = gtk_notebook_get_n_pages(book);
         g_key_file_set_integer(key, group, "tabs", n);
+        g_key_file_set_boolean(key, group, "locked", d->locked[i]);
         if (n && d->floating[i]) {
             g_key_file_set_boolean(key, group, "floating", TRUE);
             g_key_file_set_integer(key, group, "width", gtk_widget_get_width(d->floating[i]));
@@ -733,6 +774,271 @@ static void reverse_groups(struct desk *d, gboolean reversed)
     d->reversed = reversed;
 }
 
+/* One in-memory edit. Keep the actual notebook widgets, including local
+ * selections and pending controls, instead of replaying project commands. */
+struct layout_slot {
+    GtkWidget *view, *title;
+    int group, position;
+    gboolean selected;
+};
+
+struct layout_change {
+    GArray *slots;
+    guint64 before, after;
+    int active, position[group_count], width[group_count], height[group_count];
+    gboolean floating[group_count], locked[group_count], reversed, tree_visible;
+    GtkWidget *divider;
+    GKeyFile *appearance;
+    GHashTable *expanded;
+};
+
+static void free_layout_change(struct layout_change *edit)
+{
+    for (guint i = 0; i < edit->slots->len; ++i) {
+        struct layout_slot *slot = &g_array_index(edit->slots, struct layout_slot, i);
+        g_object_unref(slot->title);
+        g_object_unref(slot->view);
+    }
+    g_array_unref(edit->slots);
+    g_clear_pointer(&edit->appearance, g_key_file_unref);
+    g_clear_pointer(&edit->expanded, g_hash_table_unref);
+    g_free(edit);
+}
+
+static void forget_layout(struct desk *d)
+{
+    g_clear_pointer(&d->layout_probe, free_layout_change);
+    g_clear_pointer(&d->layout_undo, free_layout_change);
+}
+
+static struct layout_change *layout_before(struct desk *d)
+{
+    struct layout_change *edit = g_new0(struct layout_change, 1);
+    edit->slots = g_array_new(FALSE, FALSE, sizeof(struct layout_slot));
+    edit->active = d->active;
+    edit->reversed = d->reversed;
+    edit->tree_visible = gtk_widget_get_visible(gtk_paned_get_start_child(GTK_PANED(d->panes[0])));
+    edit->before = edit->after = d->layout_serial;
+    for (int i = 0; i < group_count; ++i) {
+        GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
+        edit->locked[i] = d->locked[i];
+        edit->position[i] = gtk_paned_get_position(GTK_PANED(d->panes[i]));
+        if (d->floating[i]) {
+            edit->floating[i] = TRUE;
+            edit->width[i] = gtk_widget_get_width(d->floating[i]);
+            edit->height[i] = gtk_widget_get_height(d->floating[i]);
+        }
+        for (int j = 0; j < gtk_notebook_get_n_pages(book); ++j) {
+            GtkWidget *w = gtk_notebook_get_nth_page(book, j);
+            GtkWidget *label_widget = gtk_notebook_get_tab_label(book, w);
+            struct layout_slot slot = {g_object_ref(w), g_object_ref(label_widget), i, j,
+                                       gtk_notebook_get_current_page(book) == j};
+            g_array_append_val(edit->slots, slot);
+        }
+    }
+    return edit;
+}
+
+static void remember_layout(struct desk *d)
+{
+    forget_layout(d);
+    d->layout_undo = layout_before(d);
+}
+
+static void finish_layout(struct desk *d)
+{
+    if (d->layout_undo)
+        d->layout_undo->after = d->layout_serial;
+}
+
+static void toggle_lock(struct desk *d, int index)
+{
+    int available = 0;
+    for (int i = 0; i < group_count; ++i)
+        available += !d->locked[i];
+    if (!d->locked[index] && available <= 1) {
+        message(d, "Leave one group unlocked for new tabs. Unlock another group first.");
+        return;
+    }
+    remember_layout(d);
+    set_group_lock(d, index, !d->locked[index]);
+    message(d, d->locked[index] ? "Group locked. Drag or move tabs here to place them explicitly."
+                                : "Group unlocked for new tabs.");
+}
+
+static void lock_clicked(GtkWidget *button, gpointer data)
+{
+    int index = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "lock-group"));
+    GtkWidget *menu = gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER);
+    if (menu)
+        gtk_popover_popdown(GTK_POPOVER(menu));
+    toggle_lock(data, index);
+}
+
+static void set_group_lock(struct desk *d, int index, gboolean locked)
+{
+    if (d->locked[index] == locked)
+        return;
+    d->locked[index] = locked;
+    GtkWidget *badge = NULL;
+    if (locked) {
+        badge = action(NULL, "Locked", "gold", G_CALLBACK(lock_clicked), d);
+        gtk_widget_set_tooltip_text(badge, "Unlock this group for new tabs    /    Ctrl+Alt+G");
+        g_object_set_data(G_OBJECT(badge), "lock-group", GINT_TO_POINTER(index));
+    }
+    gtk_notebook_set_action_widget(GTK_NOTEBOOK(d->books[index]), badge, GTK_PACK_END);
+}
+
+/* A press is only a candidate. Commit it when GTK actually changes the
+ * notebook order, completes a drop or moves the pressed separator. */
+static void layout_press(GtkGestureClick *gesture, int count, double x, double y, gpointer data)
+{
+    struct desk *d = data;
+    if (count != 1 || d->restoring)
+        return;
+    GtkWidget *owner = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
+    GtkWidget *hit = gtk_widget_pick(owner, x, y, GTK_PICK_DEFAULT);
+    if (!hit)
+        return;
+    gboolean divider = GTK_IS_PANED(owner);
+    if (divider) {
+        GtkWidget *a = gtk_paned_get_start_child(GTK_PANED(owner));
+        GtkWidget *b = gtk_paned_get_end_child(GTK_PANED(owner));
+        if (hit == a || hit == b || gtk_widget_is_ancestor(hit, a) ||
+            gtk_widget_is_ancestor(hit, b))
+            return;
+    } else {
+        GtkNotebook *book = GTK_NOTEBOOK(owner);
+        GtkWidget *view = gtk_notebook_get_nth_page(book, gtk_notebook_get_current_page(book));
+        if (view && (hit == view || gtk_widget_is_ancestor(hit, view)))
+            return;
+    }
+    g_clear_pointer(&d->layout_probe, free_layout_change);
+    d->layout_probe = layout_before(d);
+    if (divider)
+        d->layout_probe->divider = owner;
+}
+
+static void commit_layout_probe(struct desk *d)
+{
+    g_clear_pointer(&d->layout_undo, free_layout_change);
+    d->layout_undo = g_steal_pointer(&d->layout_probe);
+}
+
+static void layout_drop(GtkNotebook *book, GtkWidget *child, guint pos, gpointer data)
+{
+    (void)book;
+    (void)pos;
+    struct desk *d = data;
+    struct page *p = g_object_get_data(G_OBJECT(child), "page");
+    if (d->layout_probe && !d->layout_probe->divider && p &&
+        p->layout_serial <= d->layout_probe->before)
+        commit_layout_probe(d);
+}
+
+static void divider_changed(GtkPaned *pane, GParamSpec *property, gpointer data)
+{
+    (void)property;
+    struct desk *d = data;
+    if (d->layout_probe && d->layout_probe->divider == GTK_WIDGET(pane))
+        commit_layout_probe(d);
+}
+
+static void watch_layout(struct desk *d, GtkWidget *widget)
+{
+    GtkGesture *press = gtk_gesture_click_new();
+    gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(press), GTK_PHASE_CAPTURE);
+    g_signal_connect(press, "pressed", G_CALLBACK(layout_press), d);
+    gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(press));
+    if (GTK_IS_PANED(widget))
+        g_signal_connect(widget, "notify::position", G_CALLBACK(divider_changed), d);
+    else {
+        g_signal_connect_after(widget, "page-reordered", G_CALLBACK(layout_drop), d);
+        g_signal_connect_after(widget, "page-added", G_CALLBACK(layout_drop), d);
+    }
+}
+
+static void undo_layout(struct desk *d)
+{
+    if (!d->layout_undo || d->loading || d->closing || d->restoring) {
+        message(d, "No workspace change available to undo.");
+        return;
+    }
+    g_clear_pointer(&d->layout_probe, free_layout_change);
+    struct layout_change *edit = g_steal_pointer(&d->layout_undo);
+    /* Remove only views created by the edit. Keep new work, including any
+     * tabs opened later and any batch marked after splitting a Files view. */
+    for (int i = 0; i < group_count; ++i) {
+        GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
+        for (int j = gtk_notebook_get_n_pages(book) - 1; j >= 0; --j) {
+            GtkWidget *w = gtk_notebook_get_nth_page(book, j);
+            struct page *p = g_object_get_data(G_OBJECT(w), "page");
+            if (p->layout_serial > edit->before && p->layout_serial <= edit->after &&
+                p->type != add_source && !g_hash_table_size(p->marks))
+                gtk_notebook_remove_page(book, j);
+        }
+        if (!edit->floating[i])
+            reattach(d, i);
+        set_group_lock(d, i, edit->locked[i]);
+    }
+    /* Restore slots in order. Never tear down views already in their
+     * destination notebook. A retained closed view has no current parent. */
+    GtkWidget *selected[group_count] = {0};
+    for (guint i = 0; i < edit->slots->len; ++i) {
+        struct layout_slot slot = g_array_index(edit->slots, struct layout_slot, i);
+        GtkNotebook *to = GTK_NOTEBOOK(d->books[slot.group]);
+        GtkWidget *from = gtk_widget_get_ancestor(slot.view, GTK_TYPE_NOTEBOOK);
+        if (from != GTK_WIDGET(to)) {
+            if (from)
+                gtk_notebook_remove_page(GTK_NOTEBOOK(from),
+                                         gtk_notebook_page_num(GTK_NOTEBOOK(from), slot.view));
+            gtk_notebook_insert_page(to, slot.view, slot.title, slot.position);
+            gtk_notebook_set_tab_reorderable(to, slot.view, TRUE);
+            gtk_notebook_set_tab_detachable(to, slot.view, TRUE);
+        } else if (gtk_notebook_page_num(to, slot.view) != slot.position)
+            gtk_notebook_reorder_child(to, slot.view, slot.position);
+        if (slot.selected)
+            selected[slot.group] = slot.view;
+    }
+    if (edit->appearance) {
+        restore_appearance(d, edit->appearance);
+        g_hash_table_unref(d->expanded);
+        d->expanded = g_steal_pointer(&edit->expanded);
+        explorer(d);
+    }
+    reverse_groups(d, edit->reversed);
+    gtk_widget_set_visible(gtk_paned_get_start_child(GTK_PANED(d->panes[0])), edit->tree_visible);
+    for (int i = 0; i < group_count; ++i) {
+        GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
+        if (selected[i])
+            gtk_notebook_set_current_page(book, gtk_notebook_page_num(book, selected[i]));
+        if (edit->floating[i] && !d->floating[i] && gtk_notebook_get_n_pages(book)) {
+            d->float_width[i] = edit->width[i];
+            d->float_height[i] = edit->height[i];
+            detach(d, i);
+        }
+        gtk_paned_set_position(GTK_PANED(d->panes[i]), edit->position[i]);
+    }
+    d->active = edit->active;
+    show_group(d, d->active);
+    free_layout_change(edit);
+    message(d, "Last workspace change undone.");
+}
+
+static void reset_arrangement(struct desk *d)
+{
+    remember_layout(d);
+    const int positions[] = {270, 680, 490};
+    for (int i = 0; i < group_count; ++i) {
+        set_group_lock(d, i, FALSE);
+        reattach(d, i);
+        gtk_paned_set_position(GTK_PANED(d->panes[i]), positions[i]);
+    }
+    reverse_groups(d, FALSE);
+    gtk_widget_set_visible(gtk_paned_get_start_child(GTK_PANED(d->panes[0])), TRUE);
+    message(d, "Default pane layout restored. All open views were kept.");
+}
+
 static void apply_snapshot(struct desk *d, GKeyFile *key, gboolean preset)
 {
     GtkWidget *tree = gtk_paned_get_start_child(GTK_PANED(d->panes[0]));
@@ -753,6 +1059,7 @@ static void apply_snapshot(struct desk *d, GKeyFile *key, gboolean preset)
     for (int i = 0; i < group_count; i++) {
         g_autofree char *group = g_strdup_printf("group%d", i);
         int n = g_key_file_get_integer(key, group, "tabs", NULL);
+        set_group_lock(d, i, g_key_file_get_boolean(key, group, "locked", NULL));
         int pos = g_key_file_get_integer(key, group, "pos", NULL);
         if (pos > 0)
             gtk_paned_set_position(GTK_PANED(d->panes[i]), pos);
@@ -813,6 +1120,8 @@ static void apply_snapshot(struct desk *d, GKeyFile *key, gboolean preset)
             detach(d, i);
         }
     }
+    if (d->locked[main_group] && d->locked[side_group] && d->locked[lower_group])
+        set_group_lock(d, main_group, FALSE);
     d->active = CLAMP(g_key_file_get_integer(key, "ui", "active", NULL), 0, group_count - 1);
 }
 
@@ -874,6 +1183,7 @@ static void home_clicked(GtkWidget *button, gpointer data)
     if (d->busy)
         message(d, "A project change is still running.");
     else {
+        forget_layout(d);
         if (*d->project && !d->restoring)
             save_layout(d);
         for (int i = 1; i < group_count; ++i)
@@ -890,10 +1200,15 @@ static void workspace_layout(GtkWidget *button, gpointer data)
     gtk_popover_popdown(popover);
     if (mode == 4 || mode == 5) {
         toggle_group(d, mode == 4 ? side_group : lower_group);
+    } else if (mode == 6) {
+        undo_layout(d);
+    } else if (mode == 7) {
+        reset_arrangement(d);
     } else if (mode == 2) {
         struct page *p = current(d, d->active);
         if (!p)
             return;
+        remember_layout(d);
         struct page *copy =
             new_tab(d, p->type, p->id, d->active == side_group ? main_group : side_group);
         replace(&copy->path, p->path);
@@ -909,13 +1224,18 @@ static void workspace_layout(GtkWidget *button, gpointer data)
         memcpy(copy->widths, p->widths, sizeof(copy->widths));
         copy->offset = p->offset;
         render(copy);
+        finish_layout(d);
     } else if (mode == 3) {
+        remember_layout(d);
         GtkWidget *tree = gtk_paned_get_start_child(GTK_PANED(d->panes[0]));
         gtk_widget_set_visible(tree, !gtk_widget_get_visible(tree));
     } else {
+        remember_layout(d);
         reverse_groups(d, mode == 1);
-        show(d, output, NULL, side_group);
+        struct page *result = show(d, output, NULL, side_group);
+        place_tab(result, side_group);
         gtk_paned_set_position(GTK_PANED(d->panes[1]), mode == 1 ? 420 : 680);
+        finish_layout(d);
     }
 }
 
@@ -1015,11 +1335,16 @@ static void apply_preset(GtkWidget *button, gpointer data)
         }
     }
     hide_layout_menu(button);
+    remember_layout(d);
+    d->layout_undo->appearance = g_key_file_new();
+    save_appearance(d, d->layout_undo->appearance);
+    d->layout_undo->expanded = d->expanded;
+    d->expanded = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     close_views(d);
-    g_hash_table_remove_all(d->expanded);
     apply_snapshot(d, key, TRUE);
     if (!current(d, main_group))
         show(d, overview, NULL, main_group);
+    finish_layout(d);
     message(d, "Layout applied. The pinned output folder and plan are unchanged.");
 }
 
@@ -1066,6 +1391,26 @@ static void layout_menu(GtkWidget *popover, gpointer data)
         }
     }
     caption(options, "sub", "Presets restore tabs and pane sizes. Ctrl+S keeps presets intact.");
+    put(options, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
+    caption(options, "small", "LOCK GROUPS    /    Ctrl+Alt+G locks the active group");
+    GtkWidget *locks = row(options, 4);
+    const char *group_names[] = {"main", "side", "lower"};
+    for (int i = 0; i < group_count; ++i) {
+        g_autofree char *name =
+            g_strdup_printf("%s %s", d->locked[i] ? "Unlock" : "Lock", group_names[i]);
+        GtkWidget *lock = stretch(action(locks, name, "border", G_CALLBACK(lock_clicked), d));
+        g_object_set_data(G_OBJECT(lock), "lock-group", GINT_TO_POINTER(i));
+        gtk_widget_set_tooltip_text(lock,
+                                    "Keep new tabs out. Explicit moves and splits still work.");
+    }
+    GtkWidget *arrangement = row(options, 4);
+    GtkWidget *undo = stretch(action(arrangement, "Undo layout change    Ctrl+Alt+Z", "border",
+                                     G_CALLBACK(workspace_layout), d));
+    gtk_widget_set_sensitive(undo, d->layout_undo != NULL);
+    g_object_set_data(G_OBJECT(undo), "mode", GINT_TO_POINTER(6));
+    GtkWidget *reset =
+        action(arrangement, "Reset panes", "border", G_CALLBACK(workspace_layout), d);
+    g_object_set_data(G_OBJECT(reset), "mode", GINT_TO_POINTER(7));
     gtk_widget_set_size_request(options, 510, -1);
     gtk_popover_set_child(GTK_POPOVER(popover), options);
 }
@@ -1081,6 +1426,22 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
             d->active = i;
     if (!*d->project || d->restoring || !gtk_widget_get_visible(d->workspace))
         return FALSE;
+    if ((state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SHIFT_MASK)) ==
+        (GDK_CONTROL_MASK | GDK_ALT_MASK)) {
+        switch (gdk_keyval_to_lower(key)) {
+        case GDK_KEY_g:
+            toggle_lock(d, d->active);
+            return TRUE;
+        case GDK_KEY_z:
+            undo_layout(d);
+            return TRUE;
+        case GDK_KEY_r:
+            reset_arrangement(d);
+            return TRUE;
+        default:
+            return FALSE;
+        }
+    }
     struct page *p = current(d, d->active);
     if (p && (p->type == files || p->type == search || p->type == preview)) {
         if ((key == GDK_KEY_Return || key == GDK_KEY_KP_Enter) && state & GDK_CONTROL_MASK) {
@@ -1295,6 +1656,10 @@ static void activate(GtkApplication *app, gpointer data)
     d->panes[1] = split(d->docks[0], d->docks[1], GTK_ORIENTATION_HORIZONTAL, 680);
     d->panes[2] = split(d->panes[1], d->docks[2], GTK_ORIENTATION_VERTICAL, 490);
     d->panes[0] = split(tree, d->panes[2], GTK_ORIENTATION_HORIZONTAL, 270);
+    for (int i = 0; i < group_count; ++i) {
+        watch_layout(d, d->books[i]);
+        watch_layout(d, d->panes[i]);
+    }
     gtk_paned_set_resize_start_child(GTK_PANED(d->panes[0]), FALSE);
     stretch(put(d->workspace, d->panes[0], NULL));
     GtkWidget *bar = row(d->body, 14);
@@ -1349,6 +1714,7 @@ int main(int argc, char **argv)
                                                            : g_strdup("");
     g_signal_connect(app, "activate", G_CALLBACK(activate), &desk);
     int status = g_application_run(G_APPLICATION(app), 1, argv);
+    forget_layout(&desk);
     release_project_cache();
     scan_job(&desk, NULL, NULL);
     g_free(desk.log_path);

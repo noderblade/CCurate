@@ -110,6 +110,13 @@ def exercise(tool, case):
         run('audit', 'target', expected=1)
         state = rows('job-status', 'session', 'target')
         assert state[0][5] == ('1' if case == 'metadata' else '2'), (state, proc)
+        # A synchronized recovery link needs publication, not another donor
+        # read. An incomplete staging write still needs its only source.
+        order = rows('source-order', 'session', '1', 'target')
+        stage = {'linked': 'ready', 'metadata': 'recorded', 'limited': 'remaining'}[case]
+        assert [stage, '1', str(len(data))] in order, order
+        remaining = '1' if case == 'limited' else '0'
+        assert ['order', '1', remaining, remaining] in order, order
         assert output.parent.stat().st_mode & 0o777 == 0o700
         assert any(k.startswith('user.ccurate.pending.') for k in os.listxattr(output.parent)), proc
         run('verify-migration', 'session', 'target', expected=2)

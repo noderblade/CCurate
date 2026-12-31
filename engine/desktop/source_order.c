@@ -1,0 +1,169 @@
+#include "ui.h"
+
+enum { order_page = 100 };
+
+struct order_scope {
+    guint slots;
+    guint64 start;
+    char source[37];
+};
+
+static void read_order(GtkWidget *button, gpointer data);
+
+static const char *source_name(struct desk *d, const char *id)
+{
+    char **s = lookup(d, id);
+    return s ? s[label] : id;
+}
+
+static void donor_row(struct page *p, GtkWidget *box, char **r)
+{
+    gboolean eligible = strcmp(r[3], "0") || strcmp(r[5], "0");
+    GtkWidget *line = row(box, 8);
+    if (strcmp(r[7], "0"))
+        caption(line, "mint", "Round %s    /    Slot %s", r[10], r[11]);
+    else
+        caption(line, "sub", "%s", eligible ? "Optional" : "No reads needed");
+    GtkWidget *name =
+        stretch(action(line, source_name(p->desk, r[1]), "link", G_CALLBACK(read_order), p));
+    g_object_set_data_full(G_OBJECT(name), "supplier", g_strdup(r[1]), g_free);
+    gtk_widget_set_tooltip_text(name, "List remaining outputs that this source can supply");
+    caption(line, atoi(r[2]) ? "mint" : "sub", "%s", atoi(r[2]) ? "Bound" : "Offline");
+    g_autofree char *added = size_text(r[9]);
+    if (eligible) {
+        caption(line, "strong", "+ %s files    /    %s", r[8], added);
+        g_autofree char *sole = size_text(r[4]);
+        g_autofree char *alt = size_text(r[6]);
+        caption(box, "sub", "Only here    %s (%s)       Alternatives exist    %s (%s)", r[3], sole,
+                r[5], alt);
+    }
+}
+
+static void display_dependency(struct desk *d, GtkWidget *box, char **r)
+{
+    g_autofree char *bytes = size_text(r[2]);
+    g_auto(GStrv) ids = g_strsplit(r[5], ",", -1);
+    g_autoptr(GString) names = g_string_new(NULL);
+    for (guint i = 0; ids[i]; i++)
+        g_string_append_printf(names, "%s%s", i ? ", " : "", source_name(d, ids[i]));
+    GtkWidget *line = row(box, 8);
+    stretch(caption(line, "mono", "%s", r[1]));
+    caption(line, "sub", "%s", bytes);
+    caption(line, !strcmp(r[4], "replaceable") ? "sub" : "gold", "%s", r[4]);
+    caption(box, "sub", "Metadata    %s       Read from    %s", source_name(d, r[3]),
+            names->len ? names->str : "No eligible source");
+}
+
+static void show_order(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
+    struct order_scope *scope = g_object_get_data(G_OBJECT(p->box), "order-scope");
+    clear_box(box);
+    if (error || !scope) {
+        caption(box, "gold", "%s", error ? error : "Choose the source order again.");
+        return;
+    }
+    caption(box, "small", "SOURCE ORDER    /    %s",
+            p->type == jobs ? "REMAINING READS FROM THE LEDGER" : "ENTIRE PLAN");
+    caption(box, "sub",
+            "Refresh after reconnecting. Wait for all jobs to stop before using OS eject.");
+    if (p->type == jobs)
+        caption(
+            box, "sub",
+            "Recorded and staged files are excluded. Verify migration to check the actual files.");
+    guint64 count = 0;
+    for (guint i = 0; lines[i]; ++i) {
+        g_auto(GStrv) r = fields(lines[i], 3);
+        if (!r)
+            continue;
+        guint n = g_strv_length(r);
+        if (!strcmp(r[0], "order") && n >= 4) {
+            count = g_ascii_strtoull(r[3], NULL, 10);
+            caption(box, "strong", "%s slots    /    %s rounds to cover eligible reads", r[1],
+                    r[2]);
+            caption(box, "sub",
+                    "Each round adds only new files. Select a source to inspect its dependencies.");
+        } else if (!strcmp(r[0], "donor") && n >= 12)
+            donor_row(p, box, r);
+        else if (n == 3) {
+            const char *name = !strcmp(r[0], "available")     ? "Available from bound sources"
+                               : !strcmp(r[0], "offline")     ? "Needs a connection"
+                               : !strcmp(r[0], "unavailable") ? "No eligible source"
+                               : !strcmp(r[0], "remaining")   ? "Remaining reads"
+                                                              : NULL;
+            if (name) {
+                g_autofree char *bytes = size_text(r[2]);
+                GtkWidget *line = row(box, 8);
+                stretch(caption(line, "sub", "%s", name));
+                caption(line, !strcmp(r[0], "unavailable") && strcmp(r[1], "0") ? "gold" : "mono",
+                        "%s files    /    %s", r[1], bytes);
+            }
+        }
+    }
+    GtkWidget *nav = row(box, 6);
+    stretch(caption(nav, "small", "%" G_GUINT64_FORMAT " OUTPUTS    /    %s", count,
+                    *scope->source ? source_name(d, scope->source) : "All sources"));
+    if (*scope->source)
+        action(nav, "All sources", "link", G_CALLBACK(read_order), p);
+    if (scope->start)
+        g_object_set_data(G_OBJECT(action(nav, "Previous", "border", G_CALLBACK(read_order), p)),
+                          "direction", GINT_TO_POINTER(-1));
+    if (scope->start + order_page < count)
+        g_object_set_data(G_OBJECT(action(nav, "Next", "border", G_CALLBACK(read_order), p)),
+                          "direction", GINT_TO_POINTER(1));
+    for (guint i = 0; lines[i]; ++i) {
+        g_auto(GStrv) r = fields(lines[i], 6);
+        if (r && !strcmp(r[0], "dependency"))
+            display_dependency(d, box, r);
+    }
+}
+
+static void read_order(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    struct desk *d = p->desk;
+    const char *path = p->type == jobs ? gtk_editable_get_text(GTK_EDITABLE(p->entry)) : "-";
+    if (d->busy || d->loading || (p->type == jobs && (!g_path_is_absolute(path) || !d->approved))) {
+        message(d, "Wait for pending operations. For remaining reads, select the bound archive.");
+        return;
+    }
+    int direction = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "direction"));
+    const char *source = g_object_get_data(G_OBJECT(button), "supplier");
+    struct order_scope *scope = g_object_get_data(G_OBJECT(p->box), "order-scope");
+    GtkSpinButton *slots = g_object_get_data(G_OBJECT(p->box), "order-slots");
+    gtk_spin_button_update(slots);
+    scope->slots = gtk_spin_button_get_value_as_int(slots);
+    if (!direction) {
+        scope->start = 0;
+        g_strlcpy(scope->source, source ? source : "", sizeof(scope->source));
+    } else if (direction > 0)
+        scope->start += order_page;
+    else
+        scope->start -= MIN(scope->start, order_page);
+    g_object_set_data(G_OBJECT(p->box), "checked-target", NULL);
+    GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
+    clear_box(box);
+    caption(box, "sub", "Checking the sources for each planned file…");
+    g_autofree char *number = g_strdup_printf("%u", scope->slots);
+    g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, scope->start);
+    request(d, p, show_order, "source-order", d->project, number, path, offset, "100",
+            *scope->source ? scope->source : NULL, NULL);
+}
+
+void source_order_controls(struct page *p, GtkWidget *box)
+{
+    struct order_scope *scope = g_object_get_data(G_OBJECT(p->box), "order-scope");
+    if (!scope) {
+        scope = g_new0(struct order_scope, 1);
+        scope->slots = 1;
+        g_object_set_data_full(G_OBJECT(p->box), "order-scope", scope, g_free);
+    }
+    GtkWidget *line = row(box, 6);
+    caption(line, "sub", "Source slots");
+    GtkWidget *slots =
+        put(line, gtk_spin_button_new_with_range(1, MAX(1U, p->desk->sources->len), 1), NULL);
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(slots), scope->slots);
+    g_object_set_data(G_OBJECT(p->box), "order-slots", slots);
+    stretch(action(line, p->type == jobs ? "Order remaining reads" : "Suggest source order",
+                   "border", G_CALLBACK(read_order), p));
+}

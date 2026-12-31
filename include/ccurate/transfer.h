@@ -47,6 +47,10 @@ int cc_archive_inspect(const char *target, uint64_t offset, uint64_t limit, stru
 /* Compare the open source catalogs with a target directory or a detached
  * ledger. No live payload or source is read. No approval is required. */
 struct cc_project;
+/* With no target, show the full plan. A bound target restricts suggestions
+ * to unfulfilled source reads. A UUID filter applies only to detail rows. */
+int cc_source_order(struct cc_project *p, uint64_t slots, const char *target, uint64_t offset,
+                    uint64_t limit, const char *source, struct cc_error *err);
 int cc_compare_archive(struct cc_project *p, const char *target, uint64_t offset, uint64_t limit,
                        FILE *out, struct cc_error *err);
 /* An audit covers recorded operations. Migration verification additionally

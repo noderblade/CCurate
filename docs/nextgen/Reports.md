@@ -1,6 +1,6 @@
 # Offline project reports
 
-Use **Report** in the comparison scope, an open group or a source directory with marked paths. Choose a new file outside source and archive trees. The desktop stages output before publishing a completed file and refuses to replace an existing file. Reports may contain private names, paths and SHA-512 digests. Source disks can stay offline. Every selected catalog file must be accessible.
+Use **Report** in the comparison scope, an open group, an applied global search or a source directory with marked paths. Choose a new file outside source and archive trees. The desktop stages output before publishing a completed file and refuses to replace an existing file. Reports may contain private names, paths and SHA-512 digests. Source disks can stay offline. Every selected catalog file must be accessible.
 
 ## Command line
 
@@ -15,6 +15,7 @@ ccurate report PROJECT csv --paths UUID_A photos/one.jpg photos/two.jpg
 All commands stream to standard output. Discard partial output on a nonzero exit. Each format accepts the same scope.
 
 - With no UUIDs, include the project. Supplying UUIDs restricts the source inventory and planned locations to the specified sources. A plan row appears when its chosen source is in scope. Recorded aliases from the same scope may follow it.
+- `--search` takes one [literal or combined query](Search.md) and exports every matching path. Source and path filters count verified locations in the project. Distinct content in the total counts only matching results.
 - `--groups` accepts the same dimensions and values as `groups`, including `sources`, `paths`, `min-sources`, `min-paths` and `only`. It walks the entire filtered result, independent of page size. Each group shows one representative location, a full SHA-512, file and source multiplicities, distinct bytes and logical bytes. Inventory rows provide context on the selected catalogs, including unresolved files that cannot be assigned to groups.
 - `--paths` includes only exact, distinct path names from one source. A marked directory represents its own entry. Selecting it does not implicitly include descendants. Duplicate content at several selected paths counts once in the distinct totals.
 
