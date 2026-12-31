@@ -146,13 +146,102 @@ static void check_usage(struct desk *d)
     close_tab(NULL, tab);
 }
 
-static void check_originals(struct page *plan)
+static void check_nested_usage(struct desk *d)
+{
+    g_autofree char *before = g_strdup(d->dest);
+    guint64 count = d->placements;
+    struct page *tab = show(d, usage, NULL, main_group);
+    await_widget(tab, "Primary/", TRUE);
+    g_assert_true(cc_usage_key(tab, GDK_KEY_bracketright, 0));
+    g_assert_true(cc_usage_key(tab, GDK_KEY_bracketright, 0));
+    g_assert_cmpuint(tab->usage_depth, ==, 5);
+    click(tab, "Treemap");
+    g_assert_true(tab->usage_treemap);
+    click(tab, "Secondary/");
+    click(tab, "refresh-test/");
+    click(tab, "arrival");
+    struct page *preview_tab = current(d, lower_group);
+    g_assert_cmpint(preview_tab->type, ==, preview);
+    g_assert_cmpstr(preview_tab->selection, ==, "refresh-test/arrival");
+    close_tab(NULL, preview_tab);
+    g_assert_true(cc_usage_key(tab, GDK_KEY_Home, GDK_CONTROL_MASK));
+    click(tab, "Primary/");
+    click(tab, "Next");
+    click(tab, "Previous");
+    click(tab, "Rings");
+    g_assert_false(tab->usage_treemap);
+    close_tab(NULL, tab);
+    struct page *out_tab = show(d, output, NULL, side_group);
+    cc_inspect_usage(out_tab);
+    tab = current(d, main_group);
+    g_assert_cmpint(tab->type, ==, usage);
+    click(tab, "Sorted/");
+    click(tab, "result-100");
+    preview_tab = current(d, lower_group);
+    g_assert_cmpstr(preview_tab->selection, ==, "private-100");
+    close_tab(NULL, preview_tab);
+    close_tab(NULL, tab);
+    close_tab(NULL, out_tab);
+    g_assert_cmpstr(before, ==, d->dest);
+    g_assert_cmpuint(count, ==, d->placements);
+}
+
+
+static GtkWidget *review_button(struct page *p, const char *title)
+{
+    for (;;) {
+        GtkWidget *dialog = g_object_get_data(G_OBJECT(p->box), "plan-choices");
+        if (dialog && gtk_widget_get_visible(dialog)) {
+            GtkWidget *button = find_widget(dialog, title, TRUE);
+            if (button) {
+                return button;
+            }
+        }
+        pump(title);
+    }
+}
+
+static void check_choices(struct page *plan)
 {
     struct desk *d = plan->desk;
     char **first = g_ptr_array_index(d->sources, 0);
-    request(d, NULL, changed, "add", d->project, first[uuid], "original", "shared", NULL);
+    cc_plan_single(plan, first[uuid], "original", "Sorted/result-000");
+    GtkWidget *check = review_button(plan, "Check destinations");
+    GtkWidget *dialog = g_object_get_data(G_OBJECT(plan->box), "plan-choices");
+    g_assert_nonnull(find_widget(dialog, "Resolve output conflicts", FALSE));
+    GtkWidget *entry = g_object_get_data(G_OBJECT(dialog), "first-request");
+    g_assert_nonnull(entry);
+    gtk_editable_set_text(GTK_EDITABLE(entry), "shared");
+    g_signal_emit_by_name(check, "clicked");
+    g_signal_emit_by_name(review_button(plan, "Add and keep"), "clicked");
     settle();
     g_assert_cmpuint(d->placements, ==, 102);
+
+    await_widget(plan, "Originals", TRUE);
+    char **second = g_ptr_array_index(d->sources, 1);
+    cc_plan_single(plan, second[uuid], "alias", "proposed");
+    g_signal_emit_by_name(review_button(plan, "Move to requested path"), "clicked");
+    g_signal_emit_by_name(review_button(plan, "Confirm move only"), "clicked");
+    settle();
+    await_widget(plan, "proposed", TRUE);
+    click(plan, "Undo");
+    settle();
+    await_widget(plan, "shared", TRUE);
+
+    first = g_ptr_array_index(d->sources, 0);
+    cc_plan_single(plan, first[uuid], "private-100", "another");
+    g_signal_emit_by_name(review_button(plan, "Reveal in plan"), "clicked");
+    await_widget(plan, "result-100", TRUE);
+    g_assert_cmpuint(plan->offset, ==, 100);
+    click(plan, "Up");
+    await_widget(plan, "shared", TRUE);
+}
+
+static void check_originals(struct page *plan)
+{
+    struct desk *d = plan->desk;
+    await_widget(plan, "›   Sorted", TRUE);
+    check_choices(plan);
     click(plan, "Originals");
     struct page *choice = current(d, main_group);
     g_assert_cmpint(choice->type, ==, originals);
@@ -174,10 +263,26 @@ static void check_originals(struct page *plan)
 
 static void check_virtual_edits(struct page *plan)
 {
+    struct desk *d = plan->desk;
+    show(d, output, NULL, side_group);
+    g_assert_true(output_edit_key(d, GDK_KEY_F7));
+    GtkMenuButton *create = g_object_get_data(G_OBJECT(plan->box), "folder-menu");
+    GtkWidget *form = GTK_WIDGET(gtk_menu_button_get_popover(create));
+    GtkEditable *name = g_object_get_data(G_OBJECT(form), "folder-name");
+    g_assert_nonnull(name);
+    gtk_editable_set_text(name, "Standalone");
+    g_signal_emit_by_name(name, "activate");
+    settle();
+    await_widget(plan, "›   Standalone", TRUE);
+    g_assert_cmpuint(d->placements, ==, 102);
+    click(plan, "Undo");
+    settle();
+    g_assert_cmpuint(d->placements, ==, 101);
     GtkWidget *folder = await_widget(plan, "›   Sorted", TRUE);
     GtkWidget *menu = gtk_widget_get_last_child(gtk_widget_get_parent(folder));
     g_assert_true(GTK_IS_MENU_BUTTON(menu));
-    gtk_menu_button_popup(GTK_MENU_BUTTON(menu));
+    gtk_widget_grab_focus(folder);
+    g_assert_true(output_edit_key(d, GDK_KEY_F6));
     GtkWidget *popover = GTK_WIDGET(gtk_menu_button_get_popover(GTK_MENU_BUTTON(menu)));
     g_assert_nonnull(find_widget(popover, "101 planned entries affected", FALSE));
     GtkWidget *move = find_widget(popover, "Move or rename", TRUE);
@@ -185,6 +290,10 @@ static void check_virtual_edits(struct page *plan)
     gtk_editable_set_text(g_object_get_data(G_OBJECT(move), "entry"), "Moved");
     g_signal_emit_by_name(move, "clicked");
     g_assert_false(desktop->busy);
+    while (!find_widget(popover, "Confirm move", TRUE)) {
+        pump("move impact");
+    }
+    g_assert_nonnull(find_widget(popover, "101 placements", FALSE));
     g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(move)), ==, "Confirm move");
     g_signal_emit_by_name(move, "clicked");
     settle();
@@ -235,6 +344,61 @@ static void add_drive(struct desk *d, const char *path, const char *catalog_file
     click(form, "Scan with exclusions");
 }
 
+static void check_project_notes(struct desk *d)
+{
+    gtk_popover_popup(GTK_POPOVER(d->project_menu));
+    GtkWidget *box = gtk_popover_get_child(GTK_POPOVER(d->project_menu));
+    struct page *p = g_object_get_data(G_OBJECT(box), "page");
+    while (!gtk_widget_get_sensitive(p->apply)) {
+        pump("note editor");
+    }
+    g_assert_cmpstr(p->selection, ==, "");
+    GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(p->content));
+    const char *text = "One set of originals\nTwo suppliers";
+    gtk_text_buffer_set_text(buffer, text, -1);
+    gtk_text_buffer_set_modified(buffer, TRUE);
+    g_assert_true(cc_notes_pending(d));
+    g_signal_emit_by_name(p->apply, "clicked");
+    settle();
+    g_assert_false(cc_notes_pending(d));
+    g_assert_cmpstr(p->selection, ==, text);
+    gtk_popover_popdown(GTK_POPOVER(d->project_menu));
+}
+
+static void check_explorer(struct desk *d)
+{
+    char **second = g_ptr_array_index(d->sources, 1);
+    GtkWidget *source = gtk_widget_get_first_child(d->tree);
+    while (source && g_strcmp0(second[uuid], g_object_get_data(G_OBJECT(source), "source-id"))) {
+        source = gtk_widget_get_next_sibling(source);
+    }
+    g_assert_nonnull(source);
+    gtk_expander_set_expanded(GTK_EXPANDER(source), TRUE);
+    GtkWidget *details = gtk_expander_get_child(GTK_EXPANDER(source));
+    GtkWidget *branch = gtk_widget_get_first_child(details);
+    while (branch && !g_object_get_data(G_OBJECT(branch), "folder-branch")) {
+        branch = gtk_widget_get_next_sibling(branch);
+    }
+    g_assert_nonnull(branch);
+    gtk_expander_set_expanded(GTK_EXPANDER(branch), TRUE);
+    GtkWidget *open;
+    while (!(open = find_widget(branch, "refresh-test", TRUE))) {
+        pump("offline Explorer folders");
+    }
+    g_signal_emit_by_name(open, "clicked");
+    struct page *p = current(d, d->active);
+    g_assert_cmpint(p->type, ==, files);
+    g_assert_cmpstr(p->path, ==, "refresh-test");
+    settle();
+    move_explorer(d);
+    g_assert_true(gtk_paned_get_end_child(GTK_PANED(d->panes[0])) == d->tree_scroll);
+    g_autoptr(GKeyFile) key = capture_layout(d, TRUE);
+    g_assert_true(g_key_file_get_boolean(key, "ui", "explorer-right", NULL));
+    g_assert_cmpint(g_key_file_get_integer(key, "folders", "count", NULL), >, 0);
+    undo_layout(d);
+    g_assert_true(gtk_paned_get_start_child(GTK_PANED(d->panes[0])) == d->tree_scroll);
+}
+
 static void check_preferences(struct desk *d)
 {
     struct page *tab = show(d, search, NULL, main_group);
@@ -257,6 +421,14 @@ static void check_preferences(struct desk *d)
     g_signal_emit_by_name(save, "clicked");
     settle();
     g_assert_true(g_hash_table_contains(d->searches, "folder;name"));
+    for (guint palette = 0; palette < 10; ++palette) {
+        d->palette = palette;
+        theme(d);
+        g_autoptr(GKeyFile) state = capture_layout(d, TRUE);
+        d->palette = 0;
+        restore_appearance(d, state);
+        g_assert_cmpuint(d->palette, ==, palette);
+    }
     d->palette = 3;
     d->family = 1;
     d->compact = TRUE;
@@ -351,6 +523,33 @@ static void check_search(struct desk *d)
     g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(state)), ==, "Verified");
     g_assert_nonnull(strchr(gtk_label_get_text(GTK_LABEL(last)), ':'));
     check_reports(p);
+    await_widget(p, "private-000", TRUE);
+    GtkWidget *all = find_widget(p->actions, "Review files on all pages", TRUE);
+    g_assert_nonnull(all);
+    g_signal_emit_by_name(all, "clicked");
+    while (p->impact_pending) {
+        pump("whole query preview");
+    }
+    g_assert_true(p->impact_valid);
+    g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(p->summary)), "101 duplicates"));
+    g_assert_cmpuint(g_hash_table_size(p->marks), ==, 0);
+    GtkWidget *cancel = find_widget(p->review, "Cancel", TRUE);
+    g_signal_emit_by_name(cancel, "clicked");
+    await_widget(p, "private-000", TRUE);
+    GtkWidget *start = gtk_widget_get_first_child(p->table);
+    gtk_widget_grab_focus(g_object_get_data(G_OBJECT(start), "name-button"));
+    g_assert_true(browser_key(p, GDK_KEY_Home, 0));
+    g_assert_true(browser_key(p, GDK_KEY_Insert, 0));
+    g_assert_cmpuint(g_hash_table_size(p->marks), ==, 1);
+    g_assert_true(browser_key(p, GDK_KEY_End, 0));
+    await_widget(p, "private-100", TRUE);
+    g_assert_cmpstr(p->selection, ==, "private-100");
+    g_assert_true(browser_key(p, GDK_KEY_space, 0));
+    g_assert_cmpuint(g_hash_table_size(p->marks), ==, 2);
+    g_assert_true(browser_key(p, GDK_KEY_Home, 0));
+    await_widget(p, "private-000", TRUE);
+    g_signal_emit_by_name(find_widget(p->review, "Clear", TRUE), "clicked");
+    await_widget(p, "private-000", TRUE);
     click(p, "NAME");
     await_widget(p, "private-000", TRUE);
     g_assert_null(find_widget(p->content, "private-100", TRUE));
@@ -394,6 +593,14 @@ static void check_search(struct desk *d)
     click(inspector, "Show preview");
     await_widget(inspector, "Show hex", TRUE);
     g_assert_cmpstr(inspector->selection, ==, "alias");
+    GtkWidget *details = find_widget(inspector->header, "Details", TRUE);
+    g_assert_nonnull(details);
+    g_signal_emit_by_name(details, "clicked");
+    struct page *detail = current(d, d->active);
+    g_assert_cmpint(detail->type, ==, file_details);
+    await_widget(detail, "KNOWN LOCATIONS", FALSE);
+    g_assert_cmpstr(detail->selection, ==, "alias");
+    close_tab(NULL, detail);
     close_tab(NULL, inspector);
     g_autoptr(GString) escaped = search_expression("?? A\"\\B");
     g_assert_cmpstr(escaped->str, ==, "? path:\"? A\\\"\\\\B\"");
@@ -478,6 +685,10 @@ static void check_pinned_previews(struct desk *d)
     g_assert_cmpstr(right->selection, ==, "original");
     preview_selected(right);
     g_assert_cmpint(d->active, ==, base_groups);
+    set_tab_pin(left, TRUE);
+    close_tab(NULL, left);
+    g_assert_true(current(d, main_group) == left);
+    left->media_position = 3;
     g_autoptr(GKeyFile) key = capture_layout(d, TRUE);
     forget_layout(d);
     close_views(d);
@@ -487,6 +698,8 @@ static void check_pinned_previews(struct desk *d)
     g_assert_cmpstr(d->selected, ==, "private-001");
     g_assert_cmpstr(d->selected_id, ==, first[uuid]);
     g_assert_cmpstr(current(d, main_group)->selection, ==, "alias");
+    g_assert_true(current(d, main_group)->tab_pinned);
+    g_assert_cmpuint(current(d, main_group)->media_position, ==, 3);
     g_assert_cmpstr(current(d, base_groups)->selection, ==, "original");
     follower = current(d, lower_group);
     render(follower);
@@ -511,6 +724,7 @@ static gboolean exercise(gpointer data)
     struct desk *d = desktop = first->desk;
     settle();
     g_assert_cmpuint(d->sources->len, ==, 1);
+    check_project_notes(d);
     g_assert_false(d->approved);
     g_assert_cmpuint(d->placements, ==, 101);
     g_autofree char *a = g_canonicalize_filename("one", NULL);
@@ -546,6 +760,7 @@ static gboolean exercise(gpointer data)
     close_tab(NULL, current(d, main_group));
     close_tab(NULL, graph);
     check_usage(d);
+    check_nested_usage(d);
     check_decisions(d);
 
     struct page *plan = show(d, output, NULL, side_group);
@@ -676,6 +891,7 @@ static gboolean exercise(gpointer data)
     settle();
     check_pinned_previews(d);
     check_preferences(d);
+    check_explorer(d);
     gtk_window_destroy(GTK_WINDOW(d->window));
     return G_SOURCE_REMOVE;
 }

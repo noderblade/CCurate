@@ -1,0 +1,230 @@
+#include "ui.h"
+
+/* Expansion reads a catalog page on the worker pool. A branch owns a private
+ * request token so expanding B never supersedes a pending A view or preview. */
+static void free_branch(gpointer data)
+{
+    struct page *p = data;
+    g_free(p->id);
+    g_free(p->path);
+    g_free(p->publication);
+    g_free(p);
+}
+
+static void open_folder(GtkWidget *button, gpointer data)
+{
+    struct page *branch = data;
+    const char *path = g_object_get_data(G_OBJECT(button), "folder-path");
+    struct page *p = show(branch->desk, files, branch->id, main_group);
+    if (!g_strcmp0(p->path, path)) {
+        return;
+    }
+    replace(&p->path, path);
+    g_clear_pointer(&p->folder_filter, g_free);
+    g_clear_pointer(&p->selection, g_free);
+    p->offset = 0;
+    render(p);
+}
+
+static void list_branch(GtkWidget *button, gpointer data);
+static GtkWidget *add_branch(struct desk *d, GtkWidget *parent, const char *id, const char *path,
+                             const char *token);
+
+static void loaded(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    clear_box(p->content);
+    if (error) {
+        caption(p->content, "gold", "%s", error);
+        action(p->content, "Retry", "link", G_CALLBACK(list_branch), p);
+        return;
+    }
+    guint count = 0;
+    gboolean more = FALSE;
+    for (char **line = lines; *line; ++line) {
+        g_auto(GStrv) entry = fields(*line, 2);
+        if (!entry) {
+            continue;
+        }
+        if (!strcmp(entry[0], "next")) {
+            p->offset = g_ascii_strtoull(entry[1], NULL, 10);
+            more = TRUE;
+            break;
+        }
+        if (strcmp(entry[0], "folder")) {
+            continue;
+        }
+        ++count;
+        GtkWidget *child = add_branch(d, p->content, p->id, entry[1], p->publication);
+        GtkWidget *item = row(NULL, 1);
+        gtk_expander_set_label_widget(GTK_EXPANDER(child), item);
+        g_autofree char *name = g_path_get_basename(entry[1]);
+        GtkWidget *open = stretch(action(item, name, "link", G_CALLBACK(open_folder), p));
+        gtk_widget_add_css_class(open, "branch");
+        g_autofree char *display = g_utf8_make_valid(entry[1], -1);
+        gtk_widget_set_tooltip_text(open, display);
+        g_object_set_data_full(G_OBJECT(open), "folder-path", g_strdup(entry[1]), g_free);
+    }
+    if (!count && !more) {
+        caption(p->content, "sub", p->offset ? "No more folders" : "No subfolders");
+    }
+    GtkWidget *pager = row(p->content, 3);
+    if (more) {
+        action(pager, "Next folders", "border", G_CALLBACK(list_branch), p);
+    }
+    if (p->offset) {
+        GtkWidget *first = action(pager, "First page", "link", G_CALLBACK(list_branch), p);
+        g_object_set_data(G_OBJECT(first), "first", GINT_TO_POINTER(1));
+    }
+}
+
+static void list_branch(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    if (button && g_object_get_data(G_OBJECT(button), "first")) {
+        p->offset = 0;
+    }
+    clear_box(p->content);
+    caption(p->content, "sub", "Reading catalog…");
+    g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
+    request(p->desk, p, loaded, "folder-nodes", p->desk->project, p->id, p->path, start,
+            p->publication, NULL);
+}
+
+static void expand_folder(GtkExpander *expander, GParamSpec *spec, gpointer data)
+{
+    (void)spec;
+    struct page *p = data;
+    g_autofree char *key = g_strconcat(p->id, ":", p->path, NULL);
+    if (gtk_expander_get_expanded(expander)) {
+        g_hash_table_add(p->desk->expanded, g_strdup(key));
+        if (!gtk_widget_get_first_child(p->content)) {
+            list_branch(NULL, p);
+        }
+    } else {
+        g_hash_table_remove(p->desk->expanded, key);
+        ++p->serial;
+        p->offset = 0;
+        clear_box(p->content);
+    }
+}
+
+static GtkWidget *add_branch(struct desk *d, GtkWidget *parent, const char *id, const char *path,
+                             const char *token)
+{
+    struct page *p = g_new0(struct page, 1);
+    p->desk = d;
+    p->type = files;
+    p->id = g_strdup(id);
+    p->path = g_strdup(path);
+    p->publication = g_strdup(token);
+    p->box = put(parent, gtk_expander_new(*path ? NULL : "Folders"), "branch");
+    p->content = column(NULL, 1);
+    gtk_widget_set_margin_start(p->content, 12);
+    gtk_expander_set_child(GTK_EXPANDER(p->box), p->content);
+    g_object_set_data_full(G_OBJECT(p->box), "folder-branch", p, free_branch);
+    g_signal_connect(p->box, "notify::expanded", G_CALLBACK(expand_folder), p);
+    g_autofree char *key = g_strconcat(id, ":", path, NULL);
+    if (g_hash_table_contains(d->expanded, key)) {
+        gtk_expander_set_expanded(GTK_EXPANDER(p->box), TRUE);
+    }
+    return p->box;
+}
+
+static void source_context(GtkGestureClick *gesture, int count, double x, double y, gpointer data)
+{
+    (void)x;
+    (void)y;
+    if (count == 1) {
+        gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+        gtk_menu_button_popup(GTK_MENU_BUTTON(data));
+    }
+}
+
+static void open_source(GtkWidget *button, gpointer data)
+{
+    struct desk *d = data;
+    const char *id = g_object_get_data(G_OBJECT(button), "id");
+    int type = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "view"));
+    gboolean beside = g_object_get_data(G_OBJECT(button), "beside") != NULL;
+    gtk_popover_popdown(GTK_POPOVER(gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER)));
+    if (beside) {
+        cc_open_beside(d, type, id);
+    } else {
+        show(d, type, id, main_group);
+    }
+}
+
+void cc_source_actions(struct desk *d, GtkWidget *name, GtkWidget *details, char **source)
+{
+    GtkWidget *menu = put(name, gtk_menu_button_new(), "branch");
+    gtk_menu_button_set_label(GTK_MENU_BUTTON(menu), "⋮");
+
+    gtk_widget_set_tooltip_text(menu, "Open a source view here or to the side");
+    GtkWidget *popover = gtk_popover_new();
+    GtkWidget *options = column(NULL, 5);
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);
+    gtk_popover_set_child(GTK_POPOVER(popover), options);
+    caption(options, "strong", "%s", source[label]);
+    caption(options, "mono", "%s", source[uuid]);
+    const char *titles[] = {"Files", "Disk Usage", "Scan and details"};
+    const enum view types[] = {files, usage, scan};
+    for (guint i = 0; i < G_N_ELEMENTS(titles); ++i) {
+        GtkWidget *line = row(options, 4);
+        for (int j = 0; j < 2; ++j) {
+            GtkWidget *b = action(line, j ? "Open to the side" : titles[i], j ? "border" : "link",
+                                  G_CALLBACK(open_source), d);
+            if (!j) {
+                stretch(b);
+            }
+            g_object_set_data(G_OBJECT(b), "view", GINT_TO_POINTER(types[i]));
+            g_object_set_data(G_OBJECT(b), "beside", GINT_TO_POINTER(j));
+            g_object_set_data_full(G_OBJECT(b), "id", g_strdup(source[uuid]), g_free);
+        }
+    }
+    GtkGesture *right = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(right), GDK_BUTTON_SECONDARY);
+    g_signal_connect(right, "pressed", G_CALLBACK(source_context), menu);
+    gtk_widget_add_controller(name, GTK_EVENT_CONTROLLER(right));
+    if (g_strv_length(source) > publication_token) {
+        add_branch(d, details, source[uuid], "", source[publication_token]);
+    }
+}
+
+/* Expanded nodes use their exact path and source UUID. Arbitrary filename
+ * bytes never become GKeyFile keys. */
+void cc_capture_folders(struct desk *d, GKeyFile *key)
+{
+    GHashTableIter iter;
+    gpointer value;
+    guint n = 0;
+    g_hash_table_iter_init(&iter, d->expanded);
+    while (g_hash_table_iter_next(&iter, &value, NULL)) {
+        const char *s = value;
+        if (strlen(s) > 36 && s[36] == ':') {
+            g_autofree char *name = g_strdup_printf("path%u", n++);
+            g_autofree char *raw = g_base64_encode((const guchar *)s, strlen(s));
+            g_key_file_set_string(key, "folders", name, raw);
+        }
+    }
+    g_key_file_set_integer(key, "folders", "count", n);
+}
+
+void cc_restore_folders(struct desk *d, GKeyFile *key)
+{
+    int count = g_key_file_get_integer(key, "folders", "count", NULL);
+    for (int i = 0; i < count; ++i) {
+        g_autofree char *name = g_strdup_printf("path%d", i);
+        g_autofree char *raw = g_key_file_get_string(key, "folders", name, NULL);
+        if (!raw) {
+            break;
+        }
+        gsize len = 0;
+        g_autofree guchar *data = g_base64_decode(raw, &len);
+        if (len >= 37 && data[36] == ':' && !memchr(data, 0, len)) {
+            g_autofree char *id = g_strndup((char *)data, 36);
+            if (lookup(d, id)) {
+                g_hash_table_add(d->expanded, g_strndup((char *)data, len));
+            }
+        }
+    }
+}

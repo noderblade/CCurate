@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "usage.h"
 #include <math.h>
 
 struct point {
@@ -544,7 +545,7 @@ static void cancel_usage(GtkWidget *button, gpointer data)
 static const char *usage_modes[] = {NULL,   "extension", "year",   "created",
                                     "size", "copies",    "status", "format"};
 static const char *usage_headings[] = {
-    "Direct children",       "Extension",       "Modified year (UTC)",
+    "Folder tree",       "Extension",       "Modified year (UTC)",
     "Created year (UTC)",    "Size band",       "Known sources",
     "Verification and plan", "Detected format", NULL};
 
@@ -555,10 +556,10 @@ static void usage_apply(GtkWidget *button, gpointer data)
     p->usage_measure = gtk_drop_down_get_selected(g_object_get_data(G_OBJECT(button), "measure"));
     if (!p->usage_mode && p->usage_measure == 2) {
         p->usage_measure = 0;
-        message(p->desk, "Choose a grouping to measure distinct content.");
+        p->sort_key = (p->sort_key & 16) | 3;
+        message(p->desk, "Sorted by distinct bytes. Areas use logical bytes because siblings can overlap.");
     }
-    p->offset = 0;
-    replace(&p->selection, "");
+    cc_usage_reset(p);
     render(p);
 }
 
@@ -1028,9 +1029,16 @@ void dashboard(struct page *p)
 {
     struct desk *d = p->desk;
     if (p->type == usage) {
-        char **s = lookup(d, p->id);
-        stretch(caption(p->header, "strong", "%s    /    %s", s[label], p->path));
-        action(p->header, "Files", "link", G_CALLBACK(show_folder), p);
+        g_object_set_data(G_OBJECT(p->header), "chart-toggle", NULL);
+        g_object_set_data(G_OBJECT(p->content), "next-page", NULL);
+        gboolean local = *p->id && !p->usage_scope;
+        if (!local || (p->sort_key & 16)) {
+            p->usage_mode = 0;
+        }
+        cc_usage_controls(p);
+        if (local) {
+            action(p->header, "Files", "link", G_CALLBACK(show_folder), p);
+        }
         if (p->usage_mode >= G_N_ELEMENTS(usage_modes))
             p->usage_mode = 0;
         if (p->usage_measure > (p->usage_mode ? 2u : 1u))
@@ -1038,6 +1046,7 @@ void dashboard(struct page *p)
         const char *measures[] = {"Logical bytes", "File count", "Distinct bytes", NULL};
         GtkWidget *group = put(p->header, gtk_drop_down_new_from_strings(usage_headings), NULL);
         GtkWidget *metric = put(p->header, gtk_drop_down_new_from_strings(measures), NULL);
+        gtk_widget_set_visible(group, local && !(p->sort_key & 16));
         gtk_drop_down_set_selected(GTK_DROP_DOWN(group), p->usage_mode);
         gtk_drop_down_set_selected(GTK_DROP_DOWN(metric), p->usage_measure);
         GtkWidget *apply = action(p->header, "Apply", "border", G_CALLBACK(usage_apply), p);
@@ -1048,7 +1057,7 @@ void dashboard(struct page *p)
         g_object_set_data(G_OBJECT(p->header), "directory-progress", progress);
         action(loading, "Cancel", "border", G_CALLBACK(cancel_usage), p);
         if (!p->usage_mode)
-            request(d, p, overview_rows, "usage", d->project, p->id, p->path, "60", NULL);
+            cc_usage_start(p);
         else {
             const char *bucket = p->selection && *p->selection ? p->selection : NULL;
             g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
@@ -1081,6 +1090,7 @@ void dashboard(struct page *p)
             }
         }
         caption(p->header, "sub", "%u of %u sources", args->len - 3, d->sources->len);
+        cc_usage_button(p->header, p);
         if (args->len < 4) {
             caption(p->content, "gold", "Select at least one source");
             return;

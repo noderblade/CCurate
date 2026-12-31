@@ -340,6 +340,9 @@ static int registry(struct stream *s, struct cc_project *p)
 static int approval(struct stream *s, struct cc_project *p, struct cc_selection *a, bool required)
 {
     uint32_t count = a->n_facts;
+    if (a->source == CC_NO_SOURCE) {
+        return scalar(s, &count) || count ? -1 : 0;
+    }
     if (scalar(s, &count) || (!count && required) || count > s->left / 53 ||
         (count > 1 && (a->kind != CC_FILE || !a->key.size)))
         return -1;
@@ -385,10 +388,20 @@ static int approval(struct stream *s, struct cc_project *p, struct cc_selection 
 static int selection(struct stream *s, struct cc_selection *a, struct cc_project *p, bool required)
 {
     uint64_t id = a->source, k = a->kind;
-    if (number(s, &id, 4) || id >= p->count || number(s, &k, 1) || (k != CC_FILE && k != CC_DIR) ||
-        field(s, &a->path) || !cc_valid_path(a->path) || field(s, &a->dest) ||
-        !cc_valid_path(a->dest) || number(s, &a->key.size, 8) || block(s, a->key.sha512, 64))
+    if (number(s, &id, 4) || (id != CC_NO_SOURCE && id >= p->count) ||
+        number(s, &k, 1) || (k != CC_FILE && k != CC_DIR) || field(s, &a->path) ||
+        field(s, &a->dest) || !cc_valid_path(a->dest) || number(s, &a->key.size, 8) ||
+        block(s, a->key.sha512, 64)) {
         return -1;
+    }
+    if (id == CC_NO_SOURCE) {
+        const struct cc_key empty = {0};
+        if (k != CC_DIR || *a->path || cc_key_cmp(&a->key, &empty)) {
+            return -1;
+        }
+    } else if (!cc_valid_path(a->path)) {
+        return -1;
+    }
     a->source = id;
     a->kind = k;
     return approval(s, p, a, required);

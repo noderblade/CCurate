@@ -27,6 +27,7 @@ static void pin_here(GtkWidget *button, gpointer data)
         return;
     }
     replace(&p->desk->dest, p->path);
+    cc_update_destination(p->desk);
     gtk_editable_set_text(GTK_EDITABLE(p->entry), p->path);
     message(p->desk, "Pinned for new selections. Existing marked batches keep their folder.");
 }
@@ -43,6 +44,158 @@ static void inspect_original(GtkWidget *button, gpointer data)
     replace(&p->selection, path);
     replace(&p->selection_id, id);
     preview_selected(p);
+}
+
+static void create_folder(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    struct desk *d = p->desk;
+    GtkWidget *popover = gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER);
+    GtkEditable *entry = g_object_get_data(G_OBJECT(popover), "folder-name");
+    const char *path = gtk_editable_get_text(entry);
+    g_auto(GStrv) parts = g_strsplit(path, "/", -1);
+    if (!*path || !strcmp(parts[0], ".ccurate") ||
+        g_strv_contains((const gchar *const *)parts, "") ||
+        g_strv_contains((const gchar *const *)parts, ".") ||
+        g_strv_contains((const gchar *const *)parts, "..")) {
+        gtk_label_set_text(g_object_get_data(G_OBJECT(popover), "warning"),
+                           "Choose a relative path with a name for every folder.");
+        return;
+    }
+    if (d->busy || d->loading) {
+        message(d, "Wait for pending project changes before creating a folder.");
+        return;
+    }
+    request(d, NULL, changed, "mkdir", d->project, path, NULL);
+    gtk_popover_popdown(GTK_POPOVER(popover));
+}
+
+static void new_folder_form(GtkWidget *popover, gpointer data)
+{
+    struct page *p = data;
+    GtkWidget *box = column(NULL, 8);
+    gtk_widget_set_size_request(box, 355, -1);
+    gtk_popover_set_child(GTK_POPOVER(popover), box);
+    caption(box, "small", "NEW VIRTUAL FOLDER");
+    caption(box, "sub", "Only the draft changes. Copying requires approval.");
+    caption(box, "sub", "The folder will use local ownership and mode 0700.");
+    const char *base = p->output_details ? p->desk->dest : p->path;
+    g_autofree char *prefix = base && *base && g_utf8_validate(base, -1, NULL)
+                                  ? g_strconcat(base, "/", NULL) : g_strdup("");
+    GtkWidget *entry = input(box, "Relative output path", prefix);
+    g_object_set_data(G_OBJECT(popover), "folder-name", entry);
+    g_object_set_data(G_OBJECT(popover), "warning", caption(box, "gold", "%s", ""));
+    action(box, "Create in plan", "primary", G_CALLBACK(create_folder), p);
+    g_signal_connect(entry, "activate", G_CALLBACK(create_folder), p);
+    gtk_widget_grab_focus(entry);
+    gtk_editable_set_position(GTK_EDITABLE(entry), -1);
+}
+
+void output_folder_menu(GtkWidget *parent, struct page *p)
+{
+    GtkWidget *menu = put(parent, gtk_menu_button_new(), NULL);
+    gtk_menu_button_set_label(GTK_MENU_BUTTON(menu), "New folder    F7");
+    GtkWidget *popover = gtk_popover_new();
+    g_signal_connect(popover, "show", G_CALLBACK(new_folder_form), p);
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);
+    g_object_set_data(G_OBJECT(p->box), "folder-menu", menu);
+    caption(parent, "sub", "F6 moves or renames the focused row.");
+}
+
+gboolean output_edit_key(struct desk *d, guint key)
+{
+    if (!d->project || d->active < 0 || !d->books[d->active]) {
+        return FALSE;
+    }
+    GtkNotebook *book = GTK_NOTEBOOK(d->books[d->active]);
+    GtkWidget *tab = gtk_notebook_get_nth_page(book, gtk_notebook_get_current_page(book));
+    struct page *p = tab ? g_object_get_data(G_OBJECT(tab), "page") : NULL;
+    if (key == GDK_KEY_F7) {
+        if (!p || p->type != output) {
+            p = show(d, output, NULL, side_group);
+        }
+        GtkMenuButton *menu = p ? g_object_get_data(G_OBJECT(p->box), "folder-menu") : NULL;
+        if (menu) {
+            gtk_menu_button_popup(menu);
+        }
+        return TRUE;
+    }
+    if (key != GDK_KEY_F6 || !p || p->type != output) {
+        return FALSE;
+    }
+    GtkWidget *focus = gtk_root_get_focus(gtk_widget_get_root(tab));
+    while (focus && focus != tab) {
+        GtkMenuButton *menu = g_object_get_data(G_OBJECT(focus), "output-edit");
+        if (menu && gtk_widget_is_ancestor(GTK_WIDGET(menu), tab)) {
+            gtk_menu_button_popup(menu);
+            return TRUE;
+        }
+        focus = gtk_widget_get_parent(focus);
+    }
+    message(d, "Focus a row in Virtual output and press F6.");
+    return TRUE;
+}
+
+/* The worker is scoped to the page. A weak button reference also guards
+ * against closing and reopening a menu while a large preview is running. */
+static void free_weak_button(gpointer data)
+{
+    g_weak_ref_clear(data);
+    g_free(data);
+}
+
+static void impact_ready(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    GWeakRef *ref = p ? g_object_get_data(G_OBJECT(p->box), "preview-button") : NULL;
+    g_autoptr(GObject) object = ref ? g_weak_ref_get(ref) : NULL;
+    if (!object) {
+        return;
+    }
+    GtkWidget *button = GTK_WIDGET(object);
+    GtkWidget *popover = gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER);
+    if (!popover || !gtk_widget_get_visible(popover)) {
+        return;
+    }
+    GtkWidget *impact = g_object_get_data(G_OBJECT(popover), "impact");
+    GtkEditable *entry = g_object_get_data(object, "entry");
+    const char *proposed = g_object_get_data(object, "proposed");
+    clear_box(impact);
+    g_auto(GStrv) info = !error && lines[0] ? fields(lines[0], 7) : NULL;
+    if (!info || strcmp(info[0], "edit")) {
+        caption(impact, "gold", "%s", error ? error : "Preview unavailable. Retry the edit.");
+        return;
+    }
+    if (!proposed || (entry && g_strcmp0(proposed, gtk_editable_get_text(entry)))) {
+        caption(impact, "sub", "The path changed. Review the new destination.");
+        return;
+    }
+    caption(impact, "strong", "%s placements    /    %s bytes", info[1], info[2]);
+    caption(impact, "sub", "%s empty files    /    %s explicit folders", info[3], info[4]);
+    caption(impact, "mono", "Plan    %s → %s bytes", info[5], info[6]);
+    for (char **line = lines + 1; *line; line++) {
+        g_auto(GStrv) part = fields(*line, 6);
+        if (part && !strcmp(part[0], "parent")) {
+            caption(impact, "mono", "/%s    %s → %s bytes", part[1], part[4], part[5]);
+        }
+    }
+    g_object_set_data_full(object, "confirm", g_strdup(proposed), g_free);
+    g_object_set_data_full(object, "revision", g_strdup(d->snapshot), g_free);
+    gtk_button_set_label(GTK_BUTTON(button), entry ? "Confirm move" : "Confirm removal");
+}
+
+static void clear_decision(GtkEditable *entry, gpointer data)
+{
+    (void)entry;
+    GtkWidget *menu = data;
+    GtkButton *move = g_object_get_data(G_OBJECT(menu), "move");
+    GtkButton *remove = g_object_get_data(G_OBJECT(menu), "remove");
+    g_object_set_data(G_OBJECT(move), "confirm", NULL);
+    g_object_set_data(G_OBJECT(remove), "confirm", NULL);
+    g_object_set_data(G_OBJECT(move), "proposed", NULL);
+    g_object_set_data(G_OBJECT(remove), "proposed", NULL);
+    gtk_button_set_label(move, "Move or rename");
+    gtk_button_set_label(remove, "Remove from plan");
+    clear_box(g_object_get_data(G_OBJECT(menu), "impact"));
 }
 
 static void change_output(GtkWidget *button, gpointer data)
@@ -62,9 +215,17 @@ static void change_output(GtkWidget *button, gpointer data)
         return;
     }
     const char *confirmed = g_object_get_data(G_OBJECT(button), "confirm");
-    if (g_strcmp0(confirmed, dest ? dest : old)) {
-        g_object_set_data_full(G_OBJECT(button), "confirm", g_strdup(dest ? dest : old), g_free);
-        gtk_button_set_label(GTK_BUTTON(button), entry ? "Confirm move" : "Confirm removal");
+    if (g_strcmp0(confirmed, dest ? dest : old) ||
+        g_strcmp0(g_object_get_data(G_OBJECT(button), "revision"), d->snapshot)) {
+        GtkWidget *impact = g_object_get_data(G_OBJECT(menu), "impact");
+        clear_decision(NULL, menu);
+        caption(impact, "sub", "Checking the complete plan…");
+        GWeakRef *ref = g_new0(GWeakRef, 1);
+        g_weak_ref_init(ref, G_OBJECT(button));
+        g_object_set_data_full(G_OBJECT(p->box), "preview-button", ref, free_weak_button);
+        g_object_set_data_full(G_OBJECT(button), "proposed", g_strdup(dest ? dest : old), g_free);
+        request(d, p, impact_ready, entry ? "impact-move" : "impact-remove",
+                d->project, old, dest, NULL);
         return;
     }
     request(d, NULL, changed, entry ? "move" : "remove", d->project, old, dest, NULL);
@@ -93,13 +254,20 @@ static void edit_actions(GtkWidget *menu, gpointer data)
     GtkWidget *line = row(box, 6);
     GtkWidget *move = action(line, "Move or rename", "border", G_CALLBACK(change_output), p);
     g_object_set_data(G_OBJECT(move), "entry", entry);
-    action(line, "Remove from plan", "border", G_CALLBACK(change_output), p);
+    GtkWidget *remove = action(line, "Remove from plan", "border", G_CALLBACK(change_output), p);
+    g_object_set_data(G_OBJECT(menu), "move", move);
+    g_object_set_data(G_OBJECT(menu), "remove", remove);
+    g_signal_connect_object(entry, "changed", G_CALLBACK(clear_decision), menu, 0);
+    g_object_set_data(G_OBJECT(menu), "impact", column(box, 6));
+    gtk_widget_grab_focus(entry);
+    gtk_editable_select_region(GTK_EDITABLE(entry), 0, -1);
 }
 
 void output_actions(GtkWidget *parent, struct page *p, const char *path, const char *count)
 {
     GtkWidget *menu = put(parent, gtk_menu_button_new(), NULL);
     gtk_menu_button_set_label(GTK_MENU_BUTTON(menu), "Edit");
+    g_object_set_data(G_OBJECT(parent), "output-edit", menu);
     GtkWidget *popover = gtk_popover_new();
     g_object_set_data_full(G_OBJECT(popover), "dest", g_strdup(path), g_free);
     g_object_set_data_full(G_OBJECT(popover), "count", g_strdup(count), g_free);
@@ -110,6 +278,7 @@ void output_actions(GtkWidget *parent, struct page *p, const char *path, const c
 static void tree_rows(struct desk *d, struct page *p, char **lines, const char *error)
 {
     GtkWidget *box = p->content;
+    g_autofree char *focus = g_object_steal_data(G_OBJECT(p->box), "reveal-placement");
     g_auto(GStrv) head = !error && lines[0] ? fields(lines[0], 2) : NULL;
     if (!head || strcmp(head[0], "folder")) {
         caption(box, "gold", "%s", error ? error : "Virtual folder unavailable");
@@ -118,6 +287,9 @@ static void tree_rows(struct desk *d, struct page *p, char **lines, const char *
     if (!d->approved && !d->unavailable)
         gtk_widget_set_sensitive(g_object_get_data(G_OBJECT(p->box), "validate"), TRUE);
     guint64 total = g_ascii_strtoull(head[1], NULL, 10);
+    if (head[2]) {
+        p->offset = g_ascii_strtoull(head[2], NULL, 10);
+    }
     if (p->offset && p->offset >= total) {
         p->offset = total ? (total - 1) / 100 * 100 : 0;
         render(p);
@@ -167,6 +339,10 @@ static void tree_rows(struct desk *d, struct page *p, char **lines, const char *
             g_object_set_data_full(G_OBJECT(btn), "dest", g_strdup(entry[2]), g_free);
         }
         output_actions(line, p, entry[2], entry[4]);
+        if (!g_strcmp0(entry[2], focus)) {
+            gtk_widget_add_css_class(open, "primary");
+            gtk_widget_grab_focus(open);
+        }
     }
 }
 
@@ -183,5 +359,7 @@ void output_tree(struct page *p)
     stretch(caption(line, "strong", "/%s", p->path));
     action(line, "Pin here", "link", G_CALLBACK(pin_here), p);
     g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
-    request(p->desk, p, tree_rows, "plan-tree", p->desk->project, p->path, offset, "100", NULL);
+    const char *focus = g_object_get_data(G_OBJECT(p->box), "reveal-placement");
+    request(p->desk, p, tree_rows, "plan-tree", p->desk->project, p->path, offset, "100", focus,
+            NULL);
 }

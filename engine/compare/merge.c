@@ -475,6 +475,14 @@ int cc_scope_totals(struct cc_project *p, int n, char **ids, struct cc_totals *o
 {
     return merge(p, n, ids, 0, 0, NULL, NULL, false, NULL, out, err);
 }
+/* The map order follows ids. A catalog-local group never addresses another map. */
+int cc_scope_maps(struct cc_project *p, int n, char **ids, struct cc_group_map *maps,
+                  struct cc_totals *marked, struct cc_error *err)
+{
+    struct annotation a = {.maps = maps, .marked_only = true};
+    return merge(p, n, ids, 0, 0, NULL, &a, false, NULL, marked, err);
+}
+
 int cc_group_maps(struct cc_project *p, struct cc_group_map *maps, struct cc_totals *marked,
                   struct cc_error *err)
 {

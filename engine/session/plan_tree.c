@@ -21,7 +21,7 @@ static size_t read_child(const struct cc_project *p, size_t i, size_t prefix, st
     size_t length = end ? (size_t)(end - path) : strlen(path);
     *c = (struct child){.path = path,
                         .length = length,
-                        .original = end ? NULL : a,
+                        .original = end || a->source == CC_NO_SOURCE ? NULL : a,
                         .directory = end || a->kind == CC_DIR};
     do {
         a = p->by_destination[i++];
@@ -38,7 +38,7 @@ static size_t read_child(const struct cc_project *p, size_t i, size_t prefix, st
 }
 
 int cc_plan_tree(const struct cc_project *p, const char *dir, uint64_t offset, uint64_t limit,
-                 struct cc_error *err)
+                 const char *focus, struct cc_error *err)
 {
     size_t first = 0, last = p->n, prefix = 0;
     if (*dir) {
@@ -61,16 +61,30 @@ int cc_plan_tree(const struct cc_project *p, const char *dir, uint64_t offset, u
         }
     }
     size_t folders = 0, children = 0;
+    size_t position = SIZE_MAX, length = focus ? strlen(focus) : 0;
+    bool file = false;
     struct child c;
     last = first;
     while (last < p->n && (!prefix || cc_under(dir, p->by_destination[last]->dest))) {
         if (cc_cancelled)
             return cc_fail(err, "Virtual folder query cancelled");
         last = read_child(p, last, prefix, &c);
+        if (focus && c.length == length && !memcmp(c.path, focus, length)) {
+            position = c.directory ? folders : children - folders;
+            file = !c.directory;
+        }
         folders += c.directory;
         children++;
     }
-    fprintf(cc_output(), "folder\t%zu\n", children);
+    if (focus) {
+        if (position == SIZE_MAX || !limit) {
+            return cc_fail(err, "The selected placement is unavailable");
+        }
+        offset = (position + (file ? folders : 0)) / limit * limit;
+        fprintf(cc_output(), "folder\t%zu\t%" PRIu64 "\n", children, offset);
+    } else {
+        fprintf(cc_output(), "folder\t%zu\n", children);
+    }
     /* Two passes over immutable pointers keep paging independent of the
      * number of rows or length of user-controlled names. */
     for (unsigned pass = 0; pass < 2 && limit; ++pass) {
@@ -103,4 +117,71 @@ int cc_plan_tree(const struct cc_project *p, const char *dir, uint64_t offset, u
         }
     }
     return cc_cancelled ? cc_fail(err, "Virtual folder query cancelled") : 0;
+}
+
+/* Compute both parents from a private revision. Reuse the edit and validation
+ * path, including every subtree collision, then discard the edited image. */
+static char *parent_name(const char *path)
+{
+    const char *leaf = strrchr(path, '/');
+    return leaf ? strndup(path, (size_t)(leaf - path)) : strdup("");
+}
+
+struct change_totals {
+    uint64_t count, bytes, empty, folders;
+};
+
+static struct change_totals beneath(const struct cc_project *p, const char *path)
+{
+    struct change_totals total = {0};
+    for (size_t i = 0; i < p->n && !cc_cancelled; i++) {
+        const struct cc_selection *item = p->items + i;
+        if (*path && !cc_under(path, item->dest)) {
+            continue;
+        }
+        total.count++;
+        total.bytes += item->key.size;
+        total.empty += item->kind == CC_FILE && !item->key.size;
+        total.folders += item->kind == CC_DIR;
+    }
+    return total;
+}
+
+static void parent_change(const char *parent, struct change_totals before, struct change_totals after)
+{
+    fputs("parent\t", cc_output());
+    escaped(parent);
+    fprintf(cc_output(), "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\n",
+            before.count, after.count, before.bytes, after.bytes);
+}
+
+int cc_edit_impact(struct cc_project *p, const char *from, const char *to, struct cc_error *err)
+{
+    char *old = parent_name(from);
+    char *next = to ? parent_name(to) : NULL;
+    int rc = -1;
+    if (!old || (to && !next)) {
+        cc_fail(err, "Cannot allocate affected paths");
+        goto done;
+    }
+    bool different = next && strcmp(old, next);
+    struct change_totals change = beneath(p, from);
+    struct change_totals a = beneath(p, old);
+    struct change_totals b = different ? beneath(p, next) : a;
+    uint64_t total = p->planned_bytes;
+    if (cc_plan_edit(p, from, to, err)) {
+        goto done;
+    }
+    fprintf(cc_output(), "edit\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64
+            "\t%" PRIu64 "\t%" PRIu64 "\n", change.count, change.bytes, change.empty,
+            change.folders, total, p->planned_bytes);
+    parent_change(old, a, beneath(p, old));
+    if (different) {
+        parent_change(next, b, beneath(p, next));
+    }
+    rc = cc_cancelled || ferror(cc_output()) ? cc_fail(err, "Edit preview interrupted") : 0;
+done:
+    free(old);
+    free(next);
+    return rc;
 }

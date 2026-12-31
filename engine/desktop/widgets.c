@@ -306,6 +306,7 @@ void theme(struct desk *d)
         ".cc separator {background:@line;min-width:1px; min-height:1px;}"
         ".cc progressbar progress {background:@mint;} .cc progressbar trough {background:@line;}"
         ".cc expander title {padding:6px 2px;} .cc .welcome {padding:55px;}"
+        ".cc .branch button, .cc button.branch,.cc expander.branch title {padding:2px 4px;}"
         ".cc .welcome button {font-size:18px;padding:8px 0;}";
     const char *tango =
         "@define-color bg #2e3436; @define-color surf #373e40; @define-color line #687174;"
@@ -317,7 +318,74 @@ void theme(struct desk *d)
         "@define-color fg #fff; @define-color sub #eee; @define-color panel #000;"
         "@define-color tab #121212; @define-color blue #79dfff; @define-color mint #72ffa1;"
         "@define-color gold #ffe344; @define-color hover #36365a;";
-    const char *palettes[] = {dark, light, tango, contrast};
+    const char *carbon = "@define-color bg #100e10;"
+                         "@define-color surf #1c1719;"
+                         "@define-color line #65414b;"
+                         "@define-color fg #fdf5f6;"
+                         "@define-color sub #cfbfc2;"
+                         "@define-color panel #130f11;"
+                         "@define-color tab #090709;"
+                         "@define-color blue #ffa9bc;"
+                         "@define-color mint #7cdac0;"
+                         "@define-color gold #ffc785;"
+                         "@define-color hover #4c1b2b;";
+    const char *nord = "@define-color bg #2e3440;"
+                       "@define-color surf #343d4c;"
+                       "@define-color line #67768f;"
+                       "@define-color fg #eceff4;"
+                       "@define-color sub #d4deeb;"
+                       "@define-color panel #292e3a;"
+                       "@define-color tab #202532;"
+                       "@define-color blue #aedaf7;"
+                       "@define-color mint #a3dfbc;"
+                       "@define-color gold #ffd892;"
+                       "@define-color hover #405271;";
+    const char *solar_dark = "@define-color bg #002b36;"
+                             "@define-color surf #073642;"
+                             "@define-color line #50777f;"
+                             "@define-color fg #fdf6e3;"
+                             "@define-color sub #b3c8c8;"
+                             "@define-color panel #032831;"
+                             "@define-color tab #00212b;"
+                             "@define-color blue #80c6ff;"
+                             "@define-color mint #81d5c9;"
+                             "@define-color gold #f7c446;"
+                             "@define-color hover #164b5c;";
+    const char *solar_light = "@define-color bg #fdf6e3;"
+                              "@define-color surf #fffaf0;"
+                              "@define-color line #ada79b;"
+                              "@define-color fg #073642;"
+                              "@define-color sub #435f69;"
+                              "@define-color panel #eee8d5;"
+                              "@define-color tab #e4deca;"
+                              "@define-color blue #0a5792;"
+                              "@define-color mint #006849;"
+                              "@define-color gold #824300;"
+                              "@define-color hover #d5e6db;";
+    const char *forest = "@define-color bg #101f1c;"
+                         "@define-color surf #192c26;"
+                         "@define-color line #476a5c;"
+                         "@define-color fg #eaf7ed;"
+                         "@define-color sub #b4ccbe;"
+                         "@define-color panel #12251f;"
+                         "@define-color tab #0a1714;"
+                         "@define-color blue #95d3ff;"
+                         "@define-color mint #89e7a9;"
+                         "@define-color gold #ffce88;"
+                         "@define-color hover #275042;";
+    const char *paper = "@define-color bg #faf8f3;"
+                        "@define-color surf #fffefa;"
+                        "@define-color line #c3bdaf;"
+                        "@define-color fg #252422;"
+                        "@define-color sub #55524a;"
+                        "@define-color panel #eeece5;"
+                        "@define-color tab #e4e0d9;"
+                        "@define-color blue #184684;"
+                        "@define-color mint #00624a;"
+                        "@define-color gold #863c14;"
+                        "@define-color hover #e5d8bb;";
+    const char *palettes[] = {dark, light,      tango,       contrast, carbon,
+                              nord, solar_dark, solar_light, forest,   paper};
     g_autofree char *overrides = appearance_css(d);
     g_autofree char *css = g_strconcat(palettes[d->palette], style, overrides, NULL);
 #if GTK_CHECK_VERSION(4, 12, 0)

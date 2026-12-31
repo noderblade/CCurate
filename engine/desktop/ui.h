@@ -29,6 +29,7 @@ enum view {
     integrity,
     folder_compare,
     originals,
+    file_details,
     view_count
 };
 enum field {
@@ -94,8 +95,25 @@ struct desk {
     unsigned generation, revision, busy, loading;
     int active;
     guint palette, family, scale;
+    char *custom_font;
+    GtkWidget *project_menu;
+    char *next_project;
+    GtkWidget *destination_hint, *help_button, *tree_scroll;
+    guint64 last_visit;
+    gboolean explorer_right;
     gboolean approved, closing, compact, restoring, reversed, unavailable;
 };
+
+static inline void cc_update_destination(struct desk *d)
+{
+    if (!d->destination_hint) {
+        return;
+    }
+    g_autofree char *path = g_utf8_make_valid(d->dest && *d->dest ? d->dest : "/", -1);
+    g_autofree char *title = g_strdup_printf("F5   →   %s", path);
+    gtk_label_set_text(GTK_LABEL(d->destination_hint), title);
+    gtk_widget_set_tooltip_text(d->destination_hint, title);
+}
 
 enum { file_column_count = 8 };
 
@@ -109,6 +127,12 @@ struct page {
     unsigned serial;
     gboolean pinned, hex_view;
     guint64 byte_offset;
+    guint media_position;
+    guint64 visit_order;
+    gboolean tab_pinned;
+    GtkWidget *scroller;
+    double scroll_x, scroll_y;
+    guint scroll_tries;
     GHashTable *omit;
     GPtrArray *back, *forward;
     GHashTable *marks;
@@ -121,9 +145,18 @@ struct page {
     guint stop_token;
     gboolean show_created, output_details;
     guint usage_mode, usage_measure;
+    guint usage_depth, usage_scope;
     gboolean usage_treemap;
 };
 
+gboolean browser_key(struct page *p, guint key, GdkModifierType state);
+char *search_publication(struct desk *d);
+struct page *show_details(struct desk *d, gboolean explicit_focus);
+gboolean output_edit_key(struct desk *d, guint key);
+void cc_inspect_usage(struct page *p);
+void cc_usage_follow(struct page *p);
+gboolean cc_usage_key(struct page *p, guint key, GdkModifierType state);
+void cc_usage_button(GtkWidget *box, struct page *p);
 void stop_directory(struct page *p);
 void toggle_file_date(struct page *p);
 void focus_folder_filter(struct page *p);
@@ -158,6 +191,12 @@ void saved_searches(struct page *p, GtkWidget *parent, GtkWidget *entry);
 GString *search_expression(const char *query);
 void store_searches(struct desk *d, GKeyFile *key);
 void restore_searches(struct desk *d, GKeyFile *key);
+void cc_open_beside(struct desk *d, enum view type, const char *id);
+void cc_source_actions(struct desk *d, GtkWidget *name, GtkWidget *details, char **source);
+void cc_capture_folders(struct desk *d, GKeyFile *key);
+void cc_restore_folders(struct desk *d, GKeyFile *key);
+void cc_project_menu(GtkWidget *parent, struct desk *d);
+gboolean cc_notes_pending(struct desk *d);
 void appearance_button(GtkWidget *parent, struct desk *d);
 char *appearance_css(struct desk *d);
 void restore_appearance(struct desk *d, GKeyFile *key);
@@ -204,6 +243,11 @@ void report_menu(struct page *p, GtkWidget *parent);
 void project_report(struct desk *d, const char *path, const char **argv);
 void inventory_button(GtkWidget *box, struct page *p);
 void archive_comparison(GtkWidget *parent, struct page *p);
+void cc_plan_capture(struct page *p, const char **argv);
+void cc_plan_single(struct page *p, const char *id, const char *path, const char *dest);
+void cc_plan_notices(GtkWidget *parent, struct page *p);
+gboolean cc_plan_choices(struct page *p, char **lines, const char *error);
+void output_folder_menu(GtkWidget *parent, struct page *p);
 void output_tree(struct page *p);
 void output_actions(GtkWidget *parent, struct page *p, const char *path, const char *count);
 void choose(GtkWidget *parent, GtkWidget *entry, GtkFileChooserAction mode);

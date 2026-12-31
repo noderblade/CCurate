@@ -398,6 +398,18 @@ static bool portable_names_match(int fd, const struct cc_entry *e)
 #endif
 }
 
+/* The destination supplies normal directory timestamps. A user-created
+ * folder has no source dates, ownership or attributes to transplant. */
+void cc_new_folder_policy(struct cc_placement *item)
+{
+    item->count = 0;
+    *item->origins = (struct cc_origin){
+        .entry = {.kind = CC_DIR,
+                  .path = item->dest,
+                  .mode = S_IFDIR | 0700,
+                  .meta_flags = CC_META_LOCAL_OWNER | CC_META_NEW_FOLDER}};
+}
+
 int cc_metadata(int fd, const struct cc_entry *e, bool apply, struct cc_error *err)
 {
     struct stat s;
@@ -440,9 +452,10 @@ int cc_metadata(int fd, const struct cc_entry *e, bool apply, struct cc_error *e
     }
     if (!portable_names_match(fd, e))
         return cc_fail(err, "Unexpected or unreadable user attributes: %s", e->path);
-    if ((apply && (fchmod(fd, e->mode & 0777) || futimens(fd, t))) || fstat(fd, &s) ||
-        (s.st_mode & 07777) != (e->mode & 07777) || s.CC_MTIME.tv_sec != t[1].tv_sec ||
-        s.CC_MTIME.tv_nsec != t[1].tv_nsec) {
+    bool keep_time = !(e->meta_flags & CC_META_NEW_FOLDER);
+    if ((apply && (fchmod(fd, e->mode & 0777) || (keep_time && futimens(fd, t)))) ||
+        fstat(fd, &s) || (s.st_mode & 07777) != (e->mode & 07777) ||
+        (keep_time && (s.CC_MTIME.tv_sec != t[1].tv_sec || s.CC_MTIME.tv_nsec != t[1].tv_nsec))) {
         return cc_fail(err, "Mode or modification time does not match: %s", e->path);
     }
     return 0;

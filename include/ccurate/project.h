@@ -26,6 +26,8 @@ struct cc_fact {
     int64_t mtime_ns, atime_ns, ctime_ns, btime_ns;
     uint32_t stamp, mode, uid, gid, metadata_size, meta_flags;
 };
+/* Reserved for explicit output folders with no catalog or original path. */
+#define CC_NO_SOURCE UINT32_MAX
 struct cc_selection {
     char *path, *dest;
     struct cc_key key;
@@ -94,6 +96,36 @@ int cc_open_sources(struct cc_project *p, struct cc_error *err);
 int cc_path_order(const char *left, const char *right);
 int cc_plan_check(struct cc_project *p, struct cc_error *err);
 bool cc_covered(struct cc_project *p, const struct cc_entry *e, size_t source);
+/* A preview owns copies of the requested page of omitted and duplicate names.
+ * The private project image is discarded after every preview or failed edit. */
+struct cc_plan_notice {
+    size_t source;
+    char *path, *requested, *existing;
+    const char *reason;
+};
+struct cc_result_row {
+    size_t source;
+    uint64_t row;
+};
+
+struct cc_conflict {
+    const struct cc_selection *left, *right;
+};
+struct cc_batch {
+    const char *folder;
+    struct cc_result_row *results;
+    size_t count, capacity;
+    size_t before, skipped, empty, folders, shown;
+    uint64_t logical, overlap, offset, limit;
+    struct cc_plan_notice *notices;
+    struct cc_conflict *conflicts;
+    size_t collisions;
+    uint8_t *seen;
+    bool eligible, preview;
+};
+void cc_batch_clear(struct cc_batch *batch);
+int cc_plan_mixed(struct cc_project *p, struct cc_batch *batch, int n, char **args,
+                  struct cc_error *err);
 int cc_plan_batch(struct cc_project *p, size_t source, int n, char **pairs, bool preview,
                   struct cc_error *err);
 void cc_forget(struct cc_project *p);
@@ -106,6 +138,7 @@ int cc_prefer(struct cc_project *p, const char *dest, const char *uuid, const ch
               struct cc_error *err);
 int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err);
 int cc_donors(struct cc_project *p, struct cc_error *err);
+int cc_plan_mkdir(struct cc_project *p, const char *path, struct cc_error *err);
 int cc_plan_edit(struct cc_project *p, const char *old, const char *new_name, struct cc_error *err);
 struct cc_target {
     const char *root, *file, *expected;
@@ -142,6 +175,8 @@ struct cc_group_map {
     uint64_t *paths;
     uint8_t *marked, *covered;
 };
+int cc_scope_maps(struct cc_project *p, int n, char **ids, struct cc_group_map *maps,
+                  struct cc_totals *marked, struct cc_error *err);
 int cc_group_maps(struct cc_project *p, struct cc_group_map *maps, struct cc_totals *marked,
                   struct cc_error *err);
 int cc_compare(struct cc_project *p, int n, char **ids, struct cc_error *err);

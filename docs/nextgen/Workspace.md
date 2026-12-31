@@ -16,18 +16,34 @@ For example, split a source folder to the right, navigate to a different directo
 | Maximize a docked group or restore its neighbors | `Ctrl+Alt+Space` |
 | Merge a nested group's tabs into its parent group | `Ctrl+Alt+Enter` |
 | Float or dock a non-main group | `Ctrl+Shift+M` |
+| Switch to the most recent tab | `Ctrl+Tab` |
+| Switch between a source and Virtual output outside text fields | `Tab` |
+| Move Explorer to the opposite edge | `Ctrl+Alt+E` |
+| Pin or unpin a tab against closure | `Ctrl+Alt+P` |
+| Sort the current Files view or reverse its order | `Ctrl+S` or `Ctrl+Shift+S` |
+| Reset file or search column widths | `Ctrl+Alt+X` |
+| Save the current workspace in any view | `Ctrl+Alt+S` |
+| Edit project notes or switch projects | `Ctrl+O` |
+| Open keyboard help and the status legend | `F1` |
+| Save and exit | `F10` |
 | Close a tab | `Ctrl+W` |
 
 Drag dividers to resize panes. Drag a tab to another group's tab strip to move it. **Split active view** remains a shortcut to put a second view in the side or main group. **Output left** and **Output right** swap the two top-level branches with their nested views. Close a floating window to dock it. Dock a floating group before splitting it.
 
-Save with `Ctrl+S`. Reopening a project restores its split directions, divider positions, occupied tabs, active group, maximized view, locks and floating groups. If the window size changes between sessions, CCurate scales horizontal and vertical dividers to the available space. Explorer normally keeps its width. **Layout → Save as** also stores these arrangements as named layouts within the project.
+Save with `Ctrl+Alt+S`. Reopening a project restores its split directions, divider positions, occupied tabs, active group, maximized view, locks and floating groups. If the window size changes between sessions, CCurate scales horizontal and vertical dividers to the available space. Explorer normally keeps its width. **Layout → Save as** also stores these arrangements as named layouts within the project.
+
+In **Project Explorer**, expand a source and then **Folders** to browse the offline catalog. Use the disclosure arrow to load child folders or click the folder name to open Files. Right-click a source heading or use its menu to open Files, Disk Usage or Scan in the main group or in a new side tab.
+
+Use **Project** to save notes with the project or switch directly to a different project. The switch saves your current layout first. A remembered destination only fills in the path. Review it again before copying.
+
+**Appearance** offers ten palettes, separate spacing and text scale controls, and a searchable typeface list that includes installed monospace fonts. Choose **Monospace** for the system default. A missing named family falls back to monospace.
 
 ## Keep an output or chart visible
 
 1. Place the tab in the group you want to reserve. Drag the tab, use its arrow, or press `Ctrl+M` to move it to the next group.
 2. Open **Layout** and select **Lock side**, **Lock lower** or **Lock main**. For a nested group, select **Lock** in the **Group** section. You can also press `Ctrl+Alt+G` in the active group.
 3. The **Locked** button on the tab strip identifies the reserved group. Select it to unlock. The Layout menu also works for an empty group.
-4. Save the workspace with `Ctrl+S`. Locks survive a restart and are included when saving a named layout.
+4. Save the workspace with `Ctrl+Alt+S`. Locks survive a restart and are included when saving a named layout.
 
 A new tab uses an unlocked group. For example, locking the side group keeps a new automatic placement from covering the output there. Opening an existing tab still focuses it. A following Preview will skip a hidden Preview in a locked group so the visible tab can stay on screen. If you want a visible preview to stay on one file, use its own pin.
 

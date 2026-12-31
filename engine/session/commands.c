@@ -1,5 +1,6 @@
 #include "ccurate/binding.h"
 #include "internal.h"
+#include "search.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -101,7 +102,7 @@ static int detach(struct cc_project *p, size_t id, struct cc_error *err)
     cc_approval_exclude(p, id, NULL);
     cc_decision_detach(p, id);
     for (size_t i = 0; i < p->n; i++)
-        if (p->items[i].source > id)
+        if (p->items[i].source != CC_NO_SOURCE && p->items[i].source > id)
             --p->items[i].source;
     struct cc_source *s = p->sources + id;
     free(s->label);
@@ -270,6 +271,96 @@ static int migration(struct cc_project *p, bool status, int n, char **args, stru
     return rc;
 }
 
+static int collect_file(void *data, size_t source, const struct cc_entry *row, uint64_t paths,
+                        size_t sources, bool covered, struct cc_error *err)
+{
+    struct cc_batch *batch = data;
+    (void)paths;
+    (void)sources;
+    (void)covered;
+    if (row->kind != CC_FILE) {
+        return 0;
+    }
+    if (batch->count == batch->capacity) {
+        if (batch->capacity > SIZE_MAX / 2 / sizeof(*batch->results)) {
+            return cc_fail(err, "Too many results for this process");
+        }
+        size_t count = batch->capacity ? batch->capacity * 2 : 256;
+        struct cc_result_row *rows = realloc(batch->results, count * sizeof(*rows));
+        if (!rows) {
+            return cc_fail(err, "Cannot allocate the file selection");
+        }
+        batch->results = rows;
+        batch->capacity = count;
+    }
+    batch->results[batch->count++] = (struct cc_result_row){source, row->row};
+    return 0;
+}
+
+static int mixed_batch(struct cc_project *p, const char *op, int n, char **args,
+                       struct cc_error *err)
+{
+    bool paged = !strncmp(op, "preview-", 8);
+    struct cc_batch batch = {.preview = strncmp(op, "add-", 4) != 0,
+                             .eligible = strstr(op, "-eligible") != NULL,
+                             .limit = 100};
+    if (paged) {
+        if (n < 5 || cc_decimal(args[0], &batch.offset) || cc_decimal(args[1], &batch.limit)) {
+            return cc_fail(err, "Use OFFSET LIMIT followed by UUID, path and destination triples");
+        }
+        n -= 2;
+        args += 2;
+    }
+    if (strstr(op, "-results")) {
+        if (n != 2 || (*args[1] && (!cc_valid_path(args[1]) || cc_under(".ccurate", args[1])))) {
+            return cc_fail(err, "Choose a search and a relative output folder");
+        }
+        struct cc_search *query = cc_search_open(p, args[0], err);
+        if (!query) {
+            return -1;
+        }
+        int result = cc_search_collect(query, false, false, false, collect_file, &batch, err);
+        cc_search_close(query);
+        if (result || !batch.count) {
+            cc_batch_clear(&batch);
+            return result ? -1 : cc_fail(err, "No regular files match this query");
+        }
+        batch.folder = args[1];
+        batch.eligible = true;
+        n = 0;
+    }
+    int rc = cc_plan_mixed(p, &batch, n, args, err);
+    for (size_t i = 0; i < batch.collisions; ++i) {
+        const struct cc_conflict *c = batch.conflicts + i;
+        fputs("conflict", cc_output());
+        for (int j = 0; j < 2; j++) {
+            const struct cc_selection *a = j ? c->right : c->left;
+            fprintf(cc_output(), "\t%s\t%s\t", a < p->items + batch.before ? "planned" : "batch",
+                    a->source == CC_NO_SOURCE ? "" : p->sources[a->source].uuid);
+            escaped(a->path);
+            fputc('\t', cc_output());
+            escaped(a->dest);
+        }
+        fputc('\n', cc_output());
+    }
+    for (size_t i = 0; !rc && i < batch.shown; ++i) {
+        const struct cc_plan_notice *row = &batch.notices[i];
+        fprintf(cc_output(), "%s\t%s\t", row->existing ? "repeat" : "omitted",
+                p->sources[row->source].uuid);
+        escaped(row->path);
+        fputc('\t', cc_output());
+        escaped(row->requested);
+        fputc('\t', cc_output());
+        escaped(row->existing ? row->existing : row->reason);
+        if (row->existing) {
+            fprintf(cc_output(), "\t%s", row->reason);
+        }
+        fputc('\n', cc_output());
+    }
+    cc_batch_clear(&batch);
+    return rc;
+}
+
 static int command(const char *op, const char *file, struct cc_project *p, int n, char **v,
                    bool view, struct cc_error *err)
 {
@@ -294,6 +385,22 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
                 return cc_fail(err, "Plan changed. Refresh the project before verification");
         }
         return migration(p, is("job-status"), n, v, err);
+    }
+    if (is("notes") && !n) {
+        fputs("notes\t", cc_output());
+        escaped(p->notes);
+        fputc('\n', cc_output());
+        return 0;
+    }
+    if (is("set-notes") && (n == 1 || n == 2)) {
+        if (n == 2 && strcmp(v[1], p->notes)) {
+            return cc_fail(err,
+                           "Notes changed in another session. Copy your edits before reloading");
+        }
+        if (replace(&p->notes, v[0], err)) {
+            return -1;
+        }
+        return cc_project_store(file, p, false, err);
     }
     if (is("layout-load") && !n) {
         fprintf(cc_output(), "%s\n", p->layout);
@@ -390,6 +497,17 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         if (!rc)
             rc = attach(p, path, scan ? &observed : NULL, err);
         free(path);
+    } else if (is("impact-results") || is("impact-mixed") || is("impact-eligible") || is("preview-mixed") ||
+               is("preview-eligible")) {
+        return mixed_batch(p, op, n, v, err);
+    } else if (is("add-results") || is("add-mixed") || is("add-eligible")) {
+        size_t before = p->n;
+        rc = mixed_batch(p, op, n, v, err);
+        if (!rc && before == p->n) {
+            return 0;
+        }
+    } else if (is("mkdir") && n == 1) {
+        rc = cc_plan_mkdir(p, v[0], err);
     } else if ((is("undo") || is("redo")) && !n) {
         rc = cc_plan_swap(p, is("redo"), err);
     } else if (is("validate") && !n) {
@@ -471,6 +589,8 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
             close(target_fd);
         free(target);
         return rc;
+    } else if ((is("impact-move") && n == 2) || (is("impact-remove") && n == 1)) {
+        return cc_edit_impact(p, v[0], n == 2 ? v[1] : NULL, err);
     } else if ((is("move") && n == 2) || (is("remove") && n == 1)) {
         rc = cc_plan_edit(p, v[0], n == 2 ? v[1] : NULL, err);
     } else if (is("locate") && n == 2) {
@@ -602,11 +722,14 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
         "pair",         "single",          "quality",      "similarity",   "groups",
         "folder-rank",  "folder-diff",     "originals",    "live-path",    "validate",
         "report",       "source-order",    "check-folder", "hex",          NULL};
-    bool writer = true;
+    bool preview = !strcmp(op, "impact-results") || !strcmp(op, "impact-move") || !strcmp(op, "impact-remove") ||
+                   !strcmp(op, "impact-mixed") || !strcmp(op, "impact-eligible") ||
+                   !strcmp(op, "preview-mixed") || !strcmp(op, "preview-eligible");
+    bool writer = !preview && strcmp(op, "notes") && strcmp(op, "folder-nodes");
     for (size_t i = 0; reads[i]; i++)
         if (!strcmp(op, reads[i]))
             writer = false;
-    bool view = !writer && strcmp(op, "impact") && strcmp(op, "validate");
+    bool view = !writer && !preview && strcmp(op, "impact") && strcmp(op, "validate");
     bool verify = !strcmp(op, "verify-migration") || !strcmp(op, "job-status");
     int rc = writer && hold(file, !verify, err) < 0
                  ? -1

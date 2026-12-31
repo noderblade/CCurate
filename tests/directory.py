@@ -139,4 +139,20 @@ with tempfile.TemporaryDirectory() as work:
     for folder, order in (('outer/../outer', 'name'), ('outer/0001 Mark', 'name'),
                           ('outer', 'bad'), ('outer', '-'), ('outer', '--name')):
         run('directory', 'p', a, folder, order, '', '0', '50', expected=1)
+    def pending(folder, order='name', query=''):
+        header, *items = rows('directory', 'p', a, folder, order, query, '0', '2000', '--eligible')
+        assert int(header[1]) == len(items)
+        return list(map(basename, items))
+
+    assert pending('states') == [b'folder', b'body', b'empty']
+    assert pending('states', '-size', 'emp') == [b'empty']
+    assert b'zzzz' not in pending('outer')
+    assert b'0001 Mark' not in pending('outer')
+    run('add', 'p', a, 'states/folder', 'planned-dir', 'states/body', 'planned-body')
+    assert pending('states', 'plan') == [b'empty']
+    assert b'states' in pending('')
+    run('reject', 'p', a, 'states/empty', 'on')
+    assert b'states' not in pending('')
+    run('reject', 'p', a, 'states/empty', 'off')
+    assert b'states' in pending('')
     print('Offline full-directory sort, folder-first stable ties, pagination and literal filters passed')

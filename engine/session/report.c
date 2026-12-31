@@ -168,9 +168,15 @@ static int search_row(const char *uuid, struct cc_entry *e, uint64_t paths, size
     return file_row(context, uuid, e, paths, sources, false);
 }
 
+struct selected_path {
+    int id;
+    const char *path;
+};
+
 static int by_name(const void *x, const void *y)
 {
-    return strcmp(*(char *const *)x, *(char *const *)y);
+    const struct selected_path *a = x, *b = y;
+    return a->id == b->id ? strcmp(a->path, b->path) : a->id < b->id ? -1 : 1;
 }
 
 static int by_key(const void *x, const void *y)
@@ -178,22 +184,30 @@ static int by_key(const void *x, const void *y)
     return cc_key_cmp(x, y);
 }
 
-static int selection(struct report *r, struct cc_source *s, int n, char **paths)
+static int selection(struct report *r, int single, int n, char **paths)
 {
     struct cc_key *keys = calloc(n, sizeof(*keys));
-    char **sorted = calloc(n, sizeof(*sorted));
+    struct selected_path *sorted = calloc(n, sizeof(*sorted));
     int rc = -1;
     if (!keys || !sorted) {
         cc_fail(r->err, "Cannot allocate selected path list");
         goto done;
     }
-    memcpy(sorted, paths, n * sizeof(*paths));
+    for (int i = 0; i < n; ++i) {
+        sorted[i].id = single < 0 ? cc_source_id(r->p, paths[2 * i]) : single;
+        sorted[i].path = single < 0 ? paths[2 * i + 1] : paths[i];
+        if (sorted[i].id < 0 || !r->p->sources[sorted[i].id].catalog) {
+            cc_fail(r->err, "Selected catalog unavailable");
+            goto done;
+        }
+    }
     qsort(sorted, n, sizeof(*sorted), by_name);
     int count = 0;
     for (int i = 0; i < n; i++) {
         struct cc_entry e = {0};
-        if (!cc_valid_path(sorted[i]) || (i && !strcmp(sorted[i - 1], sorted[i])) ||
-            cc_lookup(s->catalog, sorted[i], &e, r->err)) {
+        struct cc_source *s = &r->p->sources[sorted[i].id];
+        if (!cc_valid_path(sorted[i].path) || (i && !by_name(sorted + i - 1, sorted + i)) ||
+            cc_lookup(s->catalog, sorted[i].path, &e, r->err)) {
             cc_entry_clear(&e);
             cc_fail(r->err, "Choose distinct indexed paths from this source");
             goto done;
@@ -216,17 +230,18 @@ done:
     return rc;
 }
 
-static int plan(struct report *r, const bool *selected)
+static int plan(struct report *r, const bool *selected, bool whole)
 {
     struct cc_project *p = r->p;
     for (size_t i = 0; i < p->n; i++) {
         const struct cc_selection *a = p->items + i;
-        if (!selected[a->source])
+        bool generated = a->source == CC_NO_SOURCE;
+        if (generated ? !whole : !selected[a->source])
             continue;
         char digest[129];
         cc_hex(a->key.sha512, 64, digest);
         struct row row = {.type = "plan",
-                          .uuid = p->sources[a->source].uuid,
+                          .uuid = generated ? "" : p->sources[a->source].uuid,
                           .path = a->path,
                           .dest = a->dest,
                           .state = p->approved ? "approved decision" : "draft decision",
@@ -265,13 +280,14 @@ int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
     if (!r.json && !r.html && strcmp(args[0], "csv"))
         return cc_fail(err, "Expected csv, jsonl or html");
     bool groups = n > 1 && !strcmp(args[1], "--groups"),
-         paths = n > 1 && !strcmp(args[1], "--paths"),
+         mixed = n > 1 && !strcmp(args[1], "--mixed"),
+         paths = mixed || (n > 1 && !strcmp(args[1], "--paths")),
          search = n > 1 && !strcmp(args[1], "--search");
     if (search && n != 3)
         return cc_fail(err, "Specify one global search query");
-    if ((groups || paths) && n < 4)
+    if (((groups || paths) && n < 4) || (mixed && n % 2))
         return cc_fail(err, "Specify a group filter or selected paths");
-    int ids = search ? 0 : paths ? 1 : n - (groups ? 4 : 1);
+    int ids = search || mixed ? 0 : paths ? 1 : n - (groups ? 4 : 1);
     char **scope = args + (paths ? 2 : groups ? 4 : 1);
     size_t count = ids ? (size_t)ids : p->count;
     bool *selected = calloc(p->count + 1, sizeof(*selected));
@@ -282,7 +298,20 @@ int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
     if (search && !q)
         goto done;
     size_t included = 0;
-    for (size_t i = 0; i < count; i++) {
+    if (mixed) {
+        for (int i = 2; i < n; i += 2) {
+            int id = cc_source_id(p, args[i]);
+            if (id < 0 || !p->sources[id].info) {
+                cc_fail(err, "Every selected source must have a readable catalog");
+                goto done;
+            }
+            if (!selected[id]) {
+                selected[id] = true;
+                ++included;
+            }
+        }
+    }
+    for (size_t i = 0; !mixed && i < count; i++) {
         if (q && !cc_search_source(q, i))
             continue;
         int id = ids ? cc_source_id(p, scope[i]) : (int)i;
@@ -352,12 +381,13 @@ int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
         if (cc_search_run(q, 0, UINT64_MAX, search_row, &r, &r.total, err))
             goto done;
     } else if (paths) {
-        if (selection(&r, p->sources + cc_source_id(p, scope[0]), n - 3, args + 3))
+        if (selection(&r, mixed ? -1 : cc_source_id(p, scope[0]),
+                      mixed ? (n - 2) / 2 : n - 3, args + (mixed ? 2 : 3)))
             goto done;
     } else if (groups) {
         if (cc_filtered_content(p, ids, scope, args[2], args[3], 0, UINT64_MAX, group_row, &r, err))
             goto done;
-    } else if (cc_scope_totals(p, ids, scope, &r.total, err) || plan(&r, selected))
+    } else if (cc_scope_totals(p, ids, scope, &r.total, err) || plan(&r, selected, !ids))
         goto done;
     struct row total = {.type = "total",
                         .state = "Distinct verified nonempty content",

@@ -507,7 +507,9 @@ static void plan_rows(struct desk *d, struct page *p, char **lines, const char *
         gtk_widget_add_css_class(group, "card");
         GtkWidget *facts = row(group, 10);
         caption(facts, "small", "%s    ·    %s original paths", bytes, entry[5]);
-        if (g_strv_length(entry) >= 11) {
+        if (entry[6] && !strcmp(entry[6], "new-folder")) {
+            caption(group, "sub", "New output folder    /    Local owner    ·    Mode 0700");
+        } else if (g_strv_length(entry) >= 11) {
             const char *state = entry[6];
             if (!strcmp(state, "alternate"))
                 caption(facts, "mint", "Alternate available    /    %s", entry[10]);
@@ -554,6 +556,7 @@ static void pin_path(GtkWidget *button, gpointer data)
         return;
     }
     replace(&p->desk->dest, path);
+    cc_update_destination(p->desk);
     message(p->desk, "Folder pinned for subsequent selections");
 }
 
@@ -673,6 +676,7 @@ void transfer(struct page *p)
         GtkWidget *line = row(box, 6);
         p->entry = input(line, "Relative folder for F5", d->dest);
         action(line, "Pin folder", "border", G_CALLBACK(pin_path), p);
+        output_folder_menu(row(box, 6), p);
         command(line, p, "Undo", "undo");
         command(line, p, "Redo", "redo");
         if (!d->placements)
@@ -806,7 +810,7 @@ void hotkeys(struct page *p)
     caption(p->header, "strong", "Actions    /    %s", d->name);
     GtkWidget *entry = input(p->content, "Find an action", NULL);
     caption(p->content, "sub",
-            "Ctrl+M    Move tab      Ctrl+W    Close tab      Ctrl+S    Save layout");
+            "Ctrl+M    Move tab      Ctrl+W    Close tab      Ctrl+Alt+S    Save layout");
     caption(p->content, "sub",
             "Files    /    Filter this folder      Ctrl+T    Modified or created");
     caption(p->content, "sub",

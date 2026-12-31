@@ -41,6 +41,9 @@ int cc_check_originals(const struct cc_placement **list, size_t n, struct cc_err
             return cc_fail(err, "Too many original paths");
         count += list[i]->count;
     }
+    if (!count) {
+        return 0;
+    }
     const struct cc_origin **all = calloc(count, sizeof(*all));
     if (!all)
         return cc_fail(err, "Cannot validate original paths");
@@ -425,13 +428,15 @@ static int inspect(struct cc_book *book, const struct cc_placement *items, size_
 {
     uint64_t need = 0;
     const struct cc_origin *last = NULL;
-    size_t local_owners = 0, log_only = 0;
+    size_t local_owners = 0, log_only = 0, folders = 0;
     for (size_t i = 0; i < n; i++) {
         if (!cc_valid_placement(items + i)) {
             return cc_fail(err, "Unsafe path, unverified file or invalid approved placement");
         }
         const struct cc_entry *selected = &items[i].origins->entry;
-        if (selected->meta_flags & CC_META_LOCAL_OWNER)
+        if (!items[i].count) {
+            folders++;
+        } else if (selected->meta_flags & CC_META_LOCAL_OWNER)
             local_owners++;
         else if (selected->uid != geteuid())
             return cc_fail(err, "Owner %u differs from the current user %u for %s", selected->uid,
@@ -452,6 +457,9 @@ static int inspect(struct cc_book *book, const struct cc_placement *items, size_
                 return cc_fail(err, "Destination overlaps source %s", o->uuid);
             }
         }
+    }
+    if (cc_active_job && folders) {
+        fprintf(cc_output(), "%zu new plan folders use local ownership and mode 0700.\n", folders);
     }
     if (cc_active_job && local_owners)
         fprintf(cc_output(), "Local ownership for %zu outputs. Original IDs stay in provenance.\n",

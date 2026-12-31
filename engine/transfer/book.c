@@ -232,10 +232,16 @@ static bool uuid_ok(const char *id)
 
 bool cc_valid_placement(const struct cc_placement *p)
 {
-    if (!p || !p->origins || !p->count || p->count > UINT32_MAX || !cc_safe_dest(p->dest)) {
+    if (!p || !p->origins || p->count > UINT32_MAX || !cc_safe_dest(p->dest)) {
         return false;
     }
     const struct cc_entry *first = &p->origins->entry;
+    if (!p->count) {
+        struct cc_origin policy;
+        struct cc_placement expected = {.dest = p->dest, .origins = &policy};
+        cc_new_folder_policy(&expected);
+        return first->path && !p->origins->eligible && cc_same_record(first, &policy.entry);
+    }
     if (first->kind != CC_FILE && first->kind != CC_DIR) {
         return false;
     }
@@ -357,8 +363,17 @@ static int decode(struct cc_book *book, struct stream *b, struct cc_placement *p
     enum cc_kind kind = value(b, 1);
     struct cc_key key = {0};
     key.size = value(b, 8);
-    if (!take(b, key.sha512, 64) || !count || count > b->remaining / 57) {
+    if (!take(b, key.sha512, 64) || count > b->remaining / 57) {
         return -1;
+    }
+    if (!count) {
+        const struct cc_key empty = {0};
+        if (!p->dest || kind != CC_DIR || cc_key_cmp(&key, &empty) ||
+            !(p->origins = calloc(1, sizeof(*p->origins)))) {
+            return -1;
+        }
+        cc_new_folder_policy(p);
+        return cc_valid_placement(p) ? 0 : -1;
     }
     p->origins = calloc(count, sizeof(*p->origins));
     if (!p->origins) {

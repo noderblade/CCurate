@@ -23,6 +23,11 @@ struct cc_placement {
     size_t count;
 };
 
+/* Only a user-created directory has zero origins. Reserve one in-memory
+ * entry to hold its local mode policy. It borrows the destination path and
+ * never enters a source registry, a restore map or a supplier list. */
+#define CC_META_NEW_FOLDER 4u
+void cc_new_folder_policy(struct cc_placement *item);
 bool cc_metadata_valid(const struct cc_entry *entry);
 /* Opens every component relative to the supplied descriptor, no symlinks. */
 int cc_open_input(int root, const char *rel);

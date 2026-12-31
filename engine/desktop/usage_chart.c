@@ -1,0 +1,540 @@
+#include "usage.h"
+#include <math.h>
+
+/* Widget data belongs to the chart container. The paint and hit-test paths
+ * use exactly the same geometry. Each branch retains the original path bytes
+ * independently of shortened or escaped labels. */
+struct chart;
+struct branch {
+    struct chart *chart;
+    char **fields;
+    char *name, *description;
+    GPtrArray *children;
+    guint level;
+    guint64 size, count, value, distinct, pending, branches;
+    double shade[3];
+    /* Radial bounds are (start, end, inner, outer). */
+    double a, b, c, d;
+    gboolean drawn;
+};
+
+struct chart {
+    struct page *tab;
+    struct branch *root, *hover;
+    GtkWidget *canvas, *info;
+    double x, y, radius, step;
+    guint depth;
+};
+
+static const double colors[][3] = {
+    {.30, .80, .71}, {.97, .68, .33}, {.39, .65, .95}, {.83, .60, .94},
+    {.91, .39, .50}, {.63, .79, .34}, {.29, .71, .85}, {.95, .51, .28},
+};
+
+static void free_branch(gpointer data)
+{
+    struct branch *v = data;
+    g_ptr_array_unref(v->children);
+    g_strfreev(v->fields);
+    g_free(v->description);
+    g_free(v->name);
+    g_free(v);
+}
+
+static void free_chart(gpointer data)
+{
+    struct chart *view = data;
+    free_branch(view->root);
+    g_free(view);
+}
+
+static guint64 number(const char *text)
+{
+    return g_ascii_strtoull(text, NULL, 10);
+}
+
+static char *display_name(const char *name)
+{
+    if (!g_utf8_validate(name, -1, NULL) || strpbrk(name, "\n\r\t")) {
+        return g_uri_escape_string(name, "/", FALSE);
+    }
+    return g_strdup(name);
+}
+
+static struct branch *append(struct chart *view, struct branch *parent, char **fields)
+{
+    struct branch *v = g_new0(struct branch, 1);
+    v->chart = view;
+    v->fields = fields;
+    v->children = g_ptr_array_new_with_free_func(free_branch);
+    v->size = number(fields[parent ? 5 : 1]);
+    v->count = number(fields[parent ? 6 : 2]);
+    v->value = view->tab->usage_measure == 1 ? v->count : v->size;
+    v->distinct = number(fields[parent ? 7 : 3]);
+    v->pending = number(fields[parent ? 8 : 5]);
+    v->branches = number(fields[parent ? 9 : 10]);
+    if (parent) {
+        v->level = parent->level + 1;
+        view->depth = MAX(view->depth, v->level);
+        guint index = parent->children->len;
+        g_ptr_array_add(parent->children, v);
+        for (guint i = 0; i < 3; ++i) {
+            double base = colors[index % G_N_ELEMENTS(colors)][i];
+            v->shade[i] = parent->level
+                              ? (index & 1 ? .75 * parent->shade[i] : .77 * parent->shade[i] + .23)
+                              : base;
+        }
+        char **s = lookup(view->tab->desk, fields[3]);
+        const char *path = fields[4];
+        const char *end = strrchr(path, '/');
+        v->name = display_name(end ? end + 1 : !*path && s ? s[label] : path);
+    } else {
+        v->name = g_strdup("Scope");
+    }
+    v->description = g_strdup_printf(
+        "%s    ·    %" G_GUINT64_FORMAT " files    ·    %" G_GUINT64_FORMAT
+        " logical bytes    ·    %" G_GUINT64_FORMAT " distinct    ·    %" G_GUINT64_FORMAT
+        " repeated    ·    %" G_GUINT64_FORMAT " unverified",
+        v->name, v->count, v->size, v->distinct, v->size - v->distinct - v->pending, v->pending);
+    return v;
+}
+
+static void shade(cairo_t *cr, struct branch *item)
+{
+    cairo_set_source_rgb(cr, item->shade[0], item->shade[1], item->shade[2]);
+}
+
+static void paint_key(GtkDrawingArea *widget, cairo_t *cr, int width, int height, gpointer data)
+{
+    (void)widget;
+    shade(cr, data);
+    cairo_rectangle(cr, 0, (height - width) / 2., width, width);
+    cairo_fill(cr);
+}
+
+static void paint_arc(struct chart *view, cairo_t *cr, double start, double end, double inner,
+                      double outer)
+{
+    cairo_new_path(cr);
+    cairo_arc(cr, view->x, view->y, outer, start, end);
+    cairo_arc_negative(cr, view->x, view->y, inner, end, start);
+    cairo_close_path(cr);
+    cairo_fill(cr);
+}
+
+static void paint_label(cairo_t *cr, const char *text, double x, double y, double width, int size)
+{
+    g_autoptr(PangoLayout) layout = pango_cairo_create_layout(cr);
+    g_autoptr(PangoFontDescription) font = pango_font_description_new();
+    pango_font_description_set_family(font, "Sans");
+    pango_font_description_set_absolute_size(font, size * PANGO_SCALE);
+    pango_font_description_set_weight(font, PANGO_WEIGHT_SEMIBOLD);
+    pango_layout_set_font_description(layout, font);
+    pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+    pango_layout_set_width(layout, (int)width * PANGO_SCALE);
+    pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
+    pango_layout_set_text(layout, text, -1);
+    cairo_move_to(cr, x - width / 2., y - size * .65);
+    pango_cairo_show_layout(cr, layout);
+}
+
+static void clear_geometry(struct branch *v)
+{
+    v->drawn = FALSE;
+    for (guint i = 0; i < v->children->len; i++) {
+        clear_geometry(g_ptr_array_index(v->children, i));
+    }
+}
+
+static void sector(struct chart *view, cairo_t *cr, struct branch *v)
+{
+    double band = view->step;
+    v->c = view->radius - band * (view->depth - v->level + 1);
+    v->d = v->c + band;
+    shade(cr, v);
+    paint_arc(view, cr, v->a, v->b, v->c, v->d);
+    if (view->hover == v) {
+        cairo_set_source_rgba(cr, 1, 1, 1, .34);
+        paint_arc(view, cr, v->a, v->b, v->c, v->d);
+    }
+}
+
+static void block(struct chart *view, cairo_t *cr, struct branch *v)
+{
+    shade(cr, v);
+    cairo_rectangle(cr, v->a, v->b, v->c, v->d);
+    cairo_fill(cr);
+    if (view->hover == v) {
+        cairo_set_source_rgba(cr, 1, 1, 1, .35);
+        cairo_rectangle(cr, v->a, v->b, v->c, v->d);
+        cairo_fill(cr);
+    }
+    if (v->c > 65 && v->d > 25) {
+        cairo_set_source_rgb(cr, .04, .08, .11);
+        paint_label(cr, v->name, v->a + v->c / 2, v->b + (v->children->len ? 12 : v->d / 2),
+                    v->c - 10, 12);
+    }
+}
+
+/* Areas encode only additive metrics. Distinct content may appear under
+ * multiple siblings, so distinct and repeat weights are reserved for sorting.
+ * Gray is the exact remainder outside the visible sibling page. */
+static void draw_children(struct chart *view, cairo_t *cr, struct branch *parent)
+{
+    if (!parent->value || !parent->children->len) {
+        return;
+    }
+    gboolean map = view->tab->usage_treemap;
+    double inset = map && parent->level ? 3 : 0;
+    double top = inset && parent->c > 65 && parent->d > 25 ? 23 : inset;
+    double x = parent->a + inset, y = parent->b + top;
+    double w = parent->c - 2 * inset, h = parent->d - inset - top;
+    if (map && (w < 1 || h < 1)) {
+        return;
+    }
+    cairo_set_source_rgb(cr, .31, .35, .39);
+    if (map) {
+        cairo_rectangle(cr, x, y, w, h);
+        cairo_fill(cr);
+    } else {
+        double outer = view->radius - view->step * (view->depth - parent->level - 1);
+        paint_arc(view, cr, parent->a, parent->b, outer - view->step, outer);
+    }
+    guint64 sum = 0;
+    for (guint i = 0; i < parent->children->len; i++) {
+        struct branch *v = g_ptr_array_index(parent->children, i);
+        if (!v->value) {
+            continue;
+        }
+        double first = (double)sum / parent->value;
+        sum += v->value;
+        double last = (double)sum / parent->value;
+        v->drawn = TRUE;
+        if (map) {
+            if (w >= h) {
+                v->a = x + first * w;
+                v->b = y;
+                v->c = (last - first) * w;
+                v->d = h;
+            } else {
+                v->a = x;
+                v->b = y + first * h;
+                v->c = w;
+                v->d = (last - first) * h;
+            }
+            block(view, cr, v);
+        } else {
+            v->a = parent->a + first * (parent->b - parent->a);
+            v->b = parent->a + last * (parent->b - parent->a);
+            sector(view, cr, v);
+        }
+        draw_children(view, cr, v);
+    }
+}
+
+static void draw(GtkDrawingArea *canvas, cairo_t *cr, int width, int height, gpointer data)
+{
+    struct chart *view = data;
+    struct branch *base = view->root;
+    (void)canvas;
+    view->x = width * .5;
+    view->y = height * .5;
+    view->radius = MAX(1., MIN(width, height) * .475);
+    view->step = view->radius * .69 / MAX(1u, view->depth);
+    clear_geometry(base);
+    if (view->tab->usage_treemap) {
+        base->a = base->b = 4;
+        base->c = width - 8;
+        base->d = height - 8;
+    } else {
+        base->a = -G_PI_2;
+        base->b = base->a + 2 * G_PI;
+        cairo_set_source_rgb(cr, .11, .16, .21);
+        cairo_arc(cr, view->x, view->y, view->radius * .31, 0, 2 * G_PI);
+        cairo_fill(cr);
+    }
+    draw_children(view, cr, base);
+    if (!base->value || !view->tab->usage_treemap) {
+        g_autofree char *value = view->tab->usage_measure == 1
+                                     ? g_strdup_printf("%" G_GUINT64_FORMAT " files", base->count)
+                                     : g_format_size_full(base->size, G_FORMAT_SIZE_IEC_UNITS);
+        cairo_set_source_rgb(cr, .91, .94, .96);
+        paint_label(cr, value, view->x, view->y, view->radius * .58, 12);
+    }
+}
+
+static struct branch *find_hit(struct chart *view, struct branch *parent, double x, double y)
+{
+    for (guint i = 0; i < parent->children->len; i++) {
+        struct branch *v = g_ptr_array_index(parent->children, i);
+        if (!v->drawn) {
+            continue;
+        }
+        if (view->tab->usage_treemap) {
+            if (x < v->a || x > v->a + v->c || y < v->b || y > v->b + v->d) {
+                continue;
+            }
+        } else if (x < v->a || x > v->b || y < v->c) {
+            continue;
+        }
+        struct branch *child = find_hit(view, v, x, y);
+        if (child) {
+            return child;
+        }
+        if (view->tab->usage_treemap || y <= v->d) {
+            return v;
+        }
+    }
+    return NULL;
+}
+
+static struct branch *hit(struct chart *view, double x, double y)
+{
+    if (!view->tab->usage_treemap) {
+        double dx = x - view->x, dy = y - view->y;
+        x = atan2(dy, dx);
+        if (x < -G_PI_2) {
+            x += 2 * G_PI;
+        }
+        y = hypot(dx, dy);
+    }
+    return find_hit(view, view->root, x, y);
+}
+
+static void highlight(struct chart *view, struct branch *item)
+{
+    if (view->hover == item) {
+        return;
+    }
+    view->hover = item;
+    const char *text = (item ? item : view->root)->description;
+    gtk_label_set_text(GTK_LABEL(view->info), text);
+    gtk_widget_set_tooltip_text(view->info, text);
+    gtk_widget_queue_draw(view->canvas);
+}
+
+static void point(GtkEventControllerMotion *controller, double x, double y, gpointer data)
+{
+    (void)controller;
+    highlight(data, hit(data, x, y));
+}
+
+static void leave(GtkEventControllerMotion *controller, gpointer data)
+{
+    (void)controller;
+    highlight(data, NULL);
+}
+
+static void enter_row(GtkEventControllerMotion *controller, double x, double y, gpointer data)
+{
+    struct branch *v = data;
+    (void)controller;
+    (void)x;
+    (void)y;
+    highlight(v->chart, v);
+}
+
+static void watch(GtkWidget *widget, struct chart *view, struct branch *v)
+{
+    GtkEventController *motion = gtk_event_controller_motion_new();
+    if (v) {
+        g_signal_connect(motion, "enter", G_CALLBACK(enter_row), v);
+    } else {
+        g_signal_connect(motion, "motion", G_CALLBACK(point), view);
+    }
+    g_signal_connect(motion, "leave", G_CALLBACK(leave), view);
+    gtk_widget_add_controller(widget, motion);
+}
+
+static void open_branch(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct branch *v = data;
+    char **r = v->fields;
+    struct page *p = v->chart->tab;
+    if (!strcmp(r[2], "dir")) {
+        cc_usage_navigate(p, r[3], r[4]);
+    } else if (*r[10]) {
+        cc_usage_open(p, r[10], r[11]);
+    } else {
+        cc_usage_open(p, r[3], r[4]);
+    }
+}
+
+static void press(GtkGestureClick *gesture, int count, double x, double y, gpointer data)
+{
+    (void)gesture;
+    struct branch *v = hit(data, x, y);
+    if (count == 1 && v) {
+        open_branch(NULL, v);
+    }
+}
+
+static void toggle(GtkWidget *button, gpointer data)
+{
+    struct chart *view = data;
+    view->tab->usage_treemap = !view->tab->usage_treemap;
+    gtk_button_set_label(GTK_BUTTON(button), view->tab->usage_treemap ? "Rings" : "Treemap");
+    clear_geometry(view->root);
+    gtk_widget_queue_draw(view->canvas);
+}
+
+static void populate(struct branch *parent, GtkWidget *box);
+
+static void expand(GtkToggleButton *button, gpointer data)
+{
+    struct branch *v = data;
+    GtkWidget *detail = g_object_get_data(G_OBJECT(button), "children");
+    gboolean active = gtk_toggle_button_get_active(button);
+    if (active && !gtk_widget_get_first_child(detail)) {
+        populate(v, detail);
+    }
+    gtk_widget_set_visible(detail, active);
+    gtk_button_set_label(GTK_BUTTON(button), active ? "−" : "+");
+}
+
+static void populate(struct branch *parent, GtkWidget *box)
+{
+    for (guint i = 0; i < parent->children->len; i++) {
+        struct branch *v = g_ptr_array_index(parent->children, i);
+        GtkWidget *line = row(box, 6);
+        watch(line, parent->chart, v);
+        if (v->children->len) {
+            GtkWidget *expander = put(line, gtk_toggle_button_new_with_label("+"), "link");
+            gtk_widget_set_tooltip_text(expander, "Expand or collapse this branch");
+            GtkWidget *detail = column(box, 4);
+            gtk_widget_set_margin_start(detail, 14);
+            gtk_widget_set_visible(detail, FALSE);
+            g_object_set_data(G_OBJECT(expander), "children", detail);
+            g_signal_connect(expander, "toggled", G_CALLBACK(expand), v);
+        }
+        GtkWidget *swatch = put(line, gtk_drawing_area_new(), NULL);
+        gtk_widget_set_size_request(swatch, 10, 12);
+        gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(swatch), paint_key, v, NULL);
+        g_autofree char *name =
+            !strcmp(v->fields[2], "dir") ? g_strconcat(v->name, "/", NULL) : g_strdup(v->name);
+        GtkWidget *button = stretch(action(line, name, "link", G_CALLBACK(open_branch), v));
+        gtk_widget_set_tooltip_text(button, v->description);
+        caption(line, "mono", "%" G_GUINT64_FORMAT, v->count);
+        g_autofree char *amount = g_format_size_full(v->size, G_FORMAT_SIZE_IEC_UNITS);
+        caption(line, "mono", "%s", amount);
+        caption(line, "sub", "%.1f%%", parent->value ? 100. * v->value / parent->value : 0);
+    }
+    if (parent->branches > parent->children->len) {
+        caption(box, "sub", "%" G_GUINT64_FORMAT " more entries    /    %s",
+                parent->branches - parent->children->len,
+                parent->level ? "Open this folder to see all pages" : "Use the page controls");
+    }
+}
+
+static void page_click(GtkWidget *button, gpointer data)
+{
+    cc_usage_page(data, g_object_get_data(G_OBJECT(button), "cursor"));
+}
+
+static void order_click(GtkWidget *button, gpointer data)
+{
+    cc_usage_order(data, GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "order")));
+}
+
+static void controls(struct chart *view, GtkWidget *nav)
+{
+    struct page *p = view->tab;
+    GtkWidget *button =
+        action(nav, p->usage_treemap ? "Rings" : "Treemap", "border", G_CALLBACK(toggle), view);
+    g_object_set_data(G_OBJECT(p->header), "chart-toggle", button);
+    if (p->back->len) {
+        action(nav, "Previous", "border", G_CALLBACK(page_click), p);
+    }
+    const char *next = view->root->fields[12];
+    g_object_set_data_full(G_OBJECT(p->content), "next-page", g_strdup(next), g_free);
+    if (*next) {
+        GtkWidget *advance = action(nav, "Next", "border", G_CALLBACK(page_click), p);
+        g_object_set_data_full(G_OBJECT(advance), "cursor", g_strdup(next), g_free);
+    }
+    GtkWidget *picker = put(nav, gtk_menu_button_new(), NULL);
+    static const char *const labels[] = {"Logical bytes", "File count", "Name", "Distinct bytes",
+                                         "Repeated bytes"};
+    guint order = p->sort_key & 7;
+    g_autofree char *title = g_strdup_printf("Sort    /    %s", labels[order]);
+    gtk_menu_button_set_label(GTK_MENU_BUTTON(picker), title);
+    GtkWidget *choices = column(NULL, 4);
+    GtkWidget *menu = gtk_popover_new();
+    gtk_popover_set_child(GTK_POPOVER(menu), choices);
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(picker), menu);
+    for (guint i = 0; i < G_N_ELEMENTS(labels); i++) {
+        GtkWidget *item = action(choices, labels[i], "link", G_CALLBACK(order_click), p);
+        g_object_set_data(G_OBJECT(item), "order", GUINT_TO_POINTER(i));
+    }
+}
+
+static void summary(struct chart *view)
+{
+    struct page *p = view->tab;
+    char **r = view->root->fields;
+    GtkWidget *box = column(p->content, 6);
+    gtk_widget_add_css_class(box, "card");
+    GtkWidget *nav = row(box, 6);
+    g_autofree char *volume = size_text(r[1]);
+    stretch(caption(nav, "title", "%s    /    %s files", volume, r[2]));
+    controls(view, nav);
+    caption(box, "mono",
+            "%s logical bytes    =    %s distinct    +    %s repeated    +    %s unverified", r[1],
+            r[3], r[4], r[5]);
+    caption(box, "sub",
+            "%s groups    ·    %s empty files    ·    %s unverified files    ·    %s bytes in plan "
+            "   ·    %" G_GUINT64_FORMAT " additional verified bytes",
+            r[9], r[7], r[6], r[8], number(r[3]) - number(r[8]));
+}
+
+void cc_usage_render_tree(struct page *p, char **lines)
+{
+    g_auto(GStrv) totals = fields(lines[0], 13);
+    if (!totals || strcmp(totals[0], "balance")) {
+        caption(p->content, "gold", "Missing scope totals");
+        return;
+    }
+    struct chart *view = g_new0(struct chart, 1);
+    view->tab = p;
+    view->root = append(view, NULL, g_steal_pointer(&totals));
+    struct branch *levels[6] = {view->root};
+    unsigned level = 0;
+    for (char **s = lines + 1; *s && **s; ++s) {
+        g_auto(GStrv) r = fields(*s, 12);
+        guint64 depth = r ? number(r[1]) : 0;
+        if (!r || strcmp(r[0], "node") || !depth || depth > 5 || depth > level + 1) {
+            free_chart(view);
+            caption(p->content, "gold", "Incomplete hierarchy");
+            return;
+        }
+        level = depth;
+        levels[level] = append(view, levels[level - 1], g_steal_pointer(&r));
+    }
+    summary(view);
+    GtkWidget *container = column(p->content, 10);
+    g_object_set_data_full(G_OBJECT(container), "chart", view, free_chart);
+    GtkWidget *split = put(container, gtk_paned_new(GTK_ORIENTATION_HORIZONTAL), NULL);
+    gtk_paned_set_wide_handle(GTK_PANED(split), TRUE);
+    gtk_widget_set_size_request(split, 370, 340);
+    gtk_widget_set_vexpand(split, TRUE);
+    view->canvas = gtk_drawing_area_new();
+    gtk_widget_set_size_request(view->canvas, 175, 280);
+    gtk_widget_set_cursor_from_name(view->canvas, "pointer");
+    gtk_paned_set_start_child(GTK_PANED(split), view->canvas);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(view->canvas), draw, view, NULL);
+    watch(view->canvas, view, NULL);
+    GtkGesture *pressing = gtk_gesture_click_new();
+    g_signal_connect(pressing, "released", G_CALLBACK(press), view);
+    gtk_widget_add_controller(view->canvas, GTK_EVENT_CONTROLLER(pressing));
+    GtkWidget *table = column(NULL, 3);
+    GtkWidget *list = scroll(NULL, table);
+    gtk_widget_set_size_request(list, 180, 280);
+    gtk_paned_set_end_child(GTK_PANED(split), list);
+    caption(table, "small", "NAME    /    FILES    /    LOGICAL SIZE    /    SHARE OF PARENT");
+    view->info = caption(container, "mono", "%s", view->root->description);
+    populate(view->root, table);
+    caption(container, "sub",
+            "Select a folder to zoom or a file for its locations. Gray includes hidden siblings. "
+            "Areas use %s.",
+            p->usage_measure == 1 ? "file counts" : "logical bytes");
+}

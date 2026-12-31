@@ -75,6 +75,10 @@ static int status(struct cc_project *p, struct cc_error *err)
  * transfer still opens, hashes and verifies the actual supplier. */
 static int plan_details(struct cc_project *p, const struct cc_selection *a, struct cc_error *err)
 {
+    if (a->source == CC_NO_SOURCE) {
+        fputs("\tnew-folder", cc_output());
+        return 0;
+    }
     if (!a->n_facts) {
         fputs("\tdraft", cc_output());
         return 0;
@@ -231,6 +235,10 @@ static int usage(struct cc_catalog *c, uint64_t first, uint64_t count, uint64_t 
     int rc = 0;
     for (uint64_t i = 0; i < count && !rc; i++) {
         struct cc_entry e = {0};
+        if (cc_cancelled) {
+            rc = cc_fail(err, "Disk usage cancelled");
+            break;
+        }
         rc = cc_row_meta(c, first + i, &e, err);
         if (!rc)
             rc = measure(c, &e, rows + i, err);
@@ -438,6 +446,9 @@ static int live_path(const struct cc_source *s, const struct cc_entry *e, bool h
 int query(struct cc_project *p, const char *op, int n, char **args, struct cc_error *err)
 {
     uint64_t offset = 0, limit = 500;
+    if (!strcmp(op, "usage") && n && !strcmp(args[0], "--tree")) {
+        return cc_usage_tree(p, n - 1, args + 1, err);
+    }
     if (!strcmp(op, "status") && !n)
         return status(p, err);
     if (!strcmp(op, "exposure") && n > 0)
@@ -487,10 +498,10 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
             goto bad;
         return cc_compare_archive(p, args[0], offset, limit, cc_output(), err);
     }
-    if (!strcmp(op, "plan-tree") && n == 3) {
+    if (!strcmp(op, "plan-tree") && (n == 3 || n == 4)) {
         if (cc_decimal(args[1], &offset) || cc_decimal(args[2], &limit))
             goto bad;
-        return cc_plan_tree(p, args[0], offset, limit, err);
+        return cc_plan_tree(p, args[0], offset, limit, n == 4 ? args[3] : NULL, err);
     }
     bool detailed = !strcmp(op, "plan-details");
     if ((detailed || !strcmp(op, "plan")) && (n == 0 || n == 2)) {
@@ -498,7 +509,8 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
             goto bad;
         for (uint64_t i = offset; i < p->n && i - offset < limit; i++) {
             struct cc_selection *a = p->items + i;
-            uint64_t paths = 1, sources;
+            bool generated = a->source == CC_NO_SOURCE;
+            uint64_t paths = generated ? 0 : 1, sources;
             if (a->n_facts)
                 paths = a->n_facts;
             else if (a->kind == CC_FILE && a->key.size &&
@@ -506,7 +518,8 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
                 return -1;
             fprintf(cc_output(), "item\t");
             escaped(a->dest);
-            fprintf(cc_output(), "\t%" PRIu64 "\t%s\t", a->key.size, p->sources[a->source].uuid);
+            fprintf(cc_output(), "\t%" PRIu64 "\t%s\t", a->key.size,
+                    generated ? "" : p->sources[a->source].uuid);
             escaped(a->path);
             fprintf(cc_output(), "\t%" PRIu64, paths);
             if (detailed && plan_details(p, a, err))
@@ -532,10 +545,12 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
         return cc_fail(err, "Locate the source catalog first");
     struct cc_catalog *c = p->sources[id].catalog;
     if (!strcmp(op, "directory")) {
-        if (n != 6 || cc_decimal(args[4], &offset) || cc_decimal(args[5], &limit) ||
+        bool eligible = n == 7 && !strcmp(args[6], "--eligible");
+        if ((!eligible && n != 6) || cc_decimal(args[4], &offset) ||
+            cc_decimal(args[5], &limit) ||
             (*args[1] && !cc_valid_path(args[1])))
             goto bad;
-        return cc_directory(p, id, args[1], args[2], args[3], offset, limit, err);
+        return cc_directory_scope(p, id, eligible, args[1], args[2], args[3], offset, limit, err);
     }
     if (!strcmp(op, "exclusions") && n == 1) {
         const struct cc_info *info = p->sources[id].info;
@@ -603,6 +618,39 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
     uint64_t first, count;
     if (cc_children(c, args[1], &first, &count, err))
         return cc_fail(err, "Cannot read directory");
+    if (!strcmp(op, "folder-nodes") && (n == 3 || n == 4)) {
+        if (cc_decimal(args[2], &offset) || offset > count) {
+            goto bad;
+        }
+        if (n == 4 && strcmp(args[3], p->sources[id].info->token)) {
+            return cc_fail(err, "The catalog changed. Refresh the project before browsing");
+        }
+        /* Offset refers to a child row, so successive pages never reread
+         * earlier siblings. Bound work even in a very wide, file-only root. */
+        uint64_t cursor = offset;
+        unsigned folders = 0;
+        while (cursor < count && cursor - offset < 65536 && folders < 64) {
+            if (cc_cancelled) {
+                return cc_fail(err, "Folder lookup cancelled");
+            }
+            struct cc_entry entry = {0};
+            if (cc_row_meta(c, first + cursor, &entry, err)) {
+                return -1;
+            }
+            if (entry.kind == CC_DIR) {
+                fputs("folder\t", cc_output());
+                escaped(entry.path);
+                fputc('\n', cc_output());
+                ++folders;
+            }
+            ++cursor;
+            cc_entry_clear(&entry);
+        }
+        if (cursor < count) {
+            fprintf(cc_output(), "next\t%" PRIu64 "\n", cursor);
+        }
+        return 0;
+    }
     if (!strcmp(op, "usage") && (n == 2 || n == 3)) {
         if (n == 3 && cc_decimal(args[2], &limit))
             goto bad;

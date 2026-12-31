@@ -4,7 +4,7 @@ static const char *selected_source(struct page *p)
 {
     if (p->type == curation)
         return p->id;
-    return p->type == preview ? p->path : p->selection_id;
+    return (p->type == preview || p->type == file_details) ? p->path : p->selection_id;
 }
 
 static const char *selected_path(struct page *p)

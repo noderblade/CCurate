@@ -9,8 +9,10 @@ int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err);
 int cc_folders(struct cc_project *p, bool detail, char **args, uint64_t offset, uint64_t limit,
                struct cc_error *err);
 void escaped(const char *s);
+int cc_edit_impact(struct cc_project *p, const char *from, const char *to, struct cc_error *err);
 int cc_plan_tree(const struct cc_project *p, const char *dir, uint64_t offset, uint64_t limit,
-                 struct cc_error *err);
+                 const char *focus, struct cc_error *err);
+int cc_usage_tree(struct cc_project *p, int n, char **args, struct cc_error *err);
 int cc_usage_groups(struct cc_project *p, int id, const char *dir, const char *mode,
                     uint64_t offset, uint64_t limit, const char *filter, struct cc_error *err);
 int query(struct cc_project *p, const char *op, int n, char **args, struct cc_error *err);

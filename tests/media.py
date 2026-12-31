@@ -42,3 +42,67 @@ with tempfile.TemporaryDirectory() as work:
     assert 'candidate' not in run('similarity', 'session', a, 'a.png')
     assert before == [Path(name).read_bytes() for name in ('session', 'A.ccs')]
     print('PNG, ZIP, text, manual-only image comparison and extension diagnostics passed')
+
+
+def pdf():
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 96 96] >>",
+        b"<< /Type /Page /Parent 2 0 R /Resources << >> /Contents 5 0 R >>",
+        b"<< /Type /Page /Parent 2 0 R /Resources << >> /Contents 6 0 R >>",
+    ]
+    for color in (b"1 0 0", b"0 1 0"):
+        stream = color + b" rg 0 0 96 96 re f\n"
+        objects.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"endstream")
+    data = b"%PDF-1.4\n"
+    offsets = []
+    for i, body in enumerate(objects, 1):
+        offsets.append(len(data))
+        data += b"%d 0 obj\n" % i + body + b"\nendobj\n"
+    xref = len(data)
+    data += b"xref\n0 7\n0000000000 65535 f \n"
+    data += b"".join(b"%010d 00000 n \n" % off for off in offsets)
+    return data + b"trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % xref
+
+
+def inspect(path, index, expect=0):
+    cp = subprocess.run([binary.with_name("ccurate-media"), "inspect", path, str(index)],
+                        capture_output=True, timeout=30)
+    assert cp.returncode == expect, cp.stderr
+    if not expect:
+        header, data = cp.stdout.split(b"\n", 1)
+        fields = header.split(b"\t")
+        assert fields[0] == b"CCPV1" and int(fields[2]) == index
+        assert data.startswith(b"\x89PNG\r\n\x1a\n")
+        return fields, data
+
+
+import base64
+import shutil
+import wave
+
+with tempfile.TemporaryDirectory() as work:
+    os.chdir(work)
+    Path("two.pdf").write_bytes(pdf())
+    first, a = inspect("two.pdf", 0)
+    second, b = inspect("two.pdf", 1)
+    assert first[1] == b"pdf" and second[3] == b"2" and a != b
+    inspect("two.pdf", 2, 1)
+    inspect("two.pdf", -1, 1)
+    with wave.open("audio.wav", "wb") as w:
+        w.setparams((1, 2, 8000, 0, "NONE", "NONE"))
+        w.writeframes(bytes(16000))
+    header, data = inspect("audio.wav", 0)
+    assert header[1] == b"audio" and b"8000 Hz" in base64.b64decode(header[4])
+    if shutil.which("ffmpeg"):
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-i", "audio.wav", "-metadata",
+                        "title=Tag inspection", "tagged.flac"], check=True)
+        assert b"Tag inspection" in base64.b64decode(inspect("tagged.flac", 0)[0][4])
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+                        "testsrc2=size=128x96:rate=3:duration=12", "-c:v", "mpeg4",
+                        "-threads", "1", "sample.mp4"], check=True)
+        header, initial = inspect("sample.mp4", 0)
+        assert header[1] == b"video" and header[3] == b"2"
+        assert inspect("sample.mp4", 1)[1] != initial
+        inspect("sample.mp4", 2, 1)
+    print("Independent PDF pages, boundary checks and audio preview passed")

@@ -210,6 +210,11 @@ int cc_approved_donor(const struct cc_project *p, const struct cc_selection *a, 
 int cc_materialize(const struct cc_project *p, const struct cc_selection *a,
                    struct cc_placement *item, bool live, struct cc_error *err)
 {
+    if (a->source == CC_NO_SOURCE) {
+        item->dest = a->dest;
+        cc_new_folder_policy(item);
+        return 0;
+    }
     if (!a->n_facts)
         return cc_fail(err, "Missing approved origins: %s", a->dest);
     item->dest = a->dest;

@@ -33,3 +33,18 @@ Operation 4 changes the preferred original. Its single span selects one planned 
 Desktop queries can share a single immutable validated revision. A fresh file open compares transient identity, size, modification and change timestamps and the stored digest against the retained image. A miss requires a full decode. Explicit verification, writers, validation and impact previews use private full reads. The current plan and coverage index are shared among readers. Saved undo rows are discarded after checking the cached image.
 
 Every query opens its own catalog handles and resolves live roots again. New exclusions from another project can hide approval facts in a private view without changing other readers. Atomic replacement leaves existing readers on their original image until they release it. This cache is an acceleration for display. It cannot authorize copying or prove that a project on disk remains intact. Use `ccurate verify PROJECT` for a fresh integrity check.
+
+## User-created output directories
+
+An explicit output folder uses the reserved 32-bit source value 4294967295, kind
+directory, an empty source path, a zero length, an all-zero content field and zero
+origin facts. No source entry or stamp is allocated. The destination path is
+validated like any other placement. Existing projects retain the same encoding.
+Earlier development readers reject a project containing the reserved value.
+
+In CCARCH02 the corresponding directory intent has an origin count of zero.
+The only permitted policy is local ownership and mode 0700. Creation and
+modification times follow the destination filesystem. A zero-origin entry
+cannot describe a file or carry a digest. It participates in job accounting,
+migration verification and audit. Provenance exports identify the output
+folder and leave source fields empty. Source restoration skips the folder.

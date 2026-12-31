@@ -71,6 +71,22 @@ with tempfile.TemporaryDirectory() as temp:
     before = Path('p').read_bytes()
     Path('a').rename('offline')
     Path('b').rename('offline-b')
+    # Apply an entire offline search, including matches beyond the first page.
+    Path('clone').write_bytes(before)
+    expression = '? plan:out ext:bin,dat'
+    assert run('impact-results', 'clone', expression, 'Found').splitlines()[0].split()[1:4] == [
+        '4100', '16400', '4']
+    assert Path('clone').read_bytes() == before
+    run('add-results', 'clone', expression, 'Found')
+    assert run('search', 'clone', expression, '0', '1') == ''
+    run('undo', 'clone')
+    assert run('search', 'clone', expression, '0', '1')
+    run('impact-results', 'clone', '? kind:dir', 'Found', expected=1)
+    run('add-results', 'clone', expression, '../outside', expected=1)
+    run('report', 'p', 'jsonl', '--mixed', a, 'twin', a, 'twin', expected=1)
+    mixed = run('report', 'p', 'jsonl', '--mixed', a, 'twin', b, 'other')
+    totals = json.loads(mixed.splitlines()[-1])
+    assert totals['files'] == 2 and totals['logical_bytes'] == 12 and totals['groups'] == 1
     assert search('summer TRIP/baltic') == [['match', a, first, '1024']]
     assert search('?? file') == [['match', a, '? file', '0']]
     assert search('? name:summer kind:file') == []
@@ -83,6 +99,12 @@ with tempfile.TemporaryDirectory() as temp:
     assert not search('? status:unverified')
     assert len(search('? status:empty plan:out')) == 2
     assert len(search('? plan:in paths:3 sources:2 status:verified')) == 3
+    assert len(search('? distinct:yes paths:3')) == 1
+    assert search('? distinct:yes name:other')[0][1:3] == [b, 'other']
+    assert search('? distinct:yes status:empty') == []
+    assert len(ordered('search', ['? distinct:yes sources:2'], 'name', 5)) == 5
+    assert search('? distinct:yes sources:2', 2, 1) == search('? distinct:yes sources:2')[2:3]
+    assert report('? distinct:yes paths:3')[-1]['logical_bytes'] == 6
     assert search('? status:rejected')[0][2:7] == ['twin', '6', '3', '2', '1']
     assert search(r'? name:quote\"and\\slash%')[0][2] == 'quote"and\\slash%25'
     if sys.platform.startswith('linux'):

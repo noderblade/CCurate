@@ -48,6 +48,12 @@ def workflow():
     Path('B/empty2').touch()
     Path('B/empty_dir').mkdir()
     run('init', 'session', 'Moving house')
+    memo = 'Keep backups 100%\nPhoto shoot\tA'
+    assert run('notes', 'session') == 'notes\t'
+    run('set-notes', 'session', memo, '')
+    run('set-notes', 'session', 'stale update', '', expected=1)
+    assert unquote_to_bytes(run('notes', 'session').split('\t')[1]) == memo.encode()
+    run('set-notes', 'session', '', memo)
     run('init', 'session', 'replace', expected=1)
     a = scan('session', 'A', 'private')
     b = scan('session', 'B')
@@ -76,6 +82,9 @@ def workflow():
     run('compare', 'session', a, a, expected=1)
     for name in ('A', 'B', 'C'):
         os.rename(name, name + '.offline')
+    assert rows('folder-nodes', 'session', a, '', '0') == [['folder', 'photos']]
+    assert not rows('folder-nodes', 'session', a, 'photos', '0')
+    run('folder-nodes', 'session', a, '', '0', 'replaced-token', expected=1)
     batch = [a,'photos/a','photos/summer','second','alias','private2','second-output']
     assert rows('impact', 'session', *batch) == [['impact', '2', '10', '1', '10']]
     assert not rows('plan', 'session')

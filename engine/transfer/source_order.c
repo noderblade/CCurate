@@ -16,12 +16,12 @@ static int classify(struct cc_project *p, const struct cc_book *book, uint8_t *s
     for (size_t i = 0; i < book->count; i++) {
         const struct cc_operation *op = book->ops + i;
         const struct cc_selection *a = cc_destination(p, op->item.dest);
-        if (!a || !a->n_facts) {
+        if (!a || (!a->n_facts && a->source != CC_NO_SOURCE)) {
             cc_fail(err, "Review the plan against the archive at %s", op->item.dest);
             goto done;
         }
-        if (capacity < a->n_facts) {
-            size_t count = a->n_facts;
+        size_t count = a->n_facts ? a->n_facts : 1;
+        if (capacity < count) {
             if (count > SIZE_MAX / sizeof(*item.origins)) {
                 cc_fail(err, "Too many approved aliases");
                 goto done;
@@ -34,7 +34,7 @@ static int classify(struct cc_project *p, const struct cc_book *book, uint8_t *s
             item.origins = tmp;
             capacity = count;
         }
-        memset(item.origins, 0, a->n_facts * sizeof(*item.origins));
+        memset(item.origins, 0, count * sizeof(*item.origins));
         if (cc_materialize(p, a, &item, false, err))
             goto done;
         if (!cc_same_approval(&item, &op->item)) {

@@ -45,10 +45,10 @@ def exercise_layouts(engine, project):
     command("xdotool", "mousemove", "333", "180", "mousedown", "1", "sleep", "0.2",
             "mousemove", "373", "180", "sleep", "0.2", "mousemove", "411", "180",
             "sleep", "0.2", "mouseup", "1")
-    key("ctrl+s")
+    key("ctrl+alt+s")
     wait_for(lambda: workspace(engine, project)["group0"].getint("pos") > position)
     key("ctrl+alt+z")
-    key("ctrl+s")
+    key("ctrl+alt+s")
     wait_for(lambda: workspace(engine, project)["group0"].getint("pos") == position)
     for count, name in enumerate(["Files", "Overview"], start=1):
         if count == 2:
@@ -60,11 +60,11 @@ def exercise_layouts(engine, project):
         wait_for(lambda: workspace(engine, project)["ui"].getint("presets") == count)
     click(420, 26)
     click(584, 226)
-    key("ctrl+s")
+    key("ctrl+alt+s")
     wait_for(lambda: workspace(engine, project)["group0"].getint("active") == 1)
     assert workspace(engine, project)["ui"].getint("presets") == 2
     key("ctrl+alt+z")
-    key("ctrl+s")
+    key("ctrl+alt+s")
     wait_for(lambda: workspace(engine, project)["group0"].getint("active") == 0)
     click(420, 26)
     click(649, 226)
@@ -87,7 +87,7 @@ def exercise_splits(engine, project):
     command("xdotool", "windowsize", "--sync", command("xdotool", "getwindowfocus"),
             "1220", "730")
     time.sleep(0.6)
-    key("ctrl+s")
+    key("ctrl+alt+s")
     wait_for(lambda: workspace(engine, project)["ui"].getint("groups") == 7)
     state = workspace(engine, project)
     assert 1150 < state["ui"].getint("window-width") < 1350, dict(state["ui"])
@@ -104,7 +104,7 @@ def exercise_splits(engine, project):
 def exercise_restored_splits(engine, project):
     plan = command(engine, "plan", project)
     small = workspace(engine, project)
-    key("ctrl+s")
+    key("ctrl+alt+s")
     wait_for(lambda: workspace(engine, project)["ui"].getint("window-width") > 1400)
     wide = workspace(engine, project)
     assert wide["ui"].getint("window-height") > small["ui"].getint("window-height")
@@ -117,7 +117,7 @@ def exercise_restored_splits(engine, project):
 
     def verify(shortcut, test):
         key(shortcut)
-        key("ctrl+s")
+        key("ctrl+alt+s")
         wait_for(lambda: test(workspace(engine, project)))
 
     verify("ctrl+alt+space", lambda w: w["ui"].getint("maximized") == 7)
@@ -149,7 +149,7 @@ def exercise_group_lock(engine, project):
         return state[f"tab{group}.{index}"].getint("view") if index >= 0 else None
 
     def saved_view(group, view):
-        key("ctrl+s")
+        key("ctrl+alt+s")
         wait_for(lambda: active_view(workspace(engine, project), group) == view)
 
     # Main was locked in a previous process. Find gets the next available group.
@@ -167,7 +167,7 @@ def exercise_group_lock(engine, project):
     saved_view(2, 9)
     assert active_view(workspace(engine, project), 0) == 0
     key("ctrl+w")
-    key("ctrl+s")
+    key("ctrl+alt+s")
     wait_for(lambda: active_view(workspace(engine, project), 2) != 9)
     key("ctrl+alt+z")
     saved_view(2, 9)
@@ -176,15 +176,15 @@ def exercise_group_lock(engine, project):
     key("ctrl+l")
     saved_view(1, 7)
     key("ctrl+alt+g")
-    key("ctrl+s")
+    key("ctrl+alt+s")
     state = workspace(engine, project)
     assert state["group2"].getboolean("locked")
     assert not state["group1"].getboolean("locked")
     key("ctrl+alt+r")
-    key("ctrl+s")
+    key("ctrl+alt+s")
     wait_for(lambda: not workspace(engine, project)["group0"].getboolean("locked"))
     key("ctrl+alt+z")
-    key("ctrl+s")
+    key("ctrl+alt+s")
     wait_for(lambda: workspace(engine, project)["group0"].getboolean("locked"))
     assert workspace(engine, project)["group2"].getboolean("locked")
     assert command(engine, "plan", project) == plan
@@ -198,7 +198,7 @@ def exercise_folder(engine, project):
     key("ctrl+t")
     key("ctrl+shift+s")
     click(360, 237)
-    key("ctrl+s")
+    key("ctrl+alt+s")
     wait_for(lambda: workspace(engine, project)["tab0.1"].get("filter") == "story")
     tab = workspace(engine, project)["tab0.1"]
     assert tab.getboolean("created") and tab.getint("sort") == -1, dict(tab)
@@ -248,7 +248,7 @@ def exercise(root, bin_dir):
         def workspace_saved():
             if command(engine, "layout-load", project):
                 return True
-            key("ctrl+s")
+            key("ctrl+alt+s")
             return False
 
         wait_for(workspace_saved)
@@ -263,7 +263,7 @@ def exercise(root, bin_dir):
             focus_app(proc)
             # One toggle clears the single mark only if the tab actually restored it.
             click(360, 237)
-            key("ctrl+s")
+            key("ctrl+alt+s")
             wait_for(lambda: "marks" not in workspace(engine, project)["tab0.1"])
             assert workspace(engine, project)["tab0.1"].get("filter") == "story"
             print("Offline filter, date choice and checked paths survived restart.")
@@ -271,7 +271,7 @@ def exercise(root, bin_dir):
             print("Named layout save, apply and delete passed.")
         key("ctrl+b")
         key("ctrl+alt+g")
-        key("ctrl+s")
+        key("ctrl+alt+s")
         wait_for(lambda: workspace(engine, project)["group0"].getboolean("locked"))
         proc.terminate()
         proc.wait(timeout=5)

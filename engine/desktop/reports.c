@@ -12,7 +12,29 @@ static void save_report(GtkWidget *button, gpointer data)
     g_ptr_array_add(args, "report");
     g_ptr_array_add(args, d->project);
     g_ptr_array_add(args, g_object_get_data(G_OBJECT(button), "format"));
-    if (p->type == files) {
+    g_autoptr(GPtrArray) ids = g_ptr_array_new_with_free_func(g_free);
+    gboolean marked = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "marked"));
+    if (marked && p->type == search) {
+        if (!p->table || !g_hash_table_size(p->marks)) {
+            message(d, "Load the results and mark paths before exporting.");
+            return;
+        }
+        g_ptr_array_add(args, "--mixed");
+        GHashTableIter iter;
+        gpointer value;
+        g_hash_table_iter_init(&iter, p->marks);
+        while (g_hash_table_iter_next(&iter, &value, NULL)) {
+            const char *key = value;
+            if (strlen(key) < 38 || key[36] != ':') {
+                message(d, "Invalid source selection. Clear the marks and try again.");
+                return;
+            }
+            char *id = g_strndup(key, 36);
+            g_ptr_array_add(ids, id);
+            g_ptr_array_add(args, id);
+            g_ptr_array_add(args, (char *)key + 37);
+        }
+    } else if (p->type == files) {
         if (!p->table || !g_hash_table_size(p->marks)) {
             message(d, "Load the directory and mark at least one path.");
             return;
@@ -62,7 +84,8 @@ static void report_options(GtkWidget *menu, gpointer data)
     struct page *p = data;
     GtkWidget *box = column(NULL, 8);
     caption(box, "small", "EXPORT REPORT    /    NEW FILE ONLY");
-    if (p->type == files)
+    gboolean marked = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(menu), "marked"));
+    if (p->type == files || marked)
         caption(box, "strong", "%u marked paths, including marks outside this page",
                 g_hash_table_size(p->marks));
     else if (p->type == search && !*p->id) {
@@ -83,6 +106,7 @@ static void report_options(GtkWidget *menu, gpointer data)
         g_autofree char *title = g_strdup_printf("Export %s", formats[i]);
         GtkWidget *b = action(buttons, title, "border", G_CALLBACK(save_report), p);
         g_object_set_data(G_OBJECT(b), "file", entry);
+        g_object_set_data(G_OBJECT(b), "marked", GINT_TO_POINTER(marked));
         g_object_set_data(G_OBJECT(b), "format", (gpointer)formats[i]);
     }
     gtk_popover_set_child(GTK_POPOVER(menu), box);
@@ -94,5 +118,6 @@ void report_menu(struct page *p, GtkWidget *parent)
     gtk_menu_button_set_label(GTK_MENU_BUTTON(menu), "Report");
     GtkWidget *popover = gtk_popover_new();
     g_signal_connect(popover, "show", G_CALLBACK(report_options), p);
+    g_object_set_data(G_OBJECT(popover), "marked", GINT_TO_POINTER(parent == p->review));
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);
 }

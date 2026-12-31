@@ -26,7 +26,7 @@ struct cc_directory_index {
     uint32_t total, count, folders;
     uint32_t *rows;
     enum column column;
-    bool reverse;
+    bool reverse, eligible;
     char filter[];
 };
 
@@ -262,6 +262,71 @@ static int content_keys(struct cc_project *p, int id, struct cc_directory_index 
     return rc;
 }
 
+/* A directory remains navigable if any descendant still needs a decision.
+ * The stack stores only the remaining sibling ranges, never a full subtree. */
+static int unplanned(struct cc_project *p, int id, const struct cc_entry *root,
+                     struct cc_error *err)
+{
+    struct span {
+        uint64_t first, remaining;
+    } *stack = NULL;
+    struct cc_catalog *catalog = p->sources[id].catalog;
+    size_t depth = 0, capacity = 0;
+    struct cc_entry child = {0};
+    const struct cc_entry *entry = root;
+    int result = -1;
+    for (;;) {
+        if (cc_cancelled) {
+            cancelled(err);
+            break;
+        }
+        if (!cc_rejected(p, id, entry->path)) {
+            if (entry->kind == CC_FILE && entry->verified && !cc_covered(p, entry, id)) {
+                result = 1;
+                break;
+            }
+            if (entry->kind == CC_DIR) {
+                struct span children;
+                if (cc_children(catalog, entry->path, &children.first, &children.remaining, err)) {
+                    break;
+                }
+                if (!children.remaining && !cc_covered(p, entry, id)) {
+                    result = 1;
+                    break;
+                }
+                if (depth == capacity) {
+                    size_t next = capacity ? capacity * 2 : 8;
+                    struct span *grown = realloc(stack, next * sizeof(*stack));
+                    if (!grown) {
+                        cc_fail(err, "Cannot allocate directory traversal");
+                        break;
+                    }
+                    stack = grown;
+                    capacity = next;
+                }
+                stack[depth++] = children;
+            }
+        }
+        while (depth && !stack[depth - 1].remaining) {
+            --depth;
+        }
+        if (!depth) {
+            result = 0;
+            break;
+        }
+        cc_entry_clear(&child);
+        struct span *frame = &stack[depth - 1];
+        --frame->remaining;
+        if (cc_row(catalog, frame->first++, &child, err)) {
+            break;
+        }
+        entry = &child;
+    }
+    cc_entry_clear(&child);
+    free(stack);
+    return result;
+}
+
 static int build_index(struct cc_project *p, int id, struct cc_directory_index *index,
                        struct cc_error *err)
 {
@@ -270,7 +335,7 @@ static int build_index(struct cc_project *p, int id, struct cc_directory_index *
     const size_t n = index->total;
     if (!n)
         return 0;
-    if (column == by_name && !*index->filter &&
+    if (column == by_name && !index->eligible && !*index->filter &&
         (!s->info->dirs || s->info->dirs == s->info->rows)) {
         index->count = n;
         index->folders = s->info->dirs ? n : 0;
@@ -294,12 +359,23 @@ static int build_index(struct cc_project *p, int id, struct cc_directory_index *
         if (i && !(i & 262143) && cc_active_job && cc_active_job->progress)
             cc_progress("Reading directory %zu of %zu\n", i, n);
         struct cc_entry e;
-        if (cc_row_meta(s->catalog, index->first + i, &e, err))
+        if ((index->eligible ? cc_row : cc_row_meta)(s->catalog, index->first + i, &e, err)) {
             goto done;
+        }
         const char *base = strrchr(e.path, '/');
         if (*index->filter && !strstr(base ? base + 1 : e.path, index->filter)) {
             cc_entry_clear(&e);
             continue;
+        }
+        if (index->eligible) {
+            int pending = unplanned(p, id, &e, err);
+            if (pending <= 0) {
+                cc_entry_clear(&e);
+                if (pending < 0) {
+                    goto done;
+                }
+                continue;
+            }
         }
         bool folder = e.kind == CC_DIR;
         if (folder)
@@ -371,7 +447,8 @@ done:
     return rc;
 }
 
-int cc_directory(struct cc_project *p, int id, const char *path, const char *order,
+int cc_directory_scope(struct cc_project *p, int id, bool eligible, const char *path,
+                       const char *order,
                  const char *filter, uint64_t offset, uint64_t limit, struct cc_error *err)
 {
     enum column column = by_name;
@@ -394,9 +471,9 @@ int cc_directory(struct cc_project *p, int id, const char *path, const char *ord
     struct cc_directory_index *index = cache ? cache->last : NULL;
     bool numeric_reverse = column != by_name && reverse;
     if (index && index->first == first && index->total == total && index->column == column &&
-        index->reverse == numeric_reverse && !strcmp(index->filter, filter) &&
+        index->eligible == eligible && index->reverse == numeric_reverse && !strcmp(index->filter, filter) &&
         !strcmp(index->uuid, source->uuid) && !strcmp(index->token, source->info->token) &&
-        (column < by_paths || !strcmp(index->snapshot, p->snapshot))) {
+        ((!eligible && column < by_paths) || !strcmp(index->snapshot, p->snapshot))) {
         cache->hits++;
     } else {
         index = calloc(1, sizeof(*index) + strlen(filter) + 1);
@@ -410,6 +487,7 @@ int cc_directory(struct cc_project *p, int id, const char *path, const char *ord
         index->total = total;
         index->column = column;
         index->reverse = numeric_reverse;
+        index->eligible = eligible;
         if (build_index(p, id, index, err) || cc_cancelled) {
             release_index(index);
             return cc_cancelled ? cancelled(err) : -1;
@@ -447,4 +525,10 @@ int cc_directory(struct cc_project *p, int id, const char *path, const char *ord
     if (!cache)
         release_index(index);
     return rc;
+}
+
+int cc_directory(struct cc_project *p, int id, const char *path, const char *order,
+                 const char *filter, uint64_t offset, uint64_t limit, struct cc_error *err)
+{
+    return cc_directory_scope(p, id, false, path, order, filter, offset, limit, err);
 }

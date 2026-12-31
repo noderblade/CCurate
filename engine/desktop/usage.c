@@ -1,0 +1,446 @@
+#include "usage.h"
+
+/* A chart owns a copy of the input scope. Navigating inside it cannot broaden
+ * a filtered result, reassign a mark or change the current output folder. */
+enum display_scope { LOCAL, WHOLE, VIRTUAL, CHECKED, MARKED, RESULTS, SCOPE_COUNT };
+enum { FOLLOW = 16, ELIGIBLE = 16, ORDER_MASK = 7 };
+static const char *const modes[] = {"source", "project", "plan", "sources", "selection", "search"};
+static const char *const names[] = {"Source",           "Project",   "Virtual output",
+                                    "Selected sources", "Selection", "Search results"};
+static const char *const orders[] = {"bytes", "files", "name", "distinct", "repeats"};
+
+static guint subject(const struct page *p)
+{
+    guint mode = p->usage_scope & ~FOLLOW;
+    if (mode == LOCAL && !*p->id && (!p->selection_id || !*p->selection_id)) {
+        return WHOLE;
+    }
+    return mode;
+}
+
+const char *cc_usage_source(struct page *p)
+{
+    if (p->selection_id && *p->selection_id) {
+        return p->selection_id;
+    }
+    return subject(p) == LOCAL || subject(p) == MARKED ? p->id : "";
+}
+
+void cc_usage_reset(struct page *p)
+{
+    p->offset = 0;
+    g_ptr_array_set_size(p->back, 0);
+    g_ptr_array_set_size(p->forward, 0);
+    replace(&p->selection, "");
+}
+
+static void reset_scope(struct page *p, guint scope)
+{
+    cc_usage_reset(p);
+    g_hash_table_remove_all(p->omit);
+    g_hash_table_remove_all(p->marks);
+    g_clear_pointer(&p->publication, g_free);
+    replace(&p->folder_filter, "");
+    replace(&p->selection_id, "");
+    replace(&p->path, "");
+    p->usage_scope = scope;
+    p->usage_mode = 0;
+    p->sort_key &= ORDER_MASK;
+    if (p->usage_measure > 1) {
+        p->usage_measure = 0;
+    }
+}
+
+static void copy_scope(struct page *tab, struct page *src, gboolean follow)
+{
+    gboolean marks = (src->type == files || src->type == search) && g_hash_table_size(src->marks);
+    guint mode = marks                               ? MARKED
+                 : src->type == files                ? LOCAL
+                 : src->type == compare              ? CHECKED
+                 : src->type == output               ? VIRTUAL
+                 : src->type == search && *src->path ? RESULTS
+                                                     : WHOLE;
+    reset_scope(tab, mode | (follow ? FOLLOW : 0));
+    if (mode == MARKED) {
+        GHashTableIter iter;
+        gpointer value;
+        g_hash_table_iter_init(&iter, src->marks);
+        while (g_hash_table_iter_next(&iter, &value, NULL)) {
+            char *key = src->type == files && !*tab->id
+                            ? g_strdup_printf("%s:%s", src->id, (char *)value)
+                            : g_strdup(value);
+            g_hash_table_add(tab->marks, key);
+        }
+        replace(&tab->publication, src->publication);
+    } else if (mode == LOCAL) {
+        replace(&tab->selection_id, src->id);
+        replace(&tab->path, src->path);
+    } else if (mode == CHECKED) {
+        /* Persist the explicit inclusion set, so a new source cannot silently
+         * enter a comparison that the user previously pinned. */
+        for (guint i = 0; i < src->desk->sources->len; i++) {
+            char **s = g_ptr_array_index(src->desk->sources, i);
+            if (!g_hash_table_contains(src->omit, s[uuid])) {
+                g_hash_table_add(tab->omit, g_strdup(s[uuid]));
+            }
+        }
+    } else if (mode == RESULTS) {
+        g_autoptr(GString) query = search_expression(src->path);
+        replace(&tab->folder_filter, query->str);
+    } else if (mode == VIRTUAL) {
+        replace(&tab->path, src->path);
+    }
+    render(tab);
+}
+
+static gboolean transferable(const struct page *p)
+{
+    if (p->type == search) {
+        return g_hash_table_size(p->marks) ||
+               (!*p->id && g_object_get_data(G_OBJECT(p->header), "query"));
+    }
+    return p->type == files || p->type == compare || p->type == output || p->type == overview;
+}
+
+void cc_usage_follow(struct page *p)
+{
+    struct desk *d = p->desk;
+    if (d->restoring || d->loading || !transferable(p)) {
+        return;
+    }
+    for (int i = 0; i < d->n_groups; ++i) {
+        GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
+        int selected = gtk_notebook_get_current_page(book);
+        GtkWidget *w = selected < 0 ? NULL : gtk_notebook_get_nth_page(book, selected);
+        struct page *tab = w ? g_object_get_data(G_OBJECT(w), "page") : NULL;
+        if (tab && tab->type == usage && !tab->pinned && !*tab->id && (tab->usage_scope & FOLLOW)) {
+            copy_scope(tab, p, TRUE);
+        }
+    }
+}
+
+void cc_inspect_usage(struct page *p)
+{
+    if (!p || !transferable(p)) {
+        if (p) {
+            message(p->desk, "Choose Files, a search, a comparison or the virtual output.");
+        }
+        return;
+    }
+    struct page *tab = show(p->desk, usage, p->type == files ? p->id : NULL, main_group);
+    if (tab != p) {
+        copy_scope(tab, p, FALSE);
+    }
+}
+
+static void inspect(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    cc_inspect_usage(data);
+}
+
+void cc_usage_button(GtkWidget *box, struct page *p)
+{
+    GtkWidget *open = action(box, "Usage", "link", G_CALLBACK(inspect), p);
+    gtk_widget_set_tooltip_text(
+        open, "Measure this scope, or all marked paths including marks on other pages.");
+}
+
+static void switch_subject(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    guint mode = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "subject"));
+    GtkWidget *menu = gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER);
+    gtk_popover_popdown(GTK_POPOVER(menu));
+    if (*p->id || p->pinned) {
+        p = show(p->desk, usage, NULL, main_group);
+    }
+    reset_scope(p, mode);
+    p->pinned = FALSE;
+    render(p);
+}
+
+static void pin(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct page *p = data;
+    p->pinned = !p->pinned;
+    p->usage_scope &= ~FOLLOW;
+    gtk_button_set_label(GTK_BUTTON(button), p->pinned ? "Unpin" : "Pin");
+}
+
+static void candidates(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct page *p = data;
+    p->sort_key ^= ELIGIBLE;
+    cc_usage_reset(p);
+    render(p);
+}
+
+void cc_usage_order(struct page *p, guint order)
+{
+    p->sort_key = (p->sort_key & ELIGIBLE) | order;
+    cc_usage_reset(p);
+    render(p);
+}
+
+static void depth_changed(GtkSpinButton *spin, gpointer data)
+{
+    struct page *p = data;
+    guint value = gtk_spin_button_get_value_as_int(spin);
+    if (p->usage_depth != value) {
+        p->usage_depth = value;
+        render(p);
+    }
+}
+
+void cc_usage_controls(struct page *p)
+{
+    if (!p->usage_scope && !*p->id) {
+        p->usage_scope = WHOLE;
+    }
+    if (subject(p) >= SCOPE_COUNT) {
+        caption(p->header, "gold", "Unknown scope");
+        return;
+    }
+    if (p->usage_depth < 1 || p->usage_depth > 5) {
+        p->usage_depth = 3;
+    }
+    if ((guint)(p->sort_key & ORDER_MASK) >= G_N_ELEMENTS(orders)) {
+        p->sort_key = 0;
+    }
+    GtkWidget *picker = put(p->header, gtk_menu_button_new(), NULL);
+    gtk_menu_button_set_label(GTK_MENU_BUTTON(picker),
+                              p->usage_scope & FOLLOW ? "Following" : names[subject(p)]);
+    GtkWidget *menu = gtk_popover_new();
+    GtkWidget *box = column(NULL, 4);
+    gtk_popover_set_child(GTK_POPOVER(menu), box);
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(picker), menu);
+    const guint actions[] = {WHOLE, VIRTUAL, WHOLE | FOLLOW};
+    for (guint i = 0; i < G_N_ELEMENTS(actions); i++) {
+        const char *title = actions[i] & FOLLOW ? "Follow navigation" : names[actions[i]];
+        GtkWidget *choice = action(box, title, "link", G_CALLBACK(switch_subject), p);
+        g_object_set_data(G_OBJECT(choice), "subject", GUINT_TO_POINTER(actions[i]));
+    }
+    caption(box, "sub", "Use Usage in Files, Find or Compare for a specific scope.");
+    action(p->header, p->pinned ? "Unpin" : "Pin", "border", G_CALLBACK(pin), p);
+    if (!p->usage_mode) {
+        if (subject(p) != VIRTUAL) {
+            GtkWidget *filter = action(p->header, p->sort_key & ELIGIBLE ? "Eligible" : "All",
+                                       "border", G_CALLBACK(candidates), p);
+            gtk_widget_set_tooltip_text(filter,
+                                        "Include or exclude project rejections    /    Ctrl+F");
+        }
+        GtkWidget *depth = put(p->header, gtk_spin_button_new_with_range(1, 5, 1), NULL);
+        gtk_widget_set_tooltip_text(depth, "Chart depth    /    1 to 5 levels    /    [ and ]");
+        gtk_spin_button_set_value(GTK_SPIN_BUTTON(depth), p->usage_depth);
+        g_signal_connect(depth, "value-changed", G_CALLBACK(depth_changed), p);
+    }
+}
+
+void cc_usage_open(struct page *p, const char *id, const char *path)
+{
+    if (!*id || !lookup(p->desk, id)) {
+        message(p->desk, "Original source unavailable.");
+        return;
+    }
+    replace(&p->desk->selected_id, id);
+    replace(&p->desk->selected, path);
+    show_preview(p->desk, TRUE);
+}
+
+void cc_usage_navigate(struct page *p, const char *id, const char *path)
+{
+    replace(&p->selection_id, id);
+    replace(&p->path, path);
+    cc_usage_reset(p);
+    render(p);
+}
+
+void cc_usage_page(struct page *p, const char *cursor)
+{
+    if (cursor && *cursor) {
+        g_ptr_array_add(p->back, g_strdup(cursor));
+    } else if (p->back->len) {
+        g_ptr_array_remove_index(p->back, p->back->len - 1);
+    }
+    render(p);
+}
+
+static void jump(GtkWidget *button, gpointer data)
+{
+    cc_usage_navigate(data, g_object_get_data(G_OBJECT(button), "source"),
+                      g_object_get_data(G_OBJECT(button), "path"));
+}
+
+static void crumb(GtkWidget *line, struct page *p, const char *title, const char *id,
+                  const char *path)
+{
+    GtkWidget *b = action(line, title, "link", G_CALLBACK(jump), p);
+    g_object_set_data_full(G_OBJECT(b), "source", g_strdup(id), g_free);
+    g_object_set_data_full(G_OBJECT(b), "path", g_strdup(path), g_free);
+}
+
+static void breadcrumbs(struct page *p)
+{
+    GtkWidget *line = row(p->content, 6);
+    const char *id = cc_usage_source(p);
+    if (subject(p) != LOCAL) {
+        crumb(line, p, names[subject(p)], "", "");
+    }
+    char **s = lookup(p->desk, id);
+    if (s) {
+        crumb(line, p, s[label], id, "");
+    }
+    if (*p->path) {
+        g_auto(GStrv) parts = g_strsplit(p->path, "/", -1);
+        guint count = g_strv_length(parts);
+        g_autoptr(GString) prefix = g_string_new(NULL);
+        for (guint i = 0; parts[i]; ++i) {
+            if (i) {
+                g_string_append_c(prefix, '/');
+            }
+            g_string_append(prefix, parts[i]);
+            if (i + 4 >= count) {
+                crumb(line, p, parts[i], id, prefix->str);
+            } else if (i + 5 == count) {
+                crumb(line, p, "…", id, prefix->str);
+            }
+        }
+    }
+    if (subject(p) == MARKED) {
+        caption(line, "gold", "%u marks including off-page items", g_hash_table_size(p->marks));
+    } else if (subject(p) == CHECKED) {
+        caption(line, "sub", "%u selected", g_hash_table_size(p->omit));
+    } else if (subject(p) == RESULTS) {
+        stretch(caption(line, "mono", "%s", p->folder_filter ? p->folder_filter : ""));
+    }
+    if (p->sort_key & ELIGIBLE) {
+        caption(line, "gold", "Project rejections excluded");
+    }
+}
+
+static void tree_ready(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    (void)d;
+    clear_box(p->content);
+    breadcrumbs(p);
+    if (error || !lines || !*lines) {
+        caption(p->content, "gold", "Incomplete    /    %s", error ? error : "No results");
+        return;
+    }
+    cc_usage_render_tree(p, lines);
+}
+
+static gboolean append_scope(struct page *p, GPtrArray *args)
+{
+    GHashTableIter iter;
+    gpointer value;
+    switch (subject(p)) {
+    case CHECKED:
+        g_hash_table_iter_init(&iter, p->omit);
+        while (g_hash_table_iter_next(&iter, &value, NULL)) {
+            g_ptr_array_add(args, g_strdup(value));
+        }
+        return g_hash_table_size(p->omit) > 0;
+    case MARKED:
+        g_hash_table_iter_init(&iter, p->marks);
+        while (g_hash_table_iter_next(&iter, &value, NULL)) {
+            const char *key = value;
+            if (*p->id) {
+                g_ptr_array_add(args, g_strdup(p->id));
+                g_ptr_array_add(args, g_strdup(key));
+            } else {
+                if (strlen(key) < 38 || key[36] != ':') {
+                    return FALSE;
+                }
+                g_ptr_array_add(args, g_strndup(key, 36));
+                g_ptr_array_add(args, g_strdup(key + 37));
+            }
+        }
+        return g_hash_table_size(p->marks) > 0;
+    case RESULTS:
+        if (!p->folder_filter || !*p->folder_filter) {
+            return FALSE;
+        }
+        g_ptr_array_add(args, g_strdup(p->folder_filter));
+        break;
+    }
+    return TRUE;
+}
+
+void cc_usage_start(struct page *p)
+{
+    if (subject(p) >= SCOPE_COUNT) {
+        caption(p->content, "gold", "Select an available scope");
+        return;
+    }
+    struct desk *d = p->desk;
+    const char *id = cc_usage_source(p);
+    const char *cursor = p->back->len ? g_ptr_array_index(p->back, p->back->len - 1) : "-";
+    g_autoptr(GPtrArray) args = g_ptr_array_new_with_free_func(g_free);
+    g_autofree char *depth = g_strdup_printf("%u", p->usage_depth);
+    const char *values[] = {d->cli,
+                            "usage",
+                            d->project,
+                            "--tree",
+                            depth,
+                            orders[p->sort_key & ORDER_MASK],
+                            p->sort_key & ELIGIBLE ? "eligible" : "all",
+                            cursor,
+                            modes[subject(p)],
+                            *id ? id : "-",
+                            p->path};
+    for (guint i = 0; i < G_N_ELEMENTS(values); ++i) {
+        g_ptr_array_add(args, g_strdup(values[i]));
+    }
+    if (!append_scope(p, args)) {
+        clear_box(p->content);
+        caption(p->content, "gold", "Selection unavailable. Choose the scope again.");
+        return;
+    }
+    g_ptr_array_add(args, NULL);
+    submit(d, p, tree_ready, (const char **)args->pdata);
+}
+
+gboolean cc_usage_key(struct page *p, guint key, GdkModifierType state)
+{
+    gboolean ctrl = state & GDK_CONTROL_MASK;
+    if (key == GDK_KEY_Escape && p->directory_request) {
+        stop_directory(p);
+        message(p->desk, "Stopping Disk Usage…");
+    } else if (p->usage_mode) {
+        return FALSE;
+    } else if (ctrl && key == GDK_KEY_f && subject(p) != VIRTUAL) {
+        candidates(NULL, p);
+    } else if (ctrl && key == GDK_KEY_Home) {
+        cc_usage_navigate(p, subject(p) == LOCAL ? cc_usage_source(p) : "", "");
+    } else if (ctrl && (key == GDK_KEY_Page_Down || key == GDK_KEY_Page_Up)) {
+        const char *next = g_object_get_data(G_OBJECT(p->content), "next-page");
+        if (key == GDK_KEY_Page_Down && next && *next) {
+            cc_usage_page(p, next);
+        } else if (key == GDK_KEY_Page_Up && p->back->len) {
+            cc_usage_page(p, NULL);
+        }
+    } else if (!ctrl && key == GDK_KEY_BackSpace) {
+        g_autofree char *dir = g_path_get_dirname(p->path);
+        if (!*p->path && subject(p) != LOCAL) {
+            cc_usage_navigate(p, "", "");
+        } else {
+            cc_usage_navigate(p, cc_usage_source(p), strcmp(dir, ".") ? dir : "");
+        }
+    } else if (!ctrl && (key == GDK_KEY_bracketleft || key == GDK_KEY_bracketright)) {
+        int depth = p->usage_depth;
+        p->usage_depth = CLAMP(depth + (key == GDK_KEY_bracketleft ? -1 : 1), 1, 5);
+        render(p);
+    } else if (!ctrl && (key == GDK_KEY_r || key == GDK_KEY_t)) {
+        GtkWidget *button = g_object_get_data(G_OBJECT(p->header), "chart-toggle");
+        if (!p->directory_request && button && (key == GDK_KEY_t) != p->usage_treemap) {
+            g_signal_emit_by_name(button, "clicked");
+        }
+    } else {
+        return FALSE;
+    }
+    return TRUE;
+}

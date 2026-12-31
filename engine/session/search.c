@@ -26,7 +26,8 @@ struct cc_search {
     enum state status;
     struct cc_group_map *maps;
     size_t probes;
-    bool indexed, need_plan, need_paths, need_sources;
+    bool indexed, need_plan, need_paths, need_sources, distinct;
+    unsigned char **seen;
     cc_search_fn collect;
 };
 
@@ -202,6 +203,8 @@ static int parse(struct cc_search *q, char *field, struct cc_error *err)
         q->ext = v;
     else if (!strcmp(field, "format") && !q->formats)
         rc = format_set(v, &q->formats);
+    else if (!strcmp(field, "distinct") && !q->distinct && !strcmp(v, "yes"))
+        q->distinct = true;
     else if (!strcmp(field, "kind") && !q->kind)
         rc = (q->kind = option(kinds, v)) ? 0 : -1;
     else if (!strcmp(field, "status") && !q->status)
@@ -280,6 +283,12 @@ void cc_search_close(struct cc_search *q)
             free(q->maps[i].marked);
             free(q->maps[i].covered);
         }
+    if (q->seen) {
+        for (size_t i = 0; i < q->p->count; ++i) {
+            free(q->seen[i]);
+        }
+        free(q->seen);
+    }
     free(q->maps);
     free(q->text);
     free(q);
@@ -381,6 +390,43 @@ static int index_counts(struct cc_search *q, struct cc_error *err)
     return 0;
 }
 
+/* Apply the filters before coalescing aliases. A search for a secondary
+ * name must retain that matching path as its representative. A bitmap of
+ * local group ordinals is enough once future catalogs are joined by key. */
+static int first_match(struct cc_search *q, size_t id, uint32_t ordinal, const struct cc_key *key,
+                       struct cc_error *err)
+{
+    if (q->seen[id] && (q->seen[id][ordinal / 8] & (1u << (ordinal % 8)))) {
+        return 0;
+    }
+    for (size_t j = id; j < q->p->count; ++j) {
+        struct cc_source *s = &q->p->sources[j];
+        if (!cc_search_source(q, j) || !s->info->groups) {
+            continue;
+        }
+        uint64_t index = ordinal;
+        if (j != id) {
+            struct cc_group group;
+            int rc = cc_find(s->catalog, key, &group, err);
+            if (rc < 0) {
+                return -1;
+            }
+            if (rc) {
+                continue;
+            }
+            index = group.index;
+        }
+        if (!q->seen[j]) {
+            q->seen[j] = calloc((s->info->groups + 7) / 8, 1);
+        }
+        if (!q->seen[j] || index >= s->info->groups) {
+            return cc_fail(err, "Cannot index the filtered content");
+        }
+        q->seen[j][index / 8] |= 1u << (index % 8);
+    }
+    return 1;
+}
+
 static int examine(struct cc_search *q, size_t id, struct cc_entry *e, uint64_t *offset,
                    uint64_t *limit, cc_match_fn visit, void *context, struct cc_error *err)
 {
@@ -389,14 +435,17 @@ static int examine(struct cc_search *q, size_t id, struct cc_entry *e, uint64_t 
     struct cc_source *s = q->p->sources + id;
     bool content = e->verified && e->key.size;
     bool filter = q->paths.active || q->sources.active || q->need_paths || q->need_sources;
-    if (!filter && q->plan < 0 && *offset) {
+    if (q->distinct && !content) {
+        return 0;
+    }
+    if (!q->distinct && !filter && q->plan < 0 && *offset) {
         (*offset)--;
         return 0;
     }
     uint64_t paths = e->verified, sources = e->verified;
     bool full = false;
     uint32_t ordinal = 0;
-    if (content && (filter || visit || q->need_plan)) {
+    if (content && (q->distinct || filter || visit || q->need_plan)) {
         if (cc_group_ref(s->catalog, e->row, &ordinal, err))
             return -1;
         if ((filter || q->need_plan) && !q->indexed && ++q->probes == 4096 && index_counts(q, err))
@@ -416,7 +465,7 @@ static int examine(struct cc_search *q, size_t id, struct cc_entry *e, uint64_t 
      * per-source maps above were populated by a full-key sorted merge. */
     bool need_key =
         q->collect ? (content && !q->indexed && (filter || q->need_plan)) : visit || !q->literal;
-    if (e->verified && need_key) {
+    if (e->verified && (need_key || q->distinct)) {
         uint64_t row = e->row;
         cc_entry_clear(e);
         if (cc_row(s->catalog, row, e, err))
@@ -437,6 +486,12 @@ static int examine(struct cc_search *q, size_t id, struct cc_entry *e, uint64_t 
     if (filter && (!q->indexed || !content) &&
         (!inside(&q->paths, paths) || !inside(&q->sources, sources)))
         return 0;
+    if (q->distinct) {
+        int first = first_match(q, id, ordinal, &e->key, err);
+        if (first <= 0) {
+            return first;
+        }
+    }
     if (*offset) {
         (*offset)--;
         return 0;
@@ -470,6 +525,12 @@ static int examine(struct cc_search *q, size_t id, struct cc_entry *e, uint64_t 
 int cc_search_run(struct cc_search *q, uint64_t offset, uint64_t limit, cc_match_fn visit,
                   void *context, struct cc_totals *totals, struct cc_error *err)
 {
+    if (q->distinct) {
+        q->seen = calloc(q->p->count + 1, sizeof(*q->seen));
+        if (!q->seen) {
+            return cc_fail(err, "Cannot allocate content cursors");
+        }
+    }
     if (visit || q->sources.active || q->paths.active || q->need_sources || q->need_paths ||
         q->need_plan) {
         q->maps = calloc(q->p->count + 1, sizeof(*q->maps));

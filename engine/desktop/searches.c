@@ -80,7 +80,8 @@ static const struct {
                  {"verified", "unverified", "empty", "reviewed", "unreviewed", "rejected", NULL}},
                 {"Virtual output", "plan", NULL, {"in", "out", NULL}},
                 {"Entry type", "kind", NULL, {"file", "dir", "link", "special", NULL}},
-                {"Detected format", "format", "jpeg,png,heif", {NULL}}};
+                {"Detected format", "format", "jpeg,png,heif", {NULL}},
+                {"One row per verified content", "distinct", NULL, {"yes", NULL}}};
 
 struct filter_form {
     GtkEditable *query;

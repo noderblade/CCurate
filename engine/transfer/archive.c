@@ -74,6 +74,9 @@ static const char *outcome(const struct cc_operation *op)
     if (op->state == CC_READY) {
         return "ready";
     }
+    if (!op->item.count) {
+        return "new-folder";
+    }
     if (op->item.origins->entry.kind == CC_DIR) {
         return "directory";
     }
@@ -85,7 +88,8 @@ static void export_origin(FILE *out, size_t i, const struct cc_operation *op, si
     const struct cc_origin *o = op->item.origins + j;
     const struct cc_entry *e = &o->entry;
     char sha[129];
-    bool raw = cc_utf8(op->item.dest) && cc_utf8(o->label) && cc_utf8(o->root) && cc_utf8(e->path);
+    bool raw = cc_utf8(op->item.dest) &&
+               (!op->item.count || (cc_utf8(o->label) && cc_utf8(o->root) && cc_utf8(e->path)));
     cc_hex(e->key.sha512, 64, sha);
     fprintf(out,
             "{\"operation\":%zu,\"status\":\"%s\",\"completed\":%" PRIu64
@@ -94,6 +98,12 @@ static void export_origin(FILE *out, size_t i, const struct cc_operation *op, si
     cc_json_string(out, op->item.dest, raw);
     fprintf(out, ",\"sha512\":\"%s\",\"size\":%" PRIu64 ",\"kind\":\"%s\"",
             e->kind == CC_FILE ? sha : "", e->key.size, e->kind == CC_FILE ? "file" : "directory");
+    if (!op->item.count) {
+        fprintf(out, ",\"uuid\":null,\"label\":null,\"root\":null,\"path\":null,"
+                     "\"chosen\":false,\"eligible\":false,\"supplier\":false,"
+                     "\"owner_policy\":\"local\",\"mode\":%u,\"origins\":0}\n", e->mode);
+        return;
+    }
     fprintf(out, ",\"uuid\":\"%s\",\"label\":", o->uuid);
     cc_json_string(out, o->label, raw);
     fputs(",\"root\":", out);
@@ -121,7 +131,8 @@ int cc_archive_export(const char *target, FILE *out, struct cc_error *err)
     int rc = open_archive(&book, target, err);
     for (size_t i = 0; !rc && i < book.count; i++) {
         const struct cc_operation *op = &book.ops[i];
-        for (size_t j = 0; j < op->item.count; j++) {
+        size_t rows = op->item.count ? op->item.count : 1;
+        for (size_t j = 0; j < rows; j++) {
             export_origin(out, i, op, j);
             if (cc_cancelled || ferror(out)) {
                 rc = cc_fail(err, "Archive export interrupted");
@@ -205,19 +216,19 @@ static void table_origin(FILE *out, const struct cc_book *book, bool html, size_
                             e->kind == CC_FILE ? sha : "",
                             size,
                             o->uuid,
-                            o->label,
-                            o->root,
-                            e->path,
-                            !j ? "true" : "false",
+                            op->item.count ? o->label : "",
+                            op->item.count ? o->root : "",
+                            op->item.count ? e->path : "",
+                            op->item.count && !j ? "true" : "false",
                             o->eligible ? "true" : "false",
                             op->supplier == j + 1 ? "true" : "false",
                             mode,
-                            uid,
-                            gid,
-                            mtime,
-                            atime,
-                            ctime,
-                            btime,
+                            op->item.count ? uid : "",
+                            op->item.count ? gid : "",
+                            op->item.count ? mtime : "",
+                            op->item.count ? atime : "",
+                            op->item.count ? ctime : "",
+                            op->item.count ? btime : "",
                             e->meta_flags & CC_META_LOCAL_OWNER ? "local" : "numeric",
                             e->meta_flags & CC_META_PARTIAL ? "true" : "false",
                             ""};
@@ -263,7 +274,8 @@ int cc_archive_report(const char *target, FILE *out, const char *format, struct 
         }
     }
     for (size_t i = 0; !rc && i < book.count; i++) {
-        for (size_t j = 0; j < book.ops[i].item.count; j++) {
+        size_t rows = book.ops[i].item.count ? book.ops[i].item.count : 1;
+        for (size_t j = 0; j < rows; j++) {
             table_origin(out, &book, html, i, j);
             if (cc_cancelled || ferror(out)) {
                 rc = cc_fail(err, "Archive report interrupted");

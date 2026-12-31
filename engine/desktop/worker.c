@@ -205,6 +205,9 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
     struct desk *d = op->desk;
     g_autoptr(GObject) widget = g_weak_ref_get(&op->page);
     struct page *p = widget ? g_object_get_data(widget, "page") : NULL;
+    if (!p && widget && !strcmp(op->args[1], "folder-nodes")) {
+        p = g_object_get_data(widget, "folder-branch");
+    }
     g_auto(GStrv) lines = NULL;
     (void)source;
     (void)g_task_propagate_boolean(G_TASK(result), NULL);
@@ -241,6 +244,18 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
             show_locations_hint(d, GTK_WIDGET(widget), lines);
         }
     } else if (d->generation == op->generation && (current || op->done == changed)) {
+        if (!op->error && p && (p->type == files || p->type == search) &&
+            (!strcmp(op->args[1], "add-mixed") || !strcmp(op->args[1], "add-eligible"))) {
+            for (guint i = 3; op->args[i] && op->args[i + 1] && op->args[i + 2]; i += 3) {
+                g_autofree char *key = p->type == files
+                    ? g_strdup(op->args[i + 1])
+                    : g_strconcat(op->args[i], ":", op->args[i + 1], NULL);
+                g_hash_table_remove(p->marks, key);
+            }
+            if (!g_hash_table_size(p->marks)) {
+                g_clear_pointer(&p->batch_dest, g_free);
+            }
+        }
         if (!op->error && p && p->type == files && !strcmp(op->args[1], "add")) {
             for (guint i = 4; op->args[i] && op->args[i + 1]; i += 2)
                 g_hash_table_remove(p->marks, op->args[i]);
@@ -376,6 +391,7 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
 {
     bool manual = !strcmp(argv[1], "quality") || !strcmp(argv[1], "similarity");
     gboolean mutation = done == changed || manual || !strcmp(argv[1], "audit-run") ||
+                        !strcmp(argv[1], "set-notes") ||
                         !strcmp(argv[1], "audit-plan") || !strcmp(argv[1], "restore") ||
                         !strcmp(argv[1], "layout-save") || !strcmp(argv[1], "verify-migration") ||
                         !strcmp(argv[1], "audit") || !strcmp(argv[1], "archive-inspect") ||
@@ -422,6 +438,7 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
     if ((mutation && strcmp(argv[1], "locate")) || !strcmp(argv[1], "compare") ||
         !strcmp(argv[1], "capacity") || ordered || !strcmp(argv[1], "check-folder") ||
         !strcmp(argv[1], "impact") || !strcmp(argv[1], "preflight") ||
+        g_str_has_prefix(argv[1], "impact-") || g_str_has_prefix(argv[1], "preview-") ||
         !strcmp(argv[1], "validate") || !strcmp(argv[1], "job-status") ||
         !strcmp(argv[1], "source-order") || !strcmp(argv[1], "locations") ||
         !strcmp(argv[1], "live-path") || !strcmp(argv[1], "hex") ||
@@ -429,7 +446,8 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         !strcmp(argv[1], "labels") || !strcmp(argv[1], "decisions") ||
         !strcmp(argv[1], "members") || !strcmp(argv[1], "coverage") ||
         !strcmp(argv[1], "folder-rank") || !strcmp(argv[1], "folder-diff") ||
-        !strcmp(argv[1], "usage-groups") || !strcmp(argv[1], "originals"))
+        !strcmp(argv[1], "usage") || !strcmp(argv[1], "usage-groups") ||
+        !strcmp(argv[1], "review-originals") || !strcmp(argv[1], "originals"))
         g_strlcpy(op->snapshot, d->snapshot, sizeof(op->snapshot));
     op->generation = d->generation;
     op->done = done;
@@ -449,7 +467,8 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
             op->directory = g_new0(struct cc_directory_cache, 1);
     } else if (p && (!strcmp(argv[1], "usage-groups") || !strcmp(argv[1], "usage")))
         stop_directory(p);
-    if (p && (op->directory || !strcmp(argv[1], "usage-groups") || !strcmp(argv[1], "usage"))) {
+    if (p && (op->directory || !strcmp(argv[1], "impact-results") ||
+              !strcmp(argv[1], "usage-groups") || !strcmp(argv[1], "usage"))) {
         p->directory_request = op;
         op->timer = g_timeout_add(200, progress_tick, op);
     }
