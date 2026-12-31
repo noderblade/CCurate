@@ -83,9 +83,14 @@ def exercise_splits(engine, project):
     key("ctrl+alt+Left")
     key("ctrl+alt+Up")
     key("ctrl+alt+g")
+    # Stay within the Xvfb screen, even on GTK versions that cap window sizes.
+    command("xdotool", "windowsize", "--sync", command("xdotool", "getwindowfocus"),
+            "1220", "730")
+    time.sleep(0.6)
     key("ctrl+s")
     wait_for(lambda: workspace(engine, project)["ui"].getint("groups") == 7)
     state = workspace(engine, project)
+    assert 1150 < state["ui"].getint("window-width") < 1350, dict(state["ui"])
     assert state["ui"].getint("active") == 6
     for i, (anchor, edge) in enumerate([(0, 1), (3, 3), (4, 0), (5, 2)], start=3):
         group = state[f"group{i}"]
@@ -98,6 +103,17 @@ def exercise_splits(engine, project):
 
 def exercise_restored_splits(engine, project):
     plan = command(engine, "plan", project)
+    small = workspace(engine, project)
+    key("ctrl+s")
+    wait_for(lambda: workspace(engine, project)["ui"].getint("window-width") > 1400)
+    wide = workspace(engine, project)
+    assert wide["ui"].getint("window-height") > small["ui"].getint("window-height")
+    assert wide["group0"].getint("pos") == small["group0"].getint("pos")
+    for group, axis in [(3, "width"), (4, "height"), (5, "width"), (6, "height")]:
+        before = small[f"group{group}"].getint("pos") / small["ui"].getint(f"dock-{axis}")
+        after = wide[f"group{group}"].getint("pos") / wide["ui"].getint(f"dock-{axis}")
+        assert before > 0.02 and abs(before - after) < 0.02, (group, before, after)
+    print("Nested split proportions survived a restart at a different window size.")
 
     def verify(shortcut, test):
         key(shortcut)

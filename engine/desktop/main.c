@@ -947,11 +947,25 @@ static void restore_marks(GKeyFile *key, const char *section, struct page *p)
         p->batch_dest = g_strdup("");
 }
 
+static void window_size(struct desk *d, int *width, int *height)
+{
+    *width = gtk_widget_get_width(d->window);
+    *height = gtk_widget_get_height(d->window);
+    if (!*width || !*height)
+        gtk_window_get_default_size(GTK_WINDOW(d->window), width, height);
+}
+
 static GKeyFile *capture_layout(struct desk *d, gboolean session)
 {
     GKeyFile *key = g_key_file_new();
     GtkWidget *tree = gtk_paned_get_start_child(GTK_PANED(d->panes[0]));
     g_key_file_set_boolean(key, "ui", "tree-hidden", !gtk_widget_get_visible(tree));
+    int width, height;
+    window_size(d, &width, &height);
+    g_key_file_set_integer(key, "ui", "window-width", width);
+    g_key_file_set_integer(key, "ui", "window-height", height);
+    g_key_file_set_integer(key, "ui", "dock-width", gtk_widget_get_width(d->panes[2]));
+    g_key_file_set_integer(key, "ui", "dock-height", gtk_widget_get_height(d->panes[2]));
     save_appearance(d, key);
     if (session)
         store_searches(d, key);
@@ -1366,8 +1380,30 @@ static void reset_arrangement(struct desk *d)
     message(d, "Default pane layout restored. All open views were kept.");
 }
 
+/* Project layouts can travel from a large monitor to a laptop. GTK clamps
+ * an oversized absolute position at the edge on the first allocation.
+ * Scale every nested split on its own axis before that can happen. The
+ * rail, Explorer and toolbars normally keep their logical pixel sizes. */
+static double dock_scale(int current_size, int saved_size, int dock)
+{
+    if (current_size <= 0 || saved_size <= 0)
+        return 1.0;
+    int fixed = saved_size - CLAMP(dock, 0, saved_size);
+    if (dock <= 0 || dock > saved_size || fixed >= current_size / 2)
+        return (double)current_size / saved_size;
+    return (double)(current_size - fixed) / dock;
+}
+
 static void apply_snapshot(struct desk *d, GKeyFile *key, gboolean preset)
 {
+    int width, height;
+    window_size(d, &width, &height);
+    int saved_width = g_key_file_get_integer(key, "ui", "window-width", NULL);
+    int saved_height = g_key_file_get_integer(key, "ui", "window-height", NULL);
+    int dock_width = g_key_file_get_integer(key, "ui", "dock-width", NULL);
+    int dock_height = g_key_file_get_integer(key, "ui", "dock-height", NULL);
+    double horizontal = dock_scale(width, saved_width, dock_width);
+    double vertical = dock_scale(height, saved_height, dock_height);
     GtkWidget *tree = gtk_paned_get_start_child(GTK_PANED(d->panes[0]));
     gtk_widget_set_visible(tree, !g_key_file_get_boolean(key, "ui", "tree-hidden", NULL));
     reverse_groups(d, g_key_file_get_boolean(key, "ui", "reversed", NULL));
@@ -1404,8 +1440,15 @@ static void apply_snapshot(struct desk *d, GKeyFile *key, gboolean preset)
         g_autofree char *group = g_strdup_printf("group%d", i);
         int n = g_key_file_get_integer(key, group, "tabs", NULL);
         int pos = g_key_file_get_integer(key, group, "pos", NULL);
-        if (pos > 0)
-            gtk_paned_set_position(GTK_PANED(d->panes[i]), pos);
+        if (pos > 0) {
+            GtkWidget *pane = d->panes[i];
+            GtkOrientation axis = gtk_orientable_get_orientation(GTK_ORIENTABLE(pane));
+            double scale = axis == GTK_ORIENTATION_HORIZONTAL ? horizontal : vertical;
+            if (i == 0 && pos < width / 2)
+                scale = 1.0;
+            int adjusted = (int)CLAMP(pos * scale + 0.5, 1.0, (double)G_MAXINT);
+            gtk_paned_set_position(GTK_PANED(pane), adjusted);
+        }
         for (int j = 0; j < MIN(n, 64); j++) {
             g_autofree char *section = g_strdup_printf("tab%d.%d", i, j);
             int type = g_key_file_get_integer(key, section, "view", NULL);

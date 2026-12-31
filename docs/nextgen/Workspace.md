@@ -20,7 +20,7 @@ For example, split a source folder to the right, navigate to a different directo
 
 Drag dividers to resize panes. Drag a tab to another group's tab strip to move it. **Split active view** remains a shortcut to put a second view in the side or main group. **Output left** and **Output right** swap the two top-level branches with their nested views. Close a floating window to dock it. Dock a floating group before splitting it.
 
-Save with `Ctrl+S`. Reopening a project restores its split directions, divider positions, occupied tabs, active group, maximized view, locks and floating groups. **Layout → Save as** also stores these arrangements as named layouts within the project.
+Save with `Ctrl+S`. Reopening a project restores its split directions, divider positions, occupied tabs, active group, maximized view, locks and floating groups. If the window size changes between sessions, CCurate scales horizontal and vertical dividers to the available space. Explorer normally keeps its width. **Layout → Save as** also stores these arrangements as named layouts within the project.
 
 ## Keep an output or chart visible
 
