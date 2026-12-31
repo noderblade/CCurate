@@ -18,6 +18,20 @@ make -j4 all
 
 Plain `make`, `make all` and `make -j all` build the same three programs. Keep them together. For a CLI-only installation use `make cli`, which needs only libcrypto and libzstd beyond the compiler and system libraries. Media commands need the separate helper. Use `make install DESTDIR=/tmp/stage` for staged installation. `make package` archives the executables and documentation. These binaries use the host's shared libraries. The Ubuntu 24.04 CI package expects the FFmpeg 6 libraries, including libavcodec.so.60. On systems with a different FFmpeg ABI, build with `make all` against the local libraries.
 
+### Linux desktop integration
+
+On Arch Linux, build against the GTK and FFmpeg versions installed on the machine. To install for the current user, run these commands from the source directory.
+
+~~~sh
+sudo pacman -S --needed base-devel pkgconf openssl zstd gtk4 gdk-pixbuf2 poppler-glib libarchive ffmpeg shared-mime-info desktop-file-utils
+make -j4 all
+make install PREFIX="$HOME/.local"
+update-mime-database "$HOME/.local/share/mime"
+update-desktop-database "$HOME/.local/share/applications"
+~~~
+
+The launcher expects the installation's bin directory on PATH. The application opens one local project at a time. The desktop entry registers CCurate as an available handler for project files. Use the project chooser in Home to attach an offline source or inspect an archive. Staged installs only write inside the requested staging tree. Desktop database updates belong to the installing user or package manager.
+
 ## Other platforms
 
 On macOS, install GNU Make, pkgconf, GTK 4, OpenSSL, Zstandard, Poppler, libarchive and FFmpeg. The binaries depend on the installed Homebrew libraries.
@@ -30,7 +44,7 @@ export LDFLAGS="-L$(brew --prefix openssl@3)/lib -L$(brew --prefix zstd)/lib"
 gmake all
 ~~~
 
-On Windows, the [UCRT64 offline reader](engine/windows/README.md) inspects and verifies Linux projects and source catalogs. The GTK browser shows the virtual output, recorded originals, source contributions and decisions even without the catalogs. It also browses individual offline catalogs. The reader CLI can compare an explicit local file with a catalog entry. Keep the GUI and reader executables together. Source scans, project editing and transfer remain unavailable on Windows.
+On Windows, the [UCRT64 application](engine/windows/README.md) scans a reviewed folder into a new catalog and reads closed projects, catalogs and portable archive ledgers. GTK shows planned placements, original names, recorded suppliers, mapping history and decisions without opening any original or destination path. The reader CLI can check a selected local file against its catalog entry. Keep both executables together. Project writes, archive execution, live audits and restoration remain unavailable on Windows.
 
 ## First project
 

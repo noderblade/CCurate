@@ -1,4 +1,5 @@
 #include "../engine/desktop/attempts.h"
+#include <glib/gstdio.h>
 
 static void check_parallel_scans(struct desk *d)
 {
@@ -122,6 +123,30 @@ static void check_scan_attempts(struct desk *d)
     close_tab(NULL, activity);
     settle();
     g_assert_false(g_file_test(file, G_FILE_TEST_EXISTS));
+
+    /* A delayed activity read cannot populate the next view. Page through
+     * independent failed attempts without touching the actual catalog. */
+    g_autoptr(GPtrArray) notices = g_ptr_array_new_with_free_func(g_free);
+    for (guint i = 0; i < 14; ++i) {
+        struct cc_attempt *attempt = cc_attempt_new(d, args);
+        cc_attempt_start(attempt);
+        cc_attempt_finish(attempt, "Source unavailable during enumeration", FALSE);
+        g_assert_true(cc_attempt_saved(attempt));
+        g_ptr_array_add(notices, g_strdup(cc_attempt_file(attempt)));
+        cc_attempt_release(attempt);
+    }
+    activity = show(d, jobs, NULL, main_group);
+    close_tab(NULL, activity);
+    activity = show(d, jobs, NULL, main_group);
+    await_widget(activity, "PAST ATTEMPTS    /    1–12 of 14", FALSE);
+    click(activity, "Older");
+    await_widget(activity, "PAST ATTEMPTS    /    13–14 of 14", FALSE);
+    click(activity, "Newer");
+    await_widget(activity, "PAST ATTEMPTS    /    1–12 of 14", FALSE);
+    close_tab(NULL, activity);
+    for (guint i = 0; i < notices->len; ++i) {
+        g_assert_cmpint(g_unlink(g_ptr_array_index(notices, i)), ==, 0);
+    }
     g_assert_cmpuint(d->sources->len, ==, 1);
     g_assert_cmpuint(d->placements, ==, 101);
 }

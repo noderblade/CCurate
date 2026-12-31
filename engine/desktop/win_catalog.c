@@ -19,7 +19,7 @@ struct catalog_view {
     guint64 offset;
     enum reader_op op;
     GSubprocess *child;
-    gboolean stopped, project;
+    gboolean stopped, project, ledger;
     GtkWidget *scan, *root_path, *new_catalog, *name, *comment, *whole, *restricted;
     GtkWidget *tree, *branch, *review, *confirm, *open, *more;
     GHashTable *rules, *checks;
@@ -90,7 +90,7 @@ static void reset_catalog(GtkEditable *entry, gpointer data)
     clear_box(v->controls);
     v->term = NULL;
     gtk_widget_set_sensitive(v->controls, FALSE);
-    gtk_label_set_text(GTK_LABEL(v->status), "Open a project or source catalog to begin.");
+    gtk_label_set_text(GTK_LABEL(v->status), "Open a project, catalog or archive ledger to begin.");
 }
 
 static void reader_clicked(GtkWidget *button, gpointer data)
@@ -104,6 +104,7 @@ static void reader_clicked(GtkWidget *button, gpointer data)
         const char *name = gtk_editable_get_text(GTK_EDITABLE(v->entry));
         reset_catalog(NULL, v);
         v->project = g_object_get_data(G_OBJECT(button), "project") != NULL;
+        v->ledger = g_object_get_data(G_OBJECT(button), "ledger") != NULL;
         if (!g_path_is_absolute(name)) {
             gtk_label_set_text(GTK_LABEL(v->status), "Choose a file with an absolute path.");
             return;
@@ -185,8 +186,8 @@ static void show_file(struct catalog_view *v, char **lines)
 {
     GtkWidget *box = v->properties;
     clear_box(box);
-    if (v->project) {
-        caption(box, "strong", "Planned placement");
+    if (v->project || v->ledger) {
+        caption(box, "strong", v->ledger ? "Recorded archive placement" : "Planned placement");
         for (guint i = 0; lines[i]; ++i) {
             g_auto(GStrv) part = fields(lines[i], 2);
             if (!part)
@@ -195,7 +196,9 @@ static void show_file(struct catalog_view *v, char **lines)
             if (!strcmp(part[0], "recorded_origins") && strcmp(part[1], "0"))
                 reader_button(v, box, "Recorded originals", reader_locations, NULL);
         }
-        caption(box, "sub", "Saved project data only. Current source and archive contents are unknown.");
+        caption(box, "sub", v->ledger
+                ? "Ledger record only. Neither archived bytes nor original files were read."
+                : "Saved project data only. Current source and archive contents are unknown.");
         return;
     }
     g_auto(GStrv) f = lines[0] ? fields(lines[0], 9) : NULL;
@@ -236,8 +239,47 @@ static void show_file(struct catalog_view *v, char **lines)
     }
 }
 
+static void show_ledger_rows(struct catalog_view *v, char **lines)
+{
+    GtkWidget *box = v->table;
+    if (v->op != reader_locations) {
+        clear_box(v->properties);
+        caption(v->properties, "strong", v->op == reader_sources ? "Recorded suppliers"
+                                                                 : "Recorded changes");
+        caption(v->properties, "sub", v->op == reader_sources
+                ? "Supplied bytes count the original used for each recorded copy."
+                : "Moves update the current mapping. Removed paths remain in the history.");
+        caption(v->properties, "gold", "Current availability and payload integrity are unknown.");
+    }
+    for (guint i = 1; lines[i]; ++i) {
+        g_auto(GStrv) f = fields(lines[i], 4);
+        if (!f)
+            continue;
+        GtkWidget *item = column(box, 4);
+        gtk_widget_add_css_class(item, "pad");
+        if (v->op == reader_sources && g_strv_length(f) >= 7) {
+            property(item, "Source", *f[2] ? f[2] : f[1]);
+            property(item, "ID", f[1]);
+            property(item, "Root at scan", f[3]);
+            property(item, "Original paths", f[4]);
+            property(item, "Supplied", f[5]);
+            property(item, "Supplied bytes", f[6]);
+        } else if (v->op == reader_decisions) {
+            property(item, "Action", f[0]);
+            property(item, "From", f[1]);
+            if (*f[2])
+                property(item, "To", f[2]);
+            property(item, "Time (Unix seconds)", f[3]);
+        }
+    }
+}
+
 static void show_project_rows(struct catalog_view *v, char **lines)
 {
+    if (v->ledger && v->op != reader_locations) {
+        show_ledger_rows(v, lines);
+        return;
+    }
     GtkWidget *box = v->table;
     if (v->op == reader_sources) {
         clear_box(v->properties);
@@ -287,7 +329,12 @@ static void show_project_rows(struct catalog_view *v, char **lines)
             property(item, "Source", f[2]);
             property(item, "ID", f[1]);
             property(item, "Original", f[3]);
-            property(item, "Publication", f[4]);
+            if (v->ledger) {
+                if (*f[4])
+                    property(item, "Supplier", f[4]);
+            } else {
+                property(item, "Publication", f[4]);
+            }
             property(item, "Mode", f[5]);
             property(item, "UID", f[6]);
             property(item, "GID", f[7]);
@@ -309,20 +356,21 @@ static void show_page(struct catalog_view *v, char **lines)
     if (filtered) {
         clear_box(v->properties);
         caption(box, "strong", "%s", v->op == reader_find ? v->pattern : "Repeated files");
-        caption(v->properties, "sub", v->project
-                ? "Select an output to inspect its origins at approval."
+        caption(v->properties, "sub", v->ledger
+                ? "Select an archive record to inspect the recorded originals and supplier."
+                : v->project ? "Select an output to inspect its origins at approval."
                 : "Select a file, then choose Known locations to inspect matching names.");
     } else if (v->op == reader_sources)
-        caption(box, "strong", "Source contributions");
+        caption(box, "strong", v->ledger ? "Recorded sources" : "Source contributions");
     else if (v->op == reader_decisions)
-        caption(box, "strong", "Saved decisions");
+        caption(box, "strong", v->ledger ? "Mapping history" : "Saved decisions");
     else if (locations)
         caption(box, "strong", "Recorded locations    /    %s", v->item);
     else {
         g_auto(GStrv) folder = fields(v->directory, 1);
         g_autofree char *name = cc_display_path(folder[0]);
         caption(box, "strong", "%s", !strcmp(v->directory, ".")
-                ? (v->project ? "Virtual output" : "Catalog root") : name);
+                ? (v->ledger ? "Archive index" : v->project ? "Virtual output" : "Catalog root") : name);
         clear_box(v->properties);
         caption(v->properties, "sub", "Select an entry to inspect its recorded details.");
     }
@@ -342,12 +390,12 @@ static void show_page(struct catalog_view *v, char **lines)
         page_button(v, nav, "Previous", v->offset - MIN(v->offset, 100));
     if (v->offset < count && count - v->offset > 100)
         page_button(v, nav, "Next", v->offset + 100);
-    if (v->project && v->op != reader_list && !filtered) {
+    if ((v->project || v->ledger) && v->op != reader_list && !filtered) {
         show_project_rows(v, lines);
         return;
     }
     for (guint i = 1; lines[i]; ++i) {
-        g_auto(GStrv) entry = fields(lines[i], v->project ? 5 : 9);
+        g_auto(GStrv) entry = fields(lines[i], v->project || v->ledger ? 5 : 9);
         if (!entry)
             continue;
         g_auto(GStrv) raw = g_strsplit(lines[i], "\t", 3);
@@ -359,13 +407,16 @@ static void show_page(struct catalog_view *v, char **lines)
         GtkWidget *line = row(box, 6);
         if (directory)
             reader_button(v, line, "Open folder", reader_list, raw[1]);
-        gboolean implicit = v->project && !strcmp(entry[4], "implicit");
+        gboolean implicit = (v->project || v->ledger) && !strcmp(entry[4], "implicit");
         stretch(reader_button(v, line, name, implicit ? reader_list : reader_show, raw[1]));
         caption(line, "sub", "%s", entry[0]);
-        if (v->project) {
+        if (v->project || v->ledger) {
             g_autofree char *bytes = size_text(entry[2]);
-            caption(line, "sub", "%s    /    %s %s", bytes, entry[3],
-                    filtered ? "recorded origins" : "planned");
+            if (v->ledger)
+                caption(line, "sub", "%s    /    %s    /    %s origins", bytes, entry[4], entry[3]);
+            else
+                caption(line, "sub", "%s    /    %s %s", bytes, entry[3],
+                        filtered ? "recorded origins" : "planned");
             if (filtered && entry[5] && strcmp(entry[5], entry[1]))
                 property(box, "Original", entry[5]);
         } else if (!strcmp(entry[0], "file")) {
@@ -437,10 +488,14 @@ static void reader_complete(GObject *source, GAsyncResult *result, gpointer data
             return;
         }
         GtkWidget *nav = row(v->controls, 6);
-        reader_button(v, nav, v->project ? "Virtual output" : "Root", reader_list, ".");
-        reader_button(v, nav, v->project ? "Verify project" : "Verify catalog",
+        reader_button(v, nav, v->ledger ? "Archive index" : v->project ? "Virtual output" : "Root",
+                      reader_list, ".");
+        reader_button(v, nav, v->ledger ? "Verify ledger" : v->project ? "Verify project" : "Verify catalog",
                       reader_verify, NULL);
-        if (v->project) {
+        if (v->ledger) {
+            reader_button(v, nav, "Recorded sources", reader_sources, NULL);
+            reader_button(v, nav, "Mapping history", reader_decisions, NULL);
+        } else if (v->project) {
             reader_button(v, nav, "Source contributions", reader_sources, NULL);
             reader_button(v, nav, "Decisions", reader_decisions, NULL);
         }
@@ -457,10 +512,12 @@ static void reader_complete(GObject *source, GAsyncResult *result, gpointer data
         show_file(v, lines);
     else if (v->op != reader_verify)
         show_page(v, lines);
-    const char *status = v->project ? "Offline project    /    Read only"
+    const char *status = v->ledger ? "Offline ledger    /    Payloads unchecked"
+                         : v->project ? "Offline project    /    Read only"
                                     : "Offline catalog    /    Read only";
     if (v->op == reader_verify)
-        status = v->project ? "Project verified. External catalogs and files were not checked."
+        status = v->ledger ? "Ledger verified. Archived files were not checked."
+                 : v->project ? "Project verified. External catalogs and files were not checked."
                             : "Catalog verified. Original files were not checked.";
     gtk_label_set_text(GTK_LABEL(v->status), status);
 }
@@ -525,13 +582,16 @@ static void read_catalog(struct catalog_view *v, enum reader_op op)
                                           "project-origins", "project-verify",
                                           "project-find", "project-repeats",
                                           "project-sources", "project-decisions"};
+    static const char *ledger_verbs[] = {"archive-info", "archive-list", "archive-show",
+                                         "archive-origins", "archive-verify", "archive-find",
+                                         "archive-repeats", "archive-sources", "archive-events"};
     const char *args[10] = {v->reader};
     guint i = 1;
     if (op != reader_info) {
         args[i++] = "--publication";
         args[i++] = v->token;
     }
-    args[i++] = v->project ? project_verbs[op] : verbs[op];
+    args[i++] = v->ledger ? ledger_verbs[op] : v->project ? project_verbs[op] : verbs[op];
     args[i++] = v->file;
     g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, v->offset);
     if (op == reader_list || op == reader_locations || op == reader_show)
@@ -802,16 +862,18 @@ void win_catalog_home(struct desk *d)
     v->body = column(d->home, 12);
     gtk_widget_set_vexpand(v->body, TRUE);
     gtk_widget_add_css_class(v->body, "pad");
-    caption(v->body, "title", "CCurate    /    Source catalogs");
+    caption(v->body, "title", "CCurate    /    Offline workspace");
     caption(v->body, "sub",
-            "Create a verified catalog or browse saved catalogs and projects. "
+            "Create a catalog or inspect a project, catalog or portable ledger. "
             "Project edits and copying are unavailable in this Windows build.");
     GtkWidget *line = row(v->body, 8);
-    v->entry = input(line, "Project (.ccp) or source catalog (.cci)", "");
+    v->entry = input(line, "Project (.ccp), catalog (.cci) or ledger (.ccr)", "");
     choose(line, v->entry, GTK_FILE_CHOOSER_ACTION_OPEN);
     GtkWidget *open = v->open = reader_button(v, line, "Open catalog", reader_info, NULL);
     GtkWidget *open_project = reader_button(v, line, "Open project", reader_info, NULL);
     g_object_set_data(G_OBJECT(open_project), "project", GINT_TO_POINTER(1));
+    GtkWidget *open_ledger = reader_button(v, line, "Open ledger", reader_info, NULL);
+    g_object_set_data(G_OBJECT(open_ledger), "ledger", GINT_TO_POINTER(1));
     scan_form(v);
     v->controls = row(v->body, 6);
     GtkWidget *columns = row(v->body, 12);
@@ -825,7 +887,7 @@ void win_catalog_home(struct desk *d)
     GtkWidget *bar = row(d->home, 10);
     gtk_widget_add_css_class(bar, "status");
     v->spinner = put(bar, gtk_spinner_new(), NULL);
-    v->status = stretch(caption(bar, "sub", "Open a project or source catalog to begin."));
+    v->status = stretch(caption(bar, "sub", "Open a project, catalog or archive ledger to begin."));
     v->cancel = action(bar, "Cancel", "border", G_CALLBACK(cancel_reader), v);
     gtk_widget_set_sensitive(v->cancel, FALSE);
     gtk_widget_set_sensitive(v->controls, FALSE);
@@ -833,7 +895,8 @@ void win_catalog_home(struct desk *d)
     if (d->project && *d->project && strcmp(d->project, "--smoke")) {
         gtk_editable_set_text(GTK_EDITABLE(v->entry), d->project);
         const char *ext = strrchr(d->project, '.');
-        GtkWidget *launch = ext && !g_ascii_strcasecmp(ext, ".ccp") ? open_project : open;
+        GtkWidget *launch = ext && !g_ascii_strcasecmp(ext, ".ccp") ? open_project
+                            : ext && !g_ascii_strcasecmp(ext, ".ccr") ? open_ledger : open;
         g_signal_emit_by_name(launch, "clicked");
     }
 }

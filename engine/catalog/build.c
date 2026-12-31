@@ -83,7 +83,7 @@ static int push_row(struct cc_builder *b, const struct cc_entry *e, uint32_t par
         }
         b->refs = refs;
     }
-    if (parent == CC_NONE) {
+    if (parent == CC_ROW_NONE) {
         b->disk.root_count++;
     } else {
         if (parent >= row) {
@@ -93,7 +93,7 @@ static int push_row(struct cc_builder *b, const struct cc_entry *e, uint32_t par
             b->refs[parent].id = row;
         }
     }
-    b->refs[row] = (struct cc_ref){.id = CC_NONE};
+    b->refs[row] = (struct cc_ref){.id = CC_ROW_NONE};
     if (e->kind == CC_DIR) {
         m->dirs++;
         b->refs[row].id = row + 1;
@@ -369,8 +369,8 @@ static int filter_rows(struct cc_builder *b, struct cc_catalog *old, const char 
         if (cc_read_entry(old, i, &e, &parent, err)) {
             return -1;
         }
-        if (i != omit && (parent == CC_NONE || map[parent] != CC_NONE)) {
-            uint32_t destination = parent == CC_NONE ? CC_NONE : map[parent];
+        if (i != omit && (parent == CC_ROW_NONE || map[parent] != CC_ROW_NONE)) {
+            uint32_t destination = parent == CC_ROW_NONE ? CC_ROW_NONE : map[parent];
             if (next < b->n_updates && i == b->updates[next].entry.row) {
                 rc = cc_builder_push(b, &b->updates[next++].entry, destination, e.path, err);
             } else

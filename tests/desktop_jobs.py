@@ -1,12 +1,16 @@
 """Desktop tests run exclusively in a temporary project and private state directory."""
 import base64
 import concurrent.futures
+from collections import Counter
+from contextlib import ExitStack
+from itertools import combinations
 import hashlib
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 
 def exercise(project_root, binaries):
@@ -61,7 +65,60 @@ def exercise(project_root, binaries):
           'and offline archive comparison passed.')
 
 
-def workspace_case(folder, binaries):
+def check_synthetic(count, ids, comparison):
+    # The generator uses the same first half on each volume. Its first
+    # value is a 16 GiB payload, the others are the lengths of their names.
+    assert len(set(ids)) == len(ids) == 10
+    size = len('DSC_000000000.ARW')
+    shared = count // 2
+    private = len(ids) * (count - shared)
+    common_bytes = (shared - 1) * size + (1 << 34)
+    groups = shared + private
+    expected = [('total', groups, common_bytes + private * size),
+                ('outside', groups - 1, (groups - 1) * size),
+                ('single-outside', private, private * size), ('unverified', 0),
+                ('paths', 1, private, private * size),
+                ('paths', len(ids), shared, common_bytes)]
+    for index, uid in enumerate(ids, 1):
+        files = {1: private, len(ids): shared}.get(index, 0)
+        length = common_bytes if index == len(ids) else files * size
+        expected.extend([('bucket', index, files, length), ('shared', uid, shared, common_bytes)])
+    expected.extend(('pair', left, right, shared, common_bytes)
+                    for left, right in combinations(ids, 2))
+    wanted = Counter('\t'.join(map(str, row)) for row in expected)
+    actual = Counter(comparison.splitlines())
+    assert actual == wanted, (actual - wanted, wanted - actual)
+    print(f'Checked {groups} distinct payloads, {private} exclusive and all 45 pairs.', flush=True)
+
+
+def make_catalogs(count, folder, binaries, scratch):
+    # Allow large runs to span scratch filesystems. Each generator owns
+    # a private directory even if several entries use the same parent.
+    parents = os.environ.get('CC_WORKSPACE_DIRS', '').split(os.pathsep)
+    if len(parents) == 1:
+        parents *= 10
+    if len(parents) != 10:
+        raise ValueError('CC_WORKSPACE_DIRS needs one directory or ten separated by the path separator')
+    directories = [Path(scratch.enter_context(tempfile.TemporaryDirectory(
+                   prefix='cc-volume-', dir=parent or folder))).resolve() for parent in parents]
+
+    def generate(index):
+        directory = directories[index]
+        (directory / 'input').mkdir()
+        started = time.monotonic()
+        subprocess.run((binaries / 'catalog-scale', '--volume', str(count), str(index)),
+                       cwd=directory, check=True, timeout=1800)
+        path = directory / f'{index}.cci'
+        print(f'Volume {index}, {path.stat().st_size} bytes, {time.monotonic() - started:.2f} s',
+              flush=True)
+        return path
+
+    workers = int(os.environ.get('CC_WORKSPACE_WORKERS', '2'))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(generate, range(10)))
+
+
+def workspace_case(folder, binaries, scratch):
     project = folder / 'large.ccp'
     engine = binaries / 'ccurate'
 
@@ -73,18 +130,10 @@ def workspace_case(folder, binaries):
     ids = []
     common = 'DSC_000000000.ARW' if count else 'shared'
     if count:
-        (folder / 'input').mkdir()
-
-        def generate(index):
-            subprocess.run((binaries / 'catalog-scale', '--volume', str(count), str(index)),
-                           cwd=folder, check=True, timeout=1800)
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            list(pool.map(generate, range(10)))
-        size = sum(p.stat().st_size for p in folder.glob('*.cci'))
+        paths = make_catalogs(count, folder, binaries, scratch)
+        size = sum(path.stat().st_size for path in paths)
         print(f'Ten independent catalogs, {10 * count} paths, {size} bytes.', flush=True)
-        for i in range(10):
-            ids.append(run('attach', project, folder / f'{i}.cci'))
+        ids = [run('attach', project, path) for path in paths]
     else:
         for i in range(10):
             source = folder / f'source-{i}'
@@ -97,7 +146,11 @@ def workspace_case(folder, binaries):
             source.rename(folder / f'detached-{i}')
     run('add', project, ids[0], common, 'Selected/shared')
     run('approve', project)
+    started = time.monotonic()
     before = run('plan', project), run('compare', project)
+    if count:
+        print(f'Plan and full comparison took {time.monotonic() - started:.2f} s.', flush=True)
+        check_synthetic(count, ids, before[1])
     layout = ['[ui]', 'groups=3', 'active=0', 'dest=Selected', 'window-width=1520',
               'window-height=900', '[group0]', 'tabs=23', 'active=0', 'pos=270']
     for i, uid in enumerate(ids):
@@ -130,5 +183,5 @@ if __name__ == '__main__':
         with tempfile.TemporaryDirectory(prefix='ccurate-gtk-') as tmp:
             exercise(Path(tmp), Path(sys.argv[1]).resolve())
 
-    with tempfile.TemporaryDirectory(prefix='ccurate-views-') as tmp:
-        workspace_case(Path(tmp), Path(sys.argv[1]).resolve())
+    with tempfile.TemporaryDirectory(prefix='ccurate-views-') as tmp, ExitStack() as scratch:
+        workspace_case(Path(tmp), Path(sys.argv[1]).resolve(), scratch)

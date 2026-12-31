@@ -228,7 +228,7 @@ static wchar_t *live_path(const struct scan *s, const char *relative)
     return path;
 }
 
-static int read_file(struct scan *s, const struct child *child, struct cc_entry *e,
+static int read_file(struct scan *s, const struct child *child, struct cc_entry *e, bool retry,
                      struct cc_error *err)
 {
     wchar_t *path = live_path(s, e->path);
@@ -257,6 +257,38 @@ static int read_file(struct scan *s, const struct child *child, struct cc_entry 
             e->read_issue = CC_READ_OPEN;
         }
         return 0;
+    }
+    struct child current;
+    if (retry) {
+        FILE_BASIC_INFO basic;
+        uint64_t length;
+        current = *child;
+        if (!identify(h, &current.identity, &length, false) || length > INT64_MAX ||
+            current.identity.id != child->identity.id ||
+            current.identity.volume != child->identity.volume ||
+            !GetFileInformationByHandleEx(h, FileBasicInfo, &basic, sizeof(basic))) {
+            CloseHandle(h);
+            e->read_issue = CC_READ_CHANGED;
+            return 0;
+        }
+        /* An enumeration timestamp can already be stale when the reader
+         * arrives. Rebuild all observations under the second read handle.
+         * Never promote a replacement or a newly encountered reparse point. */
+        current.created = basic.CreationTime.QuadPart;
+        current.accessed = basic.LastAccessTime.QuadPart;
+        current.size = (LONGLONG)length;
+        current.attributes = basic.FileAttributes;
+        child = &current;
+        e->mode = (current.attributes & FILE_ATTRIBUTE_READONLY) ? 0100444 : 0100644;
+        e->key.size = length;
+        e->read_issue = CC_READ_OK;
+        free(e->metadata);
+        e->metadata = NULL;
+        e->metadata_size = 0;
+        if (metadata(child, e, err)) {
+            CloseHandle(h);
+            return -1;
+        }
     }
     if (!stable(h, &child->identity, &e->key.size)) {
         CloseHandle(h);
@@ -327,7 +359,11 @@ static int observe(struct scan *s, const struct child *child, struct cc_error *e
     } else if (!rc) {
         e.kind = CC_FILE;
         e.mode = (attributes & FILE_ATTRIBUTE_READONLY) ? 0100444 : 0100644;
-        rc = read_file(s, child, &e, err);
+        rc = read_file(s, child, &e, false, err);
+        if (!rc && !cc_cancelled && e.read_issue == CC_READ_CHANGED) {
+            cc_progress("File changed during observation. Checking again...\n");
+            rc = read_file(s, child, &e, true, err);
+        }
     }
     if (!rc) {
         rc = cc_builder_push(s->builder, &e, s->head->row, child->name, err);
@@ -375,11 +411,11 @@ int cc_windows_inventory(struct cc_builder *b, HANDLE root, const wchar_t *base,
     if (!identify(root, &id, NULL, true)) {
         return cc_fail(err, "Cannot establish source identity");
     }
-    int rc = enqueue(&s, &id, "", CC_NONE, err);
+    int rc = enqueue(&s, &id, "", CC_ROW_NONE, err);
     while (s.head) {
         struct directory *d = s.head;
         if (!rc) {
-            bool first = d->row == CC_NONE;
+            bool first = d->row == CC_ROW_NONE;
             wchar_t *path = first ? NULL : live_path(&s, d->relative);
             HANDLE folder = first ? root : path ? cc_windows_directory(path) : INVALID_HANDLE_VALUE;
             rc = visit(&s, folder, err);

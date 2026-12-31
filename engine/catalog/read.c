@@ -42,7 +42,7 @@ int cc_read_entry(struct cc_catalog *c, uint32_t row, struct cc_entry *e, uint32
     e->atime_ns = (int64_t)cc_get64(p + 40);
     e->ctime_ns = (int64_t)cc_get64(p + 48);
     e->btime_ns = (int64_t)cc_get64(p + 56);
-    if ((*parent != CC_NONE && *parent >= row) || !cc_format_name(e->format_hint) ||
+    if ((*parent != CC_ROW_NONE && *parent >= row) || !cc_format_name(e->format_hint) ||
         (flags >> 27) ||
         ((e->meta_flags & CC_META_NO_XATTR) && (e->meta_flags & CC_META_PARTIAL)) ||
         ((e->meta_flags & (CC_META_EMBEDDED | CC_META_HEADER_PARTIAL)) &&
@@ -103,7 +103,7 @@ static int resolve_parent(struct cc_catalog *c, uint32_t id, struct cc_error *er
     }
     uint32_t cursor = id;
     char *suffix = NULL;
-    while (cursor != CC_NONE) {
+    while (cursor != CC_ROW_NONE) {
         struct cc_entry part;
         if (cc_read_entry(c, cursor, &part, &cursor, err)) {
             free(suffix);
@@ -137,7 +137,7 @@ int cc_row_meta(struct cc_catalog *c, uint64_t i, struct cc_entry *out, struct c
     if (cc_read_entry(c, (uint32_t)i, out, &parent, err)) {
         return -1;
     }
-    if (parent == CC_NONE) {
+    if (parent == CC_ROW_NONE) {
         return 0;
     }
     if (resolve_parent(c, parent, err)) {
@@ -241,7 +241,7 @@ static int path_index(struct cc_catalog *c, const char *path, uint32_t *row, str
     if (!cc_valid_path(path)) {
         return cc_fail(err, "Expected a safe relative path");
     }
-    uint32_t lo = 0, hi = c->disk.root_count, parent = CC_NONE;
+    uint32_t lo = 0, hi = c->disk.root_count, parent = CC_ROW_NONE;
     for (;;) {
         const char *slash = strchr(path, '/');
         size_t len = slash ? (size_t)(slash - path) : strlen(path);

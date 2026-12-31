@@ -159,10 +159,31 @@ with tempfile.TemporaryDirectory() as work:
     assert rows('archive-names', 'other')[0][1:3] == ['source', uid]
     names = rows('archive-names', 'other', uid, 'source/sub', '0', '1')
     assert names[0][3:7] == ['two', 'drive', 'current/sub/two', 'unchecked'], names
+    # Browser checks are explicit and page-limited. They never activate a
+    # portable index, and a detached ledger cannot supply a payload root.
+    arguments = [uid, 'source/sub', '0', '1', '--verify', names[-1][2]]
+    run('archive-names', 'portable.ccr', *arguments, expected=1)
+    run('archive-names', 'other', *arguments[:-1], uid, expected=1)
+    run('archive-names', 'other', uid, 'source/sub', '0', '101', '--verify', identity,
+        expected=1)
+    absent = run('archive-names', 'other', *arguments, expected=2).splitlines()
+    assert absent[0].split('\t')[9] == 'inaccessible' and absent[1].endswith('\t1\t1')
+    assert not Path('other/.ccurate/archive.ccr').exists()
     shutil.copytree('archive/current', 'other/current', copy_function=shutil.copy2)
     shutil.copy2('archive/extra', 'other/extra')
+    checked = rows('archive-names', 'other', *arguments)
+    assert checked[0][6] == 'unchecked' and checked[0][9] == 'matched'
+    assert not Path('other/.ccurate/archive.ccr').exists()
     run('archive-activate', 'other')
     run('audit', 'other')
+    current_file = Path('other/current/sub/two')
+    current_file.chmod(current_file.stat().st_mode ^ 0o100)
+    mismatch = run('archive-names', 'other', *arguments, expected=2)
+    assert mismatch.splitlines()[0].endswith('\tmetadata')
+    current_file.write_bytes(b'TWO')
+    mismatch = run('archive-names', 'other', *arguments, expected=2)
+    assert mismatch.splitlines()[0].endswith('\tcontent')
+    assert current_file.read_bytes() == b'TWO'
     assert rows('archive-names', 'other', uid, 'source/sub', '0', '1')[0][6] == 'recorded'
     run('archive-activate', 'other', expected=1)
     Path('bad.ccr').write_bytes(ledger.read_bytes()[:-1])

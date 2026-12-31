@@ -1,4 +1,4 @@
-"""Create a catalog on Linux, then check the exact same bytes on Windows."""
+"""Produce a catalog, project and closed ledger on Linux and read the same files on Windows."""
 
 import hashlib
 import os
@@ -60,6 +60,16 @@ def create(cli, directory):
         run(cli, "mkdir", project, "Blank")
         run(cli, "approve", project)
         shutil.copyfile(project, directory / "offline.ccp")
+        target = Path(work) / "archive"
+        target.mkdir()
+        subprocess.run([cli, "execute", project, target, "--interactive"], input=b"COPY\n",
+                       check=True, stdout=subprocess.PIPE, timeout=120)
+        before, after = "Pictures/Chosen/photo-299", "Pictures/Chosen/renamed-photo"
+        approval = run(cli, "archive-manage", project, target, "review-relocate", before, after)
+        run(cli, "archive-manage", project, target, "relocate", before, after, approval[0][1])
+        detached = Path(work) / "offline.ccr"
+        run(cli, "archive-index", target, detached)
+        shutil.copyfile(detached, directory / "offline.ccr")
     print("Created the offline fixture with real byte hashes, exclusions and POSIX names.")
 
 
@@ -121,6 +131,63 @@ def check_project(reader, directory):
     print("Detached project, virtual folders, origins, source totals and decisions passed.")
 
 
+def check_archive(reader, directory):
+    with tempfile.TemporaryDirectory() as work:
+        ledger = Path(work) / "Archive 🌷.ccr"
+        shutil.copyfile(directory / "offline.ccr", ledger)
+        pristine = ledger.read_bytes()
+        info = dict(run(reader, "archive-info", ledger))
+        assert len(info["publication"]) == 64 and len(info["archive"]) == 36
+        assert info["placements"] == info["completed"] == "305" and info["pending"] == "0"
+        assert info["files"] == "303" and info["directories"] == "2"
+        assert info["originals"] == "306" and info["mapping_events"] == "1"
+        assert run(reader, "--publication", info["publication"], "archive-verify", ledger) == [
+            ["Archive ledger verified"]]
+        run(reader, "--publication", "0" * 64, "archive-list", ledger, fail=True)
+        page = run(reader, "archive-list", ledger)
+        assert page[0] == ["page", "4", "0"] and page[3][1:2] == ["Pictures"]
+        assert page[3][4] == "implicit" and unquote_to_bytes(page[2][1]) == raw_path
+        assert run(reader, "archive-list", ledger, "Blank") == [["page", "0", "0"]]
+        nested = run(reader, "archive-list", ledger, "Pictures/Chosen", "124", "2")
+        assert nested[0] == ["page", "300", "124"]
+        assert nested[1][:2] == ["file", "Pictures/Chosen/photo-124"]
+        item = "Pictures/100%25.jpg"
+        details = dict(run(reader, "archive-show", ledger, item))
+        assert details["state"] == "complete" and details["SHA-512"] == digest
+        assert int(details["completed_unix"]) > 0 and details["recorded_origins"] == "3"
+        assert unquote_to_bytes(details["original"]).decode() == original
+        aliases = run(reader, "archive-origins", ledger, item)
+        assert aliases[0] == ["page", "3", "0"]
+        assert [x[1] for x in aliases[1:] if x[4] == "supplier"] == [details["supplier"]]
+        assert run(reader, "archive-origins", ledger, item, "1", "1")[1:] == aliases[2:3]
+        assert run(reader, "archive-repeats", ledger)[1][1:4] == [item, str(len(payload)), "3"]
+        assert run(reader, "archive-find", ledger, "other")[1][5] == "other"
+        moved = "Pictures/Chosen/renamed-photo"
+        old = "Pictures/Chosen/photo-299"
+        assert dict(run(reader, "archive-show", ledger, moved))["executed"] == old
+        assert run(reader, "archive-events", ledger)[1][:3] == ["move", old, moved]
+        totals = run(reader, "archive-sources", ledger)
+        assert totals[0] == ["page", "2", "0"]
+        assert sum(int(x[4]) for x in totals[1:]) == 306
+        assert sum(int(x[6]) for x in totals[1:]) == int(info["logical_bytes"])
+        run(reader, "archive-show", ledger, old, fail=True)
+        run(reader, "archive-list", ledger, "%2E%2E", fail=True)
+        run(reader, "archive-origins", ledger, item, "-1", "10", fail=True)
+        assert ledger.read_bytes() == pristine and len(list(Path(work).iterdir())) == 1
+        if os.name == "nt":
+            run(reader, "archive-info", f"{ledger}::$DATA", fail=True)
+        else:
+            link = ledger.with_suffix(".link")
+            link.symlink_to(ledger)
+            run(reader, "archive-info", link, fail=True)
+        damaged = bytearray(pristine)
+        damaged[len(damaged) // 2] ^= 1
+        for data in (pristine[:-1], pristine + b"!", damaged):
+            ledger.write_bytes(data)
+            run(reader, "archive-verify", ledger, fail=True)
+    print("Detached ledger decoding, mapping history and byte-exact aliases passed.")
+
+
 def check_native_scan(reader):
     with tempfile.TemporaryDirectory() as work:
         source = Path(work) / "Źródło"
@@ -171,6 +238,7 @@ def check(reader, directory):
     if os.name == "nt":
         check_native_scan(reader)
     check_project(reader, directory)
+    check_archive(reader, directory)
     with tempfile.TemporaryDirectory() as work:
         catalog = Path(work) / "Źródło Świnoujście 🗂.cci"
         local = Path(work) / "Kopia 🐸.dat"

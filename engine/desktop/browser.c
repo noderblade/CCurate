@@ -879,6 +879,7 @@ static void folder_pager(struct page *p, guint64 matches, guint64 total)
 struct list_row {
     GtkWidget *cells[file_column_count];
     char *path, *source;
+    char *dates[2];
 };
 
 static void free_row(gpointer data)
@@ -886,6 +887,8 @@ static void free_row(gpointer data)
     struct list_row *item = data;
     g_free(item->path);
     g_free(item->source);
+    g_free(item->dates[0]);
+    g_free(item->dates[1]);
     g_free(item);
 }
 
@@ -909,14 +912,41 @@ static char *directory_order(struct page *p)
     return g_strconcat(p->sort_key < 0 ? "-" : "", keys[ABS(p->sort_key) - 1], NULL);
 }
 
+static char *date_text(const char *ns, gboolean creation, gboolean detailed);
+
+/* Both dates already belong to this page. Replacing the complete folder
+ * on a display-only change drops keyboard focus and the user's draft text.
+ * A date sort is the one case where switching dates reorders the folder. */
 void toggle_file_date(struct page *p)
 {
     if (p->type != files)
         return;
     p->show_created = !p->show_created;
-    if (ABS(p->sort_key) == 2)
+    if (ABS(p->sort_key) == 2) {
         p->offset = 0;
-    render(p);
+        render(p);
+        return;
+    }
+    if (!p->table || !p->headings)
+        return;
+    for (GtkWidget *w = gtk_widget_get_first_child(p->headings); w;
+         w = gtk_widget_get_next_sibling(w)) {
+        GObject *header = g_object_get_data(G_OBJECT(w), "header");
+        if (header && GPOINTER_TO_INT(g_object_get_data(header, "column")) == 2) {
+            GtkWidget *text = gtk_button_get_child(GTK_BUTTON(header));
+            gtk_label_set_text(GTK_LABEL(text), p->show_created ? "CREATED" : "MODIFIED");
+            break;
+        }
+    }
+    for (GtkWidget *w = gtk_widget_get_first_child(p->table); w;
+         w = gtk_widget_get_next_sibling(w)) {
+        struct list_row *item = g_object_get_data(G_OBJECT(w), "row");
+        if (item) {
+            g_autofree char *stamp =
+                date_text(item->dates[!!p->show_created], p->show_created, FALSE);
+            gtk_label_set_text(GTK_LABEL(item->cells[1]), stamp);
+        }
+    }
 }
 
 static void swap_date(GtkWidget *button, gpointer data)
@@ -1096,9 +1126,15 @@ static void heading(struct page *p, int i, const char *title, int width)
                                                                   : "",
                                         NULL);
     GtkWidget *btn = stretch(action(cell, name, "small", G_CALLBACK(reordered), p));
-    gtk_widget_set_tooltip_text(
-        btn, p->type == files ? "Sort the whole folder. Click again to reverse. Folders stay first."
-                              : "Sort all matching results. Click again to reverse.");
+    const char *how = p->type == files
+                          ? "Sort the whole folder. Click again to reverse. Folders stay first."
+                          : "Sort all matching results. Click again to reverse.";
+    const char *meaning = i == 3   ? "Matching original paths, including repeats on one source."
+                          : i == 4 ? "Distinct matching sources. Letters refer to Project Explorer."
+                          : i == 1 && p->type == search ? "Source of the displayed path."
+                                                        : NULL;
+    g_autofree char *tip = meaning ? g_strdup_printf("%s\n%s", meaning, how) : g_strdup(how);
+    gtk_widget_set_tooltip_text(btn, tip);
     if (p->type == files && i == 1) {
         GtkWidget *switcher = action(cell, "⇄", "link", G_CALLBACK(swap_date), p);
         gtk_widget_set_tooltip_text(switcher, "Switch between modified and created time · Ctrl+T");
@@ -1806,6 +1842,46 @@ static void source_labels(struct page *p, GtkWidget *cell, guint index, const ch
     gtk_widget_set_tooltip_text(cell, tip->str);
 }
 
+/* Keep the applied scope readable even after editing a field without
+ * pressing Enter. Results and controls may refer to different text. */
+static void result_scope(struct page *p, gboolean no_rows)
+{
+    struct desk *d = p->desk;
+    if (p->type == files)
+        return;
+    if (*p->id) {
+        if (g_str_has_prefix(p->path, "@groups:")) {
+            g_auto(GStrv) parts = g_strsplit(p->path, ":", -1);
+            guint count = g_strv_length(parts) - 3;
+            caption(p->content, "sub",
+                    "Path and source counts reflect %u selected %s    /    Project · %u", count,
+                    count == 1 ? "catalog" : "catalogs", d->sources->len);
+            if (no_rows)
+                caption(p->content, "sub", "No verified groups match this comparison filter.");
+        } else {
+            caption(p->content, "sub",
+                    "Path and source counts reflect all available project catalogs.");
+            if (no_rows)
+                caption(p->content, "sub", "%s",
+                        *p->path
+                            ? "No verified overlap between these sources."
+                            : "No verified groups unique to this source remain outside the plan.");
+        }
+        return;
+    }
+    if (*p->path) {
+        GtkWidget *scope =
+            caption(p->content, "sub", "All catalogs    /    Applied    %s", p->path);
+        gtk_label_set_selectable(GTK_LABEL(scope), TRUE);
+        if (no_rows)
+            caption(p->content, "sub",
+                    "No matches in the available catalogs. Edit the search and press Enter.");
+    } else if (no_rows) {
+        caption(p->content, "sub",
+                "No verified nonempty content in the available project catalogs.");
+    }
+}
+
 static void listing(struct desk *d, struct page *p, char **lines, const char *error)
 {
     g_object_set_data(G_OBJECT(p->header), "directory-progress", NULL);
@@ -1831,22 +1907,13 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
     *result_count = matches;
     g_object_set_data_full(G_OBJECT(p->box), "result-count", result_count, g_free);
     lines++;
-    gboolean lower_bound =
-        p->type == files ? d->unavailable : page[4] && !strcmp(page[4], "partial-coverage");
+    gboolean lower_bound = p->type == files || (p->type == search && !*p->id && !*p->path)
+                               ? d->unavailable
+                               : page[4] && !strcmp(page[4], "partial-coverage");
     if (lower_bound)
         caption(p->content, "gold",
                 "Partial coverage. Counts include only the available catalogs.");
-    gboolean filtered = p->type == search && !*p->id && *p->path;
-    if (filtered) {
-        GtkWidget *scope =
-            caption(p->content, "sub", "All catalogs    /    Applied    %s", p->path);
-        gtk_label_set_selectable(GTK_LABEL(scope), TRUE);
-    }
-    if (p->type == search && *p->id) {
-        caption(p->content, "sub", "%s", g_str_has_prefix(p->path, "@groups:")
-            ? "Path and source counts reflect the selected catalogs."
-            : "Path and source counts reflect all available project catalogs.");
-    }
+    result_scope(p, matches == 0);
     p->headings = row(p->content, 8);
     heading(p, 0, "NAME", 160);
     if (p->type == search)
@@ -1966,8 +2033,10 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
             gtk_widget_set_tooltip_text(item->cells[7], tip);
         }
         if (!is_find) {
+            item->dates[0] = g_strdup(entry[8]);
+            item->dates[1] = g_strdup(entry[11]);
             g_autofree char *stamp =
-                date_text(entry[p->show_created ? 11 : 8], p->show_created, FALSE);
+                date_text(item->dates[!!p->show_created], p->show_created, FALSE);
             item->cells[1] = caption(line_box, "mono", "%s", stamp);
             gboolean partial = !strcmp(entry[10], "partial");
             gboolean unread = !strcmp(entry[1], "file") && !atoi(entry[4]);
@@ -2040,8 +2109,8 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
             gtk_widget_add_tick_callback(list, restore_scroll, target, g_free);
         return;
     }
-    if (!n)
-        caption(list, "sub", "No matching entries in this scope.");
+    if (!n && matches)
+        caption(list, "sub", "No entries on this page. Return to the first results.");
     folder_pager(p, matches, total);
     mark_state(p);
 }
@@ -2310,8 +2379,10 @@ static void catalog_details(struct page *p, GtkWidget *paths, char **file, char 
     if (partial)
         caption(paths, "gold", "Missing catalogs. Locations are a lower bound.");
     if (keyed) {
-        caption(paths, "strong", "%s    ·    %s    ·    %s paths on %s sources    ·    %s",
-                observed[1], size, file[5], file[6], planned ? "Planned" : "Outside plan");
+        caption(paths, "strong", "%s    ·    %s    ·    %s %s on %s %s    ·    %s",
+                observed[1], size, file[5], !strcmp(file[5], "1") ? "path" : "paths",
+                file[6], !strcmp(file[6], "1") ? "source" : "sources",
+                planned ? "Planned" : "Outside plan");
         GtkWidget *badges = caption(paths, "link", "Sources");
         source_labels(p, badges, 0, file[6], partial);
     } else {
@@ -2514,6 +2585,47 @@ static void cancel_folder(GtkWidget *button, gpointer data)
     gtk_button_set_label(GTK_BUTTON(button), "Stopping…");
 }
 
+/* Preserve the entire checked UUID list behind a compact heading. Long
+ * or repeated labels are unambiguous in the keyboard-accessible list. */
+static void scope_heading(struct page *p, const char *title, char **ids, const char *separator,
+                          GHashTable *by_id, gboolean context)
+{
+    guint count = g_strv_length(ids);
+    g_autoptr(GString) short_names = g_string_new(NULL);
+    g_autoptr(GString) names = g_string_new(NULL);
+    for (guint i = 0; i < count; ++i) {
+        char **source = g_hash_table_lookup(by_id, ids[i]);
+        g_autofree char *name = source ? display_path(source[label]) : g_strdup("?");
+        if (i < 3)
+            g_string_append_printf(short_names, "%s%s", i ? separator : "", name);
+        g_string_append_printf(names, "%s%s    /    %s", i ? "\n" : "", name, ids[i]);
+    }
+    if (count > 3)
+        g_string_append_printf(short_names, "   +%u", count - 3);
+    GtkWidget *widget =
+        caption(p->header, context ? "sub" : "strong", "%s    %s", title, short_names->str);
+    gtk_label_set_max_width_chars(GTK_LABEL(widget), context ? 40 : 32);
+    if (context)
+        stretch(widget);
+    if (count <= 3) {
+        gtk_widget_set_tooltip_text(widget, names->str);
+        return;
+    }
+    GtkWidget *menu = put(p->header, gtk_menu_button_new(), NULL);
+    g_autofree char *text = g_strdup_printf("%u sources", count);
+    gtk_menu_button_set_label(GTK_MENU_BUTTON(menu), text);
+    gtk_widget_set_tooltip_text(menu, "Show full source names and catalog IDs");
+    GtkWidget *popup = gtk_popover_new();
+    GtkWidget *list = caption(NULL, "mono", "%s", names->str);
+    gtk_label_set_ellipsize(GTK_LABEL(list), PANGO_ELLIPSIZE_NONE);
+    gtk_label_set_selectable(GTK_LABEL(list), TRUE);
+    gtk_widget_set_tooltip_text(list, NULL);
+    cc_menu_content(popup, list);
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popup);
+    if (context)
+        g_object_set_data(G_OBJECT(p->header), "comparison-sources", menu);
+}
+
 void browse(struct page *p)
 {
     struct desk *d = p->desk;
@@ -2577,7 +2689,11 @@ void browse(struct page *p)
         g_object_set_data_full(G_OBJECT(bar), "restore-scroll",
                                g_object_steal_data(G_OBJECT(p->box), "visit-scroll"), g_free);
         g_autofree char *location = display_path(p->path);
-        stretch(caption(bar, "strong", "%s    /    %s", s[label], location));
+        g_autofree char *filter = display_path(folder_filter(p));
+        GtkWidget *where =
+            stretch(caption(bar, "strong", "%s    /    %s%s%s", s[label], location,
+                            *filter ? "    ·    Applied name filter    /    " : "", filter));
+        g_object_set_data(G_OBJECT(bar), "applied-folder", where);
         GtkWidget *location_button = put(bar, gtk_menu_button_new(), NULL);
         gtk_menu_button_set_label(GTK_MENU_BUTTON(location_button), "Path");
         GtkWidget *popover = gtk_popover_new();
@@ -2607,7 +2723,11 @@ void browse(struct page *p)
             caption(p->content, "gold", "Invalid comparison scope");
             return;
         }
-        g_autoptr(GString) context = g_string_new(NULL);
+        g_autoptr(GHashTable) by_id = g_hash_table_new(g_str_hash, g_str_equal);
+        for (guint i = 0; i < d->sources->len; ++i) {
+            char **source = g_ptr_array_index(d->sources, i);
+            g_hash_table_insert(by_id, source[uuid], source);
+        }
         g_autoptr(GPtrArray) args = g_ptr_array_new();
         g_ptr_array_add(args, d->cli);
         g_ptr_array_add(args, "groups");
@@ -2619,31 +2739,22 @@ void browse(struct page *p)
         g_ptr_array_add(args, "--order");
         g_ptr_array_add(args, sort);
         for (guint i = 3; parts[i]; i++) {
-            char **source = lookup(d, parts[i]);
-            if (!source) {
+            if (!g_hash_table_contains(by_id, parts[i])) {
                 caption(p->content, "gold", "Comparison source unavailable");
                 return;
             }
-            if (i > 3)
-                g_string_append(context, ", ");
-            g_string_append(context, source[label]);
             g_ptr_array_add(args, parts[i]);
         }
         g_ptr_array_add(args, NULL);
         if (!strcmp(parts[1], "only") || !strcmp(parts[1], "contains") ||
             !strcmp(parts[1], "extra") || !strcmp(parts[1], "except")) {
             g_auto(GStrv) selected = g_strsplit(parts[2], ",", -1);
-            g_autoptr(GString) names = g_string_new(NULL);
-            for (guint i = 0; selected[i]; ++i) {
-                char **source = lookup(d, selected[i]);
-                if (i)
-                    g_string_append(names, !strcmp(parts[1], "except") ? " minus " : " + ");
-                g_string_append(names, source ? source[label] : "?");
-            }
-            const char *description = !strcmp(parts[1], "only") ? "Only" :
-                                      !strcmp(parts[1], "extra") ? "Also on others" :
-                                      !strcmp(parts[1], "except") ? "Difference" : "Contains";
-            caption(bar, "strong", "%s    %s", description, names->str);
+            const char *description = !strcmp(parts[1], "only")     ? "Only"
+                                      : !strcmp(parts[1], "extra")  ? "Also on others"
+                                      : !strcmp(parts[1], "except") ? "Difference"
+                                                                    : "Contains";
+            scope_heading(p, description, selected, !strcmp(parts[1], "except") ? " minus " : " + ",
+                          by_id, FALSE);
         } else if (!strcmp(parts[1], "unplanned")) {
             caption(bar, "strong", "Single source outside plan");
         } else {
@@ -2651,7 +2762,7 @@ void browse(struct page *p)
             caption(bar, "strong", "%s %s %s", minimum ? "At least" : "Exactly", parts[2],
                     minimum ? parts[1] + 4 : parts[1]);
         }
-        stretch(caption(bar, "sub", "Within    %s", context->str));
+        scope_heading(p, "Within", parts + 3, ", ", by_id, TRUE);
         report_menu(p, bar);
         submit(d, p, listing, (const char **)args->pdata);
     } else if (*p->id) {
@@ -2678,6 +2789,31 @@ void browse(struct page *p)
             g_autoptr(GString) expression = search_expression(p->path);
             request(d, p, listing, "search", d->project, expression->str, sort, offset, "100",
                     NULL);
+        } else if (d->unavailable) {
+            /* The ordinary project-wide command refuses an incomplete
+             * claim. Project known groups through the available catalogs
+             * and keep the expected denominator in view. */
+            g_autoptr(GPtrArray) args = g_ptr_array_new();
+            char *prefix[] = {d->cli, "groups", d->project, "min-sources", "1",
+                              offset, "100",    "--order",  sort};
+            for (guint i = 0; i < G_N_ELEMENTS(prefix); ++i)
+                g_ptr_array_add(args, prefix[i]);
+            guint available = 0;
+            for (guint i = 0; i < d->sources->len; ++i) {
+                char **source = g_ptr_array_index(d->sources, i);
+                if (g_strcmp0(source[field_count], "missing")) {
+                    ++available;
+                    g_ptr_array_add(args, source[uuid]);
+                }
+            }
+            caption(bar, "gold", "%u of %u catalogs available", available, d->sources->len);
+            if (!available) {
+                caption(p->content, "gold",
+                        "No catalog available. Locate a catalog to browse indexed content.");
+                return;
+            }
+            g_ptr_array_add(args, NULL);
+            submit(d, p, listing, (const char **)args->pdata);
         } else {
             caption(bar, "sub", "Distinct verified files");
             request(d, p, listing, "content", d->project, sort, offset, "100", NULL);

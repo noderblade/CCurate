@@ -31,13 +31,6 @@ int cc_sync(int fd)
     return 0;
 }
 
-bool cc_safe_dest(const char *rel)
-{
-    size_t n = sizeof(CC_CONTROL) - 1;
-    return rel && cc_valid_path(rel) &&
-           (strncmp(rel, CC_CONTROL, n) != 0 || (rel[n] && rel[n] != '/'));
-}
-
 /* Device and inode are ephemeral race checks only. They are never serialized. */
 static bool same_stat(const struct stat *a, const struct stat *b)
 {
@@ -468,18 +461,6 @@ static bool portable_names_match(int fd, const struct cc_entry *e)
     (void)e;
     return true;
 #endif
-}
-
-/* The destination supplies normal directory timestamps. A user-created
- * folder has no source dates, ownership or attributes to transplant. */
-void cc_new_folder_policy(struct cc_placement *item)
-{
-    item->count = 0;
-    *item->origins = (struct cc_origin){
-        .entry = {.kind = CC_DIR,
-                  .path = item->dest,
-                  .mode = S_IFDIR | 0700,
-                  .meta_flags = CC_META_LOCAL_OWNER | CC_META_NEW_FOLDER}};
 }
 
 /* A managed removal, recovery or recopy changes the containing directory

@@ -118,12 +118,16 @@ char **cc_running_scan(const struct page *p)
     return op ? op->args : NULL;
 }
 
-gboolean cc_attempt_running(struct desk *d, const char *file)
+GHashTable *cc_active_attempts(struct desk *d)
 {
-    for (struct operation *op = d->writer; op; op = op->next)
-        if (!g_strcmp0(file, cc_attempt_file(op->attempt)))
-            return TRUE;
-    return FALSE;
+    GHashTable *active = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    for (struct operation *op = d->writer; op; op = op->next) {
+        const char *file = cc_attempt_file(op->attempt);
+        if (file) {
+            g_hash_table_add(active, g_strdup(file));
+        }
+    }
+    return active;
 }
 
 static void stop_clicked(GtkWidget *button, gpointer data)

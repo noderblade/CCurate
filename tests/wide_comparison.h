@@ -41,6 +41,16 @@ static void check_adjacent_edge(struct page *graph)
     g_assert_cmpuint(g_strv_length(parts), ==, 73);
     while (!matches->table)
         pump("adjacent overlap");
+    GtkWidget *menu = g_object_get_data(G_OBJECT(matches->header), "comparison-sources");
+    g_assert_nonnull(menu);
+    g_assert_cmpstr(gtk_menu_button_get_label(GTK_MENU_BUTTON(menu)), ==, "70 sources");
+    GtkWidget *popup = GTK_WIDGET(gtk_menu_button_get_popover(GTK_MENU_BUTTON(menu)));
+    GtkWidget *list = cc_menu_get_content(popup);
+    const char *names = gtk_label_get_text(GTK_LABEL(list));
+    g_assert_nonnull(strstr(names, "Disk 70"));
+    g_assert_nonnull(strstr(names, last[uuid]));
+    g_assert_nonnull(
+        find_widget(matches->content, "Path and source counts reflect 70 selected", FALSE));
     GtkWidget *item = gtk_widget_get_first_child(matches->table);
     g_assert_nonnull(item);
     g_assert_nonnull(gtk_widget_get_next_sibling(item));
@@ -49,6 +59,41 @@ static void check_adjacent_edge(struct page *graph)
 
 /* The same graph must span more than one machine word and every matrix
  * block. Exercise actual GTK activation including the high-bit filter. */
+static gboolean has_coverage(GtkWidget *widget, const char *text)
+{
+    if (GTK_IS_LABEL(widget) && strstr(gtk_label_get_text(GTK_LABEL(widget)), text))
+        return TRUE;
+    for (GtkWidget *child = gtk_widget_get_first_child(widget); child;
+         child = gtk_widget_get_next_sibling(child)) {
+        if (has_coverage(child, text))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static void check_alias_counts(struct desk *d)
+{
+    char **first = g_ptr_array_index(d->sources, 0);
+    GtkWidget *stats = g_hash_table_lookup(d->stats, first[uuid]);
+    g_assert_nonnull(find_widget(stats, "Extra paths    6 paths", TRUE));
+    struct page *source = show(d, files, first[uuid], main_group);
+    GtkWidget *badge = await_widget(source, "10   A B C…", FALSE);
+    g_assert_nonnull(strstr(gtk_widget_get_tooltip_text(badge), "J    Disk 10"));
+    click(source, "distributed");
+    struct page *details = current(d, lower_group);
+    g_assert_nonnull(details);
+    await_widget(details, "Sources   A B C D E F G H I J", FALSE);
+    g_assert_true(has_coverage(details->content, "13 paths on 10 sources"));
+    close_tab(NULL, details);
+    click(source, "local-0");
+    details = current(d, lower_group);
+    g_assert_nonnull(details);
+    await_widget(details, "Sources   A", FALSE);
+    g_assert_true(has_coverage(details->content, "4 paths on 1 source"));
+    close_tab(NULL, details);
+    close_tab(NULL, source);
+}
+
 static void check_wide_comparison(struct desk *d)
 {
     const char *mode = g_getenv("CC_TEST_WIDE");
@@ -62,7 +107,20 @@ static void check_wide_comparison(struct desk *d)
             home->content, missing ? "69 of 70 catalogs available" : "0 of 70 catalogs available",
             FALSE));
         g_assert_null(find_widget(home->content, "ONE SOURCE, OUTSIDE THE PLAN", FALSE));
+        struct page *content = show(d, search, NULL, main_group);
+        if (absent) {
+            await_widget(content, "No catalog available", FALSE);
+        } else {
+            await_widget(content, "Partial coverage", FALSE);
+            g_assert_nonnull(find_widget(content->header, "69 of 70 catalogs available", FALSE));
+            GtkWidget *known = gtk_widget_get_first_child(content->table);
+            g_assert_nonnull(known);
+            g_assert_nonnull(gtk_widget_get_next_sibling(known));
+        }
+        close_tab(NULL, content);
     }
+    if (!missing && !absent)
+        check_alias_counts(d);
     struct page *graph = show(d, compare, NULL, main_group);
     if (absent) {
         await_widget(graph, "0 of 70 checked catalogs available", FALSE);
@@ -71,7 +129,7 @@ static void check_wide_comparison(struct desk *d)
     }
     GtkWidget *go = await_widget(graph, "Show block", TRUE);
     g_assert_nonnull(
-        find_widget(graph->content, missing ? "1 link shown" : "3 links shown", FALSE));
+        find_widget(graph->content, missing ? "46 links shown" : "48 links shown", FALSE));
     if (missing) {
         g_assert_nonnull(find_widget(graph->content, "69 of 70 checked catalogs available", FALSE));
         g_assert_null(find_widget(graph->content, "Only these two", TRUE));

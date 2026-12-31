@@ -4,26 +4,6 @@
 #include <dirent.h>
 #include <sys/statvfs.h>
 
-int cc_transfer_order(const char *a, const char *b)
-{
-    /* Sort descendants immediately after their parent, even before "foo!". */
-    const unsigned char *p = (const unsigned char *)a;
-    const unsigned char *q = (const unsigned char *)b;
-    while (*p && *p == *q) {
-        p++;
-        q++;
-    }
-    int left = *p == '/' ? 1 : (*p ? *p + 1 : 0);
-    int right = *q == '/' ? 1 : (*q ? *q + 1 : 0);
-    return left - right;
-}
-
-static int by_name(const void *x, const void *y)
-{
-    const struct cc_placement *const *a = x, *const *b = y;
-    return cc_transfer_order((*a)->dest, (*b)->dest);
-}
-
 static int by_origin(const void *x, const void *y)
 {
     const struct cc_origin *const *a = x, *const *b = y;
@@ -68,37 +48,6 @@ int cc_check_originals(const struct cc_placement **list, size_t n, struct cc_err
     }
     free(all);
     return rc;
-}
-
-static int by_content(const void *x, const void *y)
-{
-    const struct cc_placement *const *a = x, *const *b = y;
-    return cc_key_cmp(&(*a)->origins->entry.key, &(*b)->origins->entry.key);
-}
-
-int cc_check_unique(const struct cc_placement **list, size_t n, struct cc_error *err)
-{
-    qsort(list, n, sizeof(*list), by_content);
-    for (size_t i = 1; i < n; i++) {
-        const struct cc_entry *a = &list[i - 1]->origins->entry;
-        const struct cc_entry *b = &list[i]->origins->entry;
-        if (a->kind == CC_FILE && b->kind == CC_FILE && a->key.size &&
-            !cc_key_cmp(&a->key, &b->key)) {
-            return cc_fail(err, "Repeated nonempty output: %s and %s", list[i - 1]->dest,
-                           list[i]->dest);
-        }
-    }
-    qsort(list, n, sizeof(*list), by_name);
-    for (size_t i = 1; i < n; i++) {
-        size_t len = strlen(list[i - 1]->dest);
-        if (!strncmp(list[i - 1]->dest, list[i]->dest, len) &&
-            (!list[i]->dest[len] ||
-             (list[i]->dest[len] == '/' && list[i - 1]->origins->entry.kind != CC_DIR))) {
-            return cc_fail(err, "Conflicting output paths: %s and %s", list[i - 1]->dest,
-                           list[i]->dest);
-        }
-    }
-    return 0;
 }
 
 struct existing {
@@ -587,12 +536,12 @@ static int inspect(struct cc_book *book, const struct cc_placement *items, size_
     if (cc_active_job && log_only)
         fprintf(cc_output(), "Platform attributes kept only in provenance for %zu outputs.\n",
                 log_only);
-    qsort(list, n, sizeof(*list), by_name);
+    qsort(list, n, sizeof(*list), cc_placement_order);
     size_t total = n;
     for (size_t i = 0; i < book->count; i++) {
         struct cc_operation *op = book->ops + i;
         const struct cc_placement *p = &op->item;
-        const struct cc_placement **match = bsearch(&p, list, n, sizeof(*list), by_name);
+        const struct cc_placement **match = bsearch(&p, list, n, sizeof(*list), cc_placement_order);
         if (!match) {
             if (op->state != CC_COMPLETE) {
                 return cc_fail(err, "Resume or reconcile the pending output %s first", p->dest);

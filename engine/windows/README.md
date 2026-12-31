@@ -1,6 +1,6 @@
-# Offline projects and source catalogs on Windows
+# Source catalogs, offline projects and archive ledgers on Windows
 
-`ccurate-reader.exe` opens an existing CCurate project or source catalog without mounted sources or an attached destination. It shares the project wire format, plan validation, catalog decoder, integrity checks, Zstandard decompression and OpenSSL digest routines with the Linux engine.
+`ccurate-reader.exe` opens an existing CCurate project, source catalog or portable archive ledger without mounted sources or an attached destination. It shares the project wire format, plan validation, catalog decoder, integrity checks, Zstandard decompression and OpenSSL digest routines with the Linux engine.
 
 ## Run the prebuilt reader
 
@@ -36,9 +36,23 @@ Select **Browse** and choose a source catalog, then **Open catalog**. The first 
 
 Choose a saved project and select **Open project**. The first column shows the approval state saved in that file, notes, totals and recorded aliases. **Virtual output** opens the plan tree, including implicit parent directories. Select a planned file for its original, destination, hash and saved metadata. **Recorded originals** shows the preferred source name and alternate paths retained at approval. **Source contributions** compares the planned bytes, recorded origin counts, represented bytes and sole-source bytes. **Decisions** lists reviews, rejections, tags and collections. **Verify project** runs structural, checksum and plan validation entirely offline.
 
-**Find paths** searches the complete catalog or virtual output for literal, case-sensitive text. A project search includes recorded alternate names and gives one result per matching placement. **Repeated files** returns one representative per repeated nonempty content group in a catalog, or placements with several recorded origins in a project. Empty markers stay separate. CLI equivalents are `find CATALOG TEXT`, `repeats CATALOG`, `project-find PROJECT TEXT` and `project-repeats PROJECT`. Append `OFFSET LIMIT` to page results. Catalog searches accept up to 10,000 rows per request.
+Choose a closed portable archive index with **Open ledger**. Browse the recorded archive tree and choose a placement for its executed and current paths, supplier, timestamp, metadata and original names. **Recorded sources** shows which original sources supplied the recorded copies. **Mapping history** lists moves and removals. **Verify ledger** reads and checks the ledger alone. Use an attached archive on Linux for payload verification and restoration. Use a detached export from a quiescent archive rather than copying a live database.
+
+**Find paths** searches the complete catalog, archive index or virtual output for literal, case-sensitive text. A project search includes recorded alternate names and gives one result per matching placement. **Repeated files** returns one representative per repeated nonempty content group in a catalog, or placements with several recorded origins in a project. Empty markers stay separate. CLI equivalents are `find CATALOG TEXT`, `repeats CATALOG`, `project-find PROJECT TEXT` and `project-repeats PROJECT`. Append `OFFSET LIMIT` to page results. Catalog searches accept up to 10,000 rows per request.
 
 The interface calls the adjacent reader executable asynchronously. Each operation requires the publication opened initially. Reopen the file if it was replaced while browsing. File names that GTK cannot display safely appear in the reader's escaped form.
+
+### Example ledger commands
+
+~~~powershell
+.\out\ccurate-reader.exe archive-info offline.ccr
+.\out\ccurate-reader.exe archive-verify offline.ccr
+.\out\ccurate-reader.exe archive-list offline.ccr . 0 100
+.\out\ccurate-reader.exe archive-origins offline.ccr 'Pictures/100%25.jpg' 0 100
+.\out\ccurate-reader.exe archive-events offline.ccr 0 100
+~~~
+
+Path arguments use the escaped values printed by the reader. A literal percent sign is represented by <code>%25</code>. None of these commands opens a path from within the ledger.
 
 ## Build
 

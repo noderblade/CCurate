@@ -85,6 +85,20 @@ static void check_location_proposal(struct page *queue, const char *source_root,
 static void check_restore(struct page *physical, const char *target_path)
 {
     GObject *page_box = G_OBJECT(physical->box);
+    click(physical, "Verify this page");
+    click(physical, "Cancel page check");
+    await_widget(physical, "Page check cancelled", FALSE);
+    click(physical, "Show original names");
+    g_autofree char *physical_file = g_build_filename(target_path, "Sorted", "result-000", NULL);
+    g_autofree char *aside = g_strconcat(physical_file, ".aside", NULL);
+    g_assert_cmpint(rename(physical_file, aside), ==, 0);
+    click(physical, "Verify this page");
+    await_widget(physical, "Visible file mappings    /    100 checked    /    1 need attention", FALSE);
+    await_widget(physical, "Missing or inaccessible copy", FALSE);
+    g_assert_cmpint(rename(aside, physical_file), ==, 0);
+    click(physical, "Verify this page");
+    await_widget(physical, "Visible file mappings    /    100 checked    /    0 need attention", FALSE);
+    await_widget(physical, "Matches recorded facts", FALSE);
     g_autofree char *folder = g_strconcat(target_path, "-restore-test", NULL);
     g_autofree char *leaf = g_build_filename(folder, "private-000", NULL);
     g_autofree char *saved = g_strconcat(folder, "-saved", NULL);

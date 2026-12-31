@@ -7,6 +7,8 @@ void cc_reader_escape(const char *text);
 void cc_reader_field(const char *name, const char *value);
 int cc_reader_path(char *path, struct cc_error *err);
 int cc_reader_decimal(const char *text, uint64_t *value);
+int cc_read_archive(const char *file, const char *publication, const char *op, int n,
+                    char **args, struct cc_error *err);
 int cc_read_project(const char *file, const char *publication, const char *op, int n,
                     char **args, struct cc_error *err);
 

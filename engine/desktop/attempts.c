@@ -17,22 +17,28 @@ struct cc_attempt {
     gboolean saved;
 };
 
-enum { page_size = 12, record_limit = 1024 * 1024 };
+enum { CC_ATTEMPT_PAGE_SIZE = 12, CC_ATTEMPT_RECORD_LIMIT = 1024 * 1024 };
 
 static enum view route(const char *verb)
 {
-    if (!g_strcmp0(verb, "scan"))
+    if (!g_strcmp0(verb, "scan")) {
         return add_source;
-    if (!g_strcmp0(verb, "move-catalog") || !g_strcmp0(verb, "refresh") || !g_strcmp0(verb, "incremental") ||
-        !g_strcmp0(verb, "refresh-confirmed") || !g_strcmp0(verb, "retry"))
+    }
+    if (!g_strcmp0(verb, "move-catalog") || !g_strcmp0(verb, "refresh") ||
+        !g_strcmp0(verb, "incremental") || !g_strcmp0(verb, "refresh-confirmed") ||
+        !g_strcmp0(verb, "retry")) {
         return scan;
-    if (!g_strcmp0(verb, "execute") || !g_strcmp0(verb, "verify-migration"))
+    }
+    if (!g_strcmp0(verb, "execute") || !g_strcmp0(verb, "verify-migration")) {
         return jobs;
-    if (!g_strcmp0(verb, "audit-run") || !g_strcmp0(verb, "audit-plan"))
+    }
+    if (!g_strcmp0(verb, "audit-run") || !g_strcmp0(verb, "audit-plan")) {
         return integrity;
+    }
     if (!g_strcmp0(verb, "restore") || !g_strcmp0(verb, "audit") ||
-        !g_strcmp0(verb, "archive-inspect") || !g_strcmp0(verb, "archive-activate"))
+        !g_strcmp0(verb, "archive-inspect") || !g_strcmp0(verb, "archive-activate")) {
         return archive;
+    }
     return view_count;
 }
 
@@ -53,8 +59,9 @@ static char *get(GKeyFile *key, const char *name)
 struct cc_attempt *cc_attempt_new(struct desk *d, char **args)
 {
     enum view type = route(args[1]);
-    if (type == view_count || !d->log_path || !d->project || !*d->project)
+    if (type == view_count || !d->log_path || !d->project || !*d->project) {
         return NULL;
+    }
     struct cc_attempt *attempt = g_new0(struct cc_attempt, 1);
     attempt->dir = g_strconcat(d->log_path, ".attempts", NULL);
     g_autofree char *id = g_uuid_string_random();
@@ -70,9 +77,8 @@ struct cc_attempt *cc_attempt_new(struct desk *d, char **args)
         field(key, "uuid", args[3]);
         char **s = lookup(d, args[3]);
         g_autofree char *path = args[4] ? cc_display_path(args[4]) : NULL;
-        g_autofree char *subject = g_strdup_printf("%s    /    %s    %s",
-                                                    s ? s[label] : args[3], args[3],
-                                                    path ? path : "");
+        g_autofree char *subject = g_strdup_printf("%s    /    %s    %s", s ? s[label] : args[3],
+                                                   args[3], path ? path : "");
         field(key, "subject", subject);
     } else if (type == add_source) {
         g_autofree char *subject = g_strdup_printf("%s    /    %s", args[5], args[4]);
@@ -113,26 +119,30 @@ static gboolean save(struct cc_attempt *attempt, gboolean sync)
     gsize length = 0;
     g_autofree char *record = g_key_file_to_data(attempt->fields, &length, NULL);
     GFileSetContentsFlags flags = G_FILE_SET_CONTENTS_CONSISTENT;
-    if (sync)
+    if (sync) {
         flags |= G_FILE_SET_CONTENTS_DURABLE;
-    return length <= record_limit && private_folder(attempt->dir) &&
+    }
+    return length <= CC_ATTEMPT_RECORD_LIMIT && private_folder(attempt->dir) &&
            g_file_set_contents_full(attempt->file, record, length, flags, 0600, NULL);
 }
 
 void cc_attempt_start(struct cc_attempt *attempt)
 {
-    if (!attempt)
+    if (!attempt) {
         return;
+    }
     attempt->saved = (!g_mkdir(attempt->dir, 0700) || errno == EEXIST) && save(attempt, TRUE);
 }
 
 void cc_attempt_progress(struct cc_attempt *attempt, const char *line)
 {
-    if (!attempt || !attempt->saved)
+    if (!attempt || !attempt->saved) {
         return;
+    }
     gint64 now = g_get_monotonic_time();
-    if (now - attempt->checkpoint < 5 * G_TIME_SPAN_SECOND)
+    if (now - attempt->checkpoint < 5 * G_TIME_SPAN_SECOND) {
         return;
+    }
     attempt->checkpoint = now;
     field(attempt->fields, "last", line);
     save(attempt, FALSE);
@@ -140,10 +150,12 @@ void cc_attempt_progress(struct cc_attempt *attempt, const char *line)
 
 void cc_attempt_finish(struct cc_attempt *attempt, const char *failure, gboolean stopped)
 {
-    if (!attempt || !attempt->saved)
+    if (!attempt || !attempt->saved) {
         return;
+    }
     if (!failure) {
-        attempt->saved = private_folder(attempt->dir) && (!g_unlink(attempt->file) || errno == ENOENT);
+        attempt->saved =
+            private_folder(attempt->dir) && (!g_unlink(attempt->file) || errno == ENOENT);
         return;
     }
     field(attempt->fields, "status", stopped ? "Stopped" : "Needs review");
@@ -170,12 +182,12 @@ static GKeyFile *read_attempt(const char *file)
 {
 #ifdef G_OS_UNIX
     int fd = g_open(file, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0);
-    if (fd < 0)
+    if (fd < 0) {
         return NULL;
+    }
     struct stat st;
-    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
-        st.st_nlink != 1 || (st.st_mode & 0077) || st.st_size <= 0 ||
-        st.st_size > record_limit) {
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() || st.st_nlink != 1 ||
+        (st.st_mode & 0077) || st.st_size <= 0 || st.st_size > CC_ATTEMPT_RECORD_LIMIT) {
         close(fd);
         return NULL;
     }
@@ -184,8 +196,9 @@ static GKeyFile *read_attempt(const char *file)
     close(fd);
     g_autoptr(GKeyFile) key = g_key_file_new();
     if (length != st.st_size ||
-        !g_key_file_load_from_data(key, data, length, G_KEY_FILE_NONE, NULL))
+        !g_key_file_load_from_data(key, data, length, G_KEY_FILE_NONE, NULL)) {
         return NULL;
+    }
     return g_steal_pointer(&key);
 #else
     (void)file;
@@ -217,8 +230,9 @@ static void dismiss(GtkWidget *button, gpointer data)
 
 static void notice(GtkWidget *box, const char *style, const char *text)
 {
-    if (!text || !*text)
+    if (!text || !*text) {
         return;
+    }
     GtkWidget *line = caption(box, style, "%s", text);
     gtk_label_set_selectable(GTK_LABEL(line), TRUE);
     gtk_label_set_ellipsize(GTK_LABEL(line), PANGO_ELLIPSIZE_NONE);
@@ -238,8 +252,9 @@ static void historical(struct page *p, GtkWidget *box, const char *file, GKeyFil
     g_autofree char *cause = get(key, "cause");
     g_autofree char *line = get(key, "last");
     enum view type = route(action_name);
-    if (type == view_count)
+    if (type == view_count) {
         return;
+    }
     GtkWidget *card = column(box, 4);
     gtk_widget_add_css_class(card, "card");
     GtkWidget *buttons = row(card, 6);
@@ -250,10 +265,11 @@ static void historical(struct page *p, GtkWidget *box, const char *file, GKeyFil
         g_object_set_data_full(G_OBJECT(review), "record", g_key_file_ref(key),
                                (GDestroyNotify)g_key_file_unref);
     } else if (type == scan) {
-        if (lookup(d, id))
+        if (lookup(d, id)) {
             link_view(buttons, d, scan, id, "Review source", "link");
-        else
+        } else {
             caption(buttons, "sub", "Source no longer linked");
+        }
     } else if (type == jobs) {
         link_view(buttons, d, output, NULL, "Review the plan", "link");
     } else {
@@ -264,8 +280,8 @@ static void historical(struct page *p, GtkWidget *box, const char *file, GKeyFil
     gtk_widget_set_tooltip_text(ack, "Hide this attempt only. No project or disk changes.");
     g_object_set_data_full(G_OBJECT(ack), "file", g_strdup(file), g_free);
     notice(card, "mono", subject);
-    notice(card, "gold", *cause ? cause
-                                : "Check other windows and review the current state before retrying.");
+    notice(card, "gold",
+           *cause ? cause : "Check other windows and review the current state before retrying.");
     if (*line) {
         g_autofree char *text = g_strdup_printf("Progress sample    /    %s", line);
         notice(card, "sub", text);
@@ -300,48 +316,126 @@ const char *cc_attempt_file(const struct cc_attempt *attempt)
     return attempt ? attempt->file : NULL;
 }
 
+/* Copy the active paths before dispatch. The worker enumerates only local
+ * notice files, retains one page of records and never dereferences GTK.
+ * A project switch, redraw or changed offset invalidates its reply. */
+struct notice_page {
+    GWeakRef page, box;
+    char *dir;
+    guint generation, offset, total;
+    GHashTable *active;
+    char *files[CC_ATTEMPT_PAGE_SIZE];
+    GKeyFile *records[CC_ATTEMPT_PAGE_SIZE];
+};
+
+static void free_notice_page(gpointer data)
+{
+    struct notice_page *history = data;
+    for (guint i = 0; i < CC_ATTEMPT_PAGE_SIZE; ++i) {
+        g_free(history->files[i]);
+        g_clear_pointer(&history->records[i], g_key_file_unref);
+    }
+    g_weak_ref_clear(&history->page);
+    g_weak_ref_clear(&history->box);
+    g_hash_table_unref(history->active);
+    g_free(history->dir);
+    g_free(history);
+}
+
+static void load_notices(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+    (void)source;
+    (void)cancel;
+    struct notice_page *history = data;
+    g_autoptr(GDir) listing =
+        private_folder(history->dir) ? g_dir_open(history->dir, 0, NULL) : NULL;
+    g_autoptr(GPtrArray) items = g_ptr_array_new_with_free_func(g_free);
+    const char *name;
+    while (listing && (name = g_dir_read_name(listing))) {
+        if (strlen(name) != 53 || name[16] != '-' || !g_uuid_string_is_valid(name + 17)) {
+            continue;
+        }
+        g_autofree char *file = g_build_filename(history->dir, name, NULL);
+        if (!g_hash_table_contains(history->active, file)) {
+            g_ptr_array_add(items, g_steal_pointer(&file));
+        }
+    }
+    g_ptr_array_sort(items, newest);
+    history->total = items->len;
+    if (history->offset >= history->total) {
+        history->offset = 0;
+    }
+    for (guint i = 0; i < MIN(history->total - history->offset, CC_ATTEMPT_PAGE_SIZE); ++i) {
+        const char *file = g_ptr_array_index(items, history->offset + i);
+        history->files[i] = g_strdup(file);
+        history->records[i] = read_attempt(file);
+    }
+    g_task_return_boolean(task, TRUE);
+}
+
+static void display_notices(GObject *source, GAsyncResult *result, gpointer data)
+{
+    (void)source;
+    (void)data;
+    GTask *task = G_TASK(result);
+    struct notice_page *history = g_task_get_task_data(task);
+    g_autoptr(GObject) page = g_weak_ref_get(&history->page);
+    g_autoptr(GObject) container = g_weak_ref_get(&history->box);
+    if (!page || !container || !gtk_widget_get_root(GTK_WIDGET(container)) ||
+        g_object_get_data(page, "attempt-list") != container ||
+        g_object_get_data(container, "load") != history) {
+        return;
+    }
+    g_object_set_data(container, "load", NULL);
+    struct page *p = g_object_get_data(page, "page");
+    if (!p || p->desk->generation != history->generation || !history->total) {
+        return;
+    }
+    guint offset = history->offset;
+    g_object_set_data(page, "attempt-offset", GUINT_TO_POINTER(offset));
+    GtkWidget *box = GTK_WIDGET(container);
+    GtkWidget *line = row(box, 6);
+    guint count = MIN(history->total - offset, CC_ATTEMPT_PAGE_SIZE);
+    stretch(caption(line, "small", "PAST ATTEMPTS    /    %u–%u of %u", offset + 1, offset + count,
+                    history->total));
+    if (offset >= CC_ATTEMPT_PAGE_SIZE) {
+        page_button(line, p, "Newer", offset - CC_ATTEMPT_PAGE_SIZE);
+    }
+    if (offset + count < history->total) {
+        page_button(line, p, "Older", offset + count);
+    }
+    notice(box, "sub",
+           "Local notices can include earlier failures since resolved. "
+           "The current project and live verification determine what remains.");
+    g_autoptr(GHashTable) active = cc_active_attempts(p->desk);
+    for (guint i = 0; i < count; ++i) {
+        if (g_hash_table_contains(active, history->files[i])) {
+            continue;
+        }
+        if (history->records[i]) {
+            historical(p, box, history->files[i], history->records[i]);
+        } else {
+            notice(box, "gold", "An earlier job notice could not be read.");
+        }
+    }
+}
+
 void cc_attempt_list(struct page *p, GtkWidget *box)
 {
     struct desk *d = p->desk;
     g_object_set_data(G_OBJECT(p->box), "attempt-list", box);
-    if (!d->log_path || !*d->project)
+    if (!d->log_path || !*d->project) {
         return;
-    g_autofree char *dir = g_strconcat(d->log_path, ".attempts", NULL);
-    if (!private_folder(dir))
-        return;
-    g_autoptr(GDir) listing = g_dir_open(dir, 0, NULL);
-    if (!listing)
-        return;
-    g_autoptr(GPtrArray) items = g_ptr_array_new_with_free_func(g_free);
-    const char *name;
-    while ((name = g_dir_read_name(listing))) {
-        if (strlen(name) != 53 || name[16] != '-' || !g_uuid_string_is_valid(name + 17))
-            continue;
-        g_autofree char *file = g_build_filename(dir, name, NULL);
-        if (!cc_attempt_running(d, file))
-            g_ptr_array_add(items, g_steal_pointer(&file));
     }
-    if (!items->len)
-        return;
-    g_ptr_array_sort(items, newest);
-    guint offset = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(p->box), "attempt-offset"));
-    if (offset >= items->len)
-        offset = 0;
-    GtkWidget *line = row(box, 6);
-    stretch(caption(line, "small", "PAST ATTEMPTS    /    %u–%u of %u", offset + 1,
-                    MIN(items->len, offset + page_size), items->len));
-    if (offset >= page_size)
-        page_button(line, p, "Newer", offset - page_size);
-    if (offset + page_size < items->len)
-        page_button(line, p, "Older", offset + page_size);
-    notice(box, "sub", "Local notices can include earlier failures since resolved. "
-                       "The current project and live verification determine what remains.");
-    for (guint i = offset; i < items->len && i < offset + page_size; ++i) {
-        const char *file = g_ptr_array_index(items, i);
-        g_autoptr(GKeyFile) key = read_attempt(file);
-        if (key)
-            historical(p, box, file, key);
-        else
-            notice(box, "gold", "An earlier job notice could not be read.");
-    }
+    struct notice_page *history = g_new0(struct notice_page, 1);
+    g_weak_ref_init(&history->page, G_OBJECT(p->box));
+    g_weak_ref_init(&history->box, G_OBJECT(box));
+    history->offset = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(p->box), "attempt-offset"));
+    history->generation = d->generation;
+    history->dir = g_strconcat(d->log_path, ".attempts", NULL);
+    history->active = cc_active_attempts(d);
+    g_object_set_data(G_OBJECT(box), "load", history);
+    g_autoptr(GTask) task = g_task_new(NULL, NULL, display_notices, NULL);
+    g_task_set_task_data(task, history, free_notice_page);
+    g_task_run_in_thread(task, load_notices);
 }

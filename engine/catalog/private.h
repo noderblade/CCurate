@@ -17,7 +17,7 @@
 #define CC_DESC 64u
 #define CC_PREFIX 16u
 #define CC_ENTRY_SIZE 64u
-#define CC_NONE UINT32_MAX
+#define CC_ROW_NONE UINT32_MAX
 #define CC_LIMIT (1u << 30)
 #define CC_DATA 1u
 #define CC_DIGEST 2u

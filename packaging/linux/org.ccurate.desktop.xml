@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-ccurate-project">
+    <comment>CCurate project</comment>
+    <icon name="org.ccurate.desktop"/>
+    <glob pattern="*.ccp" weight="30"/>
+    <magic priority="75">
+      <match type="string" value="CCPROJ\003\000" offset="0"/>
+    </magic>
+  </mime-type>
+</mime-info>

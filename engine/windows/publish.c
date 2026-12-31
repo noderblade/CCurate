@@ -75,6 +75,14 @@ static bool separate(HANDLE root, HANDLE parent)
     return safe;
 }
 
+static bool still_resolved(HANDLE directory, const wchar_t *base)
+{
+    wchar_t *now = resolved(directory, VOLUME_NAME_DOS);
+    bool same = now && !wcscmp(now, base);
+    free(now);
+    return same;
+}
+
 static bool remove_on_close(HANDLE h, bool remove_file)
 {
     FILE_DISPOSITION_INFO policy = {.DeleteFile = remove_file};
@@ -90,7 +98,9 @@ FILE *cc_catalog_scratch(const struct cc_builder *b)
     if (cc_uuid(uuid, NULL)) {
         return NULL;
     }
-    wchar_t *name = cc_windows_path(uuid);
+    char basename[64];
+    snprintf(basename, sizeof(basename), ".ccurate-scan-%s.tmp", uuid);
+    wchar_t *name = cc_windows_path(basename);
     wchar_t *path = name ? cc_windows_join(b->scratch_dir, name) : NULL;
     free(name);
     if (!path) {
@@ -176,7 +186,9 @@ static int write_catalog(struct cc_builder *b, HANDLE root, HANDLE parent, const
     }
     if (!GetFileInformationByHandleEx(root, FileBasicInfo, &after, sizeof(after)) ||
         before.ChangeTime.QuadPart != after.ChangeTime.QuadPart ||
-        before.LastWriteTime.QuadPart != after.LastWriteTime.QuadPart || !separate(root, parent)) {
+        before.LastWriteTime.QuadPart != after.LastWriteTime.QuadPart ||
+        !still_resolved(root, base) || !still_resolved(parent, b->scratch_dir) ||
+        !separate(root, parent)) {
         return cc_fail(err, "Source or catalog directory changed before publication");
     }
     return publish(b->dest, destination, err);

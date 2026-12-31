@@ -81,7 +81,7 @@ static uint8_t attribute_failure(uint8_t cause)
     return errno == EACCES || errno == EPERM ? CC_ATTR_DENIED : cause;
 }
 
-static uint8_t attributes(int fd, struct cc_entry *e)
+static uint8_t attributes(int fd, struct cc_entry *e, size_t limit)
 {
 #if defined(__linux__) || defined(__APPLE__)
 #ifdef __APPLE__
@@ -111,16 +111,21 @@ static uint8_t attributes(int fd, struct cc_entry *e)
     }
     for (char *p = keys; p < keys + len; p += strlen(p) + 1) {
         size_t n = strlen(p);
-        if (cc_alternate_stream(p, n))
+        if (cc_alternate_stream(p, n)) {
             continue;
+        }
         ssize_t size = read_key(fd, p, NULL, 0);
         if (size < 0) {
-            rc = attribute_failure(CC_ATTR_VALUE);
-            goto done;
+            if (rc == CC_ATTR_OK) {
+                rc = attribute_failure(CC_ATTR_VALUE);
+            }
+            continue;
         }
-        if ((uint64_t)size + 8 + n + e->metadata_size > CC_FRAME_MAX) {
-            rc = CC_ATTR_LIMIT;
-            goto done;
+        if ((uint64_t)size + 8 + n + e->metadata_size > limit) {
+            if (rc == CC_ATTR_OK) {
+                rc = CC_ATTR_LIMIT;
+            }
+            continue;
         }
         size_t next = 8 + n + (size_t)size + e->metadata_size;
         uint8_t *data = realloc(e->metadata, next);
@@ -135,25 +140,33 @@ static uint8_t attributes(int fd, struct cc_entry *e)
         memcpy(data + 8, p, n);
         actual = read_key(fd, p, data + 8 + n, (size_t)size);
         if (actual != size) {
-            rc = actual < 0 ? attribute_failure(CC_ATTR_VALUE) : CC_ATTR_CHANGED;
-            goto done;
+            if (rc == CC_ATTR_OK) {
+                rc = actual < 0 ? attribute_failure(CC_ATTR_VALUE) : CC_ATTR_CHANGED;
+            }
+            continue;
         }
         e->metadata_size = next;
     }
-    rc = 0;
 done:
     free(keys);
     return rc;
 #else
     (void)fd;
+    (void)limit;
     e->meta_flags |= CC_META_NO_XATTR;
     return CC_ATTR_OK;
 #endif
 }
 
-static void capture_attributes(int fd, struct cc_entry *e)
+static void capture_attributes(const struct cc_builder *b, int fd, struct cc_entry *e)
 {
-    e->attribute_issue = attributes(fd, e);
+    /* Optional fields cannot consume space reserved for the remaining
+     * names, stable observations and header trailers in this frame. */
+    size_t entries = CC_FRAME - (b ? b->frame_rows : 0);
+    size_t reserve = entries * (CC_ENTRY_SIZE + 1024 + CC_TAG_BYTES);
+    size_t used = b ? b->length : 4 * CC_FRAME;
+    size_t limit = used + reserve < CC_FRAME_MAX ? CC_FRAME_MAX - used - reserve : 0;
+    e->attribute_issue = attributes(fd, e, limit);
     if (e->attribute_issue) {
         e->meta_flags |= CC_META_PARTIAL;
         cc_progress("Incomplete extended metadata for %s. File bytes are checked separately.\n",
@@ -230,7 +243,7 @@ static int file_read(struct scan *s, int parent, const char *name, const struct 
                      struct cc_entry *e, struct cc_error *err)
 {
     s->unstable = false;
-    s->reuse_row = CC_NONE;
+    s->reuse_row = CC_ROW_NONE;
     int flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
 #ifdef O_NOATIME
     int fd = openat(parent, name, flags | O_NOATIME);
@@ -270,9 +283,9 @@ static int file_read(struct scan *s, int parent, const char *name, const struct 
         e->meta_flags |= CC_META_PARTIAL;
         goto done;
     }
-    capture_attributes(fd, e);
+    capture_attributes(s->builder, fd, e);
     bool reuse = false;
-    uint32_t retained = CC_NONE;
+    uint32_t retained = CC_ROW_NONE;
     uint8_t hint = 0;
     struct cc_key key = {0};
     if (s->old && !s->force) {
@@ -286,7 +299,7 @@ static int file_read(struct scan *s, int parent, const char *name, const struct 
         }
         if (!found && prior.verified && prior.key.size == e->key.size &&
             prior.mtime_ns == e->mtime_ns && prior.ctime_ns == e->ctime_ns) {
-            retained = mapped ? prior.row : CC_NONE;
+            retained = mapped ? prior.row : CC_ROW_NONE;
             key = prior.key;
             hint = prior.format_hint;
             cc_reuse_fields(&prior, e, fd);
@@ -545,7 +558,7 @@ static int observe(struct scan *s, int fd, const char *name, struct cc_error *er
             cc_fail(err, "Incomplete directory observation at %s", e.path);
             goto done;
         }
-        capture_attributes(child, &e);
+        capture_attributes(s->builder, child, &e);
         close(child);
     } else if (S_ISREG(st.st_mode)) {
         e.kind = CC_FILE;
@@ -577,7 +590,7 @@ static int observe(struct scan *s, int fd, const char *name, struct cc_error *er
         if (s->unstable) {
             cc_progress("Still changing. Pending verification for %s\n", e.path);
         }
-        if (s->reuse_row != CC_NONE) {
+        if (s->reuse_row != CC_ROW_NONE) {
             ++s->previous;
             ++s->retained;
             s->evidence = true;
@@ -592,7 +605,7 @@ static int observe(struct scan *s, int fd, const char *name, struct cc_error *er
     } else {
         e.kind = CC_SPECIAL;
     }
-    if (e.kind == CC_FILE && s->reuse_row != CC_NONE) {
+    if (e.kind == CC_FILE && s->reuse_row != CC_ROW_NONE) {
         struct cc_entry retained = e;
         retained.path = (char *)name;
         retained.row = s->reuse_row;
@@ -834,7 +847,7 @@ static int selected_directory(struct scan *s, uint32_t parent, const char *name,
     }
     struct cc_entry e = {.kind = CC_DIR, .path = (char *)b->folder};
     record_stat(fd, ".", b->folder_snapshot, &e);
-    capture_attributes(fd, &e);
+    capture_attributes(b, fd, &e);
     close(fd);
     int rc = enqueue(s, &b->folder_snapshot, b->folder, (uint32_t)b->info.rows, err);
     if (!rc)
@@ -869,13 +882,13 @@ static int scan_folder(struct scan *s, struct cc_error *err)
             return cc_fail(err, "Folder refresh cancelled");
         if (cc_read_entry(s->old, i, &e, &parent, err))
             return -1;
-        if (parent != CC_NONE && map[parent] == CC_NONE) {
+        if (parent != CC_ROW_NONE && map[parent] == CC_ROW_NONE) {
             s->prior_files += e.kind == CC_FILE;
             cc_entry_clear(&e);
             continue;
         }
-        uint32_t target = parent == CC_NONE ? CC_NONE : map[parent];
-        while (target != CC_NONE && s->head && s->head->row < target) {
+        uint32_t target = parent == CC_ROW_NONE ? CC_ROW_NONE : map[parent];
+        while (target != CC_ROW_NONE && s->head && s->head->row < target) {
             if (list_directory(s, err)) {
                 cc_entry_clear(&e);
                 return -1;
@@ -938,7 +951,7 @@ int cc_scan_inventory(struct cc_builder *b, struct cc_catalog *old, bool force,
             return -1;
         }
     }
-    int rc = b->folder ? scan_folder(&s, err) : enqueue(&s, &st, "", CC_NONE, err);
+    int rc = b->folder ? scan_folder(&s, err) : enqueue(&s, &st, "", CC_ROW_NONE, err);
     while (s.head) {
         if (!rc) {
             rc = list_directory(&s, err);

@@ -34,7 +34,7 @@ media_pkgs := gio-2.0 gdk-pixbuf-2.0 poppler-glib libarchive libavcodec libavfor
 programs := $(addprefix $(OUT)/,ccurate ccurate-gui ccurate-media)
 .PHONY: all gui cli media clean check check-gui check-fault bench install package
 ifeq ($(OS),Windows_NT)
-# Windows exposes source catalogs through a native command and a read-only desktop.
+# Windows builds its native scanner and offline reader beside the GTK workspace.
 all: gui reader
 else
 all: cli gui media
@@ -128,12 +128,20 @@ check-gui: all
 	GSK_RENDERER=cairo GTK_A11Y=none $(OUT)/ccurate-gui --smoke
 bench: $(OUT)/catalog-scale
 	$(OUT)/catalog-scale $(SCALE) $(SOURCES)
+ifeq ($(shell uname -s),Linux)
+install: install-desktop
+.PHONY: install-desktop
+install-desktop:
+	install -Dm644 packaging/linux/org.ccurate.desktop.desktop "$(DESTDIR)$(PREFIX)/share/applications/org.ccurate.desktop.desktop"
+	install -Dm644 packaging/linux/org.ccurate.desktop.svg "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/org.ccurate.desktop.svg"
+	install -Dm644 packaging/linux/org.ccurate.desktop.xml "$(DESTDIR)$(PREFIX)/share/mime/packages/org.ccurate.desktop.xml"
+endif
 install: all
 	install -d "$(DESTDIR)$(PREFIX)/bin"
 	install -m 755 $(programs) "$(DESTDIR)$(PREFIX)/bin/"
 package: all
 	mkdir -p dist
-	tar -czf dist/ccurate-$(shell uname -s)-$(shell uname -m).tar.gz README.md THIRD_PARTY.md docs/nextgen engine/catalog/FORMAT.md engine/project/FORMAT.md engine/windows/README.md -C $(OUT) $(notdir $(programs))
+	tar -czf dist/ccurate-$(shell uname -s)-$(shell uname -m).tar.gz README.md THIRD_PARTY.md packaging/linux docs/nextgen engine/catalog/FORMAT.md engine/project/FORMAT.md engine/windows/README.md -C $(OUT) $(notdir $(programs))
 clean:
 	$(RM) -r -- "$(OUT)"
 -include $(core:.o=.d) $(cli:.o=.d) $(desktop:.o=.d) $(media:.o=.d)

@@ -240,7 +240,7 @@ int cc_catalog_open(const char *file, struct cc_catalog **out, struct cc_error *
         return -1;
     }
     memset(c->cached, 0xff, sizeof(c->cached));
-    c->frame_index = c->parent_id = CC_NONE;
+    c->frame_index = c->parent_id = CC_ROW_NONE;
     if (read_manifest(c, err)) {
         cc_catalog_close(c);
         return -1;
@@ -299,7 +299,7 @@ int cc_catalog_verify(struct cc_catalog *c, struct cc_error *err)
     }
     v->fd = dup(c->fd);
     memset(v->cached, 0xff, sizeof(v->cached));
-    v->frame_index = v->parent_id = CC_NONE;
+    v->frame_index = v->parent_id = CC_ROW_NONE;
     int rc = read_manifest(v, err);
     if (!rc) {
         if (strcmp(v->info.token, c->info.token) || strcmp(v->info.uuid, c->info.uuid)) {

@@ -82,7 +82,7 @@ static int refill_retained(struct run *r, struct cc_error *err)
         if (row >= old->info.rows)
             return cc_fail(err, "Invalid retained digest reference");
         row = r->source->positions[row];
-        if (row != CC_NONE)
+        if (row != CC_ROW_NONE)
             r->batch[r->n++] = (struct cc_item){.key = g->key, .row = row};
     }
     return 0;

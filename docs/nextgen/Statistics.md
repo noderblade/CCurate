@@ -9,6 +9,10 @@ Choose **Statistics** in Project Explorer for project totals. Press **Ctrl+Alt+B
 
 ## Reading the numbers
 
+In Project Explorer, expand a source to see its scan date, verified file count and project coverage. The menu beside **Sources** switches between **Both**, **Sizes** and **Counts** without reloading the catalogs. This choice follows the saved workspace. File and extra-path counts refer to paths. Distinct, shared and exclusive counts refer to content groups.
+
+The **All content** view still shows verified groups when some catalogs are missing. Its header states the available and expected catalog counts. Membership and path counts are lower bounds. A result tab keeps the comparison selection that created it. Use its source-count menu for the full list of labels and IDs when several sources are selected.
+
 Click a nonzero row to open its contributors in a separate pinned tab. Pages contain at most 100 entries. A group has one representative. Open it to see aliases, including locations on offline sources. Explorer rows use the entire project even when the comparison view has its own source selection. A local extra path is an additional verified occurrence after the first on that source.
 
 Logical bytes include repeated, empty and unverified files. Distinct content, sharing and plan coverage use verified nonempty content with matching length and SHA-512. An empty marker has its own placement identity. Unknown paths never count as duplicates. Coverage elsewhere describes matching bytes on another source. It does not imply a matching directory structure, donor eligibility or a readable copy. Missing catalogs make the observed counts partial.

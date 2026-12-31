@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=CCurate
+GenericName=Offline file catalog
+Comment=Compare disk catalogs and plan a verified archive
+Exec=ccurate-gui %f
+TryExec=ccurate-gui
+Icon=org.ccurate.desktop
+Terminal=false
+Categories=Utility;FileTools;GTK;
+Keywords=catalog;disk;duplicates;archive;storage;
+MimeType=application/x-ccurate-project;

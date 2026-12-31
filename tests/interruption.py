@@ -41,12 +41,39 @@ struct dirent64 *__wrap_readdir64(DIR *dir)
     return item;
 }
 
+ssize_t __real_fgetxattr(int fd, const char *key, void *data, size_t length);
+ssize_t __wrap_fgetxattr(int fd, const char *key, void *data, size_t length)
+{
+    const char *fault = getenv("CC_TEST_SCAN_ATTR");
+    if (fault && !strcmp(key, "user.unavailable")) {
+        if (!strcmp(fault, "limit")) {
+            return 16 * 1024 * 1024 - 128;
+        }
+        errno = EACCES;
+        return -1;
+    }
+    if (fault && !strcmp(key, "user.available")) {
+        if (length >= 3) {
+            memcpy(data, "yes", 3);
+        }
+        return 3;
+    }
+    return __real_fgetxattr(fd, key, data, length);
+}
+
 ssize_t __real_flistxattr(int fd, char *keys, size_t length);
 ssize_t __wrap_flistxattr(int fd, char *keys, size_t length)
 {
     struct stat s;
     const char *fault = getenv("CC_TEST_SCAN_ATTR");
     if (fault && !fstat(fd, &s) && S_ISREG(s.st_mode) && s.st_size == 17) {
+        if (!strcmp(fault, "partial") || !strcmp(fault, "limit")) {
+            const char names[] = "user.unavailable\0user.available";
+            if (length >= sizeof(names)) {
+                memcpy(keys, names, sizeof(names));
+            }
+            return sizeof(names);
+        }
         if (!strcmp(fault, "disconnect")) {
             if (rename("source", "removed") || mkdir("source", 0700)) {
                 _exit(80);
@@ -140,7 +167,7 @@ def wrapped_cli():
                                 'none', str(out / 'engine/cli/main.o'), str(out / 'libccurate.a'),
                                 '-Wl,--wrap=cc_verify_observation', '-Wl,--wrap=cc_verify_fd',
                                 '-Wl,--wrap=cc_discard', '-Wl,--wrap=cc_sync',
-                                '-Wl,--wrap=flistxattr', '-Wl,--wrap=readdir64',
+                                '-Wl,--wrap=fgetxattr', '-Wl,--wrap=flistxattr', '-Wl,--wrap=readdir64',
                                 '-Wl,--wrap=linkat', '-Wl,--wrap=fchmod', '-lcrypto', '-lzstd',
                                 '-lm', '-pthread', '-o', 'interrupt']
     subprocess.run(cmd, check=True, input=wrappers.encode(), timeout=60)
@@ -173,6 +200,12 @@ def interrupted_scan(tool):
         issue, = rows('unverified', 'session', identifier, '0', '--details')
         assert issue[:4] == ['metadata', '17', 'a', 'Verified'] and 'denied' in issue[4], issue
         assert rows('retry', 'session', identifier, 'a') == [['resolved', '1', '0']]
+        for fault, reason in [('partial', 'denied'), ('limit', 'limit')]:
+            refresh('CC_TEST_SCAN_ATTR', fault, 0)
+            issue, = rows('unverified', 'session', identifier, '0', '--details')
+            assert issue[3] == 'Verified' and reason in issue[4], issue
+            facts = rows('locations', 'session', identifier, 'a', '0', '1', '--embedded')
+            assert ['attribute', 'binary', 'user.available', '3 bytes', '796573'] in facts, facts
         refresh('CC_TEST_SCAN_ATTR', 'unsupported', 0)
         assert not rows('unverified', 'session', identifier, '0', '--details')
         details = rows('locations', 'session', identifier, 'a', '0', '1', '--embedded')

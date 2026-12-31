@@ -27,6 +27,7 @@ jobs:
           path: |
             fixture/offline.cci
             fixture/offline.ccp
+            fixture/offline.ccr
           if-no-files-found: error
 
   linux:

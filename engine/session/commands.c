@@ -828,12 +828,14 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
     }
     if (!strcmp(op, "archive-names")) {
         uint64_t offset = 0, limit = 100;
-        if (argc != 3 && (argc != 7 || cc_decimal(argv[5], &offset) ||
+        bool live = argc == 9 && !strcmp(argv[7], "--verify");
+        if (argc != 3 && ((!live && argc != 7) || cc_decimal(argv[5], &offset) ||
                           cc_decimal(argv[6], &limit))) {
-            return cc_fail(err, "Use archive-names TARGET [UUID FOLDER OFFSET LIMIT]");
+            return cc_fail(err, "Use archive-names TARGET [UUID FOLDER OFFSET LIMIT "
+                           "[--verify ARCHIVE_UUID]]");
         }
         return cc_archive_names(path, argc == 3 ? "" : argv[3], argc == 3 ? "" : argv[4],
-                                offset, limit, err);
+                                offset, limit, live ? argv[8] : NULL, err);
     }
     if (!strcmp(op, "archive-activate") && argc == 3) {
         return cc_archive_activate(path, err);

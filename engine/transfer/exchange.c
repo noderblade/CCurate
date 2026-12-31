@@ -265,9 +265,55 @@ int cc_archive_file(const char *target, const char *identity, const char *path, 
     return rc;
 }
 
-int cc_archive_names(const char *target, const char *uuid, const char *folder,
-                     uint64_t offset, uint64_t limit, struct cc_error *err)
+/* A detached .ccr file alone cannot designate a payload root. For a
+ * pending import, match the checked index through the target descriptor
+ * before and after the read, without renaming or activating anything. */
+static bool attached_import(const struct cc_book *book, int root, const char *target)
 {
+    int control = openat(root, CC_CONTROL, CC_DIR_FLAGS);
+    if (control < 0)
+        return false;
+    int index_fd = openat(control, UNCHECKED, CC_READ_FLAGS);
+    bool same = index_fd >= 0 && cc_same_object(index_fd, book->db) && cc_bound(root, target);
+    if (index_fd >= 0)
+        close(index_fd);
+    close(control);
+    return same;
+}
+
+struct live_check {
+    const struct cc_operation *op;
+    const char *result;
+};
+
+static const char *check_mapping(int root, const struct cc_operation *op)
+{
+    if (op->state != CC_COMPLETE)
+        return "pending";
+    struct cc_error problem = {0};
+    enum cc_check_reason reason;
+    if (!cc_verify_observation(root, op->item.dest, &op->item.origins->entry, true, &reason,
+                               &problem))
+        return "matched";
+    switch (reason) {
+    case CC_CHECK_ACCESS:
+        return "inaccessible";
+    case CC_CHECK_BYTES:
+        return "content";
+    case CC_CHECK_METADATA:
+        return "metadata";
+    default:
+        return "unstable";
+    }
+}
+
+int cc_archive_names(const char *target, const char *uuid, const char *folder,
+                     uint64_t offset, uint64_t limit, const char *identity, struct cc_error *err)
+{
+    struct live_check seen[100];
+    size_t checked = 0, failed = 0;
+    if (identity && (!*uuid || !limit || limit > sizeof(seen) / sizeof(*seen)))
+        return cc_fail(err, "Choose one original source and 1 to 100 names to verify");
     if ((*folder && !cc_valid_path(folder)) || limit > 10000) {
         return cc_fail(err, "Choose a valid original folder and up to 10000 rows");
     }
@@ -276,6 +322,18 @@ int cc_archive_names(const char *target, const char *uuid, const char *folder,
     bool unchecked = inactive && !lstat(inactive, &status) && S_ISREG(status.st_mode);
     struct cc_book book;
     int rc = cc_book_snapshot(&book, unchecked ? inactive : target, err);
+    int root = book.root;
+    if (!rc && identity) {
+        if (strcmp(book.uuid, identity)) {
+            rc = cc_fail(err, "Archive identity changed. Browse the original names again");
+        } else if (unchecked) {
+            root = open(target, CC_DIR_FLAGS);
+            if (root < 0 || flock(root, LOCK_SH | LOCK_NB) || !attached_import(&book, root, target))
+                rc = cc_fail(err, "Reconnect the archive with its unchecked index");
+        } else if (root < 0) {
+            rc = cc_fail(err, "A detached index cannot verify payloads. Select the archive root");
+        }
+    }
     size_t n = 0, cap = 0, length = strlen(folder);
     struct name *names = NULL;
     for (size_t i = 0; !rc && i < book.count; ++i) {
@@ -314,6 +372,10 @@ int cc_archive_names(const char *target, const char *uuid, const char *folder,
     uint64_t count = 0;
     for (size_t i = 0; !rc && i < n; ++i) {
         const struct name *name = names + i;
+        if (cc_cancelled) {
+            rc = cc_fail(err, "Original name check cancelled");
+            break;
+        }
         if (i && name->directory && !compare_name(name, name - 1)) {
             continue;
         }
@@ -332,14 +394,37 @@ int cc_archive_names(const char *target, const char *uuid, const char *folder,
         if (!name->directory) {
             field(op->item.dest, strlen(op->item.dest));
         }
-        fprintf(cc_output(), "\t%s\t%" PRIu64 "\t%" PRIu64 "\n", state,
+        fprintf(cc_output(), "\t%s\t%" PRIu64 "\t%" PRIu64, state,
                 name->directory ? 0 : name->origin->entry.key.size, op->completed);
+        if (identity && !name->directory) {
+            size_t k = 0;
+            while (k < checked && seen[k].op != op)
+                ++k;
+            if (k == checked) {
+                seen[k] = (struct live_check){op, check_mapping(root, op)};
+                failed += strcmp(seen[k].result, "matched") != 0;
+                ++checked;
+            }
+            fprintf(cc_output(), "\t%s", seen[k].result);
+        }
+        fputc('\n', cc_output());
     }
+    if (!rc && (cc_cancelled || (identity && unchecked && !attached_import(&book, root, target))))
+        rc = cc_fail(err, "Page check interrupted or target changed. Browse the archive again");
     if (!rc && !cc_snapshot_check(&book, err)) {
-        fprintf(cc_output(), "page\t%" PRIu64 "\t%s\n", count, book.uuid);
+        fprintf(cc_output(), "page\t%" PRIu64 "\t%s", count, book.uuid);
+        if (identity)
+            fprintf(cc_output(), "\t%zu\t%zu", checked, failed);
+        fputc('\n', cc_output());
+        if (failed) {
+            cc_fail(err, "Review the affected original names. No changes were made");
+            rc = 2;
+        }
     } else {
         rc = -1;
     }
+    if (root >= 0 && root != book.root)
+        close(root);
     cc_book_close(&book);
     free(inactive);
     free(names);

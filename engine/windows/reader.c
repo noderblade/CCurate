@@ -17,7 +17,7 @@
 #endif
 
 static const char help[] =
-    "CCurate offline project and catalog reader\n"
+    "CCurate offline project, catalog and archive reader\n"
 #ifdef _WIN32
     "ccurate-reader scan NEW_CATALOG ROOT LABEL COMMENT --whole|--exclude PATH [PATH ...]\n"
     "ccurate-reader scope ROOT RELATIVE_FOLDER OFFSET\n"
@@ -30,6 +30,12 @@ static const char help[] =
     "ccurate-reader show CATALOG PATH\n"
     "ccurate-reader locations CATALOG PATH [OFFSET LIMIT]\n"
     "ccurate-reader check-file CATALOG PATH LOCAL_FILE\n"
+    "ccurate-reader archive-info|archive-verify LEDGER\n"
+    "ccurate-reader archive-list LEDGER [DIRECTORY [OFFSET LIMIT]]\n"
+    "ccurate-reader archive-find LEDGER TEXT [OFFSET LIMIT]\n"
+    "ccurate-reader archive-repeats|archive-sources|archive-events LEDGER [OFFSET LIMIT]\n"
+    "ccurate-reader archive-show LEDGER DESTINATION\n"
+    "ccurate-reader archive-origins LEDGER DESTINATION [OFFSET LIMIT]\n"
     "ccurate-reader project-info|project-verify PROJECT\n"
     "ccurate-reader project-plan PROJECT [DIRECTORY [OFFSET LIMIT]]\n"
     "ccurate-reader project-find PROJECT TEXT [OFFSET LIMIT]\n"
@@ -377,7 +383,9 @@ int main(int argc, char **argv)
         rc = cc_windows_scope(argv[2], argv[3], argv[4], &err);
     } else
 #endif
-    if (!strncmp(argv[1], "project-", 8)) {
+    if (!strncmp(argv[1], "archive-", 8)) {
+        rc = cc_read_archive(argv[2], publication, argv[1] + 8, argc - 3, argv + 3, &err);
+    } else if (!strncmp(argv[1], "project-", 8)) {
         rc = cc_read_project(argv[2], publication, argv[1] + 8, argc - 3, argv + 3, &err);
     } else {
         struct cc_catalog *catalog = NULL;

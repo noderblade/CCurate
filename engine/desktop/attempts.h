@@ -10,7 +10,7 @@ void cc_attempt_finish(struct cc_attempt *attempt, const char *failure, gboolean
 gboolean cc_attempt_saved(struct cc_attempt *attempt);
 void cc_attempt_release(struct cc_attempt *attempt);
 const char *cc_attempt_file(const struct cc_attempt *attempt);
-gboolean cc_attempt_running(struct desk *d, const char *file);
+GHashTable *cc_active_attempts(struct desk *d);
 void cc_attempt_list(struct page *p, GtkWidget *box);
 char **cc_running_scan(const struct page *p);
 #endif

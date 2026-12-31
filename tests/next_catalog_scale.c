@@ -61,7 +61,7 @@ int cc_enumerate(struct cc_builder *b, struct cc_catalog *old, bool force, struc
         struct cc_entry e = {0};
         /* Volumes share the first half, then contribute disjoint content. */
         unsigned serial = i < rows / 2 ? i : i + volume * rows;
-        if (fill(serial, &e, name) || cc_builder_push(b, &e, CC_NONE, name, err)) {
+        if (fill(serial, &e, name) || cc_builder_push(b, &e, CC_ROW_NONE, name, err)) {
             return -1;
         }
     }

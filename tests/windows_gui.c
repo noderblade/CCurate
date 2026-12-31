@@ -132,6 +132,31 @@ int main(int argc, char **argv)
     replace(&v->token, "previous-project");
     reader_click(v, "Verify project");
     g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(v->status)), "publication changed"));
+    g_autofree char *ledger = g_build_filename(folder, "offline.ccr", NULL);
+    gtk_editable_set_text(GTK_EDITABLE(v->entry), ledger);
+    reader_click(v, "Open ledger");
+    g_assert_true(v->ledger && !v->project);
+    reader_click(v, "Verify ledger");
+    g_assert_true(g_str_has_prefix(gtk_label_get_text(GTK_LABEL(v->status)), "Ledger verified"));
+    reader_click(v, "Pictures");
+    reader_click(v, "100%.jpg");
+    g_assert_nonnull(find_control(v->properties, "Recorded archive placement", FALSE));
+    g_assert_nonnull(find_control(v->properties, "SHA-512", FALSE));
+    reader_click(v, "Recorded originals");
+    g_assert_nonnull(find_control(v->table, "Alias.bin", FALSE));
+    g_assert_nonnull(find_control(v->table, "Family/Żaba:2026.jpg", FALSE));
+    reader_click(v, "Recorded sources");
+    g_assert_nonnull(find_control(v->table, "Supplied bytes", FALSE));
+    reader_click(v, "Mapping history");
+    g_assert_nonnull(find_control(v->table, "Pictures/Chosen/renamed-photo", FALSE));
+    gtk_editable_set_text(GTK_EDITABLE(v->term), "renamed-photo");
+    reader_click(v, "Find paths");
+    reader_click(v, "Pictures/Chosen/renamed-photo");
+    reader_click(v, "Repeated files");
+    g_assert_nonnull(find_control(v->table, "Pictures/100%.jpg", TRUE));
+    replace(&v->token, "previous-ledger");
+    reader_click(v, "Verify ledger");
+    g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(v->status)), "publication changed"));
     gtk_expander_set_expanded(GTK_EXPANDER(v->scan), TRUE);
     g_autofree char *unused = g_build_filename(folder, "new-source.cci", NULL);
     gtk_editable_set_text(GTK_EDITABLE(v->root_path), folder);
@@ -161,7 +186,7 @@ int main(int argc, char **argv)
     reader_click(v, "Review scan");
     g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(v->review)), "offline.ccp"));
     gtk_window_destroy(GTK_WINDOW(d.window));
-    g_print("Offline GTK catalog and project, placements, origins, source totals, decisions, "
+    g_print("Offline GTK catalog, project and ledger, mappings, placements, origins, source totals, decisions, "
             "paging, byte escapes and stale publication checks passed.\n");
     return 0;
 }

@@ -166,6 +166,32 @@ A single pass must check every item to establish a full-scope timestamp. A metad
 
 The local `CCAUDIT3` file contains a checksummed snapshot of the latest run summary, last result, most recent full success and last verified payload read per output. Start a new schedule file for older development builds. It does not contain a full event log. Updates use a synchronized temporary file and atomic publication. Archive evidence, source catalogs and project decisions remain unchanged.
 
+## Read a closed ledger on Windows or Linux
+
+Copy the portable archive index to a local file, for example **offline.ccr**. Use **Open ledger** in the standalone Windows reader or run these commands against that file.
+
+~~~sh
+ccurate-reader archive-info offline.ccr
+ccurate-reader archive-verify offline.ccr
+ccurate-reader archive-list offline.ccr . 0 100
+ccurate-reader archive-list offline.ccr Pictures 0 100
+ccurate-reader archive-show offline.ccr Pictures/100%25.jpg
+ccurate-reader archive-origins offline.ccr Pictures/100%25.jpg 0 100
+ccurate-reader archive-find offline.ccr Summer 0 100
+ccurate-reader archive-repeats offline.ccr 0 100
+ccurate-reader archive-sources offline.ccr 0 100
+ccurate-reader archive-events offline.ccr 0 100
+~~~
+
+The reader validates the complete ledger, including publication slots, block checksums, operation sequences and mapping changes. All commands are read-only. The reader opens only the ledger file you selected. It never follows saved source, staging or destination paths. A complete placement describes a recorded result. To confirm the physical data, audit the mounted archive separately.
+
+Use the publication value from **archive-info** with **ccurate-reader --publication TOKEN archive-list offline.ccr** to reject a changed publication. Paths use forward slashes and percent-escaped bytes. Use **%25** for a literal percent sign. Search accepts literal case-sensitive text and checks current outputs, originally executed names and all original paths. A page reports the total matches and zero-based offset. The default limit is 100.
+
+- **archive-list** includes implicit parents and the logical bytes and number of placements under each entry.
+- **archive-show** distinguishes the current output, original execution path, preferred metadata and supplier. Reused content has no original byte supplier.
+- **archive-origins** marks the preferred original, aliases and the actual supplier for this placement. **archive-repeats** selects nonempty payloads with multiple recorded originals.
+- **archive-sources** reports registered original roots, name counts and the number and logical bytes of completed placements supplied by each source. **archive-events** shows mapping changes and removals, with the original path, new path when present and Unix time.
+
 ## Browse, export and reactivate a portable index
 
 In **Archive → Original names and portable index**, choose **Browse original names**. The first page lists source identifiers and recorded labels. Open a source and its folders to see which physical path holds each original. A date beside an entry is the copy completion time. A detached index can be browsed with all drives disconnected. On an active archive, choose **Select for restore** beside a source, folder or file. The restore form keeps the exact source identity and original bytes. An escaped path is read-only until cleared. Choose a separate folder and review the restore before writing.
@@ -173,12 +199,17 @@ In **Archive → Original names and portable index**, choose **Browse original n
 ~~~sh
 ccurate archive-names TARGET_OR_INDEX
 ccurate archive-names TARGET_OR_INDEX UUID FOLDER 0 100
+ccurate archive-names TARGET UUID FOLDER 0 100 --verify ARCHIVE_UUID
 ccurate archive-index TARGET NEW_FILE
 ccurate archive-import OTHER_TARGET NEW_FILE
 ccurate archive-activate OTHER_TARGET
 ~~~
 
-Pass an empty folder string for the root of a source. The portable index is an exact binary copy of a checked, completed ledger. Save it outside all sources and archives under a new name. It contains paths and metadata, so protect it as carefully as the archive. CSV, HTML and JSONL exports are reports. They cannot be activated as indexes.
+Pass an empty folder string for the root of a source. **Verify this page** checks the visible file mappings against the selected archive. It reads each distinct output once, even when several original names refer to it. Missing copies, incomplete publication, changed bytes, metadata mismatches and unstable reads appear next to the original names. Folders and entries on other pages remain outside the check.
+
+For a CLI page check, pass the archive UUID from the previous page report and request 1 to 100 names. A file row appends the live result after the copy completion time. The final page row adds the number of distinct outputs checked and the number needing attention. Exit 2 reports findings. A missing final page row means the check was incomplete. A detached ledger has no payload root. An unchecked import stays inactive even when the visible files match. Only a separate full audit can activate it.
+
+The portable index is an exact binary copy of a checked, completed ledger. Save it outside all sources and archives under a new name. It contains paths and metadata, so protect it as carefully as the archive. CSV, HTML and JSONL exports are reports. They cannot be activated as indexes.
 
 Import requires a separate target with no existing `.ccurate` directory. CCurate first creates `.ccurate/unchecked.ccr`. An unchecked index is available for inspection only. Supply the corresponding physical tree, then choose **Audit and activate**. Activation verifies each recorded path, file and selected metadata before publishing the active ledger without overwrite. If a check fails, keep the index inactive, correct the underlying issue and rerun the audit. Activation preserves the archive UUID. Avoid operating independent writable clones under the same identity.
 

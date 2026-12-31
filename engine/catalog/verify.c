@@ -45,7 +45,7 @@ static int verify_groups(struct cc_catalog *c, uint32_t *seen, uint64_t *sizes,
                 }
                 id = cc_get32(p);
             }
-            if (id >= c->info.rows || seen[id] != CC_NONE || (nth && id <= last)) {
+            if (id >= c->info.rows || seen[id] != CC_ROW_NONE || (nth && id <= last)) {
                 return cc_fail(err, "Invalid occurrence %u in group %u", id, i);
             }
             seen[id] = i;
@@ -64,7 +64,7 @@ static int verify_rows(struct cc_catalog *c, const uint32_t *seen, const uint64_
     uint64_t files = 0, dirs = 0, empty = 0, unverified = 0, bytes = 0;
     uint64_t partial = 0, issues = 0;
     uint64_t cursor = c->disk.root_count;
-    uint32_t last = CC_NONE, parent_end = c->disk.root_count;
+    uint32_t last = CC_ROW_NONE, parent_end = c->disk.root_count;
     char *name = NULL;
     int rc = -1;
     for (uint32_t i = 0; i < c->info.rows; ++i) {
@@ -79,8 +79,8 @@ static int verify_rows(struct cc_catalog *c, const uint32_t *seen, const uint64_
         }
         partial += !!(e.meta_flags & CC_META_INCOMPLETE);
         issues += (e.meta_flags & CC_META_INCOMPLETE) || (e.kind == CC_FILE && !e.verified);
-        bool valid = (i < c->disk.root_count) == (parent == CC_NONE) &&
-                     (last == CC_NONE || parent >= last) &&
+        bool valid = (i < c->disk.root_count) == (parent == CC_ROW_NONE) &&
+                     (last == CC_ROW_NONE || parent >= last) &&
                      (last != parent || !name || strcmp(name, e.path) < 0);
         if (!(i % CC_FRAME)) {
             uint8_t prefix[CC_PREFIX];
@@ -110,7 +110,7 @@ static int verify_rows(struct cc_catalog *c, const uint32_t *seen, const uint64_
         if (e.kind == CC_DIR) {
             dirs++;
             valid = valid && id > i && (uint64_t)id + n <= c->info.rows && (!n || id == cursor) &&
-                    seen[i] == CC_NONE;
+                    seen[i] == CC_ROW_NONE;
             cursor += n;
         } else {
             valid = valid && !n && seen[i] == id;
@@ -124,7 +124,7 @@ static int verify_rows(struct cc_catalog *c, const uint32_t *seen, const uint64_
             if (e.verified && e.key.size) {
                 valid = valid && id < c->info.groups && sizes[id] == e.key.size;
             } else {
-                valid = valid && id == CC_NONE;
+                valid = valid && id == CC_ROW_NONE;
             }
         }
         if (!valid) {

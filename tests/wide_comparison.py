@@ -17,6 +17,13 @@ def exercise(folder, binaries):
     for i in range(70):
         source = folder / f'disk-{i}'
         source.mkdir()
+        if i < 10:
+            (source / 'distributed').write_bytes(b'ten sources')
+        if not i:
+            for j in range(3):
+                (source / f'alias-{j}').write_bytes(b'ten sources')
+            for j in range(4):
+                (source / f'local-{j}').write_bytes(b'one source')
         if i in (0, 63, 69):
             (source / 'common').write_bytes(b'three copies')
         if i in (0, 69):

@@ -6,14 +6,15 @@
 
 #include "ccurate/transfer.h"
 
-#ifndef _WIN32
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 
 #define CC_CONTROL ".ccurate"
 #define CC_LEDGER "archive.ccr"
@@ -61,12 +62,24 @@ struct cc_book {
     size_t count, cap;
 };
 
+bool cc_safe_dest(const char *rel);
+int cc_map_event(struct cc_book *book, const char *from, const char *to, uint64_t when,
+                 struct cc_error *err);
+bool cc_same_approval(const struct cc_placement *a, const struct cc_placement *b);
+bool cc_same_record(const struct cc_entry *a, const struct cc_entry *b);
+bool cc_valid_placement(const struct cc_placement *p);
+int cc_check_unique(const struct cc_placement **items, size_t n, struct cc_error *err);
+int cc_transfer_order(const char *a, const char *b);
+int cc_placement_order(const void *left, const void *right);
+int cc_read_ledger(struct cc_book *book, uint64_t size, struct cc_error *err);
+void cc_release_ledger(struct cc_book *book);
+
+#ifndef _WIN32
 struct cc_parent {
     int fd;
     const char *leaf;
 };
 
-bool cc_safe_dest(const char *rel);
 bool cc_same_object(int a, int b);
 bool cc_unchanged(const struct stat *a, const struct stat *b);
 bool cc_bound(int root, const char *path);
@@ -101,8 +114,6 @@ int cc_book_open(struct cc_book *book, const char *target, bool exclusive, struc
 int cc_book_snapshot(struct cc_book *book, const char *target, struct cc_error *err);
 int cc_snapshot_check(const struct cc_book *book, struct cc_error *err);
 int cc_book_create(struct cc_book *book, struct cc_error *err);
-int cc_map_event(struct cc_book *book, const char *from, const char *to, uint64_t when,
-                 struct cc_error *err);
 int cc_publish_event(struct cc_book *book, struct cc_error *err);
 void cc_book_close(struct cc_book *book);
 int cc_ledger_growth(const struct cc_book *book, const struct cc_placement *items, size_t n,
@@ -114,20 +125,15 @@ int cc_intent(struct cc_book *book, const struct cc_placement *item, size_t *id,
 int cc_ready(struct cc_book *book, size_t id, uint32_t donor, const char *stage,
              struct cc_error *err);
 int cc_complete(struct cc_book *book, size_t id, struct cc_error *err);
-bool cc_same_approval(const struct cc_placement *a, const struct cc_placement *b);
-bool cc_same_record(const struct cc_entry *a, const struct cc_entry *b);
 int cc_write_folder(struct cc_book *book, size_t id, int parent, struct cc_error *err);
 bool cc_pending_directory(int fd, const struct cc_operation *op);
-bool cc_valid_placement(const struct cc_placement *p);
 int cc_inspect(struct cc_book *book, const struct cc_placement *items, size_t n, size_t *ids,
                struct cc_error *err);
 int cc_stage(int dir, char name[37], struct cc_error *err);
 int cc_discard(int dir, const char *name, int owned);
 bool cc_under_parent(int root, const char *path, int fd);
 int cc_space(int root, uint64_t need, struct cc_error *err);
-int cc_check_unique(const struct cc_placement **items, size_t n, struct cc_error *err);
 int cc_check_originals(const struct cc_placement **items, size_t n, struct cc_error *err);
-int cc_transfer_order(const char *a, const char *b);
 typedef int (*cc_observe_fn)(void *ctx, int fd, const char *path, const struct stat *st,
                              struct cc_error *err);
 int cc_visit_folder(int fd, const char *path, cc_observe_fn observe, void *ctx, struct cc_error *err);
