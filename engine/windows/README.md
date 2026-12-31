@@ -2,6 +2,17 @@
 
 `ccurate-reader.exe` opens an existing CCurate source catalog. Use it without a project, a mounted source or an attached destination. It shares the production decoder, integrity checks, Zstandard decompression and OpenSSL digest routines with the Linux engine.
 
+## Run the prebuilt reader
+
+Install the runtime dependencies in MSYS2 UCRT64, then run the extracted executable in the same shell.
+
+```sh
+pacman -S --needed mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-zstd
+./ccurate-reader.exe --help
+```
+
+The commands below assume a source build. When using the prebuilt archive, omit the `out/` component.
+
 ## Build
 
 In an MSYS2 UCRT64 terminal, from the repository root, run

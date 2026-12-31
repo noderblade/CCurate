@@ -67,6 +67,7 @@ void stop_directory(struct page *p)
     }
 }
 
+#ifdef G_OS_UNIX
 static void record_progress(void *data, const char *line)
 {
     struct operation *op = data;
@@ -75,6 +76,7 @@ static void record_progress(void *data, const char *line)
     op->progress = g_strdup(line);
     g_mutex_unlock(&op->mutex);
 }
+#endif
 
 static gboolean progress_tick(gpointer data)
 {

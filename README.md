@@ -16,11 +16,19 @@ make -j4 all
 ./out/ccurate
 ~~~
 
-Plain `make`, `make all` and `make -j all` build the same three programs. Keep them together. For a CLI-only installation use `make cli`, which needs only libcrypto and libzstd beyond the compiler and system libraries. Media commands need the separate helper. Use `make install DESTDIR=/tmp/stage` for staged installation. `make package` archives the executables and documentation. These binaries use the host's shared libraries. A packaged binary may require rebuilding from source when library versions differ.
+Plain `make`, `make all` and `make -j all` build the same three programs. Keep them together. For a CLI-only installation use `make cli`, which needs only libcrypto and libzstd beyond the compiler and system libraries. Media commands need the separate helper. Use `make install DESTDIR=/tmp/stage` for staged installation. `make package` archives the executables and documentation. These binaries use the host's shared libraries. The Ubuntu 24.04 CI package expects the FFmpeg 6 libraries, including libavcodec.so.60. On systems with a different FFmpeg ABI, build with `make all` against the local libraries.
 
 ## Other platforms
 
-On macOS, install GNU Make, pkgconf, GTK 4, OpenSSL, Zstandard, Poppler, libarchive and FFmpeg. Use the Homebrew flags in the [native build workflow](.github/workflows/build.yml) and run `gmake all`. The binaries depend on the installed libraries.
+On macOS, install GNU Make, pkgconf, GTK 4, OpenSSL, Zstandard, Poppler, libarchive and FFmpeg. The binaries depend on the installed Homebrew libraries.
+
+~~~sh
+brew install make pkgconf gtk4 openssl@3 zstd poppler libarchive ffmpeg
+export PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix libarchive)/lib/pkgconfig"
+export CFLAGS="-O2 -I$(brew --prefix openssl@3)/include -I$(brew --prefix zstd)/include"
+export LDFLAGS="-L$(brew --prefix openssl@3)/lib -L$(brew --prefix zstd)/lib"
+gmake all
+~~~
 
 On Windows, the [UCRT64 catalog reader](engine/windows/README.md) can inspect and verify Linux source catalogs and compare an explicit local file with a catalog entry. It has no write commands. The Windows GTK build exercises window startup only.
 
@@ -35,11 +43,13 @@ On Windows, the [UCRT64 catalog reader](engine/windows/README.md) can inspect an
 
 ## Working in Files
 
-Click a header to sort the entire current folder, including rows on other pages. Click again to reverse the direction. Folders stay first. Press **/** to focus the case-sensitive name filter, **Enter** to apply and **Esc** in the field to clear it. **Ctrl+T** switches between modification and creation time. Unknown creation times sort last. Use **Alt+Left** and **Alt+Right** for folder history. A long sort can be cancelled inside the tab. **Ctrl+R** reloads it.
+Click a header to sort the entire current folder, including rows on other pages. Click again or press **Ctrl+Shift+S** to reverse the direction. Folders stay first. Press **/** to focus the case-sensitive name filter, **Enter** to apply and **Esc** in the field to clear it. **Ctrl+T** switches between modification and creation time. Unknown creation times sort last. Use **Alt+Left** and **Alt+Right** for folder history. A long sort can be cancelled inside the tab. **Ctrl+R** reloads it.
 
 Each Files tab keeps its own last order in memory. Marks survive changing page, order or filter. Review the off-page count before pressing **F5**. The first F5 on a marked batch shows its impact. Press it again to apply the batch. **Ctrl+S** saves the filter, date choice and pending marks in the active workspace. A replaced or missing catalog invalidates its own marks. Applying a named layout does not restore marks.
 
-The CLI command `directory PROJECT UUID FOLDER ORDER FILTER OFFSET LIMIT` performs the same query. Supply an empty folder for the root and an empty filter for all names. Orders are `name`, `size`, `mtime`, `btime`, `paths`, `sources` and `plan`. Prefix with a minus for descending order. The page header gives the match count, total number of entries and effective offset. Counts reflect the catalogs available to the project. Offline drives remain included when their catalogs are accessible.
+**Plan** shows coverage in the virtual output. **Status** reports the scan result in the current catalog. An asterisk flags incomplete metadata, even on a verified or planned file. **Mode** shows the recorded Unix permission bits in octal. Hover there for owner, group, dates and checksum.
+
+The CLI command `directory PROJECT UUID FOLDER ORDER FILTER OFFSET LIMIT` performs the same query. Supply an empty folder for the root and an empty filter for all names. Orders are `name`, `size`, `mtime`, `btime`, `paths`, `sources`, `plan`, `status` and `mode`. Prefix with a minus for descending order. The page header gives the match count, total number of entries and effective offset. Counts reflect the catalogs available to the project. Offline drives remain included when their catalogs are accessible.
 
 ## CLI example
 

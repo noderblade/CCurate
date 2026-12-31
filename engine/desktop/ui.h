@@ -74,6 +74,8 @@ struct desk {
     gboolean approved, closing, light, restoring, reversed, unavailable;
 };
 
+enum { file_column_count = 8 };
+
 struct page {
     struct desk *desk;
     enum view type;
@@ -87,7 +89,7 @@ struct page {
     GHashTable *marks;
     GtkWidget *review, *summary, *apply, *table, *headings;
     gboolean impact_pending, impact_valid;
-    int widths[6], sort_key;
+    int widths[file_column_count], sort_key;
     char *batch_dest, *folder_filter, *publication;
     struct operation *directory_request;
     gboolean show_created;

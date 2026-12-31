@@ -34,6 +34,7 @@ with tempfile.TemporaryDirectory() as work:
             group = (i * 371) % 402
             payload = b'' if i % 53 == 0 else bytes([group % 251]) + str(group).encode() * (group % 9)
             file.write_bytes(payload)
+            file.chmod(0o600 if i % 2 else 0o644)
             if i % 7 == 0:
                 Path('B', name).write_bytes(payload)
             if i % 11 == 0:
@@ -46,6 +47,11 @@ with tempfile.TemporaryDirectory() as work:
     if sys.platform != 'darwin':
         with open(b'A/outer/invalid\xff', 'wb') as f:
             f.write(b'raw')
+    Path('A/states/folder').mkdir(parents=True)
+    Path('A/states/body').write_bytes(b'status fixture')
+    Path('A/states/empty').touch()
+    Path('A/states/link').symlink_to('absent')
+    os.mkfifo('A/states/pipe')
     run('init', 'p', 'Full directory')
     a, b, c = (scan('p', source) for source in 'ABC')
     run('add', 'p', a, 'outer/0001 Mark', 'selected', 'outer/zzzz', 'folder')
@@ -75,6 +81,7 @@ with tempfile.TemporaryDirectory() as work:
                                sources=len(sources[payload]) if payload else 1,
                                plan=int(payload == planned))
         facts[name]['mtime'] = st.st_mtime_ns
+        facts[name]['mode'] = st.st_mode & 0o7777
     for source in 'ABC':
         os.rename(source, source + '-unplugged')
 
@@ -89,8 +96,11 @@ with tempfile.TemporaryDirectory() as work:
         assert int(entry[3]) == f['size']
         assert tuple(map(int, entry[5:9])) == (f['paths'], f['sources'], f['plan'], f['mtime'])
         f['btime'] = int(entry[11])
+        assert int(entry[12], 8) == f['mode']
+        state = 5 if name in folders else 4 if f['size'] else 3
+        f['status'] = (state, entry[10] == 'complete')
 
-    for key in ('name', 'size', 'mtime', 'btime', 'paths', 'sources', 'plan'):
+    for key in ('name', 'size', 'mtime', 'btime', 'mode', 'status', 'paths', 'sources', 'plan'):
         for reverse in (False, True):
             order = ('-' if reverse else '') + key
             names = sorted(facts, reverse=key == 'name' and reverse)
@@ -111,6 +121,10 @@ with tempfile.TemporaryDirectory() as work:
             assert header == (len(selected), total, 127)
             assert list(map(basename, result)) == selected[127:264]
 
+    for order, expected in (('status', [b'folder', b'pipe', b'link', b'empty', b'body']),
+                            ('-status', [b'folder', b'body', b'empty', b'link', b'pipe'])):
+        _, result = directory(a, 'states', order)
+        assert list(map(basename, result)) == expected
     assert directory(a, 'outer', query='outer') == ((0, total, 0), [])
     assert directory(a, 'outer/zzzz', '-sources') == ((0, 0, 0), [])
     assert directory(a, 'outer', limit=0) == ((total, total, 0), [])

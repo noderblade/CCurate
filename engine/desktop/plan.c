@@ -55,6 +55,7 @@ static void report(struct desk *d, struct page *p, char **lines, const char *err
     }
 }
 
+#ifdef G_OS_UNIX
 static void export_clicked(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
@@ -63,6 +64,7 @@ static void export_clicked(GtkWidget *button, gpointer data)
     export_report(p->desk, gtk_editable_get_text(entry),
                   gtk_editable_get_text(GTK_EDITABLE(p->entry)), format);
 }
+#endif
 
 static void restore_now(GtkWidget *button, gpointer data)
 {
@@ -510,6 +512,8 @@ static void filter(GtkEditable *entry, gpointer data)
     GtkWidget *box = data;
     g_autofree char *query = g_utf8_casefold(gtk_editable_get_text(entry), -1);
     for (GtkWidget *w = gtk_widget_get_first_child(box); w; w = gtk_widget_get_next_sibling(w)) {
+        if (!GTK_IS_BUTTON(w))
+            continue;
         g_autofree char *title = g_utf8_casefold(gtk_button_get_label(GTK_BUTTON(w)), -1);
         gtk_widget_set_visible(w, strstr(title, query) != NULL);
     }
@@ -522,8 +526,11 @@ void hotkeys(struct page *p)
     GtkWidget *entry = input(p->content, "Find an action", NULL);
     caption(p->content, "sub",
             "Ctrl+M    Move tab      Ctrl+W    Close tab      Ctrl+S    Save layout");
+    caption(p->content, "sub",
+            "Files    /    Filter this folder      Ctrl+T    Modified or created");
+    caption(p->content, "sub",
+            "Ctrl+Shift+S    Reverse folder order      *    Incomplete metadata");
     GtkWidget *box = column(p->content, 4);
-    caption(box, "sub", "Files    /    Filter this folder      Ctrl+T    Modified or created");
     link_view(box, d, overview, NULL, "Overview    /    Ctrl+B", NULL);
     link_view(box, d, search, NULL, "Find files    /    Ctrl+K", NULL);
     link_view(box, d, add_source, NULL, "Add source or attach catalog", NULL);

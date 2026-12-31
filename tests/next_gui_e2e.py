@@ -69,11 +69,12 @@ def exercise_folder(engine, project):
     command("xdotool", "type", "--delay", "60", "story")
     key("Return")
     key("ctrl+t")
+    key("ctrl+shift+s")
     click(360, 237)
     key("ctrl+s")
     wait_for(lambda: workspace(engine, project)["tab0.1"].get("filter") == "story")
     tab = workspace(engine, project)["tab0.1"]
-    assert tab.getboolean("created")
+    assert tab.getboolean("created") and tab.getint("sort") == -1, dict(tab)
     assert base64.b64decode(tab["marks"]) == b"story.txt\0", dict(tab)
     assert tab["marked-catalog"] == command(engine, "status", project).splitlines()[1].split("\t")[20]
     assert command(engine, "plan", project) == plan
@@ -140,7 +141,11 @@ def exercise(root, bin_dir):
             print("Offline filter, date choice and checked paths survived restart.")
             exercise_layouts(engine, project)
             print("Named layout save, apply and delete passed.")
+        key("F2")
+        command("xdotool", "type", "--delay", "60", "Field drive")
+        time.sleep(0.35)
         assert proc.poll() is None
+        print("Action search with shortcut hints passed.")
     finally:
         proc.terminate()
         proc.wait(timeout=5)

@@ -638,7 +638,8 @@ static void apply_snapshot(struct desk *d, GKeyFile *key, gboolean preset)
                 continue;
             struct page *p = new_tab(d, type, id, i);
             int order = g_key_file_get_integer(key, section, "sort", NULL);
-            if (order >= -6 && order <= 6)
+            int columns = type == files ? file_column_count : 6;
+            if (order >= -columns && order <= columns)
                 p->sort_key = order;
             if (type == files) {
                 p->folder_filter = g_key_file_get_string(key, section, "filter", NULL);
@@ -934,6 +935,13 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
         if (key == GDK_KEY_slash && !(state & (GDK_CONTROL_MASK | GDK_ALT_MASK)) &&
             !GTK_IS_EDITABLE(focused)) {
             focus_folder_filter(p);
+            return TRUE;
+        }
+        if (gdk_keyval_to_lower(key) == GDK_KEY_s && (state & GDK_CONTROL_MASK) &&
+            (state & GDK_SHIFT_MASK) && !(state & GDK_ALT_MASK)) {
+            p->sort_key = p->sort_key ? -p->sort_key : -1;
+            p->offset = 0;
+            render(p);
             return TRUE;
         }
         if (key == GDK_KEY_t && (state & GDK_CONTROL_MASK) && !(state & GDK_ALT_MASK)) {

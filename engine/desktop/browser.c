@@ -532,9 +532,9 @@ static void folder_pager(struct page *p, guint64 matches, guint64 total)
 }
 
 struct list_row {
-    GtkWidget *cells[6];
+    GtkWidget *cells[file_column_count];
     char *path, *source;
-    guint64 numbers[6];
+    guint64 numbers[file_column_count];
 };
 
 static void free_row(gpointer data)
@@ -580,8 +580,10 @@ static void sort_page(struct page *p)
 
 static char *directory_order(struct page *p)
 {
-    const char *keys[] = {"name", p->show_created ? "btime" : "mtime", "size", "paths", "sources",
-                          "plan"};
+    const char *keys[] = {
+        "name", p->show_created ? "btime" : "mtime", "size", "paths", "sources", "plan", "status",
+        "mode"};
+    G_STATIC_ASSERT(G_N_ELEMENTS(keys) == file_column_count);
     if (!p->sort_key || ABS(p->sort_key) > (int)G_N_ELEMENTS(keys))
         p->sort_key = 1;
     return g_strconcat(p->sort_key < 0 ? "-" : "", keys[ABS(p->sort_key) - 1], NULL);
@@ -741,8 +743,11 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
         heading(p, 4, "SOURCES", 90);
         heading(p, 5, "PLAN", 76);
     }
-    if (p->type == files)
+    if (p->type == files) {
         heading(p, 1, p->show_created ? "CREATED" : "MODIFIED", 156);
+        heading(p, 6, "STATUS", 116);
+        heading(p, 7, "MODE", 74);
+    }
     guint n = 0;
     GtkWidget *list = p->table = column(p->content, 0);
     for (char **line = lines; *line; line++) {
@@ -798,24 +803,31 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
             item->cells[4] =
                 caption(line_box, "link", "%s", valid && !folder ? entry[idx + 1] : "—");
             gboolean planned = atoi(entry[idx + 2]);
-            gboolean partial = !is_find && entry[10] && !strcmp(entry[10], "partial");
-            item->cells[5] = caption(line_box,
-                                     partial           ? "gold"
-                                     : planned         ? "mint"
-                                     : valid || folder ? "sub"
-                                                       : "gold",
-                                     "%s",
-                                     partial           ? "Metadata missing"
-                                     : planned         ? "Planned"
+            item->cells[5] = caption(line_box, planned ? "mint" : "sub", "%s",
+                                     planned           ? "Planned"
                                      : valid || folder ? "Outside"
-                                                       : "Pending");
+                                                       : "—");
         }
         if (!is_find) {
             g_autofree char *stamp =
                 date_text(entry[p->show_created ? 11 : 8], p->show_created, FALSE);
             item->cells[1] = caption(line_box, "mono", "%s", stamp);
+            gboolean partial = !strcmp(entry[10], "partial");
+            gboolean unread = !strcmp(entry[1], "file") && !atoi(entry[4]);
+            const char *status = folder                         ? "Folder"
+                                 : !strcmp(entry[1], "link")    ? "Link"
+                                 : !strcmp(entry[1], "special") ? "Special"
+                                 : unread                       ? "Not scanned"
+                                 : !item->numbers[2]            ? "Empty"
+                                                                : "Verified";
+            item->cells[6] = caption(line_box, partial || unread ? "gold" : "sub", "%s%s",
+                                     partial ? "* " : "", status);
+            item->cells[7] = caption(line_box, "mono", "%s", entry[12]);
+            if (partial)
+                gtk_widget_set_tooltip_text(item->cells[6],
+                                            "Some original metadata could not be collected.");
         }
-        for (int j = 0; j < 6; j++) {
+        for (int j = 0; j < file_column_count; j++) {
             if (item->cells[j]) {
                 gtk_widget_set_size_request(item->cells[j], p->widths[j], -1);
                 if (j)
@@ -835,6 +847,7 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
                 strlen(entry[9]) > 64 ? "\n" : "", strlen(entry[9]) > 64 ? entry[9] + 64 : "");
             gtk_widget_set_tooltip_text(b, details);
             gtk_widget_set_tooltip_text(item->cells[1], details);
+            gtk_widget_set_tooltip_text(item->cells[7], details);
         }
         if (!g_strcmp0(p->selection, path) && (!is_find || !g_strcmp0(id, p->selection_id))) {
             gtk_widget_add_css_class(line_box, "selected");

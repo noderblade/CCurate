@@ -5,7 +5,17 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum column { by_name, by_size, by_mtime, by_btime, by_paths, by_sources, by_plan };
+enum column {
+    by_name,
+    by_size,
+    by_mtime,
+    by_btime,
+    by_mode,
+    by_status,
+    by_paths,
+    by_sources,
+    by_plan
+};
 
 /* Row offsets are valid only for this UUID/publication and sibling range.
  * The view owns no catalog, file path or digest from a previous job. */
@@ -21,8 +31,8 @@ struct cc_directory_index {
 
 static int parse_order(const char *order, enum column *column, bool *reverse, struct cc_error *err)
 {
-    static const char *const names[] = {"name",  "size",    "mtime", "btime",
-                                        "paths", "sources", "plan"};
+    static const char *const names[] = {"name",   "size",  "mtime",   "btime", "mode",
+                                        "status", "paths", "sources", "plan"};
     if (!*order)
         order = "name";
     *reverse = *order == '-';
@@ -117,6 +127,22 @@ static uint64_t time_key(int64_t t, bool birth, bool reverse)
     if (birth && ((t > 0) != reverse))
         --rank;
     return rank;
+}
+
+static uint64_t status_key(const struct cc_entry *e)
+{
+    unsigned state;
+    if (e->kind == CC_DIR)
+        state = 5;
+    else if (e->kind == CC_LINK)
+        state = 2;
+    else if (e->kind == CC_SPECIAL)
+        state = 1;
+    else if (!e->verified)
+        state = 0;
+    else
+        state = e->key.size ? 4 : 3;
+    return 2 * state + !(e->meta_flags & CC_META_PARTIAL);
 }
 
 /* A sparse query seeks directly into each other catalog. When the query
@@ -289,8 +315,13 @@ static int build_index(struct cc_project *p, int id, struct cc_directory_index *
                 uint64_t value = column == by_plan ? cc_covered(p, &e, id) : e.verified;
                 keys[i] = index->reverse ? ~value : value;
             }
-        } else if (column == by_size) {
-            keys[i] = index->reverse ? ~e.key.size : e.key.size;
+        } else if (column == by_size || column == by_mode || column == by_status) {
+            uint64_t value = e.key.size;
+            if (column == by_mode)
+                value = e.mode & 07777;
+            if (column == by_status)
+                value = status_key(&e);
+            keys[i] = index->reverse ? ~value : value;
         } else if (column == by_mtime || column == by_btime) {
             bool birth = column == by_btime;
             keys[i] = time_key(birth ? e.btime_ns : e.mtime_ns, birth, index->reverse);
