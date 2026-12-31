@@ -4,7 +4,7 @@
 
 [Approved UX](README.md) · [Retained behavior](Continuity.md) · [Scale and measurement](Scale.md) · [Research](Research.md)
 
-**Review status.** The approved [workspace](CCurate-Nextgen-UX.pdf) remains the baseline. The [updated screens](CCurate-Nextgen-UX-03.pdf) show the 21 additional requirements in [section 8](#8-decisions-across-the-collection). This document specifies observable outcomes and acceptance criteria. UX 03 is approved. [Architecture decisions A–E](architecture/README.md) are approved. The [C design](architecture/Code.md) remains under review. The clean break below supersedes any old-session references in the walkthroughs.
+**Review status.** The approved [workspace](CCurate-Nextgen-UX.pdf) remains the baseline. The [updated screens](CCurate-Nextgen-UX-03.pdf) show the 21 additional requirements in [section 8](#8-decisions-across-the-collection). This document specifies observable outcomes and acceptance criteria. UX 03 is approved. [Architecture decisions A–H](architecture/README.md) are approved, including the [C design](architecture/Code.md) with underscore-based names throughout. [The implementation plan](Implementation.md) covers the new database check SYS-07. The clean break below supersedes any old-session references in the walkthroughs.
 
 ## 1. What the user owns
 
@@ -125,6 +125,7 @@ An application UUID identifies a cataloged source across platforms. It does not 
 | SYS-04 | Nextgen catalogs shall be compact, directly usable as independent files and shall not use SQLite. Use no SQLite dependency for new project or destination data either. Optimize random access and global comparisons before ingestion speed. | Evaluate the [scale requirements](Scale.md) with detached media, measuring durable and temporary costs. A slower build never excuses a blocked browser. |
 | SYS-05 | Start nextgen from a clean format boundary. Support only nextgen files and its own interchange formats. Exclude old CCurate sessions, databases, archives, preferences, imports, bridging, migration and compatibility commands. No SQLite reader, writer, library, tool, fixture dependency or cleanup utility belongs in the nextgen product. | Build and test without SQLite development packages or tools. Verify produced binaries and packaged dependencies. Old data and unrecognized control directories remain untouched. Opening an unsupported file offers no conversion. Ordinary original source files can be indexed in a new catalog. |
 | SYS-06 | Keep the [existing behavior checklist](Continuity.md), including keyboard, mouse, layout, scaling, background work, previews, logs, CLI, safe file operations and recovery, except where explicitly superseded here. | Verify each KEEP item. Document conflicts explicitly. Hidden selections never trigger unintended operations. |
+| SYS-07 | The application shall verify its own source catalogs, project files and archive provenance databases. Check the manifest at open and each block before use. Provide an explicit, read-only full verification in both GUI and CLI. Report scope, revision, errors and incomplete coverage. | On an offline copy, detect damaged pages and inconsistent references even when block checksums are internally valid. Distinguish missing external media from database damage. Stop affected writes and positive claims. A partial or interrupted check cannot report full success. Verify without implicit repair, source scan, file audit or manual analysis. See [verification contract](architecture/Recovery.md#database-self-verification). |
 
 ## 7. Whole-application experience
 
@@ -214,6 +215,9 @@ The [baseline walkthrough](CCurate-Nextgen-UX.pdf), [updated walkthrough](CCurat
 | GAP-22 | **Export.** Save a report on the project, selected sources, filtered results or a selection as CSV, JSONL or HTML. Include scope, filters, units, time, counts, coverage, verification status, relevant paths and unknowns. Distinguish estimates, decisions and confirmed copies. | Export a filtered result larger than a page. Verify its rows and recomputed totals against the full filtered scope. A selection export contains only the requested items. Export does not trigger a scan or optional analysis, change the plan or replace the archive's provenance export. |
 
 ## Product decisions and assumptions
+
+- **Backup scope.** Users manage their own backups. CCurate does not create project backups or automatically protect single-copy content. Retain the approved analytical views, interrupted-write recovery and explicit archive restore.
+- **Coordination.** Enforce writer exclusivity and scan versus manual-analysis exclusion across separate GUI and CLI processes, including across projects for the same user. A connection event or restart grants no authority to copy or start an advisory analysis.
 
 - **Confirmed for review 03.** Each project has one current plan. Similarity and Metadata quality require separate explicit launches. Neither can run during scanning.
 - **Confirmed.** A named project restores a flexible workspace. Each source supplies the current truth and retains no file versions. Identical nonempty bytes yield one physical result with all known original names and sources. A verified alternate may supply those bytes. Both unplanned single-source content and source overlap remain directly visible.

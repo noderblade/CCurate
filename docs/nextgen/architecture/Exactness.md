@@ -1,6 +1,6 @@
 # Exact comparisons over years of changes
 
-[Architecture 02](README.md) · [Storage layout](Storage.md) · [C interfaces](Code.md)
+[Architecture](README.md) · [Storage layout](Storage.md) · [C interfaces](Code.md)
 
 **The catalogs answer the question. The vectors accelerate a previously computed answer.** Deleting all comparison caches must leave every catalog, project decision, approval and physical archive usable. A valid cache can accelerate a count or suggest candidates. It has no authority to suppress a planned copy, authorize a donor, remove a file, or declare an archive complete.
 
@@ -73,7 +73,7 @@ A zero means no qualifying **verified** occurrence in the indexed stream. Negati
 
 ## Safe refresh policy
 
-**Start simple.** Implement and qualify direct lookups and an exact full streaming merge first after approval. The accelerators remain disposable. Use full invalidation whenever the changed key ranges cannot be proved. Introduce reuse only after differential tests establish it. Missing a speed target has no bearing on the truth of an answer.
+**Start simple.** Implement and qualify direct lookups and an exact full streaming merge first. The accelerators remain disposable. Use full invalidation whenever the changed key ranges cannot be proved. Introduce reuse only after differential tests establish it. Missing a speed target has no bearing on the truth of an answer.
 
 1. **Acquire.** Read a consistent catalog publication for each required source. Record its UUID, unique publication token, full stream definition and coverage. Pin the ordered set of catalog identities. Distinguish two divergent copies of the same UUID even if they have the same sequence number.
 2. **Publish current facts.** Once the change is confirmed, replace the current path observation. If an old value is already suspect, withdraw its positive status immediately and mark the path unresolved until a stable read is available. Transition coverage, key membership, occurrences and metadata under one catalog commit. A failed commit leaves an explicit recovery obligation. Previously cached answers cannot quietly become current again.
@@ -100,7 +100,7 @@ For S sources and U[p] current distinct keys in range p, compact membership plus
 | Placement | Stable project placement ID, intended path, full key, selected metadata and independent approval facts | Keep the exact intended result. If eligible B supplies those bytes under the existing approval, verify B and record it. If no eligible copy remains, mark the item unresolved. |
 | Archive | Placement and operation IDs, recorded origins, actual supplier or reuse, final facts and verification | Preserve the physical record independently of later scans. A source refresh cannot rewrite a completed event. |
 
-**The remaining data-loss boundary.** A catalog and a project preserve facts, never the source payload. If the last copy changes or dies before it is read, no vector or checksum can restore those earlier bytes. Make single-source exposure, offline evidence, pending work, stale checks and verified archive coverage permanently distinguishable. Use the existing Source loss and Dependencies views. Suggest a separate project backup and restoration test. A backup of decisions cannot replace a backup of data.
+**The remaining data-loss boundary.** A catalog or plan cannot recover lost payload bytes. Keep single-source exposure, disconnected media, pending work and verified archive coverage distinguishable. Use the existing Source loss and Dependencies views. Backups remain the user’s responsibility. No backup job or automatic rescue copy is part of nextgen.
 
 ## Finite checks performed for this review
 

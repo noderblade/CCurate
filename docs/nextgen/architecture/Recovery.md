@@ -1,6 +1,27 @@
 # CCurate · Integrity and recovery review
 
-Architecture proposal for UX v03. These are acceptance conditions. Platform support, cost and timing still require tests.
+Accepted integrity and recovery requirements for UX 03. Actual platform behavior and timing still require tests.
+
+## Database self-verification
+
+SYS-07 applies to the source catalog, project and destination provenance files. Each can check its own committed data without being able to read a source payload. Built-in verification has three levels.
+
+| When | Checks | Meaning |
+|---|---|---|
+| Open | Check role, version, root slots, commit sequence, manifest integrity, committed length, section ranges and required features. | The selected publication is structurally openable. Do not claim a full pass. |
+| Read | Check each accessed block before use, including its type, expected location, checksum, decoded bound and local references. | Only validated facts may reach a caller. Fail the affected operation on bad data. |
+| Explicit **Verify database** | Pin a publication and read every committed section in scope. Validate checksums, cross-references, order, counts, coverage and role-specific invariants. Show progress and cancellation in the GUI and CLI. | Report which revision was checked, what was skipped and where the first failure occurred. Include the affected section, block or record, offset where available and a safe next action. |
+
+**Checks by role**
+
+- **Source catalog.** Validate reachability, directory parentage, component decoding, ordering, row ranges, reciprocal group and occurrence links, logical lengths, empty entries, exclusions, evidence counts and coverage. Confirm each verified file belongs to exactly its expected group. Check the merged current state including pending committed changes. Detect malformed data even when a test fixture carries recomputed block checksums.
+- **Project.** Check the source registry, short references, scope records, draft placements, approvals, jobs and workspace references. Reject invalid internal references, cycles and contradictory approval facts. Distinguish an unavailable linked catalog from an internally corrupt project. Validate available external references separately and report missing or stale dependencies.
+- **Archive provenance.** Validate operation IDs and transition order, destination containment, approved facts, known origins, actual supplier or reuse, outcome and mappings. A valid unsettled operation requires reconciliation. Never count it as a complete transfer or assume it proves corruption.
+- **Derived comparisons.** Validate committed inputs and dependency stamps. A corrupt disposable comparison can be discarded and regenerated from verified inputs. Stale or damaged derived data never grants a write or proves absence. This rule cannot trigger Similarity or Metadata quality.
+
+The full check reads without modifying the selected file. Report database validity independently of external coverage and job status. A cancelled, unreadable or incomplete check cannot return a full pass. If the file advances during verification, identify the checked revision and withhold a current pass until the new revision is validated. Corruption blocks dependent positive claims and mutations. No implicit repair, silent rollback or automatic copying. Checksums detect damaged bytes. They do not prove authenticity or that an external file still exists.
+
+**Three independent questions.** Database verification checks saved records. Source rehash reads current source contents. The archive audit in GAP-21 reads actual archive payloads. None can count as completion of another. None starts the two manual analyses.
 
 ## Three different lifetimes
 
@@ -38,10 +59,14 @@ Identical main streams do not establish equivalence of [named streams](https://l
 
 Linux retains [confined traversal](https://man7.org/linux/man-pages/man2/openat2.2.html), [exclusive publication](https://man7.org/linux/man-pages/man2/rename.2.html) and [directory synchronization](https://man7.org/linux/man-pages/man2/fsync.2.html). Network errors can leave rename outcomes uncertain. Test [Windows flush](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers) and [move](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw) semantics and [Apple synchronization](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/fsync.2.html) independently. Escalate unsupported guarantees to the owner before accepting any reduced behavior.
 
-## Release blockers
+## Verification and release blockers
 
 | Injected failure | Required observation |
 |---|---|
+| Flip bytes, truncate a section, corrupt an offset or mix roles | Detect damaged input on access or full verification. Never turn damage into an absent key, empty folder or valid approval. |
+| Supply a checksummed but inconsistent fixture | Reject broken reciprocal links, invalid type ranges, cycles and impossible transaction transitions. |
+| Unplug media, race a publisher, cancel a verification or deny a read | Distinguish the last checked revision, incomplete coverage and a missing external dependency. No false success or automatic repair. |
+| Start conflicting GUI and CLI operations | Exactly one authorized writer. Preserve the interlock between scanning and both manual analyses across processes, even during file replacement. |
 | Kill or exhaust space at each flush, publication and acknowledgement boundary | Consistent catalog or explicit damage. No false completion, overwritten file or duplicate execution. |
 | Swap targets at the same path, redirect a parent through a link, race the final name | Zero writes to a substitute or escaped location. Existing bytes survive. |
 | Change A while preserving size and time, unplug B mid-copy | Refresh verified changes on A. Wait or retry against the approved digest. Record only the actual successful donor. |

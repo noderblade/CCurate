@@ -1,6 +1,6 @@
 # CCurate · A project for every collection
 
-**UX 03 approved** · [Architecture decisions and C design](architecture/README.md) · [Open the updated screens](CCurate-Nextgen-UX-03.pdf) · [Requirements](Requirements.md#8-decisions-across-the-collection) · [Actions](Actions.md) · [Trials](Usability.md)
+**UX 03 approved** · [Implementation plan](Implementation.md) · [Architecture decisions and C design](architecture/README.md) · [Open the updated screens](CCurate-Nextgen-UX-03.pdf) · [Requirements](Requirements.md#8-decisions-across-the-collection) · [Actions](Actions.md) · [Trials](Usability.md)
 
 A project brings together independent catalogs, a single virtual output, your decisions and the arrangement of your views. Before you select a destination, find out how much different content exists, how much is already in the plan and which files depend on a particular source.
 
@@ -184,7 +184,7 @@ The archive records what actually happened. The file on page 25 was selected on 
 
 | Document | What to check |
 |---|---|
-| [Requirements.md](Requirements.md) | 101 requirements with acceptance evidence, proposed choices and open platform limitations. |
+| [Requirements.md](Requirements.md) | 102 requirements with acceptance evidence, accepted choices and open platform limitations. |
 | [Actions.md](Actions.md) | New project controls, the 89 original menu entries, four explicit retirements and 14 additional interactions. |
 | [Continuity.md](Continuity.md) | Existing workflows, changed commands and scenarios to check across views. |
 | [Scale.md](Scale.md) | Offline and random-access targets for 17 million files per source, ten catalogs and rapid view changes. These targets await measurement. |
@@ -193,4 +193,4 @@ The archive records what actually happened. The file on page 25 was selected on 
 
 Linux defines the functional baseline. Windows and macOS builds are required. Bring platform gaps back for an explicit decision before narrowing any behavior. The [platform review](Requirements.md#platform-issues-to-bring-back-to-the-owner) records known Windows gaps and unverified macOS parity.
 
-UX 03 and architecture A–E are approved with the later decisions recorded in [the architecture overview](architecture/README.md). [The C design](architecture/Code.md) is under review before implementation.
+UX 03 and decisions A–H are accepted. The owner declined built-in backup (I). [The implementation plan](Implementation.md) describes the work before coding begins. The current program still uses the earlier build and storage code.

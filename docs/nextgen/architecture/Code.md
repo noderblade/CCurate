@@ -1,8 +1,8 @@
-# C11 design for review
+# C11 modules and contracts
 
-[Architecture 02](README.md) · [Exactness](Exactness.md) · [Conventions and build](Engineering.md)
+[Architecture](README.md) · [Exactness](Exactness.md) · [Conventions and build](Engineering.md)
 
-**Scope.** This is an interface review. Names, file boundaries and declarations illustrate the proposed design. There are no implementation files in this change. Preserve the approved behavior and keep old program formats outside the new product.
+**Scope.** These declarations illustrate the agreed module boundaries and naming conventions. Exact file boundaries may evolve inside each responsibility. The store, catalog, project and archive own their [verification rules](Recovery.md#database-self-verification). No earlier CCurate format is supported.
 
 ## Where the old design couples unrelated decisions
 
@@ -88,65 +88,68 @@ The names below are proposed compilation units. Each named implementation is a s
 
 ## Example C contracts
 
-These are proposed declarations for discussion, intentionally without function bodies. The engine is private to the application. No raw object layout becomes a disk format or a public plugin ABI.
+These illustrative declarations use named struct and enum tags, with forward declarations for opaque types. The engine is private to the application. No raw object layout becomes a disk format or a public plugin ABI.
 
 ```c
-typedef struct CcApp CcApp;
-typedef struct CcResult CcResult;
-typedef struct CcCatalogRead CcCatalogRead;
-typedef struct CcCatalogWriter CcCatalogWriter;
-typedef struct CcProjectWriter CcProjectWriter;
-typedef struct CcApprovedPlan CcApprovedPlan;
-typedef struct CcTargetRead CcTargetRead;
-typedef struct CcExecutionPermit CcExecutionPermit;
+struct cc_app;
+struct cc_result;
+struct cc_catalog_read;
+struct cc_catalog_writer;
+struct cc_project_writer;
+struct cc_approved_plan;
+struct cc_target_read;
+struct cc_execution_permit;
 
-typedef struct {
+struct cc_source_id {
     uint8_t bytes[16];
-} CcSourceId;
+};
 
-typedef struct {
+struct cc_content_key {
     uint8_t sha512[64];
     uint64_t length;
-} CcContentKey;
+};
 
-typedef struct {
+struct cc_bytes {
     const uint8_t *data;
     size_t size;
-} CcBytes;
+};
 
-typedef struct {
+struct cc_request_id {
     uint64_t value;
-} CcRequestId;
+};
 
-typedef struct {
+struct cc_placement_id {
     uint64_t value;
-} CcPlacementId;
+};
 ```
 
 Distinct types prevent a placement ID from becoming a request ID by implicit integer conversion. An occurrence uses the source ID plus a borrowed or owned vector of tagged raw path components. A verified key is populated only on successful stable reads. A validity flag and typed outcome represent unavailable content. Do not overload zero bytes or an all-zero hash.
 
 ```c
 /* Frontend contract. The request is borrowed only for this call. */
-CcStatus cc_app_query_files(CcApp *app, const CcFilesQuery *query,
-                            CcRequestId *out_id, CcError *error);
-CcStatus cc_app_add_to_plan(CcApp *app, const CcAddCommand *command,
-                            CcRequestId *out_id, CcError *error);
-void cc_app_cancel_query(CcApp *app, CcRequestId id);
-bool cc_app_try_take_result(CcApp *app, CcResult **out_result);
-void cc_result_free(CcResult *result);
+enum cc_status cc_app_query_files(struct cc_app *app, const struct cc_files_query *query,
+                                  struct cc_request_id *out_id, struct cc_error *error);
+enum cc_status cc_app_add_to_plan(struct cc_app *app, const struct cc_add_command *command,
+                                  struct cc_request_id *out_id, struct cc_error *error);
+void cc_app_cancel_query(struct cc_app *app, struct cc_request_id id);
+bool cc_app_try_take_result(struct cc_app *app, struct cc_result **out_result);
+void cc_result_free(struct cc_result *result);
 
 /* Internal contracts. Only execution can consume a one-use permit. */
-CcStatus cc_catalog_find(const CcCatalogRead *read, const CcContentKey *key,
-                         CcGroupView *out_group, CcError *error);
-CcStatus cc_plan_impact(const CcPlanInputs *inputs, const CcSelection *selection,
-                        CcImpact **out_impact, CcError *error);
-CcStatus cc_target_inspect(const CcTargetRead *target, const CcApprovedPlan *plan,
-                           CcPreflight **out_report, CcError *error);
-CcStatus cc_execution_start(CcExecutionPermit **permit, CcJobId *out_job,
-                            CcError *error);
+enum cc_status cc_catalog_find(const struct cc_catalog_read *read,
+                               const struct cc_content_key *key,
+                               struct cc_group_view *out_group, struct cc_error *error);
+enum cc_status cc_plan_impact(const struct cc_plan_inputs *inputs,
+                              const struct cc_selection *selection,
+                              struct cc_impact **out_impact, struct cc_error *error);
+enum cc_status cc_target_inspect(const struct cc_target_read *target,
+                                 const struct cc_approved_plan *plan,
+                                 struct cc_preflight **out_report, struct cc_error *error);
+enum cc_status cc_execution_start(struct cc_execution_permit **permit,
+                                  struct cc_job_id *out_job, struct cc_error *error);
 ```
 
-A command returning success has been admitted. An immutable completion reports its actual outcome. A failed submission cannot leave a hidden job. A successful `try_take_result` transfers one owned value. If the queue is empty, the call sets the output to null and returns false. `CcGroupView` borrows the read snapshot's storage. An owned page for a frontend contains no pointers to live page-cache entries. A permit is private, names the exact approved placements, preflight evidence, target binding and session, and is consumed and cleared on every start attempt. Passing an opaque type helps prevent accidents. The engine still validates freshness, access and preconditions.
+A command returning success has been admitted. An immutable completion reports its actual outcome. A failed submission cannot leave a hidden job. A successful `cc_app_try_take_result` transfers one owned value. If the queue is empty, the call sets the output to null and returns false. `struct cc_group_view` borrows the read snapshot's storage. An owned page for a frontend contains no pointers to live page-cache entries. A permit is private, names the exact approved placements, preflight evidence, target binding and session, and is consumed and cleared on every start attempt. Passing an opaque type helps prevent accidents. The engine still validates freshness, access and preconditions.
 
 ### Knowledge and error handling
 
@@ -197,7 +200,7 @@ Attach a bounded result drain to the GTK main context. Validate every dependency
 
 **Exit.** Stop admission, issue cancellation for transient queries, checkpoint durable jobs, allow the UI to keep processing completions and finish or reconcile publication boundaries. Drain and release results, stop workers, detach event sources and release GUI resources. Startup reopens views and paused jobs. It cannot authorize execution or either manual tool.
 
-## Four code paths to review
+## Four code paths
 
 ### Open a folder while scanning
 

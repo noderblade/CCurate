@@ -1,6 +1,6 @@
 # Functional acceptance and performance targets
 
-This document maps the approved [101 product requirements](../Requirements.md), [27 continuity checks](../Continuity.md) and [10 scale requirements](../Scale.md) to evidence. These are proposed checks for later execution. No result is marked as a pass. GAP-15 remains outside scope. One project has one current plan.
+This document maps the approved [102 product requirements](../Requirements.md), [27 continuity checks](../Continuity.md) and [10 scale requirements](../Scale.md) to evidence. These are proposed checks for later execution. No result is marked as a pass. GAP-15 remains outside scope. One project has one current plan.
 
 ## Product coverage
 
@@ -20,6 +20,7 @@ This document maps the approved [101 product requirements](../Requirements.md), 
 | RUN-01 through RUN-05 | Job engine | Interrupt, reconnect, switch verified donor, recheck after target loss, exercise low space and never overwrite unrelated files. |
 | RUN-06 through RUN-09 | Archive, recovery and scan | Restore from the archive alone. Reconcile a moved file. A missing required metadata outcome blocks complete status. Verified B may meet A's unchanged approval. |
 | SYS-01 through SYS-06 | Distribution, format isolation and storage | Pass the platform matrix, inspect linked and packaged dependencies and preserve exact names. Build without SQLite. Reject unsupported formats without reading prior state or offering conversion. |
+| SYS-07 | Storage and role-specific verifiers | Check every file role without source media. Corrupt blocks, ranges, reciprocal indexes, references and journal steps. Confirm detection, safe refusal and no false full pass after cancellation, revision change or partial I/O. |
 | UX-01 through UX-05 | Shell and query scopes | Home, return, independent layout and plan changes, distinct search modes, clear context and immediately visible locations. |
 | UX-06 through UX-10 | Commands, rendering and accessibility | Complete the action map without a mouse. Check hover, focus, invalid input, contrast, clipping, zoom and every retained theme. |
 | UX-11 through UX-13 | Job activity, archive and CLI | Reopen actionable failures, isolate guarded physical actions and verify identical GUI and CLI outcomes on stale approvals. |
@@ -36,7 +37,11 @@ This document maps the approved [101 product requirements](../Requirements.md), 
 
 **Retained behavior.** KEEP-01 through KEEP-08 belong to the desktop and command tests. KEEP-09 through KEEP-15 belong to observation and exact analysis. KEEP-16 through KEEP-22 belong to execution, management, CLI and recovery. KEEP-23 through KEEP-27 define the approved replacements. Run the entire [action map](../Actions.md) and [usability trials](../Usability.md), including hidden tabs, preview failure and physical removal. Preserve the existing [retained behavior checklist](../Continuity.md) as the test oracle.
 
-## What must be demonstrated after approval
+## Build and coordination
+
+Verify that `make`, `make all` and a parallel native build produce the same required artifacts on clean and incremental builds. Check all project-defined identifiers, including tags, parameters, members and enum constants, against the [naming contract](Engineering.md). Run concurrent GUI and CLI writers, a writer during replacement and simultaneous scan and advisory-tool requests. Require cross-process exclusion, clear reasons and no unauthorized resumes. Test the absence of automatic project backup and automatic source protection. Archive restoration and recovery remain required.
+
+## What must be demonstrated during implementation
 
 ### Storage and query qualification
 

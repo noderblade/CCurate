@@ -245,6 +245,10 @@ A stable change found during a scan or live copy check replaces the source entry
 | AUX-13 | Jobs and Recovery | Select a waiting source once for all affected files. Offer Locate, Retry, Work on available files and Pause. On restart show finished, uncertain and pending work separately. A disconnected target suspends writes until rechecked. |
 | AUX-14 | Archive → Open or rebuild | Open the tree of recorded original paths with sources disconnected. Import a nextgen portable index only into an empty nextgen archive. Display imported outputs as unchecked until audit. Show failed verification and missing mappings alongside their original paths. |
 
+## Database verification
+
+**Verify database** is available from a source catalog, project or archive record and from the command palette. The CLI exposes the same read-only action for an explicitly selected file. Show role, publication, progress, checked and unchecked sections and actionable findings. Allow cancellation. Distinguish an unavailable linked catalog from damage to the selected file. A file-level audit of archive payloads has its own command. Neither operation grants permission to repair or to run advisory analyses.
+
 ## Baseline references
 
 [Startup](https://github.com/noderblade/CCurate/blob/bee5084/src/gui/gui_startup.c) · [Keyboard and pointer handling](https://github.com/noderblade/CCurate/blob/bee5084/src/gui/gui_input.c) · [Prompts and commands](https://github.com/noderblade/CCurate/blob/bee5084/src/gui/gui_controller.c) · [Usage controls](https://github.com/noderblade/CCurate/blob/bee5084/src/gui/gui_usage_input.c) · [Font picker](https://github.com/noderblade/CCurate/blob/bee5084/src/gui/gui_fonts.c) · [User guide](https://github.com/noderblade/CCurate/blob/bee5084/USER_GUIDE.md)

@@ -1,14 +1,15 @@
-# CCurate · Architecture decisions and C design 02
+# CCurate · Approved architecture and engineering decisions
 
 **31 December 2026** · [Approved UX 03](../README.md) · [Requirements](../Requirements.md) · C11 · Linux first · Windows and macOS required
 
-**Status — A through E accepted with amendments.** UX 03 remains approved. The 4 KiB aligned index is selected. All previous-program compatibility is removed from scope. Speed and size figures are tuning targets. This revision is documentation only. The existing program on this branch still contains the original build and storage code. No platform exception has been granted.
+**Status.** UX 03 and decisions A–H are accepted with the amendments below. Built-in backup (I) is outside scope. The 4 KiB aligned index is selected. Performance figures guide optimization. The [implementation plan](../Implementation.md) is the next review. This revision changes documentation only.
 
-## Current review before implementation
+## Approved design references
 
-1. [Exact comparisons and years of edits](Exactness.md) explains holes, key changes, missing evidence, the slow reference path and the finite model checks.
-2. [C11 modules and contracts](Code.md) describes the source tree, header boundaries, threading, lifetimes and event sequences.
-3. [Coding conventions and build](Engineering.md) proposes GNU Make as a single build definition and describes the CMake alternative, test matrix and safety rules.
+1. [Exact comparisons and years of edits](Exactness.md) covers holes, changed keys, incomplete evidence, exact fallback and finite model checks.
+2. [C11 modules and contracts](Code.md) covers dependencies, threading, lifetimes and event sequences.
+3. [Engineering conventions](Engineering.md) specifies GNU Make, the `make all` entry point and kernel-style identifiers.
+4. [Database verification](Recovery.md#database-self-verification) specifies fast checks at open, checks during use and an explicit full check.
 
 ## Accepted direction
 
@@ -19,8 +20,12 @@
 | C · Dependencies | Keep OpenSSL EVP. Add libzstd directly for small independent blocks when useful. Exclude SQLite and all old-format support from the entire nextgen product. | A reader must understand every required codec. The alternative is a raw-only new format, estimated at about 0.27 GiB more per 17M files for the mixed-name example. |
 | D · Desktop | Qualify GTK 4 with an application-owned workspace in C against Raven and approved screenshots. Keep Raven intact until the gate passes. Ship one GUI. | GTK has a larger distribution footprint. On Windows and macOS, qualifying native assistive access can add a Rust-built third-party component. All application modules stay in C. |
 | E · Platform contract | Restore the entire internal workspace, floating groups and logical sizes. Let the Wayland compositor place top-level windows. Retain all Linux behavior and report unresolved platform differences individually. | Exact desktop coordinates are outside normal Wayland client control. File integrity, accessible controls and cross-window moves remain required. |
+| F · Build | One GNU Make graph. Plain `make` and `make all` perform the same complete native build. | Keep test, benchmark, package and install operations independently callable. |
+| G · C11 | A shared modular C engine, toolkit-free workspace state, explicit ownership and narrow headers. All first-party identifiers use underscores, including type tags. | No mixed-case first-party identifiers. Keep ABI names from external libraries intact. |
+| H · Comparisons | Direct exact lookups and a full ordered merge are authoritative. Membership vectors are disposable accelerators. | Never store bitmap positions in approvals. Invalidate affected ranges for all sources after changes. |
+| I · Declined | Users own their backups. No built-in project backup or automatic copying of exposed content. | Preserve source exposure analysis, transaction recovery and explicit archive restore. |
 
-Build tooling and detailed C interfaces are still proposals. Performance figures guide trade-offs. Correctness, completeness, durability and platform commitments remain mandatory.
+**Additional requirements.** Verify every database role under SYS-07. Enforce shared writer and scan interlocks in the engine across GUI and CLI processes. Correctness, completeness, durability and platform commitments remain mandatory.
 
 ## Why these choices fit this application
 
@@ -55,4 +60,4 @@ Most time in a project is spent looking up a folder, a name, a digest or its ori
 | [Recovery](Recovery.md) | Source truth, approvals, writes, interruption, purging and recovery without the project |
 | [Acceptance](Acceptance.md) | Requirements coverage, performance targets, platform blockers and conditions for revisiting any decision |
 
-**Next decision.** Review the C boundaries, ownership model, exact comparison contract and build choice. Summarize the agreed direction before any application implementation. Technical validation still precedes a permanent file-format freeze.
+**Delivery.** The [implementation plan](../Implementation.md) groups the work into independently testable stages. Routine integration requires no stage-by-stage owner sign-off. Escalate a proposed change to scope or guarantees before adopting it.

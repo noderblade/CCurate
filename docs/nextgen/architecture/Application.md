@@ -1,10 +1,10 @@
 # Application design and dependencies
 
-The application remains **CCurate**, written in C11. The [build review](Engineering.md) proposes one GNU Make graph in place of the current CMake setup. Preserve the ccurate command, separate compilation units, self-contained headers, private module state and explicit application contexts. The design has one command and query layer for both interfaces. It requires no server, system daemon, desktop service manager or cloud account.
+The application remains **CCurate**, written in C11. The [build contract](Engineering.md) specifies a single GNU Make graph and `make all` for nextgen. Preserve the ccurate command, separate compilation units, self-contained headers, private module state and explicit application contexts. The design has one command and query layer for both interfaces. It requires no server, system daemon, desktop service manager or cloud account.
 
 ## Code ownership
 
-| Proposed C module | Owns | Boundary |
+| C module | Owns | Boundary |
 |---|---|---|
 | Application session and commands | Active project, per-command scope, preconditions, job admission, results, errors and activity | Shared by desktop and CLI. Only explicit commands may change state. Hovering, drawing and report output issue read requests. |
 | Platform and root binding | Path components, handles, time and attribute adapters, available roots, locks, sync and safe publication | Linux, Windows and macOS expose capability and error details. Internal safety checks never turn a transient device ID into a catalog field or change event. |
@@ -16,15 +16,15 @@ The application remains **CCurate**, written in C11. The [build review](Engineer
 | Media and manual tools | Read-only helper requests, format handling, findings, comparison explanations and cancellation | Bound resources and isolate decoders. Separate invocation rights for scan metadata, preview, similarity and quality checks. |
 | Desktop, CLI and automation | Workspace, input bindings, presentation, accessibility and machine-readable outcomes | Each invokes the same validated actions. No direct update of a data file and no alternate CLI bypass. |
 
-The application starts by opening a checked, read-only view of its data. It requests write access only for the affected file and action. The service boundary is in-process. Additional local child processes isolate decoder work. Jobs outlive their tabs. Exiting checkpoints pending work and requires explicit authorization to resume physical operations.
+The application starts by opening a checked, read-only view of its data. Every file role exposes a [full offline database check](Recovery.md#database-self-verification) through the same command layer. It requests write access only for the affected file and action. The service boundary is in-process. Additional local child processes isolate decoder work. Jobs outlive their tabs. Exiting checkpoints pending work and requires explicit authorization to resume physical operations.
 
 ## Build or reuse
 
-| Need | Proposed choice | Responsibility retained by CCurate |
+| Need | Selected approach | Responsibility retained by CCurate |
 |---|---|---|
 | Cryptographic digests and random bytes | Retain OpenSSL libcrypto via [EVP](https://docs.openssl.org/3.5/man3/EVP_DigestInit/) and [RAND_bytes](https://docs.openssl.org/3.5/man3/RAND_bytes/). SHA-512 for file contents. SHA-256 for block integrity and optional routing. | Check every initialization, update, completion, result length and random-source failure. Generate UUIDs using library randomness and standard version/variant rules. Store binary digests. Render hex only at human and interchange boundaries. |
 | Compact data layout | Own the application-specific tables and merge logic from [Storage](Storage.md). No SQL layer. | Wire format, integrity, exact queries, compact publication, repair, upgrade and test corpus. Avoid a general query language and multiwriter transaction engine. |
-| Codec | Add the [Zstandard C library](https://github.com/facebook/zstd) as the one proposed new direct storage dependency. | Block sizing, checks, raw fallback and resource bounds. Never invent a compressor or train on personal files without permission. A portable reader supports both codecs. |
+| Codec | Add the [Zstandard C library](https://github.com/facebook/zstd) as the one new direct storage dependency. | Block sizing, checks, raw fallback and resource bounds. Never invent a compressor or train on personal files without permission. A portable reader supports both codecs. |
 | Sorting and bitmap operations | C library sorting inside bounded runs, application-owned k-way merge, bitsets and rank samples | Start without a general bitmap package. Compare a specialist library only if profiled sparse operations become a bottleneck. Retain portable paths for every instruction-set optimization. |
 | Scheduling and I/O | Existing thread support and per-OS primitives | Bounded queues, cancellation, read priority, cache budgets and work accounting. Avoid mandatory asynchronous platform-specific runtimes. |
 | Type and container inspection | Retain libmagic, libarchive and existing MIME resources | Report evidence and unavailable types. Bound nested input, size and time. Archive previews list entries without extracting them. |
