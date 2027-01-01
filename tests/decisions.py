@@ -121,13 +121,14 @@ with tempfile.TemporaryDirectory() as temp:
     live = ['--archive', 'out']
     assert 'verified' not in coverage()
     result = coverage(*live, *scoped, '--list', 'missing', '0')
+    assert result['goals'] == ['incomplete', 'met', 'met'], result
     assert result['planned'] == result['verified'] == ['1', '4'], result
     assert result['pending'] == ['0', '0'] and result['missing'] == ['1', '1']
     assert result['item'] == [a, 'tree/sub/z', '1']
     assert coverage(*live, '--source', b)['verified'] == ['1', '4']
     assert coverage(*live, '--list', 'marker-gaps', '0')['marker-gaps'] == ['2', '0']
     run('coverage', 'p', '--archive', 'out/.ccurate/archive.ccr', expected=1)
-    os.chmod('out/copied/x', 0o600)
+    os.chmod('out/copied/x', Path('out/copied/x').stat().st_mode ^ 0o100)
     result = coverage(*live, *scoped, '--list', 'metadata-gaps', '0')
     assert result['verified'] == ['1', '4'] and result['item'] == [a, 'tree/x', '4'], result
     Path('out/copied/x').write_bytes(b'COPY')

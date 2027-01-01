@@ -909,7 +909,7 @@ def check_comparison(reader, directory):
     matching = [r for r in rows if r[0] == "match"]
     assert {r[1] for r in matching} == {b["source"]}
     assert next(r for r in matching if r[2] == "other")[5:8] == ["1", "1", "planned"]
-    assert next(r for r in matching if r[10] == "empty")[7] == "outside"
+    assert len(matching) == 1
     rows = run(reader, op, *plan, "? source:Shared distinct:yes plan:in", "0", "10", *link_b)
     assert rows[-3][1:3] == [b["source"], "other"]
     assert rows[-3][5:7] == ["1", "1"] and rows[-2][1] == "1"

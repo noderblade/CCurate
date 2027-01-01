@@ -359,8 +359,15 @@ static void cancel(int sig)
     (void)sig;
     cc_cancelled = 1;
 }
+#ifdef __APPLE__
+#include "../macos/bundle.h"
+#endif
+
 int main(int argc, char **argv)
 {
+#ifdef __APPLE__
+    cc_macos_resources();
+#endif
     av_log_set_level(AV_LOG_ERROR);
     bool inspect = argc == 4 && !strcmp(argv[1], "inspect");
     if (inspect || (argc == 3 && !strcmp(argv[1], "preview"))) {

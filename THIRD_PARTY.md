@@ -18,3 +18,9 @@ software built with them. The repository does not contain copies of these librar
 artifact stages the UCRT64 runtime beside the executables. It includes
 the toolchain notices in share/licenses and the UCRT64 package versions
 in build-packages.txt.
+
+The macOS package contains a resolved set of Homebrew libraries in
+Contents/Frameworks. Contents/Resources/build-packages.txt lists the
+corresponding package versions. The licenses directory includes notices
+shipped at the top level of those Homebrew packages. Review redistribution
+requirements for the precise build before distributing binaries externally.

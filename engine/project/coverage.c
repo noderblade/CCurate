@@ -9,6 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+enum { planned_bit = 128 };
+
 struct measurement {
     struct cc_project *p;
     struct cc_coverage_page *page;
@@ -135,13 +137,16 @@ static int account_path(struct measurement *m, size_t id, const struct cc_entry 
     uint64_t size = regular ? row->key.size : 0;
     if (pending && record(m, CC_COV_UNRESOLVED, id, row->path, size, NULL))
         return -1;
+    bool planned = false;
     if (content) {
         uint32_t ordinal;
         if (cc_group_ref(s->catalog, row->row, &ordinal, m->err) || ordinal >= s->info->groups)
             return cc_fail(m->err, "Invalid group in the selected catalog");
         enum cc_coverage_bucket state = decision(m, id, row->path);
-        if (m->states[id][ordinal] < state)
-            m->states[id][ordinal] = state;
+        uint8_t prior = m->states[id][ordinal];
+        planned = prior & planned_bit;
+        if ((prior & ~planned_bit) < (int)state)
+            m->states[id][ordinal] = (prior & planned_bit) | state;
     }
     bool incomplete = row->meta_flags & CC_META_INCOMPLETE;
     if (!pending) {
@@ -153,12 +158,46 @@ static int account_path(struct measurement *m, size_t id, const struct cc_entry 
         } else {
             /* The plan can carry multiple original names for a single
              * content key. Only an archive read can confirm those names. */
-            name = cc_covered(m->p, row, id);
+            name = content ? planned : cc_covered(m->p, row, id);
         }
         if (!name && record(m, content ? CC_COV_NAMES : CC_COV_MARKERS, id, row->path, size, NULL))
             return -1;
     }
     return incomplete ? record(m, CC_COV_METADATA, id, row->path, size, NULL) : 0;
+}
+
+/* Mark plan membership before scanning path rows. Looking up the digest for
+ * every path individually causes a random digest-page read per occurrence
+ * on a large catalog. Use direct probes for small plans and an ordered
+ * group scan for broad ones. No additional per-group buffer is needed. */
+static int mark_plan(struct measurement *m, size_t id)
+{
+    struct cc_source *s = m->p->sources + id;
+    if (m->p->n <= 4096) {
+        for (size_t i = 0; i < m->p->n; ++i) {
+            const struct cc_selection *a = m->p->items + i;
+            if (a->kind != CC_FILE || !a->key.size)
+                continue;
+            struct cc_group g;
+            int rc = cc_find(s->catalog, &a->key, &g, m->err);
+            if (rc < 0)
+                return -1;
+            if (!rc)
+                m->states[id][g.index] = planned_bit;
+        }
+    } else {
+        for (uint64_t i = 0; i < s->info->groups; ++i) {
+            if (cc_cancelled)
+                return cc_fail(m->err, "Coverage cancelled");
+            struct cc_group g;
+            if (cc_group(s->catalog, i, &g, m->err))
+                return -1;
+            struct cc_entry e = {.kind = CC_FILE, .verified = true, .key = g.key};
+            if (cc_covered(m->p, &e, id))
+                m->states[id][i] = planned_bit;
+        }
+    }
+    return 0;
 }
 
 static int scan_paths(struct measurement *m, size_t id)
@@ -177,6 +216,8 @@ static int scan_paths(struct measurement *m, size_t id)
     }
     if (info->groups >= SIZE_MAX || !(m->states[id] = calloc((size_t)info->groups + 1, 1)))
         return cc_fail(m->err, "Cannot allocate coverage decisions");
+    if (!m->proof && mark_plan(m, id))
+        return -1;
     if (!info->scanned && record(m, CC_COV_UNAVAILABLE, id, "", 0, NULL))
         return -1;
     for (size_t i = 0; i < info->n_exclude; ++i)
@@ -189,7 +230,8 @@ static int scan_paths(struct measurement *m, size_t id)
         if (!(i % 65536))
             cc_progress("Counting paths    /    %" PRIu64 " of %" PRIu64, i, info->rows);
         struct cc_entry e;
-        if (cc_row(s->catalog, i, &e, m->err))
+        if (m->proof ? cc_row(s->catalog, i, &e, m->err)
+                     : cc_row_meta(s->catalog, i, &e, m->err))
             return -1;
         int rc = in_scope(m, e.path) ? account_path(m, id, &e) : 0;
         cc_entry_clear(&e);
@@ -211,7 +253,7 @@ static int measure_group_member(void *ctx, const struct cc_key *key, size_t id, 
     }
     if (ordinal >= m->p->sources[id].info->groups || !m->remaining)
         return cc_fail(err, "Invalid coverage group");
-    uint8_t state = m->states[id][ordinal];
+    uint8_t state = m->states[id][ordinal] & ~planned_bit;
     if (state > m->state) {
         m->state = state;
         m->representative = id;
@@ -267,11 +309,37 @@ static int measure(struct measurement *m, int n, char **args)
     return cc_visit_members(m->p, measure_group_member, m, m->err);
 }
 
+/* Distinguish the three content goals from exact name and metadata gaps.
+ * A decision is not a read and an unavailable archive is not a failure. */
+static void assess(struct cc_coverage_page *page)
+{
+    const struct cc_coverage_total *t = page->totals;
+    if (page->stale || t[CC_COV_UNAVAILABLE].count)
+        return;
+    if (!t[CC_COV_PLANNED].count)
+        page->subset = CC_GOAL_EMPTY;
+    else if (!page->archive)
+        page->subset = CC_GOAL_UNCHECKED;
+    else
+        page->subset = t[CC_COV_PENDING].count ? CC_GOAL_INCOMPLETE : CC_GOAL_MET;
+    if (t[CC_COV_UNRESOLVED].count || t[CC_COV_EXCLUDED].count)
+        return;
+    page->decisions = t[CC_COV_REVIEWED].count || t[CC_COV_UNREVIEWED].count
+                          ? CC_GOAL_INCOMPLETE : CC_GOAL_MET;
+    if (page->archive)
+        page->all = t[CC_COV_MISSING].count ? CC_GOAL_INCOMPLETE : CC_GOAL_MET;
+    else
+        page->all = CC_GOAL_UNCHECKED;
+}
+
 static int print_page(const struct measurement *m, const char *goal)
 {
     const struct cc_coverage_page *page = m->page;
     FILE *out = cc_output();
     fprintf(out, "goal\t%s\n", goal);
+    static const char *const status[] = {"unknown", "unchecked", "empty", "incomplete", "met"};
+    fprintf(out, "goals\t%s\t%s\t%s\n", status[page->all], status[page->subset],
+            status[page->decisions]);
     if (m->source >= 0) {
         fprintf(out, "scope\t%s\t", m->p->sources[m->source].uuid);
         escaped(m->folder ? m->folder : "");
@@ -312,6 +380,8 @@ int cc_coverage(struct cc_project *p, const char *goal, int n, char **args, stru
     free(m.states);
     if (!rc && cc_cancelled)
         rc = cc_fail(err, "Coverage cancelled");
+    if (!rc)
+        assess(page);
     if (!rc && page == &local)
         rc = print_page(&m, goal);
     if (rc || page == &local)

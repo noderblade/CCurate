@@ -7,6 +7,7 @@ SCALE ?= 17000000
 SOURCES ?= 10
 ifeq ($(shell uname -s),Darwin)
 CPPFLAGS += -D_DARWIN_C_SOURCE
+LDFLAGS += -Wl,-headerpad_max_install_names
 endif
 OUT ?= out
 ifeq ($(strip $(OUT)),)
@@ -92,9 +93,15 @@ else
 gui_core := $(lib)
 gui_link := -lcrypto -lzstd
 endif
-$(OUT)/ccurate-gui: $(desktop) $(gui_core)
+ifeq ($(shell uname -s),Darwin)
+bundle_runtime := $(OUT)/engine/macos/bundle.o
+$(bundle_runtime): $(OUT)/gtk-configuration $(OUT)/media-configuration
+$(bundle_runtime): private CPPFLAGS += $(shell $(PKG_CONFIG) --cflags gdk-pixbuf-2.0)
+-include $(bundle_runtime:.o=.d)
+endif
+$(OUT)/ccurate-gui: $(desktop) $(gui_core) $(bundle_runtime)
 	$(CC) $(LDFLAGS) -o $@ $^ $(shell $(PKG_CONFIG) --libs $(gtk_pkgs)) -lm $(gui_link) $(LDLIBS)
-$(OUT)/ccurate-media: $(media) $(lib)
+$(OUT)/ccurate-media: $(media) $(lib) $(bundle_runtime)
 	$(CC) $(LDFLAGS) -o $@ $^ $(shell $(PKG_CONFIG) --libs $(media_pkgs)) -lm -lcrypto -lzstd $(LDLIBS)
 $(OUT)/catalog-test: tests/catalog.c $(lib)
 	$(compile) $< $(lib) $(LDFLAGS) -lcrypto -lzstd -lm $(LDLIBS) -o $@
@@ -194,8 +201,8 @@ check-desktop: all
 	python3 tests/next_gui_e2e.py $(OUT) --launch
 
 desktop_test_objects := $(filter-out $(OUT)/engine/desktop/main.o,$(desktop))
-$(OUT)/desktop-jobs: tests/desktop_jobs.c $(desktop_test_objects) $(lib)
-	$(compile) $(shell $(PKG_CONFIG) --cflags $(gtk_pkgs)) $< $(desktop_test_objects) $(lib) $(LDFLAGS) -o $@ $(shell $(PKG_CONFIG) --libs $(gtk_pkgs)) -lm -lcrypto -lzstd $(LDLIBS)
+$(OUT)/desktop-jobs: tests/desktop_jobs.c $(desktop_test_objects) $(lib) $(bundle_runtime)
+	$(compile) $(shell $(PKG_CONFIG) --cflags $(gtk_pkgs)) $< $(desktop_test_objects) $(lib) $(bundle_runtime) $(LDFLAGS) -o $@ $(shell $(PKG_CONFIG) --libs $(gtk_pkgs)) -lm -lcrypto -lzstd $(LDLIBS)
 check-desktop-jobs: all $(OUT)/desktop-jobs
 	python3 tests/desktop_jobs.py $(OUT)
 	python3 tests/wide_comparison.py $(OUT)

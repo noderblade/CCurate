@@ -116,6 +116,10 @@ static void results(struct desk *d, struct page *p, char **lines, const char *er
                 page->archive_id);
     else
         caption(box, "sub", "Plan only. No archive checked. Metadata gaps describe catalog evidence.");
+    static const char *const status[] = {"Unknown", "Not checked", "No selection", "Incomplete", "Met"};
+    caption(box, "strong", "All distinct bytes · %s    /    Planned subset · %s",
+            status[page->all], status[page->subset]);
+    caption(box, "strong", "Decision for each group · %s", status[page->decisions]);
     caption(box, "small", "DISTINCT CONTENT    /    One representative file per group");
     static const enum cc_coverage_bucket order[] = {
         CC_COV_PLANNED, CC_COV_OUTSIDE, CC_COV_OMITTED, CC_COV_REVIEWED, CC_COV_UNREVIEWED,

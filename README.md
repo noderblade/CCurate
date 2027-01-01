@@ -34,7 +34,7 @@ The launcher expects the installation's bin directory on PATH. The application o
 
 ## Other platforms
 
-On macOS, install GNU Make, pkgconf, GTK 4, OpenSSL, Zstandard, Poppler, libarchive and FFmpeg. The binaries depend on the installed Homebrew libraries.
+On macOS, build with the Apple command line tools, Python 3 and the following Homebrew dependencies.
 
 ~~~sh
 brew install make pkgconf gtk4 openssl@3 zstd poppler libarchive ffmpeg
@@ -45,7 +45,7 @@ gmake all
 gmake package
 ~~~
 
-The macOS archive contains a development build of CCurate.app. Extract the application before use. The CLI and media process live beside the GUI in Contents/MacOS. The local ad hoc signature checks package integrity. It provides no publisher identity or notarization. Keep the matching Homebrew dependencies installed.
+Extract CCurate.app before use. The CLI and media process live beside the GUI in Contents/MacOS. Packaging copies linked Homebrew libraries, GTK resources, image loaders and the fallback font into the application. The local ad hoc signature checks package integrity. It provides no publisher identity or notarization. See [macOS packaging](packaging/macos/README.md) for signing options and relocation checks.
 
 On Windows, the [UCRT64 application](engine/windows/README.md) scans or refreshes a source into a new catalog, lists paths needing attention, and reads projects and portable archive ledgers. For a locked regular file on a source with Windows volume evidence, use **Needs attention → Retry this file** after releasing the lock. Review the path and choose a new catalog filename. The other observations and the full scan date are preserved. Compare catalogs in a graph or matrix, inspect shared files and open Disk Usage as rings or a treemap. Search for paths or distinct content in the checked catalogs. Supplying a saved project requires all its linked catalog publications so counts and decisions refer to the same snapshot.
 

@@ -50,7 +50,16 @@ struct cc_coverage_evidence {
     uint8_t outcomes[];
 };
 
+enum cc_goal_progress {
+    CC_GOAL_UNKNOWN,
+    CC_GOAL_UNCHECKED,
+    CC_GOAL_EMPTY,
+    CC_GOAL_INCOMPLETE,
+    CC_GOAL_MET
+};
+
 struct cc_coverage_page {
+    enum cc_goal_progress all, subset, decisions;
     struct cc_coverage_total totals[CC_COV_COUNT];
     enum cc_coverage_bucket filter;
     struct cc_coverage_item rows[CC_COVERAGE_LIMIT];

@@ -4173,7 +4173,11 @@ static void register_font(const char *folder)
     g_autofree char *file = g_build_filename(folder, name, NULL);
     if (!g_file_test(file, G_FILE_TEST_IS_REGULAR)) {
         g_free(file);
+#ifdef __APPLE__
+        file = g_build_filename(folder, "..", "Resources", "share", "ccurate", name, NULL);
+#else
         file = g_build_filename(folder, "..", "share", "ccurate", name, NULL);
+#endif
         if (!g_file_test(file, G_FILE_TEST_IS_REGULAR))
             return;
     }
@@ -4184,8 +4188,15 @@ static void register_font(const char *folder)
 #endif
 }
 
+#ifdef __APPLE__
+#include "../macos/bundle.h"
+#endif
+
 int main(int argc, char **argv)
 {
+#ifdef __APPLE__
+    cc_macos_resources();
+#endif
 #ifdef G_OS_WIN32
     /* Some VM display adapters expose a graphics API without a usable
      * presentation surface. Honor a renderer chosen by the operator. */

@@ -85,3 +85,19 @@ In **Inspect queue**, use **Affected outputs** next to one potential supplier to
 Opening **Copy jobs** for an approved project checks for a local checkpoint in the background. It shows the date, phase and counts for finished, waiting, pending verification and uncertain placements of the same revision. Opening the page does not probe a saved destination or start a copy. Dismiss the summary or cancel the local check without affecting any operation.
 
 **Offline progress** reads a private local record under `$XDG_STATE_HOME/ccurate/jobs` or `$HOME/.local/state/ccurate/jobs`. Its lookup depends on the project location and it checks the archive UUID. Moving the project or changing machines can make the record unavailable. An interruption can leave an older count or a last state of `copying`. A private two-bit map per approved placement records completion, waiting, unsettled or outstanding work. When a blocking operation stops the job, the affected row distinguishes incomplete staging, failed payload verification, a metadata failure after a successful byte check, incomplete directory attributes and uncertain publication. A successful staged byte check does not imply a completed output. In plans larger than 4,096 placements, updates during copying are coalesced within the same second. The last checkpoint at a clean stop, failure or pause includes the final observed set. An earlier revision is labeled separately and cannot supply individual paths. Rejected aliases are excluded from the list of approved sources. Recheck current source eligibility after reconnecting. The record can never authorize a write, skip verification or establish that a file is still present. Reconnect and inspect the queue before resuming.
+
+## Coverage for a project, source or folder
+
+Open **Project → Coverage** and select the whole project or a source. A relative folder restricts that source to the named folder and its descendants. Select **Calculate coverage**. Open a nonzero total to inspect up to 100 examples per page. Content examples represent distinct verified nonempty keys. Path examples identify individual source names. Exclusions count rules with unknown sizes. Empty files and directories count separately.
+
+The default calculation uses the saved plan. A key placed under another name can cover the source bytes. Enable **Verify archive** and choose a live archive root to test the actual outputs and their recorded original names. The check reads each relevant output once. Opening another result page uses the same observations while the project, scope and ledger remain current. Recalculate to observe external file changes. A detached ledger alone cannot prove live coverage.
+
+The three goal indicators concern distinct content in the selected scope. The first requires verified bytes for all known keys. The second requires verified bytes for every planned key in scope. The third requires a placement or deliberate omission for each group. Reviewing a file alone leaves a decision open. Rejection settles a group only when it covers every occurrence in scope. Missing catalogs, unresolved reads and exclusions limit conclusions about the whole collection. A completed copy and a met content goal can still leave original name, empty entry or metadata gaps. No indicator authorizes deletion.
+
+```sh
+ccurate coverage project.ccp
+ccurate coverage project.ccp --source "$id" --folder Photos --list outside 0
+ccurate coverage project.ccp --archive /mnt/archive --list path-gaps 100
+```
+
+The CLI reports the three goals in order as `goals` followed by all content, planned subset and decisions. Each total includes a count and byte count. The byte field for a rule or unknown scope is a placeholder of zero. CLI invocations with `--archive` perform fresh checks. Use any returned total name with `--list` and a zero-based offset.
