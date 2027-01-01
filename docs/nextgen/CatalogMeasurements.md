@@ -347,3 +347,29 @@ To reuse ten completed synthetic inputs, set CC_WORKSPACE_ROWS to their row coun
 ## Full source replacement
 
 The Linux catalog regression rewrote 1,000 actual files in ten directories on eight successive passes. Each filename had 32 decimal digits. Payloads were distinct and changed on every pass, with length and modification time held constant. Each forced scan produced a new publication under the same source UUID. All eight catalogs measured 110,592 bytes apiece. At every generation the test verified the whole catalog, found the 1,000 new SHA-512 keys exactly once each and checked the absence of all earlier keys. This result excludes archive provenance. Compression varies with the path and metadata distribution.
+
+## Workspace rendering and resource measurements
+
+Five restarts per version used the same ten independent catalogs of 1,700,000 paths each on Linux under Xvfb at 1600 × 900. The two versions ran consecutively in a shared environment with variable load. These measurements cover 17 million paths in total. The inputs occupied 1,565,880,320 bytes. Both runs verified 9,350,000 distinct payloads, all 45 source pairs and equality of the plan and comparison after all restarts.
+
+| Time from process start | Before, median | After, median |
+| --- | ---: | ---: |
+| Active Files rows ready | 2.741 s | 0.622 s |
+| First painted Files page | 3.064 s | 0.924 s |
+| All visible groups painted | 3.130 s | 0.968 s |
+
+The updated desktop sets tooltips on newly created widgets before displaying them. It builds Explorer once after loading the saved layout. It still constructs the complete 100-row page, with existing source labels, keyboard navigation and accessibility controls. The first painted page ranged from 1.581 to 3.085 seconds before and 0.544 to 1.166 seconds after. The test did not control the filesystem cache, compositor or other machine activity.
+
+### Reproduce the resource check
+
+After building the desktop test, CLI and catalog generator, run the following command on Linux. Change the per-catalog row count to match the available storage. Reusing an existing set through `CC_WORKSPACE_INPUTS` skips the generation measurements.
+
+~~~sh
+CC_WORKSPACE_METER=1 CC_WORKSPACE_PROBES=1 CC_WORKSPACE_ROWS=1700000 \
+CC_WORKSPACE_ROUNDS=3 xvfb-run -a -s '-screen 0 1600x900x24' \
+python3 tests/desktop_jobs.py out --workspace-only
+~~~
+
+Each generator, lookup probe and desktop process has an independent peak resident set measurement from wait4. Every 25 ms the driver samples allocated bytes for open unlinked regular files and staged catalog outputs in that worker, counting an inode once. The sample is a lower bound. It excludes anonymous memory files, the display server, other processes, closed files and spikes between observations. A worker without readable samples reports unavailable. The measurements do not give a simultaneous machine-wide high-water mark. Persistent bytes are file lengths for the ten catalogs, project including layout, and private configuration and state files. They exclude system libraries, application binaries and original source data.
+
+In a separate three-restart run on the above data, the project occupied 7,132 bytes and its private desktop state 899 bytes. Total persistent size was 1,565,888,351 bytes. The highest desktop peak was 125,384 KiB. Lookup probes peaked at 13,440 KiB. No open scratch allocation was observed during those desktop or lookup samples.

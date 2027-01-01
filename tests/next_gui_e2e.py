@@ -62,18 +62,25 @@ def exercise_layouts(engine, project):
         key("Return")
         wait_for(lambda: workspace(engine, project)["ui"].getint("presets") == count)
         assert workspace(engine, project)[f"preset{count - 1}"]["name"] == name
-    click(420, 26)
-    click(584, 226)
+    # Anchor to the focused name entry. The popover's position and row
+    # height vary across fonts, GTK versions and desktop scaling settings.
+    key("ctrl+alt+n")
+    key("Tab")  # Save
+    key("Tab")  # Apply the first name in sorted order
+    key("Return")
     key("ctrl+alt+s")
     wait_for(lambda: workspace(engine, project)["group0"].getint("active") == 1)
     assert workspace(engine, project)["ui"].getint("presets") == 2
     key("ctrl+alt+z")
     key("ctrl+alt+s")
     wait_for(lambda: workspace(engine, project)["group0"].getint("active") == 0)
-    click(420, 26)
-    click(649, 226)
+    key("ctrl+alt+n")
+    key("Tab")
+    key("Tab")
+    key("Tab")  # Delete the first name
+    key("Return")
     assert workspace(engine, project)["ui"].getint("presets") == 2
-    click(649, 226)
+    key("Return")
     wait_for(lambda: workspace(engine, project)["ui"].getint("presets") == 1)
     assert workspace(engine, project)["preset0"]["name"] == "Overview"
     assert command(engine, "plan", project) == plan

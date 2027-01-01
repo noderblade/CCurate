@@ -7,6 +7,7 @@ from itertools import combinations
 import hashlib
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -121,6 +122,65 @@ def check_navigation(run, project, ids, count, common):
           f'all shared locations {min(locations):.3f}–{max(locations):.3f} s.', flush=True)
 
 
+def scratch_bytes(descriptors):
+    """Count open scratch files once per inode, including unlinked tmpfile streams."""
+    sizes = {}
+    try:
+        entries = list(descriptors.iterdir())
+    except (FileNotFoundError, PermissionError):
+        return None
+    for fd in entries:
+        try:
+            target = os.readlink(fd)
+            if not target.startswith('/') or target.startswith('/memfd:'):
+                continue
+            if not (target.endswith(' (deleted)') or '.cci.new.' in Path(target).name):
+                continue
+            info = fd.stat()
+            if stat.S_ISREG(info.st_mode):
+                sizes[(info.st_dev, info.st_ino)] = info.st_blocks * 512
+        except PermissionError:
+            return None
+        except FileNotFoundError:
+            # The worker may close its stream between enumeration and stat.
+            continue
+    return sum(sizes.values())
+
+
+def workspace_program(args, folder, timeout, label, env=None):
+    if not os.environ.get('CC_WORKSPACE_METER'):
+        subprocess.run(args, cwd=folder, env=env, check=True, timeout=timeout)
+        return
+    if not sys.platform.startswith('linux') or not Path('/proc/self/fd').is_dir():
+        raise RuntimeError('Workspace resource measurement needs Linux procfs')
+    # wait4 accounts for this worker alone, even when two catalogs build in parallel.
+    # Only inspect file descriptors of the benchmark child that we started.
+    end = time.monotonic() + timeout
+    peak = samples = 0
+    with subprocess.Popen(args, cwd=folder, env=env) as child:
+        try:
+            while True:
+                pid, status, usage = os.wait4(child.pid, os.WNOHANG)
+                if pid:
+                    child.returncode = os.waitstatus_to_exitcode(status)
+                    break
+                sample = scratch_bytes(Path('/proc') / str(child.pid) / 'fd')
+                if sample is not None:
+                    peak = max(peak, sample)
+                    samples += 1
+                if time.monotonic() >= end:
+                    raise subprocess.TimeoutExpired(args, timeout)
+                time.sleep(0.025)
+        finally:
+            if child.returncode is None:
+                child.kill()
+        if child.returncode:
+            raise subprocess.CalledProcessError(child.returncode, args)
+    scratch = f'{peak} bytes' if samples else 'unavailable'
+    print(f'{label}, peak RSS {usage.ru_maxrss} KiB, sampled scratch {scratch} '
+          f'({samples} samples).', flush=True)
+
+
 def make_catalogs(count, folder, binaries, scratch):
     # A prepared set can be reused after a long or interrupted benchmark.
     # Only the temporary project and private desktop state are writable.
@@ -144,8 +204,8 @@ def make_catalogs(count, folder, binaries, scratch):
         directory = directories[index]
         (directory / 'input').mkdir()
         started = time.monotonic()
-        subprocess.run((binaries / 'catalog-scale', '--volume', str(count), str(index)),
-                       cwd=directory, check=True, timeout=1800)
+        workspace_program((binaries / 'catalog-scale', '--volume', str(count), str(index)),
+                          directory, 1800, f'Build {index}')
         path = directory / f'{index}.cci'
         print(f'Volume {index}, {path.stat().st_size} bytes, {time.monotonic() - started:.2f} s',
               flush=True)
@@ -172,10 +232,12 @@ def workspace_case(folder, binaries, scratch):
     if count:
         paths = make_catalogs(count, folder, binaries, scratch)
         size = sum(path.stat().st_size for path in paths)
+        if os.environ.get('CC_WORKSPACE_METER'):
+            print('Catalog sizes in bytes, ' + ', '.join(str(p.stat().st_size) for p in paths))
         print(f'Ten independent catalogs, {10 * count} paths, {size} bytes.', flush=True)
         if os.environ.get('CC_WORKSPACE_PROBES'):
-            subprocess.run((binaries / 'catalog-scale', '--probe-volumes', *paths),
-                           cwd=folder, check=True, timeout=600)
+            workspace_program((binaries / 'catalog-scale', '--probe-volumes', *paths),
+                              folder, 600, 'Lookup probes')
         ids = [run('attach', project, path) for path in paths]
     else:
         for i in range(10):
@@ -222,10 +284,16 @@ def workspace_case(folder, binaries, scratch):
         print(f'Approved project with layout, {project.stat().st_size} bytes.', flush=True)
     rounds = int(os.environ.get('CC_WORKSPACE_ROUNDS', '1'))
     assert rounds >= 1
-    for _ in range(rounds):
-        subprocess.run((binaries / 'desktop-jobs', project), cwd=folder, env=env, check=True,
-                       timeout=desktop_timeout(290 if count else 60))
+    for index in range(rounds):
+        workspace_program((binaries / 'desktop-jobs', project), folder,
+                          desktop_timeout(290 if count else 60), f'Restart {index + 1}', env)
     assert before == (run('plan', project), run('compare', project))
+    if count and os.environ.get('CC_WORKSPACE_METER'):
+        state = sum(file.stat().st_size for name in ('config', 'state')
+                    for file in (folder / name).rglob('*') if file.is_file())
+        total = size + project.stat().st_size + state
+        print(f'Persistent files {total} bytes, including catalogs {size}, '
+              f'project {project.stat().st_size} and private desktop state {state}.')
 
 
 if __name__ == '__main__':

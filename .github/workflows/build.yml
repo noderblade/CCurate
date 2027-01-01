@@ -63,7 +63,7 @@ jobs:
           xvfb-run -a make check-contrast
           xvfb-run -a -s '-screen 0 1600x900x24' make check-desktop-jobs
           make out/catalog-scale
-          CC_WORKSPACE_ROWS=4097 CC_WORKSPACE_PROBES=1 CC_TEST_ACCESSIBILITY=1 xvfb-run -a -s '-screen 0 1600x900x24' python3 tests/desktop_jobs.py out --workspace-only
+          CC_WORKSPACE_ROWS=4097 CC_WORKSPACE_PROBES=1 CC_WORKSPACE_METER=1 CC_TEST_ACCESSIBILITY=1 xvfb-run -a -s '-screen 0 1600x900x24' python3 tests/desktop_jobs.py out --workspace-only
           xvfb-run -a -s '-screen 0 1600x900x24' make check-desktop
           xvfb-run -a -s '-screen 0 1280x720x24' python3 tests/next_gui_e2e.py out --home
           xvfb-run -a -s '-screen 0 1280x800x24' python3 tests/next_gui_e2e.py out --scale
