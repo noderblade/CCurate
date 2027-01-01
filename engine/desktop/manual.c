@@ -6,10 +6,10 @@
 #include <unistd.h>
 #endif
 
-static const char *selected_checks(GPtrArray *pairs)
+static const char *setting(GPtrArray *pairs, const char *key)
 {
     guint first = pairs->len && !strcmp(g_ptr_array_index(pairs, 0), "--kind") ? 2 : 0;
-    if (pairs->len >= first + 2 && !strcmp(g_ptr_array_index(pairs, first), "--checks"))
+    if (pairs->len >= first + 2 && !strcmp(g_ptr_array_index(pairs, first), key))
         return g_ptr_array_index(pairs, first + 1);
     return NULL;
 }
@@ -20,7 +20,7 @@ struct manual {
     struct page *p;
     GtkWidget *checks, *summary, *results, *controls, *pending, *marked;
     GtkWidget *filter, *paused, *back, *live, *input, *inspect;
-    GtkWidget *options, *quality[4];
+    GtkWidget *options, *quality[4], *depth;
     gboolean restored;
     GCancellable *reading;
     GPtrArray *pairs;
@@ -241,10 +241,16 @@ static void show_saved_scope(GtkWidget *button, gpointer data)
     clear_box(m->results);
     guint start = !strcmp(g_ptr_array_index(m->pairs, 0), "--kind") ? 2 : 0;
     const char *filter = start ? g_ptr_array_index(m->pairs, 1) : "all";
-    if (selected_checks(m->pairs))
+    if (setting(m->pairs, "--checks") || setting(m->pairs, "--samples"))
         start += 2;
-    guint total = (m->pairs->len - start) / 2;
-    caption(m->results, "strong", "Paused scope    %u paths    /    type filter    %s", total,
+    g_autoptr(GArray) offsets = g_array_new(FALSE, FALSE, sizeof(guint));
+    for (guint i = start; i + 1 < m->pairs->len; i += 2) {
+        g_array_append_val(offsets, i);
+        if (!strcmp(g_ptr_array_index(m->pairs, i), "--matches"))
+            i += (guint)g_ascii_strtoull(g_ptr_array_index(m->pairs, i + 1), NULL, 10);
+    }
+    guint total = offsets->len;
+    caption(m->results, "strong", "Paused scope    %u selections    /    type filter    %s", total,
             filter);
     GtkWidget *nav = row(m->results, 6);
     if (first) {
@@ -256,8 +262,20 @@ static void show_saved_scope(GtkWidget *button, gpointer data)
         g_object_set_data(G_OBJECT(next), "offset", GUINT_TO_POINTER(first + 24));
     }
     for (guint i = first; i < MIN(first + 24, total); ++i) {
-        char **s = lookup(m->p->desk, g_ptr_array_index(m->pairs, start + i * 2));
-        g_autofree char *path = cc_display_path(g_ptr_array_index(m->pairs, start + i * 2 + 1));
+        guint at = g_array_index(offsets, guint, i);
+        const char *id = g_ptr_array_index(m->pairs, at);
+        if (!strcmp(id, "--matches")) {
+            guint n = (guint)g_ascii_strtoull(g_ptr_array_index(m->pairs, at + 1), NULL, 10);
+            g_autoptr(GString) description = g_string_new("Marked matches");
+            for (guint j = at + 2; j < at + 2 + n; ++j) {
+                g_autofree char *value = cc_display_path(g_ptr_array_index(m->pairs, j));
+                g_string_append_printf(description, "    %s", value);
+            }
+            caption(m->results, "sub", "%s", description->str);
+            continue;
+        }
+        char **s = lookup(m->p->desk, id);
+        g_autofree char *path = cc_display_path(g_ptr_array_index(m->pairs, at + 1));
         caption(m->results, "sub", "%s    /    %s", s ? s[label] : "Unavailable",
                 *path ? path : "Entire source");
     }
@@ -463,7 +481,18 @@ static gboolean open_marks(struct desk *d, GPtrArray *pairs)
             struct page *p = g_object_get_data(G_OBJECT(w), "page");
             if (!p || (p->type != files && p->type != search))
                 continue;
-            if (cc_whole_marks(p) || (cc_hidden_marks(p) && !cc_include_hidden(p)))
+            if (cc_whole_marks(p)) {
+                if (!cc_whole_valid(p) || !cc_result_applied(p))
+                    return FALSE;
+                g_auto(GStrv) selection = cc_result_scope(p);
+                guint count = g_strv_length(selection) - 1;
+                g_ptr_array_add(pairs, g_strdup("--matches"));
+                g_ptr_array_add(pairs, g_strdup_printf("%u", count));
+                for (guint k = 1; selection[k]; ++k)
+                    g_ptr_array_add(pairs, g_strdup(selection[k]));
+                continue;
+            }
+            if (cc_hidden_marks(p) && !cc_include_hidden(p))
                 return FALSE;
             if (!g_hash_table_size(p->marks))
                 continue;
@@ -507,6 +536,14 @@ static GPtrArray *selection(struct manual *m)
         g_ptr_array_add(pairs, g_strdup("--kind"));
         g_ptr_array_add(pairs, g_strdup(kinds[index]));
     }
+    if (!g_strcmp0(m->tool, "similarity")) {
+        guint sample = gtk_drop_down_get_selected(GTK_DROP_DOWN(m->depth));
+        const char *depths[] = {"1", "3", "5", "9"};
+        if (sample < G_N_ELEMENTS(depths) && sample != 1) {
+            g_ptr_array_add(pairs, g_strdup("--samples"));
+            g_ptr_array_add(pairs, g_strdup(depths[sample]));
+        }
+    }
     if (!g_strcmp0(m->tool, "quality")) {
         const char *const keys[] = {"dates", "fields", "embedded", "type"};
         g_autoptr(GString) chosen = g_string_new(NULL);
@@ -528,7 +565,7 @@ static GPtrArray *selection(struct manual *m)
     if (gtk_check_button_get_active(GTK_CHECK_BUTTON(m->marked))) {
         if (!open_marks(m->p->desk, pairs)) {
             g_ptr_array_set_size(pairs, 0);
-            message(m->p->desk, "Check catalog changes, clear whole scopes and explicitly include "
+            message(m->p->desk, "Review catalog or filter changes and explicitly include "
                                 "hidden marks first.");
         }
         return pairs;
@@ -618,18 +655,22 @@ static void reviewed(struct desk *d, struct page *p, char **lines, const char *e
     g_autofree char *amount = size_text(result[2]);
     caption(m->summary, "strong", "%s files   ·   %s   ·   %s unverified   ·   %s offline",
             result[1], amount, result[3], result[4]);
-    const char *checks = selected_checks(m->pairs);
+    const char *checks = setting(m->pairs, "--checks");
+    const char *samples = setting(m->pairs, "--samples");
+    if (!quality)
+        caption(m->summary, "sub", "Up to %s samples per video or PDF.", samples ? samples : "3");
     gboolean live = !quality || !checks || strstr(checks, "embedded") || strstr(checks, "type");
     if (quality)
         caption(m->summary, "sub", "Checks    %s", checks ? checks : "dates,fields,embedded,type");
     caption(m->summary, "sub", "%s",
-            !live ? "Only catalog facts are needed. No file contents will be opened." :
-            quality ? "Reads up to 256 KiB from each accessible file for the selected checks." :
-                      "Reads live images, up to three video frames or PDF pages. Unsupported "
-                      "inputs are reported.");
+            !live     ? "Only catalog facts are needed. No file contents will be opened."
+            : quality ? "Reads up to 256 KiB from each accessible file for the selected checks."
+                      : "Reads live images, video frames or PDF pages. Unsupported "
+                        "inputs are reported.");
     if (live)
         caption(m->summary, "sub",
-                "%s nonempty verified files on connected sources. Live access is checked during the run.",
+                "%s nonempty verified files on connected sources. Live access is checked during "
+                "the run.",
                 result[5]);
     if (strcmp(result[1], "0") && (quality || strcmp(result[5], "0"))) {
         GtkWidget *buttons = row(m->summary, 8);
@@ -664,12 +705,13 @@ static void review(GtkWidget *button, gpointer data)
     clear_box(m->summary);
     clear_box(m->results);
     guint options = (m->pairs->len && !strcmp(g_ptr_array_index(m->pairs, 0), "--kind")) ? 2 : 0;
-    if (selected_checks(m->pairs))
+    if (setting(m->pairs, "--checks") || setting(m->pairs, "--samples"))
         options += 2;
     if (m->pairs->len <= options) {
-        caption(m->summary, "gold", "%s", !strcmp(m->tool, "quality") ?
-                "Select at least one check and one source, file or folder." :
-                "Select one or more sources, files or folders.");
+        caption(m->summary, "gold", "%s",
+                !strcmp(m->tool, "quality")
+                    ? "Select at least one check and one source, file or folder."
+                    : "Select one or more sources, files or folders.");
         return;
     }
     review_scope(m);
@@ -772,6 +814,7 @@ void cc_manual_busy(struct page *p, gboolean busy)
         gtk_widget_set_sensitive(m->controls, editable);
         gtk_widget_set_sensitive(m->paused, editable);
         gtk_widget_set_sensitive(m->filter, editable);
+        gtk_widget_set_sensitive(m->depth, editable);
         gtk_widget_set_sensitive(m->options, editable);
         gtk_widget_set_sensitive(m->marked, editable);
         gtk_widget_set_visible(m->back, m->reading || m->restored);
@@ -822,7 +865,11 @@ void cc_manual_review(struct page *p, GtkWidget *box)
     caption(filter, "sub", "Recorded type");
     const char *kinds[] = {"All selected files", "Images", "Video containers", "PDF", NULL};
     m->filter = put(filter, gtk_drop_down_new_from_strings(kinds), NULL);
-    caption(filter, "sub", "Filtered scopes omit unknown formats.");
+    caption(filter, "sub", "Similarity samples");
+    const char *levels[] = {"1", "3", "5", "9", NULL};
+    m->depth = put(filter, gtk_drop_down_new_from_strings(levels), NULL);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(m->depth), 1);
+    gtk_widget_set_tooltip_text(m->depth, "Maximum video frames or PDF pages per file");
     m->options = row(box, 8);
     caption(m->options, "small", "METADATA QUALITY");
     const char *options[] = {"Modified date", "Missing fields", "Embedded dates", "File type"};

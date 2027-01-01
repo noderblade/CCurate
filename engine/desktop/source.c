@@ -3,6 +3,7 @@
 #include "folder_picker.h"
 #include "attempts.h"
 #include "links.h"
+#include "path_check.h"
 
 /* A dialog keeps its entry alive, but the form and its signal handlers'
  * page may have been replaced while the user was choosing a path. */
@@ -109,24 +110,11 @@ static void form_error(GtkWidget *button, GtkWidget *field, const char *text)
     gtk_widget_grab_focus(field);
 }
 
-static void open_project(GtkWidget *button, gpointer data)
+static void project_checked(GtkWidget *button, gpointer data)
 {
     struct desk *d = data;
-    if (d->busy || d->loading) {
-        message(d, "Wait for the current operation to finish.");
-        return;
-    }
     const char *mode = g_object_get_data(G_OBJECT(button), "mode");
-    GtkWidget *item = g_object_get_data(G_OBJECT(button), "subject");
-    const char *path = item ? gtk_editable_get_text(GTK_EDITABLE(item)) : NULL;
-    if (item && (!g_path_is_absolute(path) ||
-                 !g_file_test(path, !strcmp(mode, "--catalog") ? G_FILE_TEST_IS_REGULAR
-                                                               : G_FILE_TEST_IS_DIR))) {
-        form_error(button, item,
-                   !strcmp(mode, "--catalog") ? "Choose an existing catalog file."
-                                              : "Choose a mounted directory.");
-        return;
-    }
+    const char *path = mode ? value(button, "subject") : NULL;
     if (mode && !strcmp(mode, "--archive")) {
         reset_tabs(d);
         g_ptr_array_set_size(d->sources, 0);
@@ -145,29 +133,11 @@ static void open_project(GtkWidget *button, gpointer data)
         gtk_widget_set_visible(d->destination_hint, FALSE);
         show(d, archive, NULL, main_group);
         gtk_widget_set_visible(d->workspace, TRUE);
-        message(d, "Standalone archive    /    Ctrl+W to return Home");
+        message(d, "Standalone archive    /    Close the tab to return Home");
         return;
     }
-    GtkWidget *location_field = g_object_get_data(G_OBJECT(button), "file");
     const char *file = value(button, "file");
     GtkEditable *entry = g_object_get_data(G_OBJECT(button), "name");
-    if (!g_path_is_absolute(file)) {
-        form_error(button, location_field, "Choose an absolute path for the project file.");
-        return;
-    }
-    if (entry && !*gtk_editable_get_text(entry)) {
-        form_error(button, GTK_WIDGET(entry), "Enter a project name.");
-        return;
-    }
-    if (entry && g_file_test(file, G_FILE_TEST_EXISTS)) {
-        form_error(button, location_field,
-                   "Choose a new file. Use Open project for an existing one.");
-        return;
-    }
-    if (!entry && !g_file_test(file, G_FILE_TEST_IS_REGULAR)) {
-        form_error(button, location_field, "Choose an existing project file.");
-        return;
-    }
     if (g_object_get_data(G_OBJECT(button), "file-tab")) {
         cc_switch_project(d, file, entry ? gtk_editable_get_text(entry) : NULL,
                           g_object_get_data(G_OBJECT(button), "status"));
@@ -185,6 +155,43 @@ static void open_project(GtkWidget *button, gpointer data)
     } else {
         load_project(d, file);
     }
+}
+
+static void open_project(GtkWidget *button, gpointer data)
+{
+    struct desk *d = data;
+    if (d->busy || d->loading || d->restoring) {
+        message(d, "Wait for the current operation to finish.");
+        return;
+    }
+    GObject *obj = G_OBJECT(button);
+    const char *mode = g_object_get_data(obj, "mode");
+    GtkWidget *subject = g_object_get_data(obj, "subject");
+    GtkWidget *file = g_object_get_data(obj, "file");
+    GtkWidget *name = g_object_get_data(obj, "name");
+    gboolean is_catalog = !g_strcmp0(mode, "--catalog");
+    if (subject && !g_path_is_absolute(value(button, "subject"))) {
+        form_error(button, subject, is_catalog ? "Choose an absolute catalog file path."
+                                               : "Choose an absolute mounted directory path.");
+        return;
+    }
+    if (file && !g_path_is_absolute(value(button, "file"))) {
+        form_error(button, file, "Choose an absolute path for the project file.");
+        return;
+    }
+    if (name && !*value(button, "name")) {
+        form_error(button, name, "Enter a project name.");
+        return;
+    }
+    const struct cc_path_input fields[] = {
+        {subject, is_catalog ? CC_EXISTING_FILE : CC_EXISTING_FOLDER,
+         is_catalog ? "Choose an existing catalog file." : "Choose a mounted directory."},
+        {name, CC_FORM_TEXT, "Enter a project name."},
+        {file, name ? CC_NEW_FILE : CC_EXISTING_FILE,
+         name ? "Choose a new file. Use Open project for an existing one."
+              : "Choose an existing project file."}};
+    cc_check_paths(d, button, g_object_get_data(obj, "status"), fields, G_N_ELEMENTS(fields),
+                   project_checked, d);
 }
 
 static void next_field(GtkEntry *entry, gpointer data)
@@ -341,7 +348,7 @@ void cc_file_page(struct page *p)
     gtk_box_set_homogeneous(GTK_BOX(tools), TRUE);
     GtkWidget *save = action(tools, "Save workspace", "border", G_CALLBACK(save_current), d);
     cc_button_icon(save, "document-save-symbolic");
-    cc_control_name(save, "Save workspace    Ctrl+Alt+S");
+    cc_shortcut_hint(d, save, "Save workspace", "Ctrl+Alt+S", CC_HINT_TOOLTIP);
     GtkWidget *source = link_view(tools, d, add_source, NULL, "Add source", "border");
     cc_button_icon(source, "list-add-symbolic");
     cc_control_name(source, "Index a mounted folder or attach a catalog");
@@ -358,12 +365,12 @@ void cc_file_page(struct page *p)
     g_object_set_data(G_OBJECT(p->box), "file-form", form);
     GtkWidget *create = action(line, "New project", "border", G_CALLBACK(show_form), d);
     cc_button_icon(create, "document-new-symbolic");
-    cc_control_name(create, "New project    Ctrl+N");
+    cc_shortcut_hint(d, create, "New project", "Ctrl+N", CC_HINT_TOOLTIP);
     g_object_set_data(G_OBJECT(create), "create", GINT_TO_POINTER(1));
     g_object_set_data(G_OBJECT(p->box), "file-new", create);
     GtkWidget *open = action(line, "Open project", "border", G_CALLBACK(show_form), d);
     cc_button_icon(open, "document-open-symbolic");
-    cc_control_name(open, "Open project    Ctrl+O");
+    cc_shortcut_hint(d, open, "Open project", "Ctrl+O", CC_HINT_TOOLTIP);
     g_object_set_data(G_OBJECT(p->box), "file-open", open);
     GtkWidget *close = action(line, "Close project", "border", G_CALLBACK(show_form), d);
     cc_button_icon(close, "window-close-symbolic");
@@ -385,8 +392,7 @@ void home_screen(struct desk *d)
     gtk_widget_set_visible(d->destination_hint, FALSE);
     gtk_label_set_text(GTK_LABEL(d->project_title), "CCURATE");
     gtk_widget_set_tooltip_text(d->project_title, "CCurate Home");
-    const char *hint = "Ctrl+N   New    Ctrl+O   Open    Ctrl+1   Index source    Ctrl+2   Catalog "
-                       "   Ctrl+3   Archive";
+    const char *hint = "Home    /    Start a project or open a catalog or archive";
     gtk_label_set_text(GTK_LABEL(d->status), hint);
     gtk_widget_set_tooltip_text(d->status, hint);
     gtk_widget_set_visible(g_object_get_data(G_OBJECT(d->window), "view-owner"), FALSE);
@@ -407,10 +413,12 @@ void home_screen(struct desk *d)
     cc_button_icon(new_button, "document-new-symbolic");
     g_object_set_data(G_OBJECT(new_button), "create", GINT_TO_POINTER(1));
     g_object_set_data(G_OBJECT(d->home), "home-new", new_button);
+    cc_shortcut_hint(d, new_button, "New project", "Ctrl+N", CC_HINT_SUFFIX);
     caption(left, "sub", "        Name the collection and choose where to save your work.");
     GtkWidget *open = action(left, "Open project", "border", G_CALLBACK(show_form), d);
     cc_button_icon(open, "document-open-symbolic");
     g_object_set_data(G_OBJECT(d->home), "home-open", open);
+    cc_shortcut_hint(d, open, "Open project", "Ctrl+O", CC_HINT_SUFFIX);
     caption(left, "sub", "        Restore its tabs, decisions and pending work.");
     g_autofree char *last = NULL;
     if (*d->project) {
@@ -435,8 +443,8 @@ void home_screen(struct desk *d)
         g_object_set_data(G_OBJECT(quick), "mode", (gpointer)modes[i]);
         g_autofree char *key = g_strdup_printf("home-%u", i + 1);
         g_object_set_data(G_OBJECT(d->home), key, quick);
-        g_autofree char *hint_text = g_strdup_printf("%s    Ctrl+%u", titles[i], i + 1);
-        gtk_widget_set_tooltip_text(quick, hint_text);
+        const char *shortcuts[] = {"Ctrl+1", "Ctrl+2", "Ctrl+3"};
+        cc_shortcut_hint(d, quick, titles[i], shortcuts[i], CC_HINT_SUFFIX);
     }
     caption(left, "sub", "Alt+S    Browse a source    ·    Alt+D    Browse an archive");
     put(columns, gtk_separator_new(GTK_ORIENTATION_VERTICAL), NULL);
@@ -1040,21 +1048,14 @@ static void move_edited(GtkEditable *entry, gpointer data)
     gtk_widget_set_sensitive(button, TRUE);
 }
 
-static void move_catalog(GtkWidget *button, gpointer data)
+static void review_move(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
     struct desk *d = p->desk;
     const char *path = value(button, "destination");
     char **s = lookup(d, p->id);
-    if (!s || d->busy || d->loading || !*d->snapshot || !gtk_widget_is_sensitive(button)) {
-        message(d, "Wait for the project to finish loading.");
+    if (!s || !*d->snapshot)
         return;
-    }
-    if (!g_path_is_absolute(path) || !cc_separate_destination(d, path, FALSE) ||
-        g_file_test(path, G_FILE_TEST_EXISTS | G_FILE_TEST_IS_SYMLINK)) {
-        message(d, "Choose an unused absolute filename outside source folders.");
-        return;
-    }
     if (g_strcmp0(g_object_get_data(G_OBJECT(button), "confirm"), path)) {
         GtkWidget *box = g_object_get_data(G_OBJECT(button), "review");
         clear_box(box);
@@ -1068,7 +1069,30 @@ static void move_catalog(GtkWidget *button, gpointer data)
         cc_link_review(p, box, NULL, button);
         return;
     }
-    request(d, NULL, changed, "move-catalog", d->project, p->id, path, NULL);
+}
+
+static void move_catalog(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    struct desk *d = p->desk;
+    const char *path = value(button, "destination");
+    if (!lookup(d, p->id) || d->busy || d->loading || !*d->snapshot ||
+        !gtk_widget_is_sensitive(button)) {
+        message(d, "Wait for the project to finish loading.");
+        return;
+    }
+    if (!g_path_is_absolute(path)) {
+        message(d, "Choose an unused absolute filename outside source folders.");
+        return;
+    }
+    if (!g_strcmp0(g_object_get_data(G_OBJECT(button), "confirm"), path)) {
+        request(d, NULL, changed, "move-catalog", d->project, p->id, path, NULL);
+        return;
+    }
+    const struct cc_path_input field = {g_object_get_data(G_OBJECT(button), "destination"),
+                                        CC_NEW_CATALOG,
+                                        "Choose an unused absolute filename outside source folders."};
+    cc_check_paths(d, button, NULL, &field, 1, review_move, p);
 }
 
 static void show_known_projects(GtkExpander *panel, GParamSpec *property, gpointer data)
@@ -1436,6 +1460,8 @@ static void source_information(struct page *p, char **s)
         return;
     }
     guint fields_count = g_strv_length(s);
+    if (fields_count > overlapping_root)
+        scan_warning(identity, "gold", s[overlapping_root]);
     if (fields_count > original_root) {
         detail_value(identity, "ORIGINAL ROOT", s[original_root]);
     }

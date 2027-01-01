@@ -59,7 +59,7 @@ static void check_manual_resume(struct desk *d)
     cc_manual_inspect(tab, NULL);
     click(tab, "Review paused metadata scope");
     await_widget(tab, "Run metadata quality    /    Resume", TRUE);
-    await_widget(tab, "Paused scope    1 paths", FALSE);
+    await_widget(tab, "Paused scope    1 selections", FALSE);
     g_assert_false(d->busy);
     close_tab(NULL, tab);
     g_assert_true(cc_pause_current(file, d->snapshot));

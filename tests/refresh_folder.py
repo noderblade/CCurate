@@ -88,7 +88,17 @@ with tempfile.TemporaryDirectory() as work:
     assert status[0][2] == '1'
     assert rows('plan-details', 'p')[0][6] == 'alternate'
     assert run('exclusions', 'p', a) == 'exclude\tP/focus/hidden'
-    assert len(rows('locations', 'p', a, 'P/focus/new/b')) == 312
+    origins = ('locations', 'p', a, 'P/focus/new/b')
+    members = rows(*origins)
+    assert len(members) == 312
+    for order, key, reverse in [('name', lambda r: r[2], False), ('-name', lambda r: r[2], True),
+                                ('source', lambda r: r[1], False),
+                                ('-mtime', lambda r: (Path('A') / r[2]).stat().st_mtime_ns, True)]:
+        expected = sorted(members, key=key, reverse=reverse)
+        assert rows(*origins, '98', '104', order) == expected[98:202]
+        inspected = rows(*origins, '301', '100', '--inspect', order)
+        assert [r for r in inspected if r[0] == 'match'] == expected[301:]
+    run(*origins, '0', '50', 'unknown', expected=1)
     files['P/focus/new/b'] = b'changed'
     Path('A/P/focus/new/b').write_bytes(b'changed')
     os.rename('A/P/focus/new/empty', 'A/P/focus/new/empty2')

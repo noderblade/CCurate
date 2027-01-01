@@ -435,26 +435,31 @@ void cc_archive_management(GtkWidget *parent, struct page *p)
     g_object_set_data(obj, "manage", expand);
     GtkWidget *form = column(NULL, 6);
     gtk_expander_set_child(GTK_EXPANDER(expand), form);
-    caption(form, "sub", "Ctrl+E finds moved files. Ctrl+A audits recorded outputs.");
+    GtkWidget *tips = row(form, 12);
+    cc_shortcut_hint(p->desk, caption(tips, "sub", "%s", ""), "Find moved files", "Ctrl+E", CC_HINT_PREFIX);
+    cc_shortcut_hint(p->desk, caption(tips, "sub", "%s", ""), "Audit recorded outputs", "Ctrl+A", CC_HINT_PREFIX);
     GtkWidget *selection = row(form, 6);
     GtkWidget *from = input(selection, "Recorded relative path", "");
     action(selection, "Clear selection", "link", G_CALLBACK(clear_item), p);
     GtkWidget *to = input(form, "New relative path or current path after a move", "");
     g_object_set_data(obj, "recorded", from);
     g_object_set_data(obj, "actual", to);
-    GtkWidget *relocate = action(form, "Review physical move    F6", "border",
+    GtkWidget *relocate = action(form, "Review physical move", "border",
                                  G_CALLBACK(request_edit), p);
+    cc_shortcut_hint(p->desk, relocate, "Review physical move", "F6", CC_HINT_SUFFIX);
     g_object_set_data(G_OBJECT(relocate), "verb", "review-relocate");
     g_object_set_data(obj, "relocate-action", relocate);
-    GtkWidget *folder = action(form, "Review new folder    F7", "border",
+    GtkWidget *folder = action(form, "Review new folder", "border",
                                G_CALLBACK(request_edit), p);
+    cc_shortcut_hint(p->desk, folder, "Review new folder", "F7", CC_HINT_SUFFIX);
     g_object_set_data(G_OBJECT(folder), "verb", "archive-folder");
     g_object_set_data(obj, "folder-action", folder);
     GtkWidget *move = action(form, "Check moved file or folder", "border",
                              G_CALLBACK(request_edit), p);
     g_object_set_data(G_OBJECT(move), "verb", "review-move");
-    GtkWidget *remove_btn = action(form, "Review removal    Ctrl+Delete", "border",
+    GtkWidget *remove_btn = action(form, "Review removal", "border",
                                    G_CALLBACK(request_edit), p);
+    cc_shortcut_hint(p->desk, remove_btn, "Review removal", "Ctrl+Delete", CC_HINT_SUFFIX);
     g_object_set_data(G_OBJECT(remove_btn), "verb", "review-remove");
     g_object_set_data(obj, "remove-action", remove_btn);
     GtkWidget *recover = action(form, "Review staged recovery without overwrite", "border",

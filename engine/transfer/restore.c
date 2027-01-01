@@ -2,6 +2,7 @@
 #include "internal.h"
 
 #ifndef _WIN32
+#include "ccurate/scratch.h"
 #include <sys/file.h>
 
 struct restore_entry {
@@ -9,12 +10,13 @@ struct restore_entry {
     const char *archive_path;
     const char *unavailable;
     const struct restore_entry *ancestor;
+    bool skip;
     dev_t device;
     ino_t inode;
 };
 
 struct restore_summary {
-    size_t files, directories, empty;
+    size_t files, directories, empty, skipped;
     size_t missing, conflicts, unsupported, recorded_only, samples;
     uint64_t bytes;
 };
@@ -41,10 +43,21 @@ static void issue(struct restore_summary *t, const struct restore_entry *item, c
     fputc('\n', cc_output());
 }
 
-static int inspect_original(struct restore_summary *t, int dest, const struct restore_entry *item,
+/* Only the metadata applied to the new inode is projected. Keep every
+ * recorded owner, ACL and origin intact in the archive and review. */
+static struct cc_entry restore_metadata(const struct restore_entry *item)
+{
+    struct cc_entry e = *item->entry;
+    if (cc_active_job && cc_active_job->local_owner)
+        e.meta_flags |= CC_META_LOCAL_OWNER;
+    return e;
+}
+
+static int inspect_original(struct restore_summary *t, int dest, struct restore_entry *item,
                             struct cc_error *err)
 {
-    const struct cc_entry *e = item->entry;
+    struct cc_entry projected = restore_metadata(item);
+    const struct cc_entry *e = &projected;
     if (cc_cancelled)
         return cc_fail(err, "Restore check cancelled");
     if (e->kind == CC_FILE) {
@@ -58,6 +71,8 @@ static int inspect_original(struct restore_summary *t, int dest, const struct re
     }
     size_t conflicts = t->conflicts, unsupported = t->unsupported;
     size_t recorded = t->recorded_only;
+    if (item->ancestor && item->ancestor->skip)
+        item->unavailable = "Parent directory excluded from restore";
     if (item->unavailable) {
         ++t->missing;
         issue(t, item, item->unavailable);
@@ -82,6 +97,13 @@ static int inspect_original(struct restore_summary *t, int dest, const struct re
         issue(t, item, "Metadata or ownership needs review");
     } else if (cc_log_only(e) || e->meta_flags & CC_META_LOCAL_OWNER) {
         ++t->recorded_only;
+    }
+    if (cc_active_job && cc_active_job->available_only &&
+        (item->unavailable || t->unsupported != unsupported || t->conflicts != conflicts)) {
+        item->skip = true;
+        ++t->skipped;
+        if (e->kind == CC_FILE)
+            t->bytes -= e->key.size;
     }
     /* A private review stream carries every original, even when the
      * summary only retains a bounded sample of problems. */
@@ -111,7 +133,8 @@ static int compare_entry(const void *a, const void *b)
 }
 
 static int plan_restore(struct cc_book *book, const char *uuid, const char *subtree, int dest,
-                        const char *to, struct restore_entry **entries, size_t *n,
+                        const char *to, struct cc_scratch *scratch, struct restore_entry **entries,
+                        size_t *n,
                         struct cc_error *err)
 {
     struct restore_summary t = {0};
@@ -152,7 +175,7 @@ static int plan_restore(struct cc_book *book, const char *uuid, const char *subt
                     return cc_fail(err, "Too many original paths to restore");
                 }
                 cap = cap ? cap * 2 : 32;
-                void *tmp = realloc(*entries, cap * sizeof(**entries));
+                void *tmp = cc_scratch_grow(scratch, cap, sizeof(**entries));
                 if (!tmp) {
                     return cc_fail(err, "Insufficient memory for restore preview");
                 }
@@ -185,8 +208,6 @@ static int plan_restore(struct cc_book *book, const char *uuid, const char *subt
     }
     *n = kept;
     for (size_t i = 0; i < *n; i++) {
-        if (inspect_original(&t, dest, *entries + i, err))
-            return -1;
         const char *path = (*entries)[i].entry->path;
         char *parent = strdup(path);
         if (!parent) {
@@ -209,6 +230,8 @@ static int plan_restore(struct cc_book *book, const char *uuid, const char *subt
                 (*entries)[i].ancestor = hit;
         }
         free(parent);
+        if (inspect_original(&t, dest, *entries + i, err))
+            return -1;
     }
     if (cc_active_job && cc_active_job->links && fflush(cc_active_job->links))
         return cc_fail(err, "Cannot finish restore path details");
@@ -218,9 +241,14 @@ static int plan_restore(struct cc_book *book, const char *uuid, const char *subt
         fprintf(cc_output(), "restore-summary\t%zu\t%zu\t%zu\t%" PRIu64
                 "\t%zu\t%zu\t%zu\t%zu\t%zu\n", t.files, t.directories, t.empty, t.bytes,
                 t.missing, t.conflicts, t.unsupported, t.recorded_only, t.samples);
+    if (cc_active_job && (cc_active_job->available_only || cc_active_job->local_owner))
+        fprintf(cc_output(), "restore-policy\t%zu\t%zu\t%s\n", *n - t.skipped, t.skipped,
+                cc_active_job->local_owner ? "local" : "recorded");
+    if (t.skipped == *n)
+        return cc_fail(err, "No eligible paths to restore");
     if (cc_space(dest, t.bytes, err))
         return -1;
-    if (t.missing || t.conflicts || t.unsupported)
+    if (!t.skipped && (t.missing || t.conflicts || t.unsupported))
         return cc_fail(err, "Restore blocked. %zu unavailable, %zu conflicting, "
                        "%zu unsupported. No paths written", t.missing, t.conflicts, t.unsupported);
     return 0;
@@ -230,14 +258,18 @@ static int plan_restore(struct cc_book *book, const char *uuid, const char *subt
  * a change detector when a high-resolution root observation is available.
  * Neither permits skipping the second, complete preflight. */
 static int review_restore(const struct cc_book *book, int root, const char *to, const char *uuid,
-                          const char *scope, bool execute, struct cc_error *err)
+                          const char *scope, bool execute, const struct restore_entry *items,
+                          size_t count, struct cc_error *err)
 {
     if (!cc_active_job)
         return 0;
     struct cc_review *pin = cc_active_job->target;
     const char *expected = cc_active_job->review_token;
-    if (execute && !pin && (!expected || !*expected))
+    if (execute && !pin && (!expected || !*expected)) {
+        if (cc_active_job->available_only || cc_active_job->local_owner)
+            return cc_fail(err, "Review the restore policy and provide --review TOKEN");
         return 0;
+    }
     struct cc_root_hint hint = {0};
     struct stat dest;
     bool strong = !cc_root_observe(root, &hint) && cc_root_compare(&hint, &hint) == CC_ROOT_MATCH;
@@ -250,13 +282,28 @@ static int review_restore(const struct cc_book *book, int root, const char *to, 
     if (cc_book_review(book, identity, err))
         return -1;
     cc_hex(identity, sizeof(identity), ledger);
+    /* Stable path order plus the archive digest identifies each position.
+     * A formerly blocked file becoming eligible also requires a fresh review. */
+    char subset[65];
+    unsigned char *eligible = malloc(count);
+    if (!eligible)
+        return cc_fail(err, "Cannot reserve restore review");
+    for (size_t i = 0; i < count; ++i)
+        eligible[i] = !items[i].skip;
+    int failed = cc_sha256(eligible, count, identity);
+    free(eligible);
+    if (failed)
+        return cc_fail(err, "Cannot bind restore review");
+    cc_hex(identity, sizeof(identity), subset);
     char *archive = realpath(book->path, NULL);
     char *output = realpath(to, NULL);
     char *selection = NULL;
     const char *path = scope ? scope : "";
     int n = !archive || !output ? -1 :
-        asprintf(&selection, "restore2\n%s\n%s\n%s\n%s\n%" PRId64 "\n%ju\n"
-                 "%zu:%s%zu:%s%zu:%s", book->uuid, ledger, uuid, hint.volume, hint.birth_ns,
+        asprintf(&selection, "restore3\n%d%d:%ju:%ju:%s\n%s\n%s\n%s\n%s\n%" PRId64 "\n%ju\n"
+                 "%zu:%s%zu:%s%zu:%s", cc_active_job->available_only, cc_active_job->local_owner,
+                 (uintmax_t)geteuid(), (uintmax_t)getegid(), subset, book->uuid, ledger, uuid,
+                 hint.volume, hint.birth_ns,
                  (uintmax_t)dest.st_ino, strlen(archive), archive, strlen(output), output,
                  strlen(path), path);
     free(archive);
@@ -309,7 +356,8 @@ static int restore_parent(int root, const struct restore_entry *item, struct cc_
 static int restore_file(struct cc_book *book, int root, const char *to, struct cc_parent *parent,
                         const struct restore_entry *item, struct cc_error *err)
 {
-    const struct cc_entry *e = item->entry;
+    struct cc_entry projected = restore_metadata(item);
+    const struct cc_entry *e = &projected;
     char temp[37];
     int src = cc_open_input(book->root, item->archive_path);
     if (src < 0) {
@@ -352,6 +400,7 @@ static int restore(const char *target, const char *uuid, const char *subtree, co
                    bool execute, struct cc_error *err)
 {
     struct cc_book book;
+    struct cc_scratch scratch = {0};
     struct restore_entry *items = NULL;
     size_t count = 0;
     int rc = cc_open_archive(&book, target, err);
@@ -359,15 +408,15 @@ static int restore(const char *target, const char *uuid, const char *subtree, co
     if (!rc && (!uuid || root < 0 || flock(root, LOCK_NB | (execute ? LOCK_EX : LOCK_SH)))) {
         rc = cc_fail(err, "Restore directory missing, inaccessible or busy");
     }
-    if (!rc && execute)
-        rc = review_restore(&book, root, to, uuid, subtree, true, err);
     if (!rc)
-        rc = plan_restore(&book, uuid, subtree, root, to, &items, &count, err);
-    if (!rc && !execute)
-        rc = review_restore(&book, root, to, uuid, subtree, false, err);
+        rc = plan_restore(&book, uuid, subtree, root, to, &scratch, &items, &count, err);
+    if (!rc)
+        rc = review_restore(&book, root, to, uuid, subtree, execute, items, count, err);
     /* Ascending order creates explicit directories before children. Leave
      * them private until the reverse-order metadata pass. */
     for (size_t i = 0; !rc && execute && i < count; i++) {
+        if (items[i].skip)
+            continue;
         const struct cc_entry *e = items[i].entry;
         if (!(i % 100))
             cc_progress("Restoring original path %zu of %zu.\n", i + 1, count);
@@ -395,7 +444,10 @@ static int restore(const char *target, const char *uuid, const char *subtree, co
         close(parent.fd);
     }
     while (!rc && execute && count) {
-        const struct cc_entry *e = items[--count].entry;
+        if (items[--count].skip)
+            continue;
+        struct cc_entry projected = restore_metadata(items + count);
+        const struct cc_entry *e = &projected;
         if (e->kind == CC_DIR) {
             int fd = cc_open_input(root, e->path);
             struct stat current;
@@ -415,7 +467,7 @@ static int restore(const char *target, const char *uuid, const char *subtree, co
     if (root >= 0) {
         close(root);
     }
-    free(items);
+    cc_scratch_clear(&scratch);
     cc_book_close(&book);
     return rc;
 }

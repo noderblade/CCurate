@@ -1,4 +1,5 @@
 #include "confirmation.h"
+#include "context.h"
 
 #ifdef G_OS_UNIX
 #include <stdio.h>
@@ -44,8 +45,10 @@ static void inventory_page(GtkWidget *button, gpointer data)
         if (!f || strcmp(f[0], "finding"))
             goto fail;
         GtkWidget *item = row(rows, 10);
+        cc_row_context(item, p);
         caption(item, "gold", "%s", f[1]);
         g_autofree char *shown = cc_display_path(f[2]);
+        g_object_set_data_full(G_OBJECT(item), "archive-row", g_strdup(shown), g_free);
         stretch(caption(item, "mono", "%s", shown));
         g_autofree char *bytes = size_text(f[4]);
         caption(item, "mono", "%s", bytes);

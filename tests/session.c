@@ -2,8 +2,10 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include "ccurate/folders.h"
 #include "ccurate/project.h"
 #include "../engine/compare/sets.h"
+#include "ccurate/scratch.h"
 #include <dirent.h>
 #include <fcntl.h>
 #include <ftw.h>
@@ -218,6 +220,68 @@ static void check_search(struct cc_directory_cache *cache, char *order, char *of
     free(result);
 }
 
+static void check_folder_page(struct cc_directory_cache *cache, char *source, char *folder,
+                              char *other, char *offset, bool hit)
+{
+    uint64_t builds = cache->builds, hits = cache->hits;
+    char *result = NULL;
+    for (int pass = 0; pass < 2; ++pass) {
+        job.directory = pass ? NULL : cache;
+        if (other)
+            check(!run("folder-diff", "p", source, folder, other, "", offset, "1"));
+        else
+            check(!run("folder-rank", "p", source, folder, offset, "1"));
+        if (!pass) {
+            check(cache->hits == hits + hit && cache->builds == builds + !hit);
+            result = strdup(output);
+            check(result);
+        } else
+            check(!strcmp(output, result));
+    }
+    free(result);
+}
+
+static void check_overlap(struct cc_compare_cache *cache, char *a, char *b, uint64_t shared)
+{
+    struct cc_overview reply = {0};
+    job.comparisons = cache;
+    job.overview = &reply;
+    check(!run("compare", "p", "--explorer") && !*output);
+    check(reply.count == 2 && reply.requested == 2);
+    check(reply.groups == 3 && reply.bytes == 8 && reply.outside == 8);
+    check(reply.single == 8 - shared && !reply.pending && !reply.unresolved);
+    for (size_t i = 0; i < reply.count; ++i) {
+        check(!strcmp(reply.sources[i].uuid, i ? b : a));
+        check(reply.sources[i].groups == 1 && reply.sources[i].bytes == shared);
+    }
+    free(reply.sources);
+    job.comparisons = NULL;
+    job.overview = NULL;
+}
+
+static void check_folder_rows(char *a, char *b)
+{
+    struct cc_folder_row items[1];
+    struct cc_folder_page page = {.rows = items, .capacity = 1};
+    job.folders = &page;
+    check(!run("folder-rank", "p", a, "files", "0", "1") && !*output);
+    check(page.ready && !page.detail && page.length == 1 && page.total == 1);
+    check(page.left.groups == 2 && page.left.bytes == 5);
+    check(!strcmp(items[0].candidate.uuid, b) && !*items[0].path[0]);
+    check(items[0].candidate.shared.bytes == 3 && items[0].candidate.all.bytes == 6);
+    check(!run("folder-diff", "p", a, "files", b, "", "0", "1") && !*output);
+    check(page.ready && page.detail && page.length == 1 && page.total == 4);
+    check(page.shared.groups == 1 && page.shared.bytes == 3 && page.matched == 0);
+    check(items[0].pair.state == CC_FOLDER_RENAMED);
+    check(!strcmp(items[0].path[0], "a") && !strcmp(items[0].path[1], "donor"));
+    check(!run("folder-diff", "p", a, "files", b, "", "3", "1") && !*output);
+    check(items[0].pair.state == CC_FOLDER_EXTRA && !strcmp(items[0].path[1], "other"));
+    check(run("folder-diff", "p", a, "files", b, "", "0", "2") < 0);
+    check(!page.ready && !page.length && page.rows == items && page.capacity == 1);
+    cc_folder_page_clear(&page);
+    job.folders = NULL;
+}
+
 static void capture_sources(void *data, const struct cc_row_sources *row)
 {
     *(struct cc_row_sources *)data = *row;
@@ -291,7 +355,12 @@ static void test_directory_cache(void)
     check(!run("init", "p", "Directory pages"));
     scan(a, "a.cci", "a");
     scan(b, "b.cci", "b");
+    struct cc_compare_cache overlaps = {0};
+    check_overlap(&overlaps, a, b, 3);
+    check_overlap(&overlaps, a, b, 3);
+    check(overlaps.hits == 1);
     check_visible_sources(a, b);
+    check_folder_rows(a, b);
     check_listing_page(a);
 
     check_directory(&cache, a, "files", "name", "", "0", false);
@@ -305,6 +374,14 @@ static void test_directory_cache(void)
     check_directory(&cache, a, "files", "-size", "", "0", false);
     check(strstr(output, "files/a\t3\t1\t2\t2\t0\t"));
 
+    struct cc_directory_cache folders = {0};
+    check_folder_page(&folders, a, "files", NULL, "0", false);
+    check_folder_page(&folders, a, "files", b, "0", false);
+    check_folder_page(&folders, a, "files", b, "1", true);
+    check_folder_page(&folders, a, "files", NULL, "0", true);
+    check_folder_page(&folders, a, "", b, "1", false);
+    check_folder_page(&folders, a, "", b, "2", true);
+
     struct cc_directory_cache results = {0};
     check_search(&results, "-size", "0", false);
     check_search(&results, "-size", "2", true);
@@ -315,6 +392,13 @@ static void test_directory_cache(void)
      * need no re-sort for a source-local key like size. */
     put("b/donor", "bb");
     check(!run("refresh", "p", b));
+    check_overlap(&overlaps, a, b, 2);
+    check(overlaps.hits == 1 && overlaps.merges == 2);
+    cc_compare_clear(&overlaps);
+    check_folder_page(&folders, a, "", b, "2", false);
+    check_folder_page(&folders, a, "files", NULL, "0", false);
+    cc_directory_clear(&folders);
+    check(!folders.ranking && !folders.comparison);
     check_search(&results, "-sources", "0", false);
     check(strstr(output, "files/b\t2\t2\t2\t0\t"));
     check_search(&results, "-plan", "2", false);
@@ -859,6 +943,27 @@ static void test_wide_sets(void)
 
 #include "job_history.h"
 
+static void check_scratch(void)
+{
+    struct cc_scratch store = {0};
+    unsigned char *p = cc_scratch_table(&store, 64, 1);
+    check(p && !p[0] && !p[63]);
+    p[63] = 77;
+    size_t size = 17u * 1024u * 1024u;
+    p = cc_scratch_grow(&store, size, 1);
+    check(p && p[63] == 77);
+#ifdef __linux__
+    check(store.file);
+#endif
+    p[size - 1] = 91;
+    p = cc_scratch_grow(&store, size + 4096, 1);
+    check(p && p[63] == 77 && p[size - 1] == 91);
+    check(!cc_scratch_grow(&store, SIZE_MAX, 2));
+    check(store.data == p && p[size - 1] == 91);
+    cc_scratch_clear(&store);
+    check(!store.file && !store.data && !store.bytes);
+}
+
 int main(void)
 {
     char temp[] = "/tmp/ccurate-session-XXXXXX";
@@ -868,6 +973,7 @@ int main(void)
     char *state_home = realpath(".", NULL);
     check(state_home && !setenv("XDG_STATE_HOME", state_home, 1));
     free(state_home);
+    check_scratch();
     test_job_history();
     test_wide_sets();
     test_simultaneous_scans();

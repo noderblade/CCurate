@@ -1,6 +1,7 @@
 /* Per-tab offline result order. Cached entries contain no borrowed paths,
  * pointers into a project or evidence authorizing a transfer. */
 #include "internal.h"
+#include "ccurate/scratch.h"
 #include "search.h"
 #include "selection.h"
 
@@ -15,6 +16,7 @@ struct result {
 };
 
 struct cc_search_index {
+    struct cc_scratch storage;
     struct result *rows;
     size_t count, bytes;
     char snapshot[65];
@@ -30,13 +32,14 @@ struct build {
     struct cc_project *p;
     struct cc_search_index *index;
     enum column column;
-    bool reverse, search, partial;
+    bool reverse, search, partial, borrowed_ids;
     char **ids;
     struct cc_catalog **scope;
     uint32_t *slots;
     int n;
     uint32_t *ranks;
     size_t capacity, used, allocated;
+    struct cc_scratch items_store, names_store, strings_store;
     struct item *items;
     size_t *names, named;
     char *strings;
@@ -45,8 +48,20 @@ struct build {
 void cc_search_index_clear(struct cc_search_index *index)
 {
     if (index)
-        free(index->rows);
+        cc_scratch_clear(&index->storage);
     free(index);
+}
+
+static void clear_build(struct build *b)
+{
+    if (!b->borrowed_ids)
+        free(b->ids);
+    cc_scratch_clear(&b->names_store);
+    free(b->scope);
+    free(b->slots);
+    cc_scratch_clear(&b->strings_store);
+    cc_scratch_clear(&b->items_store);
+    free(b->ranks);
 }
 
 static int cancelled(struct cc_error *err)
@@ -112,9 +127,10 @@ static int append(struct build *b, size_t id, uint64_t at, uint64_t key, struct 
         size_t unit = plain ? sizeof(*index->rows) : sizeof(*b->items);
         if (n <= b->capacity || n > SIZE_MAX / unit)
             return cc_fail(err, "Too many results to order");
-        void *larger = realloc(plain ? (void *)index->rows : (void *)b->items, n * unit);
+        void *larger = cc_scratch_grow(plain ? &index->storage : &b->items_store, n, unit);
         if (!larger)
-            return cc_fail(err, "Cannot allocate result order. Narrow the scope or query");
+            return cc_fail(
+                err, "Cannot allocate result order. Check temporary space or narrow the query");
         if (plain)
             index->rows = larger;
         else
@@ -140,9 +156,10 @@ static int store_name(struct build *b, const char *path, uint64_t *key, struct c
         size_t next = b->allocated + b->allocated / 2 + 4096;
         if (next < b->used + n)
             next = b->used + n;
-        char *data = realloc(b->strings, next);
+        char *data = cc_scratch_grow(&b->strings_store, next, 1);
         if (!data)
-            return cc_fail(err, "Cannot hold matching names. Narrow the scope or query");
+            return cc_fail(err,
+                           "Cannot hold matching names. Check temporary space or narrow the query");
         b->strings = data;
         b->allocated = next;
     }
@@ -246,6 +263,7 @@ static int group_keys(struct build *b, struct cc_error *err)
     size_t total = b->index->count;
     if (!total)
         return 0;
+    struct cc_scratch table = {0};
     size_t *matches = calloc(b->p->count, sizeof(*matches));
     size_t **positions = calloc(b->p->count, sizeof(*positions));
     int rc = -1;
@@ -253,13 +271,28 @@ static int group_keys(struct build *b, struct cc_error *err)
         goto oom;
     for (size_t i = 0; i < total; ++i)
         ++matches[b->items[i].ref.id];
+    /* A single dense store keeps several small catalogs from accumulating
+     * independent heap tables over the spill threshold. */
+    size_t groups = 0;
     for (size_t id = 0; id < b->p->count; ++id) {
         const struct cc_info *info = b->p->sources[id].info;
         if (!matches[id] || matches[id] < info->rows / 64)
             continue;
-        positions[id] = calloc(info->groups, sizeof(**positions));
-        if (!positions[id])
+        if (info->groups > SIZE_MAX - groups)
             goto oom;
+        groups += info->groups;
+    }
+    if (groups) {
+        size_t *next = cc_scratch_table(&table, groups, sizeof(*next));
+        if (!next)
+            goto oom;
+        for (size_t id = 0; id < b->p->count; ++id) {
+            const struct cc_info *info = b->p->sources[id].info;
+            if (matches[id] && matches[id] >= info->rows / 64) {
+                positions[id] = next;
+                next += info->groups;
+            }
+        }
     }
     for (size_t i = 0; i < total; ++i) {
         if (cc_cancelled)
@@ -309,8 +342,6 @@ static int group_keys(struct build *b, struct cc_error *err)
             cc_fail(err, "Missing original in %s", s->uuid);
             goto done;
         }
-        free(positions[id]);
-        positions[id] = NULL;
     }
     rc = 0;
     goto done;
@@ -320,9 +351,7 @@ stop:
 oom:
     cc_fail(err, "Cannot allocate original path lookup");
 done:
-    if (positions)
-        for (size_t id = 0; id < b->p->count; ++id)
-            free(positions[id]);
+    cc_scratch_clear(&table);
     free(positions);
     free(matches);
     return rc;
@@ -343,6 +372,7 @@ static bool before(const struct build *b, size_t i, size_t j)
 static int sort_names(struct build *b, struct cc_error *err)
 {
     size_t count = b->index->count;
+    struct cc_scratch merge = {0}, ranges = {0};
     size_t *in = b->names, *work = NULL, *runs = NULL;
     size_t n = 0, cap = 0;
     int rc = -1;
@@ -357,14 +387,14 @@ static int sort_names(struct build *b, struct cc_error *err)
             continue;
         if (n == cap) {
             cap = cap ? cap * 2 : 128;
-            size_t *larger = realloc(runs, sizeof(*runs) * cap);
+            size_t *larger = cc_scratch_grow(&ranges, cap, sizeof(*runs));
             if (!larger)
                 goto oom;
             runs = larger;
         }
         runs[n++] = i;
     }
-    if (n > 1 && !(work = malloc(count * sizeof(*work))))
+    if (n > 1 && !(work = cc_scratch_grow(&merge, count, sizeof(*work))))
         goto oom;
     size_t *out = work;
     while (n > 1) {
@@ -386,11 +416,10 @@ static int sort_names(struct build *b, struct cc_error *err)
         in = out;
         out = tmp;
     }
-    free(runs);
-    runs = NULL;
-    free(b->strings);
+    cc_scratch_clear(&ranges);
+    cc_scratch_clear(&b->strings_store);
     b->strings = NULL;
-    b->index->rows = malloc(count * sizeof(*b->index->rows));
+    b->index->rows = cc_scratch_grow(&b->index->storage, count, sizeof(*b->index->rows));
     if (!b->index->rows)
         goto oom;
     for (size_t i = 0; i < count; ++i) {
@@ -404,10 +433,10 @@ stop:
     cancelled(err);
     goto done;
 oom:
-    cc_fail(err, "Cannot allocate name order. Narrow the scope or query");
+    cc_fail(err, "Cannot allocate name order. Check temporary space or narrow the query");
 done:
-    free(runs);
-    free(work);
+    cc_scratch_clear(&ranges);
+    cc_scratch_clear(&merge);
     return rc;
 }
 
@@ -462,14 +491,10 @@ static int finish(struct build *b, struct cc_error *err)
     struct cc_search_index *index = b->index;
     if (!index->count)
         return 0;
-    if (b->column == natural) {
-        struct result *rows = realloc(index->rows, index->count * sizeof(*rows));
-        if (rows)
-            index->rows = rows;
+    if (b->column == natural)
         return 0;
-    }
     if (b->column == name) {
-        b->names = malloc(index->count * sizeof(*b->names));
+        b->names = cc_scratch_grow(&b->names_store, index->count, sizeof(*b->names));
         if (!b->names)
             return cc_fail(err, "Cannot allocate name order");
     }
@@ -479,20 +504,22 @@ static int finish(struct build *b, struct cc_error *err)
         cc_progress("Sorting %zu results", index->count);
     if (b->column == name) {
         int rc = sort_names(b, err);
-        free(b->names);
+        cc_scratch_clear(&b->names_store);
         b->names = NULL;
-        free(b->items);
+        cc_scratch_clear(&b->items_store);
         b->items = NULL;
         return rc;
     }
-    struct item *work = malloc(index->count * sizeof(*work));
+    struct cc_scratch merge = {0};
+    struct item *work = cc_scratch_grow(&merge, index->count, sizeof(*work));
     if (!work)
-        return cc_fail(err, "Cannot allocate sort workspace. Narrow the scope or query");
+        return cc_fail(err,
+                       "Cannot allocate sort workspace. Check temporary space or narrow the query");
     int rc = sort_numbers(b, work, err);
-    free(work);
+    cc_scratch_clear(&merge);
     if (rc)
         return -1;
-    index->rows = malloc(index->count * sizeof(*index->rows));
+    index->rows = cc_scratch_grow(&index->storage, index->count, sizeof(*index->rows));
     if (!index->rows)
         return cc_fail(err, "Cannot allocate sorted result");
     for (size_t i = 0; i < index->count; ++i) {
@@ -500,7 +527,7 @@ static int finish(struct build *b, struct cc_error *err)
             return cancelled(err);
         index->rows[i] = b->items[i].ref;
     }
-    free(b->items);
+    cc_scratch_clear(&b->items_store);
     b->items = NULL;
     return 0;
 }
@@ -509,6 +536,7 @@ static int add_scope(struct build *b, const char *op, int n, char **args, struct
 {
     struct cc_project *p = b->p;
     if (!strcmp(op, "groups")) {
+        b->borrowed_ids = true;
         b->ids = args + 6;
         b->n = n - 6;
         if (!b->n)
@@ -574,7 +602,7 @@ int cc_match_groups(struct cc_project *p, int n, char **args, cc_group_fn visit,
     return rc;
 }
 
-static int collect(struct build *b, const char *op, char **args, struct cc_error *err)
+static int source_ranks(struct build *b, struct cc_error *err)
 {
     if (b->column == source) {
         b->ranks = calloc(b->p->count + 1, sizeof(*b->ranks));
@@ -591,8 +619,15 @@ static int collect(struct build *b, const char *op, char **args, struct cc_error
             }
         }
     }
+    return 0;
+}
+
+static int collect(struct build *b, const char *op, char **args, struct cc_error *err)
+{
+    if (source_ranks(b, err))
+        return -1;
     if (b->search) {
-        struct cc_search *q = cc_search_open(b->p, args[0], err);
+        struct cc_search *q = cc_search_browse(b->p, args[0], true, err);
         if (!q)
             return -1;
         int rc = cc_search_collect(q, b->column == paths, b->column == sources, b->column == plan,
@@ -603,6 +638,96 @@ static int collect(struct build *b, const char *op, char **args, struct cc_error
     bool groups = !strcmp(op, "groups");
     return cc_visit_groups(b->p, b->n, b->ids, groups ? args[0] : op, groups ? args[1] : NULL,
                            add_group, b, err);
+}
+
+/* The default order can seek directly in the posting lists. An explicit
+ * sort compares all occurrences before selecting a page, including paths
+ * on the same source. Only row references survive each catalog read. */
+static int origins(struct build *b, const struct cc_entry *file, uint64_t offset, uint64_t limit,
+                   void (*match)(const char *, const struct cc_entry *), struct cc_error *err)
+{
+    struct cc_project *p = b->p;
+    for (size_t i = 0; i < p->count && limit; ++i) {
+        const struct cc_source *s = &p->sources[i];
+        if (!s->catalog)
+            continue;
+        struct cc_group g;
+        int rc = cc_find(s->catalog, &file->key, &g, err);
+        if (rc < 0)
+            return -1;
+        if (rc)
+            continue;
+        if (offset >= g.count) {
+            offset -= g.count;
+            continue;
+        }
+        for (uint64_t nth = offset; nth < g.count && limit; ++nth, --limit) {
+            struct cc_entry e = {0};
+            uint64_t row;
+            if (cc_cancelled)
+                return cc_fail(err, "Origin lookup cancelled");
+            if (cc_occurrence(s->catalog, &g, nth, &row, err) || cc_row(s->catalog, row, &e, err) ||
+                !e.verified || cc_key_cmp(&file->key, &e.key)) {
+                cc_entry_clear(&e);
+                return cc_fail(err, "Inconsistent origin list");
+            }
+            if (b->column == natural)
+                match(s->uuid, &e);
+            else if (add_path(b, i, &e, 0, 0, false, err)) {
+                cc_entry_clear(&e);
+                return -1;
+            }
+            cc_entry_clear(&e);
+        }
+        offset = 0;
+    }
+    return 0;
+}
+
+int cc_order_locations(struct cc_project *p, int id, const struct cc_entry *file, uint64_t offset,
+                       uint64_t limit, const char *order,
+                       void (*match)(const char *, const struct cc_entry *), struct cc_error *err)
+{
+    struct build b = {.p = p, .search = true};
+    if (read_order(&b, order, err))
+        return -1;
+    if (b.column != name && b.column != source && b.column != mtime &&
+        (b.column != natural || b.reverse))
+        return cc_fail(err, "Choose natural, name, source or mtime for locations");
+    if (!file->verified || !file->key.size || !limit) {
+        if (!offset && limit)
+            match(p->sources[id].uuid, file);
+        return 0;
+    }
+    if (b.column == natural)
+        return origins(&b, file, offset, limit, match, err);
+    b.index = calloc(1, sizeof(*b.index));
+    if (!b.index)
+        return cc_fail(err, "Cannot allocate location index");
+    int rc = -1;
+    if (source_ranks(&b, err) || origins(&b, file, 0, UINT64_MAX, match, err) || finish(&b, err))
+        goto done;
+    for (uint64_t i = offset; i < b.index->count && i - offset < limit; ++i) {
+        const struct result *ref = b.index->rows + i;
+        struct cc_source *s = p->sources + ref->id;
+        struct cc_entry e = {0};
+        if (cc_cancelled) {
+            cancelled(err);
+            goto done;
+        }
+        if (cc_row(s->catalog, ref->at, &e, err) || !e.verified || cc_key_cmp(&file->key, &e.key)) {
+            cc_entry_clear(&e);
+            cc_fail(err, "Inconsistent origin list");
+            goto done;
+        }
+        match(s->uuid, &e);
+        cc_entry_clear(&e);
+    }
+    rc = 0;
+done:
+    clear_build(&b);
+    cc_search_index_clear(b.index);
+    return rc;
 }
 
 static int emit(const struct build *b, const struct result *r, struct cc_error *err)
@@ -652,8 +777,8 @@ static int emit(const struct build *b, const struct result *r, struct cc_error *
         cc_active_job->visible_sources(cc_active_job->context, &row);
     }
     if (cc_active_job && cc_active_job->listing) {
-        rc = cc_listing_add(cc_active_job->listing, b->p, r->id, &e, occurrences, disks,
-                                false, err);
+        rc =
+            cc_listing_add(cc_active_job->listing, b->p, r->id, &e, occurrences, disks, false, err);
         cc_entry_clear(&e);
         return rc;
     }
@@ -729,6 +854,7 @@ int cc_ordered(struct cc_project *p, const char *op, int n, char **args, struct 
     if (cc_cancelled)
         return cancelled(err);
     struct build b = {.p = p, .search = !strcmp(op, "search")};
+    b.partial = b.search && p->missing;
     if (read_order(&b, order, err))
         return -1;
     /* Constant keys keep the original order in either direction. */
@@ -800,13 +926,6 @@ int cc_ordered(struct cc_project *p, const char *op, int n, char **args, struct 
 done:
     if (!cache || b.index != cache->results)
         cc_search_index_clear(b.index);
-    if (!groups)
-        free(b.ids);
-    free(b.names);
-    free(b.scope);
-    free(b.slots);
-    free(b.strings);
-    free(b.items);
-    free(b.ranks);
+    clear_build(&b);
     return rc;
 }

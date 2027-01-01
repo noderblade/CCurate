@@ -239,6 +239,11 @@ def scan_recovery():
         assert rows('unverified', 'pending', source, '0') == pending
         run('retry', 'pending', source, 'dir/twin', expected=1)
         assert rows('unverified', 'pending', source, '0') == pending
+    with open('locked/dir/twin', 'r+b') as f:
+        # POSIX byte-range locks are independent of BSD flock on Linux.
+        fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, 1)
+        run('refresh', 'pending', source)
+        assert rows('unverified', 'pending', source, '0', '--details') == details
     run('retry', 'pending', source, 'anchor', expected=1)
     run('retry', 'pending', source, 'dir/twin', 'dir/twin', expected=1)
     os.rename('locked', 'away')
@@ -445,6 +450,24 @@ def restore_working_folder():
     assert not Path('archive/Project/Work').exists()
     guide.rename('held')
     assert preview(1)['Work/manual'][9] != 'available'
+    Path('partial').mkdir()
+    flags = ['--available-only', '--local-owner', 'archive', uid, 'partial', 'Work']
+    review = rows('restore-preview', *flags)
+    policy, = [line for line in review if line[0] == 'restore-policy']
+    assert policy[2:] == ['1', 'local'] and int(policy[1]) >= 27, policy
+    token = next((r[1] for r in review if r[0] == 'review'), None)
+    run('restore', *flags, expected=1)
+    if token:
+        run('restore', *flags[:1], *flags[2:], '--review', token, expected=1)
+        Path('held').rename(guide)
+        run('restore', *flags, '--review', token, expected=1)
+        guide.rename('held')
+        assert not list(Path('partial').iterdir())
+        run('restore', *flags, '--review', token)
+        assert not Path('partial/Work/manual').exists()
+        for name, data in originals.items():
+            if name != 'Work/manual':
+                assert Path('partial', name).read_bytes() == data
     run('restore', 'archive', uid, 'restore', 'Work', expected=1)
     assert not list(Path('restore').iterdir())
     Path('held').rename(guide)
@@ -470,7 +493,24 @@ def restore_working_folder():
     print('Independent 28-file restore with a relocated manual, missing payload and collision passed')
 
 
+def nested_roots():
+    Path('tree/inside').mkdir(parents=True)
+    Path('trees').mkdir()
+    run('init', 'n', 'Roots')
+    ids = [run('scan', 'n', f'{i}.cci', path, path, '') for i, path in
+           enumerate(('tree', 'trees', 'tree/inside'))]
+    cp = subprocess.run([binary, 'status', 'n'], capture_output=True, check=True, text=True)
+    messages = [row for row in cp.stderr.splitlines() if 'Overlapping source roots' in row]
+    assert len(messages) == 1 and ids[0] in messages[0] and ids[2] in messages[0], messages
+    assert ids[1] not in messages[0]
+    print('Nested roots reported without a false match on a common prefix')
+
+
 if __name__ == '__main__':
+    with tempfile.TemporaryDirectory() as work:
+        os.chdir(work)
+        nested_roots()
+
     with tempfile.TemporaryDirectory() as work:
         os.chdir(work)
         restore_working_folder()

@@ -4,6 +4,10 @@ Search examines catalog entries across the project, even with every source disk 
 
 Enter ordinary text to find a substring anywhere in a relative path. Spaces, quotes, backslashes and percent signs are literal. Use a question mark followed by a space for combined filters. Add another leading question mark to search for a literal prefix of that form. For example, `?? file` finds the characters `? file`.
 
+## Missing catalog files
+
+An offline disk can still have a complete local catalog. When a catalog file itself is missing, paged search can display the available matches. The page carries `partial-coverage` and counts describe the available catalogs only. A source-qualified unpaged query can still inspect an available source. Project-wide unpaged search and exact `paths:` or `sources:` predicates require the missing catalogs. Reconnect them before using a partial result for a whole-project decision.
+
 ## Examples
 
 ```sh
@@ -78,6 +82,8 @@ Ordered commands begin with a tab-separated `page` record. Its next fields give 
 
 The desktop can reuse one complete order across pages while the query, order, scope and project snapshot stay unchanged. A stored result uses two 32-bit local references, about 130 MiB for 17 million matches. Natural content order on a lone catalog uses its existing digest index directly. Other orders may temporarily require additional memory for sort keys, work rows, count maps and the original matching path strings for a name sort. A failed allocation reports an error. Cached orders never authorize a copy.
 
+On Linux, individual sort buffers of 16 MiB or more use reserved space in anonymous temporary files. This includes matching names, sort keys, merge buffers, dense group lookups and cached row references. The operating system can reclaim their memory pages. A large sort needs enough temporary disk space. Narrow the query or free space if allocation fails. Other platforms use memory for these buffers.
+
 For a synthetic benchmark, build with `make out/catalog-scale`, then run `CC_BENCH_RESULTS=1 out/catalog-scale 17000000`. It times the first 100 rows and a cached middle page against a flat, single-source catalog. These timings exclude disk enumeration, GTK drawing and multi-source merging.
 
 ## Mark a page or the entire result
@@ -86,14 +92,18 @@ Clicking a path changes focus. **Ctrl+click** and **Space** toggle an individual
 
 The review strip counts marks, hidden marks and current matches. Individual marks stay with their tab when the filter, order or page changes. After navigation choose **Include hidden** to recover off-page marks for an action or **Keep visible only** to discard them. Statistics and Disk Usage follow the visible subset until you include hidden marks. Marked reports, plan edits, bulk review and manual analysis require an explicit choice when some marks are hidden.
 
-Up to 512 matching paths and 4 MiB of raw path names are editable as individual marks. Larger selections keep only the current result scope and project snapshot. They survive paging and sorting. Applying a different query, folder, eligibility filter or project revision clears that whole selection. Clear the selection before editing individual marks. A whole scope is temporary and is never serialized as millions of paths.
+For up to 512 matching paths and 4 MiB of raw names, **Mark all matching results** stores individual marks. Larger sets store the applied filter, the project snapshot and any individual paths you uncheck. You can uncheck and restore rows across pages, invert one page, or mark that page again. The review strip shows the marked count, the number excluded and how many marks are on other pages. Sorting keeps these exceptions. Each tab has its own selection. **Mark reviewed** and **Mark unreviewed** offer a separate confirmation before changing the project flags for every selected row. These flags apply to the exact paths, without recursively changing descendant flags.
+
+The active workspace restores this selection only if the catalog publications, project snapshot and applied filter still match. A live destination check must be repeated after reopening. Saved layout presets do not restore batch selections. A changed query, folder, eligibility filter or project revision clears a whole selection. After an edit, review the new selection before confirming any placements.
 
 **F5** shows the effect before a whole-scope edit. Large Files selections include the matching immediate children and their subtrees under the selected output folder. Large Find selections place matching regular files under separate source UUIDs. Comparison lists choose the same original paths as their displayed representatives. Review skipped entries and duplicate counts before confirming. The engine evaluates the entire predicate before the first placement. After 65,536 results it uses a private temporary stream of catalog and row numbers.
 
 ~~~sh
 ccurate scope PROJECT --mark directory UUID Photos .raw all
+ccurate review PROJECT --matches on --except 1 UUID:Photos/skip.raw directory UUID Photos .raw all
 ccurate impact-results PROJECT --from Incoming directory UUID Photos .raw eligible
 ccurate impact-results PROJECT --from Incoming groups sources 2 UUID_A UUID_B
+ccurate impact-results PROJECT --from Incoming --except 1 UUID:Photos/skip.raw directory UUID Photos .raw all
 ~~~
 
 ## Filter aliases before selecting one per content group
@@ -112,3 +122,8 @@ The two results commands process the whole query across pages. Regular files are
 ## Searching a subset on Windows
 
 The [Windows reader](../../engine/windows/README.md#search-original-paths-and-distinct-files) can apply a saved project's placement and review decisions to a checked subset of its linked catalogs. The result marks a partial project and shows how many catalogs participated. Path counts, source counts, distinct groups and locations cover those checked catalogs. A source filter inside the query narrows which rows appear without shrinking the set used to count matches. A missing catalog provides no evidence of absence.
+
+
+### Ordering known locations
+
+**Preview** and **File Details** order the paths of a single content group independently of the group list. The equivalent command is `ccurate locations PROJECT UUID RELATIVE_PATH OFFSET LIMIT [--details|--embedded|--inspect] [ORDER]`. Use `natural` for catalog order, `name` for the relative path, `source` for the source label or `mtime` for modification time. Prefix the last three with `-` for descending order. Filtering to a page happens after comparison of all known occurrences.

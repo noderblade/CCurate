@@ -502,6 +502,20 @@ void message(struct desk *d, const char *text)
     diagnostic(d, "INFO", text);
 }
 
+/* A custom theme may change just one chart series without changing
+ * the CSS background or font of the drawing area. Invalidate those
+ * cached render nodes as well as GTK's standard styled widgets. */
+static void redraw_charts(GtkWidget *widget)
+{
+    if (GTK_IS_DRAWING_AREA(widget)) {
+        gtk_widget_queue_draw(widget);
+        return;
+    }
+    for (GtkWidget *child = gtk_widget_get_first_child(widget); child;
+         child = gtk_widget_get_next_sibling(child))
+        redraw_charts(child);
+}
+
 void theme(struct desk *d)
 {
     /* Keep panel separators quiet. Interactive borders use a separate
@@ -638,6 +652,15 @@ void theme(struct desk *d)
         ".cc paned > separator:hover,.cc paned > separator:active "
         "{background-color:@blue;background-image:linear-gradient(@tab,@tab);}";
 
+    const char *charts =
+        ".cc .graph-canvas {min-width:30.72em;min-height:24.29em;}"
+        ".cc .graph-canvas.large-graph {min-width:60em;min-height:50em;}"
+        ".cc .ring-canvas {min-width:16.08em;min-height:16.08em;}"
+        ".cc .ring-canvas.usage-buckets {min-width:20.36em;min-height:20.36em;}"
+        ".cc .usage-canvas {min-width:12.5em;min-height:20em;}"
+        ".cc .usage-key {min-width:.75em;min-height:.85em;}"
+        ".cc button.metric-link {min-height:0;padding:0;border:0;color:@blue;}"
+        ".cc button.metric-link:hover {background:@hover;}";
     g_autofree char *palette = cc_palette_css(d);
     g_autofree char *overrides = appearance_css(d);
     g_autofree char *dividers = g_strdup_printf(
@@ -649,7 +672,7 @@ void theme(struct desk *d)
         ".cc .file-rows > box:nth-child(even):not(.selected):not(:hover) {background:@surf;}" : "";
     g_autofree char *type = cc_typography_css(d);
     g_autofree char *css = g_strconcat(palette, dividers, style, chrome, settings, stripes,
-                                      overrides, type, NULL);
+                                      overrides, type, charts, NULL);
 #if GTK_CHECK_VERSION(4, 12, 0)
     gtk_css_provider_load_from_string(d->style, css);
 #else
@@ -657,6 +680,15 @@ void theme(struct desk *d)
 #endif
     if (d->rescale) {
         d->rescale(d);
+        for (int i = 0; i < d->n_groups; ++i) {
+            GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
+            for (int j = 0; j < gtk_notebook_get_n_pages(book); ++j) {
+                GtkWidget *w = gtk_notebook_get_nth_page(book, j);
+                struct page *p = g_object_get_data(G_OBJECT(w), "page");
+                if (p && (p->type == compare || p->type == usage || p->type == overview))
+                    redraw_charts(w);
+            }
+        }
     }
 }
 

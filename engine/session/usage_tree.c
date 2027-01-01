@@ -4,6 +4,7 @@
 #include "directory.h"
 #include "internal.h"
 #include "search.h"
+#include "usage_groups.h"
 
 #include <inttypes.h>
 #include <stdlib.h>
@@ -11,7 +12,9 @@
 
 enum { LEVELS = 5, SPARSE_LIMIT = 1024 };
 enum order { BY_BYTES, BY_FILES, BY_NAME, BY_DISTINCT, BY_REPEATS, BY_UNVERIFIED };
-enum scope { SOURCE, PROJECT, PLAN, SOURCES, SELECTION, SEARCH };
+enum scope { SOURCE, PROJECT, PLAN, SOURCES, SELECTION, SEARCH, COMPARED, MATCHES };
+static const char *const scopes[] = {"source", "project",  "plan",    "sources", "selection",
+                                     "search", "compared", "matches", NULL};
 
 struct amount {
     uint64_t bytes, files, distinct, unverified, pending, empty, groups;
@@ -59,6 +62,10 @@ struct tree {
     bool reverse;
     enum scope scope;
     bool eligible, combined;
+    cc_usage_fn member;
+    cc_resolve_fn resolve;
+    bool inside;
+    void *context;
 };
 
 static uint64_t weight(const struct tree *t, const struct node *node)
@@ -171,7 +178,7 @@ static int enter(struct tree *t, const char *id, const char *path, size_t n)
 static int leave(struct tree *t)
 {
     struct node *v = t->line + t->level--;
-    bool filtered = t->scope == SELECTION || t->scope == SEARCH;
+    bool filtered = t->scope == SELECTION || t->hits;
     int rc = filtered && !v->total.files ? 0 : retain(t, v);
     clear(v);
     return rc;
@@ -190,9 +197,12 @@ static int hits(void *ctx, size_t source, const struct cc_entry *row, uint64_t p
     (void)paths;
     (void)sources;
     (void)covered;
-    if (row->kind != CC_FILE || (t->focus >= 0 && (size_t)t->focus != source)) {
+    if ((row->kind != CC_FILE && !(t->scope == MATCHES && row->kind == CC_DIR)) ||
+        (t->focus >= 0 && (size_t)t->focus != source)) {
         return 0;
     }
+    if (row->kind == CC_DIR && cc_under(row->path, t->dir))
+        t->inside = true;
     if (!t->hits[source]) {
         t->hits[source] = calloc((t->p->sources[source].info->rows + 7) / 8, 1);
         if (!t->hits[source]) {
@@ -201,6 +211,60 @@ static int hits(void *ctx, size_t source, const struct cc_entry *row, uint64_t p
     }
     t->hits[source][row->row / 8] |= 1u << (row->row % 8);
     return 0;
+}
+
+static int whole_hit(const char *uuid, struct cc_entry *row, uint64_t paths, size_t sources,
+                     void *ctx)
+{
+    struct tree *t = ctx;
+    int id = cc_source_id(t->p, uuid);
+    if (id < 0)
+        return cc_fail(t->err, "Selected source unavailable");
+    return hits(ctx, id, row, paths, sources, false, t->err);
+}
+
+/* Use exactly the same representatives for a comparison in Statistics, usage
+ * trees, grouped views and reports. The first source controls the pair order. */
+int cc_visit_comparison(struct cc_project *p, const char *subject, int n, char **args, bool *scope,
+                        cc_group_fn visit, void *ctx, struct cc_error *err)
+{
+    bool groups = !strcmp(subject, "groups");
+    if (!(groups && n >= 3) && !(n == 1 && !strcmp(subject, "single")) &&
+        !(n == 2 && !strcmp(subject, "pair")))
+        return cc_fail(err, "Invalid comparison scope");
+    if (n == 1 && p->missing)
+        return cc_fail(err, "Cannot identify exclusive groups until all catalogs are located");
+    for (int i = groups ? 2 : 0; i < n; ++i) {
+        int id = cc_source_id(p, args[i]);
+        if (id < 0 || !p->sources[id].catalog || scope[id])
+            return cc_fail(err, "Choose distinct sources with available catalogs");
+        scope[id] = true;
+    }
+    if (groups)
+        return cc_visit_groups(p, n - 2, args + 2, args[0], args[1], visit, ctx, err);
+    char **ids = calloc(p->count + 1, sizeof(*ids));
+    if (!ids)
+        return cc_fail(err, "Cannot allocate comparison scope");
+    memcpy(ids, args, n * sizeof(*ids));
+    for (size_t i = 0; i < p->count; ++i) {
+        if (p->sources[i].catalog && !scope[i]) {
+            scope[i] = true;
+            ids[n++] = p->sources[i].uuid;
+        }
+    }
+    int rc = cc_visit_groups(p, n, ids, subject, NULL, visit, ctx, err);
+    free(ids);
+    return rc;
+}
+
+static int representative(void *ctx, size_t id, const struct cc_group *group, uint64_t paths,
+                          size_t sources, struct cc_error *err)
+{
+    struct tree *t = ctx;
+    struct cc_entry row = {.kind = CC_FILE};
+    if (cc_occurrence(t->p->sources[id].catalog, group, 0, &row.row, err))
+        return -1;
+    return hits(t, id, &row, paths, sources, false, err);
 }
 
 static int retain_file(struct tree *t, const struct cc_entry *e, const struct cc_selection *origin)
@@ -246,6 +310,8 @@ static int account(struct tree *t, const struct cc_entry *e, const struct cc_sel
         if (t->hits && !(t->hits[t->id][e->row / 8] & (1u << (e->row % 8)))) {
             return 0;
         }
+        if (t->member)
+            return t->member(t->context, t->id, e, t->err);
         if (content) {
             uint32_t g;
             if (cc_group_ref(t->p->sources[t->id].catalog, e->row, &g, t->err)) {
@@ -289,7 +355,7 @@ static int account(struct tree *t, const struct cc_entry *e, const struct cc_sel
 
 struct frame {
     uint64_t next, end;
-    bool visible;
+    bool visible, inside;
 };
 
 static int scan_folder(struct tree *t, const char *dir, bool ranked_only)
@@ -307,6 +373,7 @@ static int scan_folder(struct tree *t, const char *dir, bool ranked_only)
         return cc_fail(t->err, "Selected folder is unavailable");
     }
     stack[0].end = stack[0].next + count;
+    stack[0].inside = t->inside;
     while (n && !rc) {
         if (cc_cancelled) {
             rc = cc_fail(t->err, "Disk usage cancelled");
@@ -324,7 +391,7 @@ static int scan_folder(struct tree *t, const char *dir, bool ranked_only)
             cc_progress("Disk usage    /    %" PRIu64 " entries read", t->scanned);
         }
         struct cc_entry e = {0};
-        rc = cc_row_meta(s->catalog, f->next++, &e, t->err);
+        rc = (t->member ? cc_row : cc_row_meta)(s->catalog, f->next++, &e, t->err);
         if (rc) {
             break;
         }
@@ -342,6 +409,8 @@ static int scan_folder(struct tree *t, const char *dir, bool ranked_only)
             break;
         }
         if (e.kind == CC_FILE) {
+            if (f->inside)
+                t->hits[t->id][e.row / 8] |= 1u << (e.row % 8);
             rc = ranked_only ? retain_file(t, &e, NULL) : account(t, &e, NULL);
         } else if (e.kind == CC_DIR) {
             if (n == cap) {
@@ -357,6 +426,9 @@ static int scan_folder(struct tree *t, const char *dir, bool ranked_only)
                 stack = next;
             }
             struct frame *next = &stack[n++];
+            next->inside =
+                stack[n - 2].inside ||
+                (t->scope == MATCHES && (t->hits[t->id][e.row / 8] & (1u << (e.row % 8))));
             next->visible = t->level < t->depth;
             if (next->visible) {
                 t->sequence++;
@@ -405,8 +477,12 @@ static int scan_selection(struct tree *t)
             }
         }
         struct cc_entry e = {0};
-        if (cc_row_meta(s->catalog, mark->row, &e, t->err)) {
+        if ((t->member ? cc_row : cc_row_meta)(s->catalog, mark->row, &e, t->err)) {
             return cc_fail(t->err, "Selected row no longer exists");
+        }
+        if (t->eligible && cc_masked(e.row)) {
+            cc_entry_clear(&e);
+            continue;
         }
         const char *prefix = t->level == base ? t->dir : t->line[t->level].path;
         size_t pos = *prefix ? strlen(prefix) + 1 : 0;
@@ -489,7 +565,23 @@ static int scan_plan(struct tree *t)
         }
         if (a->kind == CC_FILE) {
             struct cc_entry e = {.path = a->dest, .key = a->key, .verified = true, .kind = CC_FILE};
-            if (account(t, &e, a)) {
+            if (t->member) {
+                struct cc_source *s = t->p->sources + a->source;
+                struct cc_entry original = {0};
+                if (!s->catalog || cc_lookup(s->catalog, a->path, &original, t->err) ||
+                    original.kind != CC_FILE || !original.verified ||
+                    cc_key_cmp(&original.key, &a->key)) {
+                    cc_entry_clear(&original);
+                    return cc_fail(t->err, "Locate and reconcile the planned original first");
+                }
+                /* Preserve verified metadata, classify by the destination name. */
+                e = original;
+                e.path = a->dest;
+                int rc = t->member(t->context, a->source, &e, t->err);
+                cc_entry_clear(&original);
+                if (rc)
+                    return -1;
+            } else if (account(t, &e, a)) {
                 return -1;
             }
         }
@@ -555,11 +647,20 @@ static int choose(struct tree *t, int n, char **args, bool *include)
         }
         return 0;
     }
-    if (t->scope == SEARCH && n == 1) {
+    if ((t->scope == SEARCH && n == 1) || (t->scope == COMPARED && n > 1) ||
+        (t->scope == MATCHES && t->resolve && n)) {
         t->hits = calloc(t->p->count + 1, sizeof(*t->hits));
         if (!t->hits) {
             return cc_fail(t->err, "Cannot allocate search results");
         }
+        if (t->scope == MATCHES) {
+            for (size_t i = 0; i < t->p->count; ++i)
+                include[i] = t->p->sources[i].catalog != NULL;
+            return t->resolve(t->p, n, args, whole_hit, t, t->err);
+        }
+        if (t->scope == COMPARED)
+            return cc_visit_comparison(t->p, args[0], n - 1, args + 1, include, representative, t,
+                                       t->err);
         struct cc_search *q = cc_search_open(t->p, args[0], t->err);
         if (!q) {
             return -1;
@@ -719,6 +820,11 @@ static int measure(struct tree *t, int n, char **args, uint64_t *covered)
             continue;
         }
         t->id = (int)i;
+        if (t->member) {
+            if (t->scope == SELECTION ? scan_selection(t) : scan_folder(t, t->dir, false))
+                goto done;
+            continue;
+        }
         t->sequence = 1;
         t->map = maps + count;
         ids[count++] = s->uuid;
@@ -818,17 +924,52 @@ static void emit(const struct tree *t, const struct node *parent, unsigned level
     }
 }
 
+/* A grouped projection walks the same bounded scope as the tree. No top-N
+ * ranking, per-directory deduplication or presentation nodes are required. */
+int cc_usage_walk(struct cc_project *p, int focus, const char *dir, bool eligible, int n,
+                  char **args, cc_usage_fn member, void *ctx, cc_resolve_fn resolve,
+                  struct cc_error *err)
+{
+    struct tree t = {.p = p,
+                     .focus = focus,
+                     .dir = dir,
+                     .eligible = eligible,
+                     .err = err,
+                     .member = member,
+                     .context = ctx,
+                     .resolve = resolve};
+    if (!n || (*dir && !cc_valid_path(dir)))
+        return cc_fail(err, "Invalid usage scope");
+    while (scopes[t.scope] && strcmp(scopes[t.scope], args[0]))
+        ++t.scope;
+    if (t.scope == PLAN && n == 1 && focus < 0 && !eligible)
+        return scan_plan(&t);
+    if (!scopes[t.scope] || t.scope == PLAN || (*dir && focus < 0))
+        return cc_fail(err, "Select a source before a folder or choose the entire plan");
+    uint64_t unused = 0;
+    return measure(&t, n - 1, args + 1, &unused);
+}
+
 int cc_usage_tree(struct cc_project *p, int n, char **args, struct cc_error *err)
+{
+    return cc_usage_tree_resolved(p, n, args, NULL, err);
+}
+
+int cc_usage_tree_resolved(struct cc_project *p, int n, char **args, cc_resolve_fn resolve,
+                           struct cc_error *err)
 {
     static const char *const orders[] = {"bytes",   "files",      "name", "distinct",
                                          "repeats", "unverified", NULL};
-    static const char *const scopes[] = {"source",    "project", "plan", "sources",
-                                         "selection", "search",  NULL};
     uint64_t depth;
     if (n < 7 || cc_decimal(args[0], &depth) || !depth || depth > LEVELS) {
         return cc_fail(err, "Choose 1 to 5 levels and a Disk Usage scope");
     }
-    struct tree t = {.p = p, .err = err, .depth = (unsigned)depth, .dir = args[6], .focus = -1};
+    struct tree t = {.p = p,
+                     .err = err,
+                     .depth = (unsigned)depth,
+                     .dir = args[6],
+                     .focus = -1,
+                     .resolve = resolve};
     t.reverse = !strncmp(args[1], "reverse-", 8);
     while (orders[t.order] && strcmp(orders[t.order], args[1] + (t.reverse ? 8 : 0))) {
         t.order++;

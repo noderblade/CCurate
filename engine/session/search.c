@@ -1,6 +1,7 @@
 /* Keep literal search cheap. Compound queries inspect the same catalog rows
  * and only resolve full content keys after cheap metadata tests succeed. */
 #include "search.h"
+#include "selection.h"
 #include "internal.h"
 #include <inttypes.h>
 #include <stdlib.h>
@@ -29,7 +30,13 @@ struct cc_search {
     bool indexed, need_plan, need_paths, need_sources, distinct;
     unsigned char **seen;
     cc_search_fn collect;
+    struct cc_exceptions *omit;
 };
+
+void cc_search_omit(struct cc_search *q, struct cc_exceptions *list)
+{
+    q->omit = list;
+}
 
 static const char *const kinds[] = {"", "file", "dir", "link", "special", NULL};
 static const char *const states[] = {"",         "verified", "unverified", "empty",
@@ -229,9 +236,10 @@ static int parse(struct cc_search *q, char *field, struct cc_error *err)
     return 0;
 }
 
-struct cc_search *cc_search_open(struct cc_project *p, const char *query, struct cc_error *err)
+static struct cc_search *open_query(struct cc_project *p, const char *query, bool browse,
+                                    struct cc_error *err)
 {
-    if (p->missing) {
+    if (p->missing && !browse) {
         cc_fail(err, "Search incomplete. Locate missing catalogs first");
         return NULL;
     }
@@ -261,10 +269,35 @@ struct cc_search *cc_search_open(struct cc_project *p, const char *query, struct
         cc_fail(err, "Enter search filters with balanced quotes and valid escapes");
         goto fail;
     }
+    if (p->missing && (q->sources.active || q->paths.active)) {
+        cc_fail(err, "Locate missing catalogs before filtering by source or path count");
+        goto fail;
+    }
     return q;
 fail:
     cc_search_close(q);
     return NULL;
+}
+
+struct cc_search *cc_search_open(struct cc_project *p, const char *query, struct cc_error *err)
+{
+    return open_query(p, query, false, err);
+}
+
+/* Read-only browsing may use an incomplete project. Reports and bulk edits
+ * keep using cc_search_open so they cannot silently adopt a smaller scope. */
+struct cc_search *cc_search_browse(struct cc_project *p, const char *query, bool paged,
+                                   struct cc_error *err)
+{
+    struct cc_search *q = open_query(p, query, true, err);
+    if (q && p->missing && !paged && q->source < 0) {
+        cc_search_close(q);
+        cc_fail(err, "Use source:UUID or a paged search to inspect available catalogs");
+        return NULL;
+    }
+    if (q && p->missing && !paged)
+        cc_progress("Partial coverage. Counts include only the available catalogs.\n");
+    return q;
 }
 
 bool cc_search_source(const struct cc_search *q, size_t id)
@@ -540,6 +573,10 @@ static int examine(struct cc_search *q, size_t id, struct cc_entry *e, uint64_t 
             return first;
         }
     }
+    /* A deselected representative must not promote a duplicate. Apply
+     * exceptions after distinct selection, before counting group totals. */
+    if (q->omit && cc_exception_hit(q->omit, id, e->row))
+        return 0;
     if (*offset) {
         (*offset)--;
         return 0;
@@ -566,6 +603,8 @@ static int examine(struct cc_search *q, size_t id, struct cc_entry *e, uint64_t 
     if (!q->literal)
         fprintf(cc_output(), "\t%" PRIu64 "\t%" PRIu64 "\t%d\t%d\t%s\t%" PRId64, paths, sources,
                 covered, e->verified, kinds[e->kind], e->mtime_ns);
+    if (q->p->missing)
+        fputs("\tpartial-coverage", cc_output());
     fputc('\n', cc_output());
     return ferror(cc_output()) ? cc_fail(err, "Search output failed") : 0;
 }

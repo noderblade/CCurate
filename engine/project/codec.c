@@ -407,7 +407,7 @@ static int payload(struct stream *s, struct cc_project *p)
         return -1;
     if (!s->writing) {
         p->sources = calloc(count, sizeof(*p->sources));
-        p->items = calloc(n, sizeof(*p->items));
+        p->items = cc_scratch_table(&p->placements, n, sizeof(*p->items));
         if ((count && !p->sources) || (n && !p->items))
             return -1;
         p->n = p->capacity = n;

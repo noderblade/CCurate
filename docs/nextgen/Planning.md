@@ -51,7 +51,7 @@ ccurate redo PROJECT
 
 ## Validate and approve
 
-**Validate plan** checks the catalogs and the selected decisions. It reports dependencies, alternate suppliers, empty entries, stored metadata and files without a bound reader. Up to 100 blocking entries appear with their paths. Resolve issues and validate again. **Approve this plan** freezes the current decision. A changed project or catalog requires a fresh review.
+**Validate plan** checks the catalogs and the selected decisions. It reports dependencies, alternate suppliers, empty entries, stored metadata and files without a bound reader. The preview includes up to 100 blocking paths. **Issues from this check** pages, filters and exports the [complete list](Archive.md#owner-selection-and-complete-issue-lists). Resolve issues and validate again. **Approve this plan** freezes the current decision. A changed project or catalog requires a fresh review.
 
 ~~~sh
 ccurate validate PROJECT
@@ -60,6 +60,10 @@ ccurate preflight PROJECT TARGET
 ~~~
 
 Preflight reads the target. It reports file reuse, payload bytes, allocation rounding, estimated ledger growth and available space. Actual filesystem metadata costs can vary. Resolve conflicting names and permissions before continuing. For a single verified match under a different name, **Review planned move** proposes that location in the virtual output. Compare the move preview, explicitly confirm the plan edit, renew approval and check the target again. The existing physical file stays in place. A conflict with different metadata or a duplicate group requires separate resolution or another destination. The CLI shows up to 100 `propose-location` rows with escaped approved and suggested paths and up to 100 `reuse` rows for existing matches at agreed locations. A new preflight supersedes an earlier check. Only start copying after confirming the intended target. See [Destination archive](Archive.md) for copy and recovery commands.
+
+## Temporary space for large plans
+
+Linux places large arrays of selections, content lookup slots and destination ordering pointers in unnamed temporary files once an array reaches 16 MiB. The same mechanism supports large search and comparison tables. Space for each extension is reserved before mapping. A full or unsupported temporary filesystem can prevent opening, editing or validating the plan. No temporary path becomes part of the project format. Strings, edit history and individual approval records still require memory.
 
 ## When source bytes change
 

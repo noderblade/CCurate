@@ -105,6 +105,24 @@ int cc_query_status(const struct cc_project *p, struct cc_error *err)
     for (size_t i = 0; i < p->count; i++)
         if (describe(&p->sources[i], &out.sources[out.count++]))
             goto fail;
+    /* Compare like-for-like path evidence, even offline. Equal UUIDs are
+     * rejected on attach. Separate catalog IDs never imply separate disks. */
+    for (size_t i = 0; i < out.count; ++i) {
+        struct cc_source_status *a = out.sources + i;
+        for (size_t j = 0; j < i; ++j) {
+            struct cc_source_status *b = out.sources + j;
+            if (cc_under(a->original, b->original) || cc_under(b->original, a->original) ||
+                cc_under(a->live, b->live) || cc_under(b->live, a->live)) {
+                if (!a->overlap)
+                    a->overlap = j + 1;
+                if (!b->overlap)
+                    b->overlap = i + 1;
+            }
+        }
+        if (a->overlap && !(cc_active_job && cc_active_job->status))
+            cc_progress("Overlapping source roots %s and %s. These may share physical files.\n",
+                        a->uuid, out.sources[a->overlap - 1].uuid);
+    }
     if (cc_active_job && cc_active_job->status) {
         *cc_active_job->status = out;
     } else {

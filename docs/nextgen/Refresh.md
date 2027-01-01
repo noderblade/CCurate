@@ -1,5 +1,9 @@
 # Checking and refreshing folders
 
+Explorer and source details warn when catalog roots coincide or one is nested under another. The check compares recorded paths and current bindings at directory boundaries. It does not prove that two different paths represent independent hardware.
+
+Linux tries a shared advisory file lock and an open-file-description read lock across the file. Where the latter is unavailable it checks for conflicting record locks. A conflicting writer leaves the file unverified for a later retry. An application can write without cooperating with advisory locks. CCurate also checks identity and attributes around the read.
+
 Open **Files** on a connected source, navigate to an indexed folder and choose **Refresh folder**. The first action is read-only. The other two replace the selected part of the shared inventory, including its descendants.
 
 | Action | Live work | Catalog effect |
@@ -32,7 +36,7 @@ An independent catalog can be read offline. Its source UUID identifies the inven
 | Check mount | A known volume identifier or root creation time conflicts with the saved observation. |
 | Ambiguous | More than one match, a shared live path or an unsafe destination prevents automatic selection. Inspect the mounts and select the intended root. |
 
-For a missing or conflicting binding, Linux can inspect the local block-backed mounts in `/proc/self/mounts`. A candidate must match both the saved volume UUID and a root creation time with a subsecond component. The search checks only mount roots and complete suffixes of the original path. It reads no file contents. A changed catalog, unavailable identity evidence, inaccessible original or disconnected binding prevents automatic relocation. Other hosts and network shares can use **Locate source**. No source marker, device number or inode is stored in the project.
+For a missing or conflicting binding, Linux inspects local device mounts in `/proc/self/mounts`. macOS takes a private `getfsstat` snapshot of local device mounts and skips automounts. A candidate must match both the saved volume UUID and a root creation time with a subsecond component. The search checks only mount roots and complete suffixes of the original path. It reads no file contents. A changed catalog, unavailable identity evidence, inaccessible original or disconnected binding prevents automatic relocation. Other hosts and network shares can use **Locate source**. No source marker, device number or inode is stored in the project.
 
 ```sh
 ccurate status PROJECT
@@ -140,6 +144,8 @@ Review counts of affected paths, regular files, logical bytes, distinct content 
 Removing a rule keeps the existing inventory and marks the expanded scope **Scan required**. The last full scan time is cleared because the old scan covered a smaller scope. A successful whole-source incremental scan or rehash restores it. A folder update leaves the warning in place. Other rules still apply, including parent folders.
 
 ## Progress and stability
+
+Set **Appearance → General → Scan updates (ms)** between 100 and 5000 milliseconds. The default is 250 ms. Apply the setting before starting a scan or refresh. Each job keeps its interval until it finishes. In the CLI, set `CC_SCAN_PROGRESS_MS` to an integer in the same range. Invalid values use the default. Sampling limits intermediate messages during enumeration, verification and file reads. The final traversal summary and errors are delivered independently.
 
 Directory enumeration can take time before a folder is sorted. The status line samples an included path with the label **Pending** and the number of names seen so far in that directory. The directory count includes names before filtering. The sampled path does not enter any coverage calculation. Progress messages escape control bytes, backslashes and invalid UTF-8 bytes. The view can abbreviate a very long path while the catalog preserves every original byte.
 

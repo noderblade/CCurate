@@ -1,5 +1,6 @@
-#include "ui.h"
+#include "context.h"
 #include "typography.h"
+#include "ui.h"
 
 static void enter_folder(GtkWidget *button, gpointer data)
 {
@@ -82,7 +83,8 @@ static void new_folder_form(GtkWidget *popover, gpointer data)
     caption(box, "sub", "The folder will use local ownership and mode 0700.");
     const char *base = p->output_details ? p->desk->dest : p->path;
     g_autofree char *prefix = base && *base && g_utf8_validate(base, -1, NULL)
-                                  ? g_strconcat(base, "/", NULL) : g_strdup("");
+                                  ? g_strconcat(base, "/", NULL)
+                                  : g_strdup("");
     GtkWidget *entry = input(box, "Relative output path", prefix);
     g_object_set_data(G_OBJECT(popover), "folder-name", entry);
     g_object_set_data(G_OBJECT(popover), "warning", caption(box, "gold", "%s", ""));
@@ -95,12 +97,13 @@ static void new_folder_form(GtkWidget *popover, gpointer data)
 void output_folder_menu(GtkWidget *parent, struct page *p)
 {
     GtkWidget *menu = put(parent, gtk_menu_button_new(), NULL);
-    gtk_menu_button_set_label(GTK_MENU_BUTTON(menu), "New folder    F7");
+    cc_shortcut_hint(p->desk, menu, "New folder", "F7", CC_HINT_SUFFIX);
     GtkWidget *popover = gtk_popover_new();
     g_signal_connect(popover, "show", G_CALLBACK(new_folder_form), p);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);
     g_object_set_data(G_OBJECT(p->box), "folder-menu", menu);
-    caption(parent, "sub", "F6 moves or renames the focused row.");
+    cc_shortcut_hint(p->desk, caption(parent, "sub", "%s", ""), "Move or rename the focused row",
+                     "F6", CC_HINT_PREFIX);
 }
 
 gboolean output_edit_key(struct desk *d, guint key)
@@ -133,7 +136,7 @@ gboolean output_edit_key(struct desk *d, guint key)
         }
         focus = gtk_widget_get_parent(focus);
     }
-    message(d, "Focus a row in Virtual output and press F6.");
+    message(d, "Focus a row in Virtual output before choosing Move or rename.");
     return TRUE;
 }
 
@@ -225,8 +228,8 @@ static void change_output(GtkWidget *button, gpointer data)
         g_weak_ref_init(ref, G_OBJECT(button));
         g_object_set_data_full(G_OBJECT(p->box), "preview-button", ref, free_weak_button);
         g_object_set_data_full(G_OBJECT(button), "proposed", g_strdup(dest ? dest : old), g_free);
-        request(d, p, impact_ready, entry ? "impact-move" : "impact-remove",
-                d->project, old, dest, NULL);
+        request(d, p, impact_ready, entry ? "impact-move" : "impact-remove", d->project, old, dest,
+                NULL);
         return;
     }
     request(d, NULL, changed, entry ? "move" : "remove", d->project, old, dest, NULL);
@@ -266,11 +269,41 @@ static void edit_actions(GtkWidget *menu, gpointer data)
     gtk_editable_select_region(GTK_EDITABLE(entry), 0, -1);
 }
 
+/* Actions can move focus to a different notebook. Retain the identity of
+ * the focused edit control only while that same row belongs to this tab. */
+static void remember_output(GtkEventControllerFocus *controller, gpointer data)
+{
+    GtkWidget *line = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(controller));
+    struct page *p = data;
+    GWeakRef *ref = g_object_get_data(G_OBJECT(p->box), "output-selection");
+    if (!ref) {
+        ref = g_new0(GWeakRef, 1);
+        g_weak_ref_init(ref, NULL);
+        g_object_set_data_full(G_OBJECT(p->box), "output-selection", ref, free_weak_button);
+    }
+    g_weak_ref_set(ref, g_object_get_data(G_OBJECT(line), "output-edit"));
+}
+
+GtkMenuButton *cc_output_selection(struct page *p)
+{
+    if (!p || p->type != output)
+        return NULL;
+    GWeakRef *ref = g_object_get_data(G_OBJECT(p->box), "output-selection");
+    g_autoptr(GtkWidget) menu = ref ? g_weak_ref_get(ref) : NULL;
+    return menu && gtk_widget_is_ancestor(menu, p->box) ? GTK_MENU_BUTTON(menu) : NULL;
+}
+
 void output_actions(GtkWidget *parent, struct page *p, const char *path, const char *count)
 {
     GtkWidget *menu = put(parent, gtk_menu_button_new(), NULL);
     gtk_menu_button_set_label(GTK_MENU_BUTTON(menu), "Edit");
     g_object_set_data(G_OBJECT(parent), "output-edit", menu);
+    if (p->type == output) {
+        GtkEventController *focus = gtk_event_controller_focus_new();
+        g_signal_connect(focus, "enter", G_CALLBACK(remember_output), p);
+        gtk_widget_add_controller(parent, focus);
+        cc_row_context(parent, p);
+    }
     GtkWidget *popover = gtk_popover_new();
     g_object_set_data_full(G_OBJECT(popover), "dest", g_strdup(path), g_free);
     g_object_set_data_full(G_OBJECT(popover), "count", g_strdup(count), g_free);
@@ -321,6 +354,8 @@ static void tree_rows(struct desk *d, struct page *p, char **lines, const char *
             stretch(action(line, title, folder ? "gold" : "mono",
                            folder ? G_CALLBACK(enter_folder) : G_CALLBACK(inspect_original), p));
         cc_file_button_icon(open, entry[2], folder);
+        g_object_set_data(G_OBJECT(open), "open-output",
+                          folder ? "Open folder" : "Preview original");
         g_object_set_data_full(G_OBJECT(open), "path", g_strdup(entry[2]), g_free);
         if (folder)
             caption(line, "sub", "%s items", entry[4]);

@@ -92,11 +92,11 @@ int cc_private_selections(struct cc_project *p, struct cc_error *err)
 {
     if (!p->image || !p->n || p->items != p->image->project.items)
         return 0;
-    struct cc_selection *private = malloc(p->n * sizeof(*p->items));
-    struct cc_selection **order = malloc(p->n * sizeof(*order));
+    struct cc_selection *private = cc_scratch_grow(&p->placements, p->n, sizeof(*p->items));
+    struct cc_selection **order = cc_scratch_grow(&p->destination_order, p->n, sizeof(*order));
     if (!private || !order) {
-        free(private);
-        free(order);
+        cc_scratch_clear(&p->placements);
+        cc_scratch_clear(&p->destination_order);
         return cc_fail(err, "Cannot reconcile shared approvals");
     }
     memcpy(private, p->items, p->n * sizeof(*p->items));
@@ -118,10 +118,8 @@ void cc_project_close(struct cc_project *p)
                 cc_catalog_close(p->sources[i].catalog);
         }
         free(p->sources);
-        if (p->items != p->image->project.items) {
-            free(p->items);
-            free(p->by_destination);
-        }
+        cc_scratch_clear(&p->placements);
+        cc_scratch_clear(&p->destination_order);
         release_image(p->image);
         *p = (struct cc_project){0};
         return;
@@ -196,6 +194,9 @@ static int borrow_image(const char *file, struct cc_project_image *image, struct
         memcpy(sources, frozen->sources, frozen->count * sizeof(*sources));
     }
     *p = *frozen;
+    p->placements = (struct cc_scratch){0};
+    p->destination_order = (struct cc_scratch){0};
+    p->key_table = (struct cc_scratch){0};
     p->location = realpath(file, NULL);
     p->sources = sources;
     p->image = image;

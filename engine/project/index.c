@@ -68,15 +68,20 @@ int cc_index_item(struct cc_project *p, size_t i, struct cc_error *err)
 int cc_reindex(struct cc_project *p, struct cc_error *err)
 {
     size_t slots = 16;
-    while (slots / 2 <= p->n)
+    while (slots / 2 <= p->n) {
+        if (slots > SIZE_MAX / 2)
+            return cc_fail(err, "Plan index exceeds the address space");
         slots *= 2;
+    }
     if (slots == p->slots && p->index) {
         memset(p->index, 0, slots * sizeof(*p->index));
     } else {
-        size_t *table = calloc(slots, sizeof(*table));
+        struct cc_scratch next = {0};
+        size_t *table = cc_scratch_table(&next, slots, sizeof(*table));
         if (!table)
             return cc_fail(err, "Cannot allocate plan index");
-        free(p->index);
+        cc_scratch_clear(&p->key_table);
+        p->key_table = next;
         p->index = table;
         p->slots = slots;
     }
@@ -131,13 +136,13 @@ int cc_check_plan(struct cc_project *p, struct cc_batch *batch, struct cc_error 
     p->planned_bytes = 0;
     if (p->image)
         return cc_fail(err, "Cannot rebuild a shared query view");
-    free(p->by_destination);
+    cc_scratch_clear(&p->destination_order);
     p->by_destination = NULL;
     if (cc_reindex(p, err))
         return -1;
     if (!p->n)
         return 0;
-    struct cc_selection **order = calloc(p->n, sizeof(*order));
+    struct cc_selection **order = cc_scratch_grow(&p->destination_order, p->n, sizeof(*order));
     if (!order)
         return cc_fail(err, "Cannot allocate plan validation");
     bool sorted = true;
@@ -145,7 +150,7 @@ int cc_check_plan(struct cc_project *p, struct cc_batch *batch, struct cc_error 
         order[i] = p->items + i;
         if (order[i]->kind == CC_FILE) {
             if (order[i]->key.size > UINT64_MAX - p->planned_bytes) {
-                free(order);
+                cc_scratch_clear(&p->destination_order);
                 return cc_fail(err, "Plan size overflow");
             }
             p->planned_bytes += order[i]->key.size;
@@ -187,7 +192,7 @@ int cc_check_plan(struct cc_project *p, struct cc_batch *batch, struct cc_error 
         }
     }
     if (rc)
-        free(order);
+        cc_scratch_clear(&p->destination_order);
     else
         p->by_destination = order;
     return rc;
@@ -325,8 +330,8 @@ void cc_project_release(struct cc_project *p)
         free(p->items[i].path);
         free(p->items[i].dest);
     }
-    free(p->items);
-    free(p->by_destination);
-    free(p->index);
+    cc_scratch_clear(&p->placements);
+    cc_scratch_clear(&p->destination_order);
+    cc_scratch_clear(&p->key_table);
     *p = (struct cc_project){0};
 }

@@ -93,7 +93,9 @@ static int append_item(struct cc_project *p, struct cc_batch *batch, size_t sour
     }
     if (p->n == p->capacity) {
         size_t cap = p->capacity ? p->capacity * 2 : 32;
-        struct cc_selection *items = realloc(p->items, cap * sizeof(*items));
+        if (cap <= p->capacity)
+            return cc_fail(err, "Plan exceeds the address space");
+        struct cc_selection *items = cc_scratch_grow(&p->placements, cap, sizeof(*items));
         if (!items)
             return cc_fail(err, "Out of memory");
         p->items = items;

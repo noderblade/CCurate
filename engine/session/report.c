@@ -265,11 +265,11 @@ static int selected_row(const char *uuid, struct cc_entry *e, uint64_t paths, si
     return 0;
 }
 
-static int selected_results(struct report *r, int n, char **args, bool directory)
+static int selected_results(struct report *r, int n, char **args, bool directory, int prefix)
 {
     struct result_scope scope = {.r = r};
     if (directory) {
-        int id = cc_source_id(r->p, args[1]);
+        int id = cc_source_id(r->p, args[prefix + 1]);
         if (id < 0 || !r->p->sources[id].info)
             return cc_fail(r->err, "Selected catalog unavailable");
         scope.directory = &r->p->sources[id];
@@ -443,7 +443,8 @@ static int usage_summary(void *context, const struct cc_usage_bucket *b)
 
 static int usage_report(struct report *r, int n, char **args, const char *date)
 {
-    if (n != 9 && n != 10)
+    bool scoped = !strcmp(args[1], "--usage-scope");
+    if (scoped ? n < 9 : n != 9 && n != 10)
         return cc_fail(r->err, "Specify Disk Usage scope, grouping, measure and filters");
     const char *measures[] = {"logical", "files",      "distinct", "repeated",
                               "growth",  "unverified", NULL};
@@ -454,7 +455,10 @@ static int usage_report(struct report *r, int n, char **args, const char *date)
     if (!measures[measure] || (!eligible && strcmp(args[6], "all")))
         return cc_fail(r->err, "Invalid Disk Usage measure or eligibility");
     int id = -1;
-    if (!strcmp(args[2], "--all")) {
+    if (scoped) {
+        if (strcmp(args[2], "-") && (id = cc_source_id(r->p, args[2])) < 0)
+            return cc_fail(r->err, "Unknown source");
+    } else if (!strcmp(args[2], "--all")) {
         if (*args[3] || *args[8])
             return cc_fail(r->err, "Select a source before restricting folder names");
     } else {
@@ -464,13 +468,52 @@ static int usage_report(struct report *r, int n, char **args, const char *date)
             cc_children(r->p->sources[id].catalog, args[3], &first, &count, r->err))
             return cc_fail(r->err, "Locate the selected source and directory");
     }
-    const char *bucket = n == 10 ? args[9] : NULL;
+    const char *bucket = scoped ? (*args[7] ? args[7] : NULL) : n == 10 ? args[9] : NULL;
+    size_t count = id >= 0 ? 1 : r->p->count;
+    int start = 9;
+    if (scoped && !strcmp(args[8], "matches")) {
+        int prefix = cc_exception_prefix(n - start, args + start, r->err);
+        if (prefix < 0)
+            return -1;
+        start += prefix;
+    }
+    if (scoped && id < 0) {
+        if (!strcmp(args[8], "sources")) {
+            count = n - start;
+        } else if (!strcmp(args[8], "selection")) {
+            count = 0;
+            for (int i = start; i < n; i += 2) {
+                int source = cc_source_id(r->p, args[i]);
+                if (source < 0)
+                    return cc_fail(r->err, "Unknown selected source");
+                if (!r->contributors[source]) {
+                    r->contributors[source] = true;
+                    ++count;
+                }
+            }
+        } else if (!strcmp(args[8], "plan")) {
+            count = 0;
+            for (size_t i = 0; i < r->p->n; ++i) {
+                const struct cc_selection *item = r->p->items + i;
+                if (item->kind == CC_FILE && !r->contributors[item->source] &&
+                    (!*args[3] || cc_under(args[3], item->dest))) {
+                    r->contributors[item->source] = true;
+                    ++count;
+                }
+            }
+        } else if (start < n && !strcmp(args[start], "directory")) {
+            count = 1;
+        } else if (n - start > 3 && !strcmp(args[start], "groups")) {
+            count = n - start - 3;
+        }
+        memset(r->contributors, 0, r->p->count * sizeof(*r->contributors));
+    }
     const struct row intro = {
         .type = "scope",
         .name = r->p->name,
         .time = date,
         .filter = "usage",
-        .value = args[7],
+        .value = scoped ? args[8] : args[7],
         .uuid = id < 0 ? NULL : args[2],
         .path = args[3],
         .units = "bytes",
@@ -479,14 +522,31 @@ static int usage_report(struct report *r, int n, char **args, const char *date)
         .state = eligible && cc_active_job && cc_active_job->mask
                      ? "unsecured at Files check, rejected paths excluded"
                      : args[6],
-        .child = args[8],
+        .child = scoped ? NULL : args[8],
         .bucket = bucket,
-        .sources = id < 0 ? r->p->count : 1,
+        .sources = count,
         .verification = "indexed facts only, live bytes and copies unchecked",
         .metadata = "Known sources use project catalogs. Shared groups count once in the union."};
     if (emit(r, &intro))
         return -1;
     const struct cc_usage_writer writer = {r, usage_member, usage_summary};
+    if (scoped) {
+        /* A bucket export must not disclose unrelated marks, omitted paths,
+         * destination roots or private evidence tokens. */
+        int end = n;
+        if (!strcmp(args[8], "selection"))
+            end = start;
+        if (!strcmp(args[8], "matches") && start < n && !strcmp(args[start], "directory") &&
+            n - start > 5)
+            end = start + 5;
+        for (int i = start; i < end; ++i) {
+            struct row item = {.type = "scope-argument", .filter = args[8], .value = args[i]};
+            if (emit(r, &item))
+                return -1;
+        }
+        return cc_usage_scoped(r->p, id, args[3], args[4], 0, UINT64_MAX, bucket, eligible, n - 8,
+                               args + 8, &writer, r->err);
+    }
     return cc_usage_export(r->p, id, args[3], args[4], bucket, args[7], eligible,
                            *args[8] ? args[8] : NULL, &writer, r->err);
 }
@@ -498,7 +558,7 @@ int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
                        .err = err,
                        .json = !strcmp(args[0], "jsonl"),
                        .html = !strcmp(args[0], "html")};
-    r.usage = n > 1 && !strcmp(args[1], "--usage");
+    r.usage = n > 1 && (!strcmp(args[1], "--usage") || !strcmp(args[1], "--usage-scope"));
     r.preview = !strcmp(args[0], "preview");
     if (!r.preview && !r.json && !r.html && strcmp(args[0], "csv"))
         return cc_fail(err, "Expected csv, jsonl or html");
@@ -507,6 +567,21 @@ int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
          paths = mixed || (n > 1 && !strcmp(args[1], "--paths")),
          search = n > 1 && !strcmp(args[1], "--search");
     bool matches = n > 1 && !strcmp(args[1], "--matches");
+    int selected_n = n - 2;
+    char **selected_args = matches ? args + 2 : NULL;
+    int prefix = matches ? cc_exception_prefix(selected_n, selected_args, err) : 0;
+    if (prefix < 0)
+        return -1;
+    /* Keep selected_args intact for the visitor. The metadata below
+     * addresses the underlying scope, independent of its exceptions. */
+    args += prefix;
+    n -= prefix;
+    if (matches && n == 4 && !strcmp(args[2], "search")) {
+        search = true;
+        matches = false;
+        ++args;
+        --n;
+    }
     const char *kind = matches && n > 2 ? args[2] : "";
     bool directory = !strcmp(kind, "directory"), pair = !strcmp(kind, "pair"),
          single = !strcmp(kind, "single"), marked_groups = !strcmp(kind, "groups");
@@ -647,10 +722,11 @@ int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
             goto done;
     }
     if (matches) {
-        if (selected_results(&r, n - 2, args + 2, directory))
+        if (selected_results(&r, selected_n, selected_args, directory, prefix))
             goto done;
     } else if (search) {
-        if (cc_search_run(q, 0, UINT64_MAX, search_row, &r, &r.total, err))
+        if (cc_selected_search(p, q, selected_args ? selected_n : 0, selected_args, search_row, &r,
+                               &r.total, err))
             goto done;
     } else if (paths) {
         if (selection(&r, mixed ? -1 : cc_source_id(p, scope[0]),

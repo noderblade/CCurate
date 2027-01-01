@@ -1,4 +1,5 @@
 """Offline usage groups count bytes once per group and once per scope."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -102,6 +103,49 @@ with tempfile.TemporaryDirectory() as temp:
     assert usage(*child, 'ub')[0] == 'totals\t9\t2\t9\t2\t0\t0\t5\t0'
     assert usage(*child, 'ub', '.jpg') == [f'match\t{a}\ttree/sub/photo.jpg\t4']
     assert usage(*child, 'photo', '.jpg') == [f'match\t{a}\ttree/photo.JPG\t4']
+    def scoped(*scope, mode='extension', bucket='', focus='-', folder='', flag='all',
+               expected=0):
+        return run('usage-groups', 'p', '--scope', focus, folder, mode, '0', '10',
+                   flag, bucket, *scope, expected=expected)
+
+    assert scoped('sources', a, b) == project('extension')
+    assert scoped('sources', a, b, focus=a, folder='tree') == report
+    assert scoped('sources', b, focus=a, expected=1) == []
+    assert scoped('sources', a, a, expected=1) == []
+    assert scoped('selection', a, 'tree', a, 'tree/sub') == report
+    mixed = ('selection', a, 'tree/sub', b, 'shared')
+    assert scoped(*mixed, mode='copies')[0] == 'totals\t13\t3\t9\t2\t0\t4\t5\t0'
+    assert scoped(*mixed, bucket='.jpg') == [f'match\t{a}\ttree/sub/photo.jpg\t4']
+    assert scoped('plan', bucket='No extension') == [f'match\t{a}\tone\t4']
+    assert scoped('plan', mode='status')[1] == 'bucket\tVerified and planned\t4\t1\t4\t0\t0\t0'
+    assert scoped('plan', flag='eligible', expected=1) == []
+    pair = ('compared', 'pair', a, b)
+    assert scoped(*pair, mode='source')[1] == f'bucket\t{a}\t4\t1\t4\t0\t0\t0'
+    assert scoped('compared', 'groups', 'sources', '2', b, a, mode='source')[1] == (
+        f'bucket\t{b}\t4\t1\t4\t0\t0\t0')
+    all_but_one = ('matches', '--except', '1', f'{a}:tree/photo.JPG',
+                   'directory', a, 'tree', '', 'all')
+    assert scoped(*all_but_one)[0] == 'totals\t17\t5\t9\t3\t0\t8\t5\t0'
+    assert scoped(*all_but_one, focus=a, folder='tree/sub') == usage(*child, 'ub')
+    assert scoped('matches', '--except', '1', f'{a}:tree/photo.JPG',
+                  'search', '? ext:jpg', bucket='.jpg') == [f'match\t{a}\ttree/sub/photo.jpg\t4']
+    for scope in (mixed, ('plan',), pair, all_but_one, ('sources', a, b)):
+        rows = [json.loads(line) for line in run('report', 'p', 'jsonl', '--usage-scope',
+                                               '-', '', 'extension', 'distinct', 'all', '', *scope)]
+        assert rows[0]['type'] == 'scope'
+        if scope == all_but_one:
+            assert 'tree/photo.JPG' not in str(rows)
+        measured = scoped(*scope)[0].split('\t')
+        tree = run('usage', 'p', '--tree', '2', 'bytes', 'all', '-', scope[0], '-', '',
+                   *scope[1:])[0].split('\t')
+        assert measured[1:4] == tree[1:4] == [str(rows[-1][k]) for k in
+                                              ('logical_bytes', 'files', 'bytes')], rows[-1]
+        assert int(measured[2]) == sum(row['type'] == 'selection' for row in rows)
+    partial = [json.loads(line) for line in run('report', 'p', 'jsonl', '--usage-scope',
+                                              '-', '', 'extension', 'files', 'all', '.jpg', *mixed)]
+    assert [row['path'] for row in partial if row['type'] == 'selection'] == [
+        'tree/sub/photo.jpg']
+
     run('reject', 'p', a, 'tree/sub', 'on')
     assert project('copies', alone, flag='--eligible-report') == [
         'totals\t0\t0\t0\t0\t0\t0\t0\t0']
@@ -114,6 +158,8 @@ with tempfile.TemporaryDirectory() as temp:
     project('year', '? year:invalid', expected=1)
     run('usage-groups', 'p', '--all', 'tree', 'source', expected=1)
     Path('b.cci').rename('tucked-away')
+    assert scoped('sources', a, focus=a, folder='tree') == report
+    assert scoped('selection', a, 'tree') == report
     usage('copies', expected=1)
     project('source', expected=1)
     assert usage('extension')[0] == totals

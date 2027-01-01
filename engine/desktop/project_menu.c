@@ -1,3 +1,4 @@
+#include "path_check.h"
 #include "ui.h"
 
 /* A popover has a private request lifetime, just like a tab. An old response
@@ -106,21 +107,31 @@ gboolean cc_notes_pending(struct desk *d)
     return TRUE;
 }
 
-static void switch_project(GtkWidget *button, gpointer data)
+static void switch_checked(GtkWidget *button, gpointer data)
 {
     (void)button;
+    struct page *p = data;
+    if (cc_notes_pending(p->desk))
+        return;
+    cc_switch_project(p->desk, gtk_editable_get_text(GTK_EDITABLE(p->entry)), NULL, p->summary);
+    gtk_popover_popdown(GTK_POPOVER(p->desk->project_menu));
+}
+
+static void switch_project(GtkWidget *button, gpointer data)
+{
     struct page *p = data;
     struct desk *d = p->desk;
     if (d->busy || d->loading || d->restoring || cc_notes_pending(d)) {
         return;
     }
     const char *file = gtk_editable_get_text(GTK_EDITABLE(p->entry));
-    if (!g_path_is_absolute(file) || !g_file_test(file, G_FILE_TEST_IS_REGULAR)) {
+    if (!g_path_is_absolute(file)) {
         gtk_label_set_text(GTK_LABEL(p->summary), "Choose an existing project file.");
         return;
     }
-    cc_switch_project(d, file, NULL, p->summary);
-    gtk_popover_popdown(GTK_POPOVER(d->project_menu));
+    const struct cc_path_input field = {p->entry, CC_EXISTING_FILE,
+                                        "Choose an existing project file."};
+    cc_check_paths(d, button, p->summary, &field, 1, switch_checked, p);
 }
 
 static void populate(GtkWidget *menu, gpointer data)

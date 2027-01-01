@@ -1,15 +1,30 @@
 #include "internal.h"
 
 #ifndef _WIN32
+#include "ccurate/scratch.h"
 #include <dirent.h>
 #include <sys/statvfs.h>
 
 struct existing {
     struct cc_key key;
-    char *path;
+    size_t offset;
+    /* In-process evidence for this inspection only. No stat identifiers
+     * enter the project or the ledger. */
+    dev_t device;
+    ino_t inode;
+    struct timespec modified, changed;
 };
+#ifdef __APPLE__
+#define CC_MTIME st_mtimespec
+#define CC_CTIME st_ctimespec
+#else
+#define CC_MTIME st_mtim
+#define CC_CTIME st_ctim
+#endif
 
 struct inventory {
+    struct cc_scratch rows, names;
+    size_t used;
     struct existing *files;
     size_t count, cap;
     cc_observe_fn observe;
@@ -22,14 +37,14 @@ static int compare_file(const void *x, const void *y)
     return cc_key_cmp(&a->key, &b->key);
 }
 
-static int remember(struct inventory *inv, int fd, char *path, struct cc_error *err)
+static int remember(struct inventory *inv, int fd, char *path, const struct stat *before, struct cc_error *err)
 {
     if (inv->count == inv->cap) {
         size_t cap = inv->cap ? inv->cap * 2 : 128;
         if (cap <= inv->cap || cap > SIZE_MAX / sizeof(*inv->files)) {
             return -1;
         }
-        void *tmp = realloc(inv->files, cap * sizeof(*inv->files));
+        void *tmp = cc_scratch_grow(&inv->rows, cap, sizeof(*inv->files));
         if (!tmp) {
             return -1;
         }
@@ -39,10 +54,29 @@ static int remember(struct inventory *inv, int fd, char *path, struct cc_error *
     struct existing *f = &inv->files[inv->count];
     if (!(inv->count % 100))
         cc_progress("Reading existing destination file %zu.\n", inv->count + 1);
-    if (cc_hash_fd(fd, &f->key, err)) {
+    if (!cc_read_guard(fd) || cc_hash_fd(fd, &f->key, err)) {
         return -1;
     }
-    f->path = path;
+    size_t length = strlen(path) + 1;
+    if (length > SIZE_MAX - inv->used)
+        return -1;
+    if (inv->used + length > inv->names.bytes) {
+        size_t cap = inv->names.bytes ? inv->names.bytes : 4096;
+        while (cap < inv->used + length) {
+            if (cap > SIZE_MAX / 2)
+                return -1;
+            cap *= 2;
+        }
+        if (!cc_scratch_grow(&inv->names, cap, 1))
+            return -1;
+    }
+    f->offset = inv->used;
+    memcpy((char *)inv->names.data + inv->used, path, length);
+    inv->used += length;
+    f->device = before->st_dev;
+    f->inode = before->st_ino;
+    f->modified = before->CC_MTIME;
+    f->changed = before->CC_CTIME;
     inv->count++;
     return 0;
 }
@@ -102,7 +136,7 @@ static int visit(struct inventory *inv, int fd, const char *prefix, bool control
             if (inv->observe)
                 result = inv->observe(inv->context, child, path, &before, err);
             else
-                result = is_dir ? 0 : remember(inv, child, path, err);
+                result = is_dir ? 0 : remember(inv, child, path, &before, err);
             if (is_dir && !result)
                 result = visit(inv, child, path, control, depth + 1, err);
         }
@@ -115,9 +149,7 @@ static int visit(struct inventory *inv, int fd, const char *prefix, bool control
         if (!stable || (result && !is_dir && !inv->observe)) {
             cc_fail(err, "Unstable or unreadable target: %s", path);
         }
-        if (result || is_dir || inv->observe) {
-            free(path);
-        }
+        free(path);
         if (!stable || result) {
             break;
         }
@@ -223,6 +255,7 @@ static void field(const char *text)
 static void blocker(size_t *count, const char *path, const struct cc_error *problem,
                     struct cc_error *err)
 {
+    cc_issue("preflight", path, problem->message);
     if (!(*count)++) {
         cc_fail(err, "%s", problem->message);
     }
@@ -235,28 +268,62 @@ static void blocker(size_t *count, const char *path, const struct cc_error *prob
     }
 }
 
+/* The walk just read and hashed the entire file. Accept that evidence
+ * only for the same stable object at the same path during this inspection.
+ * Reopen by name after the metadata check as an independent identity check. */
+static bool current_file(int root, const char *path, const struct cc_entry *e,
+                         const struct existing *match, const struct stat *observed,
+                         struct cc_error *err)
+{
+    int fd = cc_open_input(root, path);
+    if (fd < 0)
+        return false;
+    struct stat now, after;
+    bool ok = cc_read_guard(fd) && !fstat(fd, &now) && S_ISREG(now.st_mode) &&
+              (!observed || cc_unchanged(observed, &now));
+    if (ok && match) {
+        ok = match->device == now.st_dev && match->inode == now.st_ino &&
+             (uint64_t)now.st_size == match->key.size &&
+             match->modified.tv_sec == now.CC_MTIME.tv_sec &&
+             match->modified.tv_nsec == now.CC_MTIME.tv_nsec &&
+             match->changed.tv_sec == now.CC_CTIME.tv_sec &&
+             match->changed.tv_nsec == now.CC_CTIME.tv_nsec;
+    } else if (ok) {
+        ok = !cc_verify_fd(fd, e, err);
+    }
+    ok = ok && !cc_metadata(fd, e, false, err) && !fstat(fd, &after) &&
+         cc_unchanged(&now, &after);
+    int check = ok ? cc_open_input(root, path) : -1;
+    ok = check >= 0 && !fstat(check, &after) && cc_unchanged(&now, &after);
+    if (check >= 0)
+        close(check);
+    close(fd);
+    return ok;
+}
+
 static int check_path(struct cc_book *book, const struct cc_placement *p,
                       const struct cc_operation *op, const struct inventory *inv, struct budget *budget,
                       const char **proposal, struct cc_error *err)
 {
     const struct cc_entry *e = &p->origins->entry;
+    const struct existing *match = NULL;
     if (e->kind == CC_FILE && e->key.size && inv->count) {
         struct existing search = {.key = e->key};
-        struct existing *match =
-            bsearch(&search, inv->files, inv->count, sizeof(*match), compare_file);
-        if (match && strcmp(match->path, p->dest)) {
+        match = bsearch(&search, inv->files, inv->count, sizeof(*match), compare_file);
+        const char *found = match ? (const char *)inv->names.data + match->offset : NULL;
+        if (match && strcmp(found, p->dest)) {
             /* Only one unambiguous live match can be offered for a plan edit.
              * A ledger operation is immutable. A suggestion must never turn
              * into a successful preflight or authorize a different output. */
-            if (proposal && cc_safe_dest(match->path) &&
+            if (proposal && cc_safe_dest(found) &&
                 (match == inv->files || compare_file(match - 1, match)) &&
                 (match + 1 == inv->files + inv->count || compare_file(match, match + 1))) {
                 struct cc_error evidence = {0};
-                if (!cc_verify_path(book->root, match->path, e, true, &evidence)) {
-                    *proposal = match->path;
+                if (current_file(book->root, found, e, match, NULL, &evidence)) {
+                    *proposal = found;
                 }
             }
-            return cc_fail(err, "Target already contains these bytes at %s", match->path);
+            return cc_fail(err, "Target already contains these bytes at %s", found);
         }
     }
     struct cc_parent parent;
@@ -294,12 +361,12 @@ static int check_path(struct cc_book *book, const struct cc_placement *p,
         }
         if (e->kind == CC_DIR) {
             int fd = cc_open_input(book->root, p->dest);
-            bool match =
+            bool directory_ok =
                 fd >= 0 && (cc_pending_directory(fd, op) || !cc_metadata(fd, e, false, err));
             if (fd >= 0) {
                 close(fd);
             }
-            if (!match) {
+            if (!directory_ok) {
                 return cc_fail(err, "Directory metadata conflict: %s", p->dest);
             }
         }
@@ -307,12 +374,7 @@ static int check_path(struct cc_book *book, const struct cc_placement *p,
             if (op && op->state == CC_INTENT) {
                 return cc_fail(err, "Unsettled output requires review: %s", p->dest);
             }
-            int fd = cc_open_input(book->root, p->dest);
-            bool ok = fd >= 0 && !cc_verify_fd(fd, e, err) && !cc_metadata(fd, e, false, err);
-            if (fd >= 0) {
-                close(fd);
-            }
-            if (!ok) {
+            if (!current_file(book->root, p->dest, e, match, &s, err)) {
                 return cc_fail(err, "Target content or metadata conflict: %s", p->dest);
             }
             budget->reuse += !op;
@@ -446,7 +508,7 @@ static int inspect(struct cc_book *book, const struct cc_placement *items, size_
     }
     struct budget budget = {.block = v.f_frsize};
     const struct cc_origin *last = NULL;
-    size_t local_owners = 0, log_only = 0, folders = 0;
+    size_t local_owners = 0, log_only = 0, folders = 0, problems = 0;
     for (size_t i = 0; i < n; i++) {
         if (!cc_valid_placement(items + i)) {
             return cc_fail(err, "Unsafe path, unverified file or invalid approved placement");
@@ -456,12 +518,16 @@ static int inspect(struct cc_book *book, const struct cc_placement *items, size_
             folders++;
         } else if (selected->meta_flags & CC_META_LOCAL_OWNER)
             local_owners++;
-        else if (selected->uid != geteuid())
-            return cc_fail(err, "Owner %u differs from the current user %u for %s", selected->uid,
-                           (unsigned)geteuid(), items[i].dest);
-        if (!cc_metadata_supported(selected))
-            return cc_fail(err, "Unsupported selected mode or extended attributes: %s",
-                           items[i].dest);
+        if (!cc_metadata_supported(selected)) {
+            struct cc_error problem = {0};
+            if (!(selected->meta_flags & CC_META_LOCAL_OWNER) && selected->uid != geteuid())
+                cc_fail(&problem, "Owner %u differs from the current user %u for %s",
+                        selected->uid, (unsigned)geteuid(), items[i].dest);
+            else
+                cc_fail(&problem, "Unsupported selected mode or extended attributes: %s",
+                        items[i].dest);
+            blocker(&problems, items[i].dest, &problem, err);
+        }
         if (selected->metadata_size > UINT64_MAX - budget.attrs) {
             return cc_fail(err, "Selected metadata total overflows");
         }
@@ -480,6 +546,11 @@ static int inspect(struct cc_book *book, const struct cc_placement *items, size_
                 return cc_fail(err, "Destination overlaps source %s", o->uuid);
             }
         }
+    }
+    if (problems) {
+        if (cc_active_job)
+            fprintf(cc_output(), "conflicts\t%zu\n", problems);
+        return -1;
     }
     if (cc_active_job && folders) {
         fprintf(cc_output(), "%zu new plan folders use local ownership and mode 0700.\n", folders);
@@ -517,13 +588,14 @@ static int inspect(struct cc_book *book, const struct cc_placement *items, size_
     if (inv->count) {
         qsort(inv->files, inv->count, sizeof(*inv->files), compare_file);
     }
-    size_t problems = 0;
     for (size_t i = 1; i < inv->count; i++) {
         struct existing *file = inv->files + i;
         if (file->key.size && !compare_file(file - 1, file)) {
             struct cc_error problem = {0};
-            cc_fail(&problem, "Existing duplicates on target: %s and %s", file[-1].path, file->path);
-            blocker(&problems, file->path, &problem, err);
+            const char *names = inv->names.data;
+            cc_fail(&problem, "Existing duplicates on target: %s and %s",
+                    names + file[-1].offset, names + file->offset);
+            blocker(&problems, names + file->offset, &problem, err);
         }
     }
     for (size_t i = 0; i < book->count && !cc_cancelled; i++) {
@@ -573,16 +645,15 @@ int cc_inspect(struct cc_book *book, const struct cc_placement *items, size_t n,
         return cc_fail(err, "Missing or invalid transfer plan");
     }
     struct inventory inv = {0};
-    const struct cc_placement **list = calloc(n + book->count, sizeof(*list));
+    struct cc_scratch order = {0};
+    const struct cc_placement **list = cc_scratch_grow(&order, n + book->count, sizeof(*list));
     if (!list) {
         return cc_fail(err, "Insufficient memory for transfer plan");
     }
     int rc = inspect(book, items, n, ids, &inv, list, err);
-    for (size_t i = 0; i < inv.count; i++) {
-        free(inv.files[i].path);
-    }
-    free(inv.files);
-    free(list);
+    cc_scratch_clear(&inv.rows);
+    cc_scratch_clear(&inv.names);
+    cc_scratch_clear(&order);
     return rc;
 }
 #endif

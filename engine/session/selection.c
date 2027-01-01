@@ -2,6 +2,8 @@
  * The UI either receives a bounded, editable set of marks or a whole scope.
  * Only an explicit plan review or confirmation stores ordinal pairs. */
 #include "selection.h"
+#include "../project/decisions.h"
+#include "../project/portable.h"
 #include "../project/results.h"
 #include "../transfer/unsecured.h"
 #include "internal.h"
@@ -9,7 +11,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+int cc_selected_search(struct cc_project *p, struct cc_search *query, int n, char **args,
+                       cc_match_fn visit, void *ctx, struct cc_totals *total, struct cc_error *err)
+{
+    struct cc_exceptions list = {0};
+    int prefix = cc_read_exceptions(p, &list, n, args, err);
+    int rc = -1;
+    if (prefix >= 0) {
+        cc_search_omit(query, list.count ? &list : NULL);
+        rc = cc_search_run(query, 0, UINT64_MAX, visit, ctx, total, err);
+        cc_search_omit(query, NULL);
+    }
+    return cc_complete_exceptions(&list, rc, err);
+}
+
 struct selected {
+    struct cc_exceptions exceptions;
     struct cc_project *p;
     struct cc_batch *batch;
     cc_match_fn visit;
@@ -87,6 +104,8 @@ static int group(void *data, size_t id, const struct cc_group *g, uint64_t paths
     uint64_t row;
     if (cc_occurrence(catalog, g, 0, &row, err))
         return -1;
+    if (cc_exception_hit(&s->exceptions, id, row))
+        return 0;
     if (s->batch)
         return remember(s, id, row, NULL, err);
     struct cc_entry e;
@@ -121,7 +140,9 @@ static int walk_directory(struct selected *s, int id, char **args, bool eligible
         bool hit = !*args[3] || strstr(base ? base + 1 : e.path, args[3]);
         int pending = hit && eligible ? cc_filtered_entry(s->p, id, &e, view, err) : (int)hit;
         int rc = pending;
-        if (pending > 0)
+        if (pending > 0 && cc_exception_hit(&s->exceptions, id, first + i))
+            rc = 0;
+        else if (pending > 0)
             rc = s->visit ? s->visit(s->p->sources[id].uuid, &e, 1, 1, s->ctx)
                           : remember(s, id, first + i, e.path, err);
         cc_entry_clear(&e);
@@ -154,31 +175,46 @@ static int directory(struct selected *s, int n, char **args, struct cc_error *er
 
 /* An export of marked groups is a selection of representative paths. A
  * marked folder means the row itself, without recursive plan expansion. */
+static int evaluate(struct selected *s, int n, char **args, struct cc_error *err)
+{
+    int prefix = cc_read_exceptions(s->p, &s->exceptions, n, args, err);
+    if (prefix < 0)
+        return -1;
+    n -= prefix;
+    args += prefix;
+    if ((n == 5 || n == 7) && !strcmp(args[0], "directory"))
+        return directory(s, n, args, err);
+    if (n != 2 || strcmp(args[0], "search"))
+        return cc_match_groups(s->p, n, args, group, s, err);
+    struct cc_search *query = cc_search_open(s->p, args[1], err);
+    if (!query)
+        return -1;
+    if (s->exceptions.count)
+        cc_search_omit(query, &s->exceptions);
+    int rc;
+    if (s->visit) {
+        struct cc_totals total = {0};
+        rc = cc_search_run(query, 0, UINT64_MAX, s->visit, s->ctx, &total, err);
+    } else
+        rc = cc_search_collect(query, false, false, false, file, s, err);
+    cc_search_close(query);
+    return rc;
+}
+
 int cc_visit_selected(struct cc_project *p, int n, char **args, cc_match_fn visit, void *ctx,
                       struct cc_error *err)
 {
     struct selected s = {.p = p, .visit = visit, .ctx = ctx};
-    if ((n == 5 || n == 7) && !strcmp(args[0], "directory"))
-        return directory(&s, n, args, err);
-    return cc_match_groups(p, n, args, group, &s, err);
+    int rc = evaluate(&s, n, args, err);
+    return cc_complete_exceptions(&s.exceptions, rc, err);
 }
 
 int cc_result_selection(struct cc_project *p, int n, char **args, struct cc_batch *batch,
                         struct cc_error *err)
 {
     struct selected s = {.p = p, .batch = batch};
-    int rc;
-    if ((n == 5 || n == 7) && !strcmp(args[0], "directory")) {
-        rc = directory(&s, n, args, err);
-    } else if (n == 2 && !strcmp(args[0], "search")) {
-        struct cc_search *query = cc_search_open(p, args[1], err);
-        if (!query)
-            return -1;
-        rc = cc_search_collect(query, false, false, false, file, &s, err);
-        cc_search_close(query);
-    } else {
-        rc = cc_match_groups(p, n, args, group, &s, err);
-    }
+    int rc = evaluate(&s, n, args, err);
+    rc = cc_complete_exceptions(&s.exceptions, rc, err);
     if (s.whole) {
         fputs("whole\n", cc_output());
         return 0;
@@ -191,5 +227,101 @@ int cc_result_selection(struct cc_project *p, int n, char **args, struct cc_batc
     }
     if (s.source.spill)
         fclose(s.source.spill);
+    return rc;
+}
+
+/* Evaluate every predicate, including status:unreviewed, against the same
+ * unchanged decisions. Only new persistent labels need path storage.
+ * Clearing a scope needs one bit per existing decision. */
+struct bulk_review {
+    struct cc_project *p;
+    struct cc_error *err;
+    struct cc_decision *added;
+    size_t count, capacity;
+    uint8_t *remove;
+};
+
+static int review_row(const char *uuid, struct cc_entry *row, uint64_t paths, size_t sources,
+                      void *context)
+{
+    (void)paths;
+    (void)sources;
+    struct bulk_review *batch = context;
+    struct cc_project *p = batch->p;
+    int id = cc_source_id(p, uuid);
+    if (id < 0 || cc_cancelled)
+        return cc_fail(batch->err, "Batch review cancelled");
+    struct cc_decision key = {.kind = CC_REVIEWED, .source = (size_t)id, .path = row->path};
+    size_t at = cc_decision_position(p, &key);
+    bool exists = at < p->n_decisions && !cc_decision_order(p->decisions + at, &key);
+    if (batch->remove) {
+        if (exists)
+            batch->remove[at / 8] |= 1u << (at % 8);
+        return 0;
+    }
+    if (exists)
+        return 0;
+    if (batch->count == batch->capacity) {
+        if (batch->capacity > SIZE_MAX / 2 / sizeof(key))
+            return cc_fail(batch->err, "Too many review decisions");
+        size_t cap = batch->capacity ? 2 * batch->capacity : 256;
+        struct cc_decision *list = realloc(batch->added, cap * sizeof(key));
+        if (!list)
+            return cc_fail(batch->err, "Cannot allocate review decisions");
+        batch->added = list;
+        batch->capacity = cap;
+    }
+    key.path = strdup(row->path);
+    if (!key.path)
+        return cc_fail(batch->err, "Cannot store a reviewed path");
+    batch->added[batch->count++] = key;
+    return 0;
+}
+
+static int decision_order(const void *a, const void *b)
+{
+    return cc_decision_order(a, b);
+}
+
+int cc_review_selected(struct cc_project *p, int n, char **args, struct cc_error *err)
+{
+    if (p->image || n < 2 || (strcmp(args[0], "on") && strcmp(args[0], "off")))
+        return cc_fail(err, "Specify on or off followed by a result selection");
+    struct bulk_review batch = {.p = p, .err = err};
+    if (!strcmp(args[0], "off")) {
+        batch.remove = calloc(p->n_decisions / 8 + 1, 1);
+        if (!batch.remove)
+            return cc_fail(err, "Cannot allocate the review decision map");
+    }
+    int rc = cc_visit_selected(p, n - 1, args + 1, review_row, &batch, err);
+    if (!rc && cc_cancelled)
+        rc = cc_fail(err, "Batch review cancelled");
+    if (!rc && batch.remove) {
+        size_t keep = 0;
+        for (size_t i = 0; i < p->n_decisions; ++i) {
+            if (batch.remove[i / 8] & (1u << (i % 8)))
+                cc_decision_clear(p->decisions + i);
+            else
+                p->decisions[keep++] = p->decisions[i];
+        }
+        p->n_decisions = keep;
+    } else if (!rc && batch.count) {
+        struct cc_decision *all = NULL;
+        if (batch.count <= SIZE_MAX / sizeof(*all) - p->n_decisions)
+            all = realloc(p->decisions, (p->n_decisions + batch.count) * sizeof(*all));
+        if (!all)
+            rc = cc_fail(err, "Cannot store the reviewed selection");
+        else {
+            memcpy(all + p->n_decisions, batch.added, batch.count * sizeof(*all));
+            p->decisions = all;
+            p->n_decisions += batch.count;
+            qsort(all, p->n_decisions, sizeof(*all), decision_order);
+            batch.count = 0;
+        }
+    }
+    for (size_t i = 0; i < batch.count; ++i)
+        cc_decision_clear(batch.added + i);
+    free(batch.added);
+    free(batch.remove);
     return rc;
 }

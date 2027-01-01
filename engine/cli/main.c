@@ -22,7 +22,9 @@ static const char *const help[] = {
     "ccurate scan-resume PROJECT CATALOG ROOT LABEL NOTE [EXCLUSION ...]\n"
     "  Recheck the same source and scope, reusing stable completed file reads.\n",
     "ccurate attach PROJECT CATALOG\n",
-    "ccurate status|validate|approve|layout-load PROJECT\n",
+    "ccurate status|layout-load PROJECT\n",
+    "ccurate approve PROJECT [--local-owner]\n",
+    "ccurate validate PROJECT [--issues]\n",
     "ccurate layout-save PROJECT STATE\n",
     "ccurate notes PROJECT\n",
     "ccurate set-notes PROJECT TEXT [EXPECTED_PREVIOUS_TEXT]\n",
@@ -34,6 +36,7 @@ static const char *const help[] = {
     "ccurate decisions PROJECT UUID RELATIVE_PATH\n",
     "ccurate review PROJECT UUID RELATIVE_PATH on|off|toggle\n",
     "ccurate review PROJECT --batch on|off UUID PATH [UUID PATH ...]\n",
+    "ccurate review PROJECT --matches on|off SCOPE\n",
     "ccurate reject PROJECT UUID RELATIVE_PATH on|off\n",
     "ccurate tag|collection PROJECT UUID RELATIVE_PATH path|content NAME on|off\n",
     "ccurate members PROJECT tag|collection NAME OFFSET LIMIT\n",
@@ -52,17 +55,23 @@ static const char *const help[] = {
     "ccurate refresh|incremental PROJECT UUID [FOLDER]\n"
     "  Omit FOLDER for the whole root. Refresh hashes the selected files again.\n",
     "ccurate exclude|live-path PROJECT UUID RELATIVE_PATH\n",
-    "ccurate scope PROJECT --statistics METRIC OFFSET SUBJECT [SCOPE ...]\n",
+    "ccurate scope PROJECT --statistics METRIC OFFSET SUBJECT [SCOPE ...]\n"
+    "  chart UUID|- DIRECTORY DIMENSION all|eligible BUCKET SCOPE [ARGS] measures usage paths.\n"
+    "  contribution UUID [REFERENCE_UUID ...] compares a source with the given union.\n"
+    "  For contribution use second, new-names and new-paths in addition to shared and exclusive.\n"
+    "  matches [--except COUNT UUID:PATH ...] SCOPE replays a marked result.\n",
     "ccurate scope PROJECT --statistics verify UUID PATH\n",
     "ccurate scope PROJECT --statistics ledger|audit-file UUID PATH TARGET [--bound]\n",
     "ccurate scope PROJECT --statistics archive TARGET OFFSET\n",
-    "ccurate scope PROJECT --analysis similarity|quality [--kind image|video|pdf] [--checks LIST] UUID PATH "
+    "ccurate scope PROJECT --analysis similarity|quality [--kind image|video|pdf] [--checks LIST | --samples 1|3|5|9] UUID PATH "
     "[UUID PATH ...]\n",
     "ccurate quality|similarity PROJECT [--review TOKEN [--resume CHECKPOINT]] "
-    "[--kind image|video|pdf] [--checks LIST] UUID PATH [UUID PATH ...]\n"
+    "[--kind image|video|pdf] [--checks LIST | --samples 1|3|5|9] UUID PATH [UUID PATH ...]\n"
+    "  Replace UUID PATH with --matches ARG_COUNT SCOPE to use an applied selection.\n"
     "  quality checks: dates,fields,embedded,type (comma-separated subset, default all)\n",
     "ccurate hex PROJECT UUID RELATIVE_PATH BYTE_OFFSET\n",
-    "ccurate locations PROJECT UUID RELATIVE_PATH [OFFSET LIMIT [--details|--embedded|--inspect]]\n",
+    "ccurate locations PROJECT UUID RELATIVE_PATH [OFFSET LIMIT [--details|--embedded|--inspect] [ORDER]]\n"
+    "  locations ORDER    natural, name, source, mtime. Prefix - on the last three for descending.\n",
     "ccurate list PROJECT UUID DIRECTORY [OFFSET LIMIT]\n",
     "ccurate directory PROJECT UUID DIRECTORY ORDER FILTER OFFSET LIMIT [--eligible|--unsecured "
     "[TARGET]]\n",
@@ -77,13 +86,18 @@ static const char *const help[] = {
     "  DEPTH 1..5, ORDER bytes|files|name|distinct|repeats|unverified.\n"
     "  Prefix reverse- to reverse the whole order. AFTER - or last page cursor.\n"
     "  SCOPE source [NAME_FILTER], project, plan, sources UUID..., selection UUID PATH..., search "
-    "QUERY.\n",
+    "QUERY.\n"
+    "  Also compared pair A B, compared single A, compared groups DIMENSION VALUE UUID...,\n"
+    "  or matches [--except COUNT UUID:PATH ...] SCOPE as for scope --mark.\n",
     "ccurate usage-groups PROJECT UUID DIRECTORY "
     "extension|year|created|size|copies|status|format|source|folder "
     "[OFFSET LIMIT [--report QUERY [--children NAME]] [BUCKET]]\n"
     "  Replace UUID DIRECTORY with --all '' for all sources. --eligible-report excludes "
     "rejections.\n"
     "  --report adds repeated bytes, potential growth and unverified bytes. Pass '' for all rows.\n",
+    "ccurate usage-groups PROJECT --scope UUID|- DIRECTORY DIMENSION OFFSET LIMIT "
+    "all|eligible BUCKET SCOPE [ARGS]\n"
+    "  As for usage --tree. Use an empty bucket for all matches.\n",
     "ccurate search PROJECT QUERY [ORDER] OFFSET LIMIT\n"
     "  QUERY    Literal path fragment, or '? ext:raw,cr2 year:2008..2015 size:10MiB.. sources:1 "
     "plan:out'\n"
@@ -107,6 +121,9 @@ static const char *const help[] = {
     "all|eligible QUERY CHILD_FILTER [BUCKET]\n"
     "  DIMENSION as in usage-groups. MEASURE logical|files|distinct|repeated|growth|unverified.\n"
     "  Use empty strings to omit directory, query and child-name restrictions.\n",
+    "ccurate report PROJECT csv|jsonl|html|preview --usage-scope UUID|- DIRECTORY DIMENSION "
+    "MEASURE all|eligible BUCKET SCOPE [ARGS]\n"
+    "  SCOPE as for usage --tree. Use an empty bucket for all matches.\n",
     "ccurate archive-manage PROJECT TARGET review-relocate FROM TO [--links]\n",
     "ccurate archive-manage PROJECT TARGET relocate FROM TO TOKEN\n",
     "ccurate archive-manage PROJECT TARGET review-move FROM TO [--links]\n",
@@ -142,7 +159,8 @@ static const char *const help[] = {
     "ccurate add|impact PROJECT UUID SOURCE_PATH OUTPUT_PATH [SOURCE_PATH OUTPUT_PATH ...]\n",
     "ccurate add-results|impact-results PROJECT QUERY FOLDER\n",
     "ccurate add-results|impact-results PROJECT --from FOLDER SCOPE\n"
-    "  SCOPE    directory UUID PATH FILTER all|eligible, search QUERY, groups DIMENSION VALUE "
+    "  SCOPE    [--except COUNT UUID:PATH ...] followed by one of\n"
+    "  directory UUID PATH FILTER all|eligible|unsecured, search QUERY, groups DIMENSION VALUE "
     "[UUID ...], pair UUID UUID, single UUID or content.\n",
     "ccurate add-mixed|impact-mixed PROJECT UUID PATH DEST [UUID PATH DEST ...]\n",
     "ccurate add-eligible|impact-eligible PROJECT UUID PATH DEST [UUID PATH DEST ...]\n",
@@ -154,7 +172,7 @@ static const char *const help[] = {
     "ccurate remove|impact-remove PROJECT OUTPUT_PATH\n",
     "ccurate plan-tree PROJECT DIRECTORY OFFSET LIMIT [FOCUS]\n",
     "ccurate plan|plan-details PROJECT [OFFSET LIMIT]\n",
-    "ccurate preflight PROJECT TARGET\n",
+    "ccurate preflight PROJECT TARGET [--issues]\n",
     "ccurate execute PROJECT TARGET [--review TOKEN | --interactive]\n"
     "  Use the preflight token or interactive confirmation for the first write.\n"
     "  SIGINT pauses a copy. SIGTERM cancels the run. Verified outputs remain.\n"
@@ -163,7 +181,7 @@ static const char *const help[] = {
     "ccurate compare-archive PROJECT TARGET [OFFSET LIMIT] --verify\n",
     "ccurate job-progress PROJECT [OFFSET LIMIT] [--states] [--if-present]\n",
     "ccurate job-status PROJECT TARGET [OFFSET LIMIT]\n",
-    "ccurate verify-migration PROJECT TARGET\n",
+    "ccurate verify-migration PROJECT TARGET [--issues]\n",
     "ccurate verify PROJECT_OR_CATALOG\n",
     "ccurate archive-file TARGET ARCHIVE_UUID RELATIVE_PATH\n",
     "ccurate archive-names TARGET [UUID FOLDER OFFSET LIMIT [--verify ARCHIVE_UUID]]\n",
@@ -179,9 +197,9 @@ static const char *const help[] = {
     "ccurate audit-run STATE TARGET [due|all|path RELATIVE_PATH]\n"
     "  Keep audit state outside all source and destination trees. Run checks explicitly.\n",
     "ccurate export TARGET [jsonl|csv|html]\n",
-    "ccurate restore-check TARGET UUID NEW_ROOT [SUBTREE]\n",
-    "ccurate restore-preview TARGET UUID NEW_ROOT [SUBTREE]\n",
-    "ccurate restore TARGET UUID NEW_ROOT [SUBTREE] [--review TOKEN]\n",
+    "ccurate restore-check [--available-only] [--local-owner] TARGET UUID NEW_ROOT [SUBTREE]\n",
+    "ccurate restore-preview [--available-only] [--local-owner] TARGET UUID NEW_ROOT [SUBTREE]\n",
+    "ccurate restore [--available-only] [--local-owner] TARGET UUID NEW_ROOT [SUBTREE] [--review TOKEN]\n",
     NULL,
 };
 
@@ -297,6 +315,30 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
         return cc_fail(err, "Cannot launch media helper");
     }
     struct cc_job job = {.output = stdout, .review_token = ""};
+    const char *interval = getenv("CC_SCAN_PROGRESS_MS");
+    if (interval && *interval && strspn(interval, "0123456789") == strlen(interval)) {
+        unsigned long ms = strtoul(interval, NULL, 10);
+        if (ms >= CC_SCAN_MIN_MS && ms <= CC_SCAN_MAX_MS)
+            job.scan_progress_ms = (unsigned)ms;
+    }
+    if (((argc == 4 && !strcmp(argv[1], "validate")) ||
+         (argc == 5 && (!strcmp(argv[1], "verify-migration") || !strcmp(argv[1], "preflight")))) &&
+        !strcmp(argv[argc - 1], "--issues")) {
+        job.issues = stdout;
+        --argc;
+    }
+    if (!strcmp(argv[1], "restore-preview") || !strcmp(argv[1], "restore-check") ||
+        !strcmp(argv[1], "restore")) {
+        while (argc > 5 && (!strcmp(argv[2], "--available-only") ||
+                             !strcmp(argv[2], "--local-owner"))) {
+            if (!strcmp(argv[2], "--available-only"))
+                job.available_only = true;
+            else
+                job.local_owner = true;
+            memmove(argv + 2, argv + 3, (size_t)(argc - 2) * sizeof(*argv));
+            --argc;
+        }
+    }
     if (!strcmp(argv[1], "restore-preview")) {
         if (argc != 5 && argc != 6)
             return cc_fail(err, "Expected TARGET UUID NEW_ROOT [SUBTREE]");

@@ -9,6 +9,35 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/file.h>
+
+/* flock and POSIX byte-range locks are independent on Linux. An OFD
+ * lock conflicts with both POSIX and OFD writers, without closing an
+ * unrelated reader releasing the protection. Fall back to a conflict
+ * probe where the filesystem cannot keep an OFD read lock. */
+bool cc_read_guard(int fd)
+{
+    if (flock(fd, LOCK_SH | LOCK_NB) && errno != ENOTSUP && errno != ENOSYS)
+        return false;
+    struct flock range = {.l_type = F_RDLCK, .l_whence = SEEK_SET};
+#ifdef F_OFD_SETLK
+    if (!fcntl(fd, F_OFD_SETLK, &range))
+        return true;
+    if (errno == EACCES)
+        errno = EAGAIN;
+    if (errno != EINVAL && errno != ENOTSUP && errno != ENOSYS)
+        return false;
+#endif
+    if (fcntl(fd, F_GETLK, &range))
+        return errno == ENOTSUP || errno == ENOSYS || errno == EINVAL;
+    if (range.l_type == F_UNLCK)
+        return true;
+    errno = EAGAIN;
+    return false;
+}
+#endif
 
 _Thread_local atomic_int cc_interrupted;
 _Thread_local atomic_int *cc_stop_token;
@@ -17,6 +46,27 @@ _Thread_local struct cc_job *cc_active_job;
 FILE *cc_output(void)
 {
     return cc_active_job && cc_active_job->output ? cc_active_job->output : stdout;
+}
+
+/* Independent of the bounded preview. Keep all path bytes reversible,
+ * including tabs, newlines and names that are not UTF-8. */
+void cc_issue(const char *scope, const char *path, const char *reason)
+{
+    FILE *out = cc_active_job ? cc_active_job->issues : NULL;
+    if (!out)
+        return;
+    fprintf(out, "issue\t%s", scope);
+    const char *fields[] = {path, reason};
+    for (unsigned i = 0; i < 2; ++i) {
+        fputc('\t', out);
+        for (const unsigned char *p = (const unsigned char *)fields[i]; *p; ++p) {
+            if (*p < 32 || *p >= 127 || *p == '%')
+                fprintf(out, "%%%02X", *p);
+            else
+                fputc(*p, out);
+        }
+    }
+    fputc('\n', out);
 }
 
 void cc_progress(const char *fmt, ...)

@@ -1,10 +1,14 @@
-#include "ccurate/binding.h"
 #include "mounts.h"
+#include "ccurate/binding.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <limits.h>
+#include <sys/mount.h>
+#endif
 
 /* A filesystem UUID is optional and not unique to a physical device.
  * Discovery needs a second independent observation for the selected folder.
@@ -106,38 +110,31 @@ static int decode_mount(char *path)
     return 0;
 }
 
-void cc_resolve_mounts(struct cc_project *p, FILE *mounts,
-                       int (*observe)(int, struct cc_root_hint *))
+typedef int (*observer)(int, struct cc_root_hint *);
+
+static int visit_mount(struct cc_project *p, struct match *matches, const char *path,
+                       observer observe)
 {
-    struct match *matches = calloc(p->count, sizeof(*matches));
-    if (!matches)
-        return;
-    char *row = NULL;
-    size_t capacity = 0;
-    while (!cc_cancelled && getline(&row, &capacity, mounts) >= 0) {
-        char *state = NULL;
-        char *device = strtok_r(row, " ", &state);
-        char *path = strtok_r(NULL, " ", &state);
-        /* Skip virtual filesystems, unmounted devices, remote shares and
-         * automounts. These still support an explicit Locate source. */
-        if (!device || !path || strncmp(device, "/dev/", 5) || *path != '/' ||
-            !strcmp(path, "/") || decode_mount(path))
-            continue;
-        int fd = open(path, O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-        if (fd < 0)
-            continue;
-        struct cc_root_hint hint;
-        int result = observe(fd, &hint);
-        close(fd);
-        if (result || !*hint.volume)
-            continue;
-        for (size_t i = 0; i < p->count; i++)
-            if (eligible(&p->sources[i]) &&
-                consider(&matches[i], &p->sources[i], path, &hint, observe))
-                goto done;
-    }
-    if (!feof(mounts) || ferror(mounts) || cc_cancelled)
-        goto done;
+    if (*path != '/' || !strcmp(path, "/"))
+        return 0;
+    int fd = open(path, O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    struct cc_root_hint hint;
+    int result = observe(fd, &hint);
+    close(fd);
+    if (result || !*hint.volume)
+        return 0;
+    for (size_t i = 0; i < p->count; i++)
+        if (eligible(&p->sources[i]) && consider(&matches[i], &p->sources[i], path, &hint, observe))
+            return -1;
+    return 0;
+}
+
+/* Publish only after a complete enumeration. A second eligible mount could
+ * turn any provisional match into an ambiguous one. */
+static void publish(struct cc_project *p, struct match *matches, observer observe)
+{
     for (size_t i = 0; i < p->count; i++) {
         struct cc_source *s = &p->sources[i];
         struct match *m = &matches[i];
@@ -164,24 +161,89 @@ void cc_resolve_mounts(struct cc_project *p, FILE *mounts,
         }
         close(fd);
     }
-done:
-    for (size_t i = 0; i < p->count; i++)
+}
+
+static void clear_matches(struct match *matches, size_t count)
+{
+    for (size_t i = 0; i < count; i++)
         free(matches[i].path);
     free(matches);
+}
+
+void cc_resolve_mounts(struct cc_project *p, FILE *mounts, observer observe)
+{
+    struct match *matches = calloc(p->count, sizeof(*matches));
+    if (!matches)
+        return;
+    char *row = NULL;
+    size_t capacity = 0;
+    while (!cc_cancelled && getline(&row, &capacity, mounts) >= 0) {
+        char *state = NULL;
+        char *device = strtok_r(row, " ", &state);
+        char *path = strtok_r(NULL, " ", &state);
+        /* Skip virtual filesystems, unmounted devices, remote shares and
+         * automounts. These still support an explicit Locate source. */
+        if (!device || !path || strncmp(device, "/dev/", 5) || decode_mount(path))
+            continue;
+        if (visit_mount(p, matches, path, observe))
+            goto done;
+    }
+    if (feof(mounts) && !ferror(mounts) && !cc_cancelled)
+        publish(p, matches, observe);
+done:
+    clear_matches(matches, p->count);
     free(row);
 }
 
+#ifdef __APPLE__
+/* getmntinfo returns shared storage. Workers can load projects in parallel,
+ * so take a private snapshot with getfsstat and avoid waiting for network
+ * filesystems. Discard a full buffer if new mounts raced the size query. */
+static void discover_local_mounts(struct cc_project *p)
+{
+    int n = getfsstat(NULL, 0, MNT_NOWAIT);
+    if (n <= 0 || (size_t)n >= INT_MAX / sizeof(struct statfs) - 8)
+        return;
+    int capacity = n + 8;
+    struct statfs *table = calloc((size_t)capacity, sizeof(*table));
+    if (!table)
+        return;
+    n = getfsstat(table, (int)(capacity * sizeof(*table)), MNT_NOWAIT);
+    struct match *matches = calloc(p->count, sizeof(*matches));
+    if (matches) {
+        bool complete = n > 0 && n < capacity;
+        for (int i = 0; complete && i < n && !cc_cancelled; ++i) {
+            const struct statfs *fs = table + i;
+            if (!(fs->f_flags & MNT_LOCAL) || (fs->f_flags & MNT_AUTOMOUNTED) ||
+                strncmp(fs->f_mntfromname, "/dev/", 5))
+                continue;
+            if (!memchr(fs->f_mntonname, 0, sizeof(fs->f_mntonname)) ||
+                visit_mount(p, matches, fs->f_mntonname, cc_root_observe))
+                complete = false;
+        }
+        if (complete && !cc_cancelled)
+            publish(p, matches, cc_root_observe);
+        clear_matches(matches, p->count);
+    }
+    free(table);
+}
+#endif
+
 void cc_discover_roots(struct cc_project *p)
 {
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     for (size_t i = 0; i < p->count; i++) {
         if (!eligible(&p->sources[i]))
             continue;
+#ifdef __APPLE__
+        discover_local_mounts(p);
+#else
         FILE *mounts = fopen("/proc/self/mounts", "re");
         if (mounts) {
             cc_resolve_mounts(p, mounts, cc_root_observe);
             fclose(mounts);
         }
+#endif
         break;
     }
 #endif

@@ -36,6 +36,7 @@ static GdkPixbuf *raster(cairo_surface_t *surface)
 struct media_info {
     const char *kind;
     int position, count;
+    unsigned samples;
     char facts[4096];
 };
 
@@ -227,15 +228,23 @@ static GdkPixbuf *video(const char *file, int size, struct media_info *info, boo
     info->kind = "video";
     AVStream *track = fmt->streams[stream];
     if (fmt->duration > 0) {
-        info->count = MIN(INT_MAX, 1 + (fmt->duration - 1) / (10 * AV_TIME_BASE));
+        /* Interactive preview keeps its ten-second steps. Explicit review
+         * spreads samples over the clip, including clips under ten seconds. */
+        if (info->samples)
+            info->count = track->nb_frames > 0 ? MIN(track->nb_frames, info->samples)
+                                              : info->samples;
+        else
+            info->count = MIN(INT_MAX, 1 + (fmt->duration - 1) / (10 * AV_TIME_BASE));
     }
     int64_t seek = 0;
     if (info->position) {
-        int64_t seconds = (int64_t)info->position * 10;
+
         if (info->position >= info->count) {
             goto done;
         }
-        seek = av_rescale_q(seconds, (AVRational){1, 1}, track->time_base);
+        int64_t usec = info->samples ? av_rescale(fmt->duration, info->position, info->count)
+                                     : (int64_t)info->position * 10 * AV_TIME_BASE;
+        seek = av_rescale_q(usec, AV_TIME_BASE_Q, track->time_base);
         if (seek < 0 || (track->start_time > 0 && seek > INT64_MAX - track->start_time)) {
             goto done;
         }
@@ -340,9 +349,9 @@ static GdkPixbuf *sample(const char *file, int size, bool preview, struct media_
     return preview ? text_card(file, false, NULL) : NULL;
 }
 
-GdkPixbuf *cc_review_image(const char *file, int position, int *count)
+GdkPixbuf *cc_review_image(const char *file, int position, unsigned limit, int *count)
 {
-    struct media_info info = {.kind = "file", .count = 1, .position = position};
+    struct media_info info = {.kind = "file", .count = 1, .position = position, .samples = limit};
     GdkPixbuf *image = sample(file, 256, false, &info);
     *count = info.count;
     return image;

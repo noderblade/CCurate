@@ -138,6 +138,22 @@ The verified, pending, missing and mismatch rows partition the approved plan. Ea
 
 New explicit directories stay private while descendants are waiting. On supported targets each receives a temporary `user.ccurate.pending.<UUID>` extended attribute tied to its random READY token. The application removes this marker before applying final metadata in child-first order. Independent finished subtrees can close while another source is absent. Cancellation leaves incomplete directories pending, and a later execution rechecks their ownership. A replacement with the same path and mode alone cannot be claimed. Unknown ownership, unsupported attributes during recovery or interruption during the last metadata change may require manual review.
 
+## Owner selection and complete issue lists
+
+During plan validation, choose local ownership for newly approved outputs when the original account is unavailable. The CLI equivalent is `ccurate approve PROJECT --local-owner`. The selection uses the copying account and the group assigned by the destination. Original numeric owners remain available in the ledger. An already frozen decision retains its policy. Re-approving a saved project cannot silently change earlier outputs.
+
+Use **Issues from this check** to page through 50 findings at a time, filter by path or reason, or save the complete TSV to a new file outside source and archive trees. The search applies to the displayed pages. Export includes every issue from that check. The desktop keeps the stream privately for the lifetime of the result.
+
+~~~sh
+ccurate validate PROJECT --issues
+ccurate preflight PROJECT TARGET --issues
+ccurate verify-migration PROJECT TARGET --issues
+~~~
+
+These commands add `issue` rows with scope, escaped path and escaped reason to standard output. Preview limits and exit codes remain in effect. Structural errors, inaccessible inventory or a failed identity check can end a check before all paths are inspected. Review its final status before treating the output as complete.
+
+During one inspection, an existing nonempty file with a matching full digest can reuse the inventory read. The check reopens the exact name, holds a read lock where supported, and checks file identity, size, change and modification timestamps and selected metadata. A separate execution or resume performs a fresh inspection. Staged data still gets an independent verification read.
+
 ## Checking or restoring just one folder
 
 Suppose the archive stores a single output under **Photos/Summer**, with two original names under **Camera/2016** on one source. Audit uses the output path. Restore uses the original source UUID and original relative path.
@@ -153,7 +169,18 @@ Both original names reappear under **NEW_ROOT/Camera/2016**. To select a single 
 
 The complete ledger is still validated. Only selected payloads are read. A scoped audit can succeed while an unrelated file has changed. Only a full audit covers all recorded outputs.
 
-The restore preview counts original files, folders, empty files, total payload bytes, unavailable archive items, destination conflicts, unsupported metadata, paths with recorded-only attributes or local ownership and the number of examples shown. The CLI reports those fields in order after `restore-summary`. Up to 32 `restore-issue` rows identify the reason, original path and archive path. A single missing archive file can affect several original names. An original can have several problems. Existing names, unavailable data or unsupported metadata block the entire selection before writing.
+The restore preview counts original files, folders, empty files, total payload bytes, unavailable archive items, destination conflicts, unsupported metadata, paths with recorded-only attributes or local ownership and the number of examples shown. The CLI reports those fields in order after `restore-summary`. Up to 32 `restore-issue` rows identify the reason, original path and archive path. A single missing archive file can affect several original names. An original can have several problems. By default, existing names, unavailable data or unsupported metadata block the entire selection before writing.
+
+**Restore only eligible paths** allows a subset after review. A blocked explicit directory excludes its descendants. Existing files are never replaced. Structural or ledger errors still abort the review. The byte estimate covers eligible files. The extra `restore-policy` row reports eligible paths, skipped paths and the owner policy. Zero eligible paths is an error.
+
+**Use my local account and destination group** applies local ownership to the new files, leaving recorded numeric IDs intact. It does not grant privileges, translate named ACL entries or waive unsupported metadata checks. In the CLI, repeat the same switches before the archive name and supply the review token.
+
+~~~sh
+ccurate restore-preview --available-only --local-owner TARGET SOURCE_UUID NEW_ROOT Camera
+ccurate restore --available-only --local-owner TARGET SOURCE_UUID NEW_ROOT Camera --review TOKEN
+~~~
+
+Both switches are optional. A changed set of eligible paths invalidates the review even when the number of eligible files stays the same. A destination without a strong root identity requires the desktop's open-directory review for these switches. Copying rechecks the selection and archive. An interruption after publication may leave files in place.
 
 Expand **Review restore paths and metadata** to inspect every mapping from the archive to the working folder, including originals whose content is filed elsewhere. Pages contain up to 25 paths. Moving between pages reads a private temporary file and does not start another check. Each path includes logical bytes, mode, owner and group IDs, modification time, archive availability, name conflicts and metadata support. A blocked review can still show the full list. A failed read of the list invalidates confirmation.
 
@@ -297,7 +324,7 @@ A reported failure while finalizing metadata can leave an unfinished directory. 
 - The target must support hard links, advisory locking and synchronization of regular files and directories. Unsupported operations stop the job. A torn ledger write, unrecognized staging file, uncertain ownership or interrupted directory metadata operation can require manual review. There is no automatic repair. Do not remove control files or edit the archive during execution.
 - The plan keeps the POSIX mode, original numeric owners, timestamps and captured extended attributes per occurrence. Mode and modification time are checked on files and explicit directories. Linux requests no-atime reads where permitted. Later reads can still change access time. Birth and status-change times remain evidence. On Linux, supported POSIX access ACLs and default directory ACLs retain their numeric IDs. CCurate checks them against the approved bytes after applying permissions. An extra access list also fails the audit, even if the mode still matches. Unsupported ACLs, privileged bits and foreign numeric Linux ownership require review. The macOS scanner requests local ownership for the destination while retaining the original numbers. The export fields `owner_policy` and `metadata_partial` describe each original. A partial metadata read can still supply verified bytes for an independent, complete metadata choice.
 - Linux applies supported `user.*` attributes. DOS attributes, SELinux labels and Apple annotations on Linux are retained for inspection. Standard Samba `user.DosStream.` and `user.DosStreamExt.` aliases are skipped during collection. A server using private attribute conventions may expose opaque values. CCurate does not enumerate Windows alternate streams. Colons in ordinary names are preserved. A source may need a fresh scan after a metadata error.
-- Changes to an already finalized directory can alter its timestamp and cause a later metadata check to fail. Space estimates include rounded payload allocation and archive records. They cannot predict concurrent changes or all filesystem overhead. Destination inventory, operations and decoded origin lists still occupy memory. See the format and scale test below.
+- Changes to an already finalized directory can alter its timestamp and cause a later metadata check to fail. Space estimates include rounded payload allocation and archive records. They cannot predict concurrent changes or all filesystem overhead. On Linux, large destination tables and path storage can use anonymous temporary files. Reserve space on the temporary filesystem. Operations, decoded origin lists and sorting overhead still occupy memory. See the format and scale test below.
 - Native macOS has POSIX traversal, selected extended-attribute support and regular-file full synchronization. Use case-sensitive storage for distinct letter cases. The [Windows workflow](../../engine/windows/README.md) supports reviewed copy and resume, payload and file time checks, relocation of individual verified files and restore. Use Linux for directory relocation and complete Linux metadata verification. Windows does not reproduce POSIX permissions, native ACLs or alternate streams.
 - Checksums detect damaged bytes. They do not authenticate an archive. Use only trusted portable indexes and rehearse a restore on disposable media.
 

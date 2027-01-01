@@ -2,9 +2,13 @@
 
 Each project starts with three groups. Sources normally open in the main group, Virtual output on the side, and Preview and the activity shortcut below. Empty groups collapse so the other views can use their space.
 
+The desktop runs up to three expensive read requests at a time, including ordered searches, disk usage and comparisons. Visible tabs take priority over background reads awaiting a slot. Navigation, previews and project changes can proceed without waiting for a slot. Closing a tab or replacing a pending listing cancels its request.
+
 ## Start from Home
 
 On Home, press **Ctrl+N** for a new project or **Ctrl+O** to open one. Use **Ctrl+1** to index a mounted source, **Ctrl+2** for a catalog or **Ctrl+3** for an archive. Press **Enter** to move to the next field and to submit the final field. **Esc** dismisses the form. **Ctrl+W** closes a standalone archive.
+
+Home and File check paths in the background. Editing a field or dismissing the form cancels the pending submission, even when a disconnected mount takes time to respond.
 
 **Alt+S** browses for a mounted source. **Alt+D** browses for an archive or the copy destination. To select a separate restore folder, focus the Restore folder field first. Type an absolute path and press **Enter** to list its subfolders, including hidden ones. **Up** moves to the parent folder. **Ctrl+Enter** checks the current folder and fills the field. **Esc** cancels. Selecting a folder never starts a scan, copy or restore.
 
@@ -74,7 +78,7 @@ Use **Project** to save notes with the project or switch directly to a different
 
 Click **Appearance** or press `Ctrl+,` to open a settings tab. Opening it again returns to the same tab. Changes preview across the workspace. **Apply** or `Ctrl+Enter` accepts them. **Cancel**, Escape or closing the tab discards them. Saving the workspace during a preview keeps the last accepted settings.
 
-- **Colors and layout** offers ten themes. Use the theme's accent or choose Blue, Deep red, Teal or Amber. Adjust **Divider width** from 8 to 20 pixels (default 12). Turn on stronger panel borders, alternating file rows or compact spacing independently. The sample rows show how the colors work together.
+- **Colors and layout** offers fourteen themes. Use the theme's accent or choose Blue, Deep red, Teal or Amber. Adjust **Divider width** from 8 to 20 pixels (default 12). Turn on stronger panel borders, alternating file rows or compact spacing independently. The sample rows show how the colors work together.
 - **Text and fonts** offers text scale and a searchable typeface picker. It starts with the built-in choices and the active family. Use **Browse fonts**, press `F5` or type in the filter to load installed monospace styles in the background. **Previous** and **Next** page through 24 results at a time. `Ctrl+U` clears the filter. Arrow keys preview a face. Double-clicking a face applies the entire preview.
 
 Use **Toolbar** to arrange commands, **Shortcuts** to [remap the keyboard](Actions.md#customize-keyboard-shortcuts) and **Theme editor** to [create a palette](Themes.md). **Import & export** transfers the complete preview, including keyboard and toolbar settings, in a separate file.

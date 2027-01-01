@@ -67,6 +67,9 @@ void cc_directory_clear(struct cc_directory_cache *cache)
         cache->last = NULL;
         cc_search_index_clear(cache->results);
         cache->results = NULL;
+        cc_folder_index_clear(cache->ranking);
+        cc_folder_index_clear(cache->comparison);
+        cache->ranking = cache->comparison = NULL;
     }
 }
 

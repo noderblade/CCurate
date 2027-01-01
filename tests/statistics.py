@@ -74,6 +74,17 @@ with tempfile.TemporaryDirectory() as temp:
     assert f'shared\t{a}\t1\t4\t0' in run('compare', 'p', '--explorer').splitlines()
     assert verify_buckets('sources', a, c)['shared'] == (0, 0)
     assert verify_buckets('source', a)['shared'] == (1, 4)
+    contribution = verify_buckets('contribution', a, b, c)
+    assert contribution['exclusive'] == (2, 14)
+    assert contribution['logical'] == (5, 22)
+    assert contribution['repeats'] == (1, 4)
+    assert contribution['shared'] == contribution['second'] == (1, 4)
+    assert contribution['elsewhere'] == contribution['new-paths'] == (2, 8)
+    assert contribution['new-names'] == (2, 8)
+    assert verify_buckets('contribution', a, c)['new-names'] == (0, 0)
+    assert verify_buckets('contribution', c, a)['pending'] == (1, 6)
+    assert verify_buckets('contribution', b, a)['new-names'] == (1, 4)
+    stats('summary', '0', 'contribution', a, a, expected=1)
     page = verify_buckets('folder', a, 'tree', '', 'all')
     assert page['logical'] == (4, 13)
     assert page['elsewhere'] == page['placed'] == (2, 8)
@@ -87,12 +98,24 @@ with tempfile.TemporaryDirectory() as temp:
     assert union['distinct'] == (2, 9)
     assert union['logical'] == (5, 17)
     assert union['repeats'] == (2, 8)
+    all_but_one = ('matches', '--except', '1', f'{a}:tree/file', 'directory', a, 'tree', '', 'all')
+    assert verify_buckets(*all_but_one)['logical'] == (3, 9)
+    assert verify_buckets('matches', '--except', '1', f'{a}:tree/file',
+                          'search', '? size:4')['logical'] == (2, 8)
     assert verify_buckets('search', '? distinct:yes')['logical'] == whole['distinct']
     assert verify_buckets('search', '? status:unverified')['logical'] == (1, 6)
     assert verify_buckets('pair', a, b)['shared'] == (1, 4)
     assert verify_buckets('single', a)['exclusive'] == (2, 14)
     assert verify_buckets('groups', 'sources', '2', b, a)['distinct'] == (1, 4)
     assert verify_buckets('plan', 'photos')['logical'] == (2, 4)
+    assert verify_buckets('chart', '-', 'photos', 'extension', 'all', 'No extension',
+                          'plan')['logical'] == (2, 4)
+    assert verify_buckets('chart', a, 'tree', 'source', 'eligible', a,
+                          'source')['logical'] == eligible['logical']
+    assert verify_buckets('chart', '-', '', 'source', 'all', b,
+                          'compared', 'pair', b, a)['logical'] == (1, 4)
+    assert verify_buckets('chart', '-', '', 'source', 'all', a,
+                          'selection', a, 'tree', b, 'copy')['logical'] == page['logical']
 
     entries = stats('summary', '0', 'entry', a, 'tree/file')
     assert entries[0][4:8] == ['1', '3', '2', '1']
@@ -142,7 +165,12 @@ with tempfile.TemporaryDirectory() as temp:
         ids.append(scan('p', name))
     a, b = ids
     run('add', 'p', a, 'set/00009.bin', 'one')
-    for subject in [('search', '? ext:bin'), ('selection', a, 'set', b, 'set'), ('project',)]:
+    scoped = run('usage-groups', 'p', '--scope', '-', '', 'copies', '0', '10', 'all', '',
+                 'sources', a, b).splitlines()
+    assert scoped[0] == 'totals\t32800\t8200\t16400\t1\t0\t16400\t16396\t0'
+    assert scoped[1].startswith('bucket\t2 sources\t32800\t8200\t16400\t')
+    for subject in [('search', '? ext:bin'), ('matches', 'search', '? ext:bin'),
+                    ('selection', a, 'set', b, 'set'), ('project',)]:
         summary, _ = measure(*subject)
         assert summary['logical'] == summary['elsewhere'] == (8200, 32800)
         assert summary['shared'] == summary['repeats'] == (4100, 16400)
@@ -152,5 +180,23 @@ with tempfile.TemporaryDirectory() as temp:
             result, hits = measure(*subject, bucket=name, offset=4098)
             assert result == summary, (subject, summary, result)
             assert len(hits) == 2
+
+with tempfile.TemporaryDirectory() as temp:
+    os.chdir(temp)
+    run('init', 'p', 'Alias sets')
+    for folder in ('a', 'b', 'c'):
+        Path(folder).mkdir()
+    for path in ('a/repeated', 'a/one/repeated', 'a/two/same', 'a/same-path',
+                 'b/same-path', 'b/three/same', 'c/four/another'):
+        Path(path).parent.mkdir(exist_ok=True)
+        Path(path).write_bytes(b'data')
+    a, b, c = (scan('p', name) for name in ('a', 'b', 'c'))
+    delta = verify_buckets('contribution', a, b, c)
+    assert delta['second'] == (0, 0)
+    assert delta['elsewhere'] == (4, 16)
+    assert delta['new-paths'] == (3, 12)
+    assert delta['new-names'] == (1, 4)
+    assert verify_buckets('contribution', a, b)['second'] == (1, 4)
+    assert verify_buckets('contribution', a, c)['new-names'] == (3, 12)
 
 print('Scoped statistics, overlapping marks, contribution pages, file and archive evidence passed.')

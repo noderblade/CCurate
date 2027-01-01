@@ -57,6 +57,7 @@ static uint64_t payload(const struct cc_placement *item)
 
 static void discrepancy(struct migration *m, const char *path, const char *reason)
 {
+    cc_issue("migration", path, reason);
     if (!m->first.message[0])
         cc_fail(&m->first, "%s: %s", reason, path);
     /* Bound diagnostic output, never the number of paths checked. */

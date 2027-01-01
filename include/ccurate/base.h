@@ -69,6 +69,11 @@ struct cc_info {
 void cc_entry_clear(struct cc_entry *entry);
 int cc_fail(struct cc_error *err, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 int cc_uuid(char out[37], struct cc_error *err);
+#ifndef _WIN32
+/* A successful lock is held for the lifetime of the open file description. */
+bool cc_read_guard(int fd);
+#endif
+void cc_issue(const char *scope, const char *path, const char *reason);
 int cc_hash_fd(int fd, struct cc_key *out, struct cc_error *err); /* reads from current position */
 int cc_hash_observed(int fd, struct cc_key *out, uint8_t *hint, struct cc_error *err);
 /* Optional progress receives bytes processed at MiB boundaries during a read. */
@@ -118,6 +123,7 @@ struct cc_overview {
 struct cc_directory_cache {
     struct cc_directory_index *last;
     struct cc_search_index *results;
+    struct cc_folder_index *ranking, *comparison;
     uint64_t hits, builds;
 };
 void cc_directory_clear(struct cc_directory_cache *cache);
@@ -186,6 +192,13 @@ struct cc_verification {
     bool project;
 };
 
+enum { CC_SCAN_MIN_MS = 100, CC_SCAN_DEFAULT_MS = 250, CC_SCAN_MAX_MS = 5000 };
+
+static inline unsigned cc_scan_interval(unsigned ms)
+{
+    return ms >= CC_SCAN_MIN_MS && ms <= CC_SCAN_MAX_MS ? ms : CC_SCAN_DEFAULT_MS;
+}
+
 struct cc_job {
     bool history_unavailable; /* Output for execute, independent of archive success. */
     struct cc_verification *verification; /* Filled only on a complete check. */
@@ -198,6 +211,7 @@ struct cc_job {
     struct cc_directory_cache *directory;
     struct cc_compare_cache *comparisons;
     struct cc_overview *overview; /* Explorer and capacity, without CLI rows */
+    struct cc_folder_page *folders; /* optional folder ranking or difference page */
     struct cc_listing *listing; /* optional output for directory and ordered views */
     struct cc_coverage_page *coverage; /* optional output for scoped coverage */
     struct cc_status *status; /* optional caller-owned status response */
@@ -205,11 +219,14 @@ struct cc_job {
     struct cc_review *target;
     const char *review_token; /* CLI cross-process review, empty until supplied */
     FILE *output;
+    bool available_only, local_owner;
+    FILE *issues; /* optional complete diagnostic stream, including rows beyond previews */
     FILE *exposure; /* optional private stream of every affected content key */
     FILE *links; /* optional private stream of reviewed archive mappings */
     const char *expected;
     atomic_int *cancel;
     cc_progress_fn progress;
+    unsigned scan_progress_ms; /* Snapshot per job, zero selects the default. */
     void *context;
     void (*visible_sources)(void *context, const struct cc_row_sources *row);
 };

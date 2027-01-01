@@ -15,7 +15,7 @@ gboolean cc_visible_selection(const struct page *p)
     return FALSE;
 }
 
-GStrv cc_result_scope(const struct page *p)
+GStrv cc_plain_scope(const struct page *p)
 {
     GPtrArray *args = g_ptr_array_new_with_free_func(g_free);
     g_ptr_array_add(args, g_strdup(p->desk->snapshot));
@@ -64,6 +64,7 @@ GStrv cc_result_scope(const struct page *p)
 void cc_marks_reset(struct page *p)
 {
     g_object_set_data(G_OBJECT(p->box), "whole-match", NULL);
+    g_object_set_data(G_OBJECT(p->box), "whole-exceptions", NULL);
     g_object_set_data(G_OBJECT(p->box), "selecting-all", NULL);
     g_object_set_data(G_OBJECT(p->review), "hidden-ok", NULL);
 }
@@ -77,13 +78,146 @@ static gboolean same_scope(const struct page *p, char **scope)
 {
     if (!scope)
         return FALSE;
-    g_auto(GStrv) current = cc_result_scope(p);
+    g_auto(GStrv) current = cc_plain_scope(p);
     for (guint i = 0;; ++i) {
         if (g_strcmp0(current[i], scope[i]))
             return FALSE;
         if (!scope[i])
             return TRUE;
     }
+}
+
+gboolean cc_whole_valid(struct page *p)
+{
+    return same_scope(p, cc_whole_marks(p));
+}
+
+static GHashTable *exceptions(const struct page *p)
+{
+    return g_object_get_data(G_OBJECT(p->box), "whole-exceptions");
+}
+
+guint cc_whole_excluded(const struct page *p)
+{
+    GHashTable *set = exceptions(p);
+    return set ? g_hash_table_size(set) : 0;
+}
+
+guint64 cc_whole_count(const struct page *p)
+{
+    guint64 *matches = g_object_get_data(G_OBJECT(p->box), "result-count");
+    guint omitted = cc_whole_excluded(p);
+    return matches && *matches > omitted ? *matches - omitted : 0;
+}
+
+gboolean cc_whole_active(const struct page *p, const char *path)
+{
+    GHashTable *set = exceptions(p);
+    return !set || !g_hash_table_contains(set, path);
+}
+
+void cc_whole_toggle(struct page *p, const char *path, gboolean active)
+{
+    GHashTable *set = exceptions(p);
+    if (!set) {
+        set = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+        g_object_set_data_full(G_OBJECT(p->box), "whole-exceptions", set,
+                               (GDestroyNotify)g_hash_table_unref);
+    }
+    if (active)
+        g_hash_table_remove(set, path);
+    else
+        g_hash_table_add(set, g_strdup(path));
+}
+
+/* The underlying filter stays immutable. Sort just the exception keys to
+ * make review, confirmation and resumed manual checks byte-identical. */
+GStrv cc_result_scope(const struct page *p)
+{
+    GStrv base = cc_plain_scope(p);
+    guint n = cc_whole_excluded(p);
+    if (!n)
+        return base;
+    GPtrArray *args = g_ptr_array_new();
+    g_ptr_array_add(args, base[0]);
+    g_ptr_array_add(args, g_strdup("--except"));
+    g_ptr_array_add(args, g_strdup_printf("%u", n));
+    GList *keys = g_list_sort(g_hash_table_get_keys(exceptions(p)), (GCompareFunc)g_strcmp0);
+    for (GList *it = keys; it; it = it->next)
+        g_ptr_array_add(args, p->type == files ? g_strconcat(p->id, ":", it->data, NULL)
+                                               : g_strdup(it->data));
+    g_list_free(keys);
+    for (guint i = 1; base[i]; ++i)
+        g_ptr_array_add(args, base[i]);
+    g_free(base);
+    g_ptr_array_add(args, NULL);
+    return (GStrv)g_ptr_array_free(args, FALSE);
+}
+
+/* Never recreate live destination evidence from a layout. Preserve raw
+ * bytes, scope and omissions together, rejecting incomplete states as a unit. */
+void cc_whole_save(GKeyFile *key, const char *section, const struct page *p)
+{
+    char **base = g_object_get_data(G_OBJECT(p->box), "whole-match");
+    if (!base || !same_scope(p, base) || g_object_get_data(G_OBJECT(p->box), "unsecured-target"))
+        return;
+    g_auto(GStrv) scope = cc_result_scope(p);
+    g_autoptr(GString) packed = g_string_new(NULL);
+    for (guint i = 0; scope[i]; ++i)
+        g_string_append_len(packed, scope[i], strlen(scope[i]) + 1);
+    g_autofree char *data = g_base64_encode((const guchar *)packed->str, packed->len);
+    g_autofree char *sum = g_compute_checksum_for_string(G_CHECKSUM_SHA256, data, -1);
+    g_key_file_set_string(key, section, "whole-scope", data);
+    g_key_file_set_string(key, section, "whole-check", sum);
+}
+
+gboolean cc_whole_restore(GKeyFile *key, const char *section, struct page *p)
+{
+    g_autofree char *data = g_key_file_get_string(key, section, "whole-scope", NULL);
+    if (!data || !*data || (p->type != search && p->type != files))
+        return FALSE;
+    g_autofree char *saved = g_key_file_get_string(key, section, "whole-check", NULL);
+    g_autofree char *sum = g_compute_checksum_for_string(G_CHECKSUM_SHA256, data, -1);
+    if (g_strcmp0(saved, sum))
+        return FALSE;
+    gsize length = 0;
+    g_autofree guchar *raw = g_base64_decode(data, &length);
+    if (!length || raw[length - 1])
+        return FALSE;
+    g_autoptr(GPtrArray) words = g_ptr_array_new();
+    for (gsize i = 0; i < length; i += strlen((char *)raw + i) + 1)
+        g_ptr_array_add(words, raw + i);
+    if (words->len < 2)
+        return FALSE;
+    g_ptr_array_add(words, NULL);
+    char **scope = (char **)words->pdata;
+    if (g_strcmp0(scope[0], p->desk->snapshot))
+        return FALSE;
+    guint first = 1;
+    g_autoptr(GHashTable) omitted = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    if (!strcmp(scope[1], "--except")) {
+        guint64 count;
+        if (words->len < 6 ||
+            !g_ascii_string_to_unsigned(scope[2], 10, 1, words->len - 5, &count, NULL))
+            return FALSE;
+        first = 3 + (guint)count;
+        for (guint i = 3; i < first; ++i) {
+            const char *path = scope[i];
+            if (strlen(path) < 38 || path[36] != ':' ||
+                (p->type == files && strncmp(p->id, path, 36)))
+                return FALSE;
+            if (!g_hash_table_add(omitted, g_strdup(path + (p->type == files ? 37 : 0))))
+                return FALSE;
+        }
+    }
+    g_auto(GStrv) base = cc_plain_scope(p);
+    if (!g_strv_equal((const char *const *)base + 1, (const char *const *)scope + first))
+        return FALSE;
+    g_object_set_data_full(G_OBJECT(p->box), "whole-match", g_steal_pointer(&base),
+                           (GDestroyNotify)g_strfreev);
+    g_object_set_data_full(G_OBJECT(p->box), "whole-exceptions", g_steal_pointer(&omitted),
+                           (GDestroyNotify)g_hash_table_unref);
+    return TRUE;
 }
 
 void cc_validate_whole(struct page *p)
@@ -170,7 +304,7 @@ void cc_mark_matches(GtkWidget *button, gpointer data)
     }
     if (!cc_result_applied(p))
         return;
-    GStrv scope = cc_result_scope(p);
+    GStrv scope = cc_plain_scope(p);
     /* Large scopes remain constant-size even on the first and last pages of
      * an index with millions of paths. No full result scan on this action. */
     if (*count > 512) {
@@ -203,7 +337,8 @@ gboolean cc_include_hidden(const struct page *p)
 gboolean cc_marks_ready(struct page *p)
 {
     if (cc_whole_marks(p)) {
-        message(p->desk, "Whole selection active. Use F5 to review it or clear to edit paths.");
+        message(p->desk,
+                "Use F5 to review marked matches or clear them before a path-only operation.");
         return FALSE;
     }
     if (cc_hidden_marks(p) && !cc_include_hidden(p)) {

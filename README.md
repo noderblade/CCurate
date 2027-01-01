@@ -92,7 +92,7 @@ Open **Appearance** with **Ctrl+,**. Changes preview immediately. **Apply** save
 - **General** sets [text and icon sizes](docs/nextgen/Workspace.md#text-sizes-and-icons). Set the interface, Explorer and file lists independently, then adjust text zoom (50–400%) and icon scale (50–250%). Toggle file type icons, panel borders, row stripes and compact spacing. **Browse fonts** or F5 loads installed monospace styles in the background.
 - **Toolbar** controls the [integrated title bar](docs/nextgen/Workspace.md#toolbar-and-title-bar), button labels and command order. Unpinned commands stay available under **More**.
 - **Shortcuts** lets you [record or clear key combinations](docs/nextgen/Actions.md#customize-keyboard-shortcuts) and identifies conflicts.
-- **Theme editor** builds a custom palette from one of ten presets and checks contrast. **Import & export** [moves preferences between workspaces](docs/nextgen/Themes.md) without copying project data.
+- **Theme editor** builds a custom palette from one of fourteen presets and checks contrast. **Import & export** [moves preferences between workspaces](docs/nextgen/Themes.md) without copying project data.
 
 ## Working in Files
 

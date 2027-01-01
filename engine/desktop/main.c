@@ -1,6 +1,7 @@
 #include "ui.h"
 #include "shortcuts.h"
 #include "icons.h"
+#include "marks.h"
 #include "ccurate/status.h"
 #include "folder_picker.h"
 #include "file_legend.h"
@@ -1273,6 +1274,11 @@ static void explorer(struct desk *d)
                 : conflict ? "Check mount"
                 : stale    ? "Changed"
                 : connection_label(s));
+        if (!missing && g_strv_length(s) > overlapping_root) {
+            GtkWidget *warning = link_view(box, d, source_details, s[uuid], "Overlapping root", "gold");
+            gtk_widget_set_tooltip_text(warning, s[overlapping_root]);
+            cc_button_icon(warning, "dialog-warning-symbolic");
+        }
         GtkWidget *details = column(NULL, 1);
         gtk_expander_set_child(GTK_EXPANDER(expander), details);
         gtk_expander_set_expanded(GTK_EXPANDER(expander),
@@ -1454,7 +1460,7 @@ static void apply_sources(struct desk *d, const struct cc_status *state)
     d->unavailable = FALSE;
     for (size_t i = 0; i < state->count; i++) {
         const struct cc_source_status *src = &state->sources[i];
-        char **s = g_new0(char *, observed_birth + 2);
+        char **s = g_new0(char *, overlapping_root + 2);
         s[kind] = g_strdup("source");
         s[uuid] = g_strdup(src->uuid);
         s[label] = g_strdup(src->label);
@@ -1488,6 +1494,12 @@ static void apply_sources(struct desk *d, const struct cc_status *state)
         s[original_root] = g_strdup(src->original);
         s[partial_metadata] = g_strdup_printf("%" G_GUINT64_FORMAT, (guint64)src->incomplete);
         s[saved_birth] = g_strdup_printf("%" G_GINT64_FORMAT, (gint64)src->expected.birth_ns);
+        if (src->overlap) {
+            const struct cc_source_status *other = state->sources + src->overlap - 1;
+            s[overlapping_root] = g_strdup_printf(
+                "Root overlaps %s (%.8s). These sources may share physical files.",
+                other->label, other->uuid);
+        }
         s[observed_birth] = g_strdup_printf("%" G_GINT64_FORMAT, (gint64)src->observed.birth_ns);
         g_ptr_array_add(d->sources, s);
     }
@@ -1810,12 +1822,17 @@ static void saved(struct desk *d, struct page *p, char **lines, const char *erro
  * byte except NUL, including line breaks and non-UTF-8 names. */
 static void save_marks(GKeyFile *key, const char *section, const struct page *p)
 {
+    gboolean whole = g_object_get_data(G_OBJECT(p->box), "whole-match") != NULL;
     if (!p->publication || !*p->publication ||
-        (!g_hash_table_size(p->marks) && !p->hidden_excluded))
+        (!whole && !g_hash_table_size(p->marks) && !p->hidden_excluded))
         return;
     if (p->hidden_excluded)
         g_key_file_set_uint64(key, section, "hidden-excluded", p->hidden_excluded);
     g_key_file_set_string(key, section, "marked-catalog", p->publication);
+    if (whole) {
+        cc_whole_save(key, section, p);
+        return;
+    }
     if (!g_hash_table_size(p->marks))
         return;
     g_autoptr(GString) packed = g_string_new(NULL);
@@ -1841,6 +1858,10 @@ static void restore_marks(GKeyFile *key, const char *section, struct page *p)
                            : s && g_strv_length(s) > publication_token ? s[publication_token]
                                                                        : NULL;
     if (!token || !*token || g_strcmp0(token, expected)) {
+        return;
+    }
+    if (cc_whole_restore(key, section, p)) {
+        replace(&p->publication, token);
         return;
     }
     if (p->type == statistics && p->usage_scope == MARKS) {

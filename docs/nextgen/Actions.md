@@ -54,6 +54,10 @@ The keys shown below describe the built-in layout or, in the historical appendix
 
 **Discover an action.** Open a project, source, folder, file, selection, result, virtual output or archive menu. Offer relevant actions in the same words as **Actions**. From the keyboard, focus that object, press `F2`, type the action name and choose it with the arrow keys and `Enter`. Show the subject and any reason the action is unavailable. For operations with a separate run, review or write step this opens the form only. The original `F9` text commands keep their meanings.
 
+Right-click a Files, Find, virtual output or archive row to act on it. With keyboard focus on the row use the Menu key or `Shift+F10`. The shortcut is reserved for row menus. Opening a menu preserves existing marks. **Toggle mark** acts on the indicated row, while **Review marked batch in plan** opens the batch review. In the virtual output, focus the item first to use **Move or rename** (`F6`) in Actions, or choose **New folder** (`F7`) for the current directory. These operations only edit the draft.
+
+**Known locations** in Preview and File Details has its own order. Choose catalog order, relative path, source name, oldest first or newest first. The sort covers all known paths for the content and returns to the first page. It leaves the order of the parent result list unchanged.
+
 Each result pairs an icon with its action name, keyboard shortcut where available and typed command. In Files or Find, `add` follows the same selection and review rules as `F5`. Use `stats` to inspect the active subject, including a preview, scan or archive. The `file` and `appearance` commands open their workspace tabs.
 
 On a source, `scan` focuses **Incremental scan** and `fullscan` focuses **Refresh and rehash all**. The `verify`, `verifyproject` and `verifyarchive` commands focus the corresponding database check. Inspect the target, then activate the focused button to start the operation.
@@ -203,7 +207,7 @@ The [Appearance tab](Workspace.md#appearance) previews changes across the worksp
 | ACT-57 | Reset UI scale | `Ctrl+0` | Appearance → Text scale → Reset to 100%. Keep pane and column preferences. |
 | ACT-58 | Set panel proportions | `Ctrl+Alt+L` | Layout → Group sizes. Drag splitters or edit the corresponding proportions. Show the affected groups before applying. |
 | ACT-59 | Reset panel layout | `Ctrl+Alt+0` | Layout → Reset proportions. Reset the current group sizes while keeping open tabs, saved layouts, UI scale and column widths. |
-| ACT-60 | Color scheme | `Ctrl+Alt+T` | Appearance → Colors and layout → Theme. Preview ten palettes with a default or custom accent. Set the divider width, border contrast, alternating rows and spacing separately. |
+| ACT-60 | Color scheme | `Ctrl+Alt+T` | Appearance → Colors and layout → Theme. Preview fourteen palettes with a default or custom accent. Set the divider width, border contrast, alternating rows and spacing separately. |
 | ACT-61 | Monospace font | `Ctrl+Alt+F` | Appearance → Text and fonts. Search installed monospace families and styles, preview the selected face and keep system and bundled fallbacks. |
 | ACT-62 | Set column width | `Ctrl+Alt+C` | File list → Columns → Width. Resize by dragging, adjust one width inline or choose Auto. Keep the affected column visible. |
 | ACT-63 | Fit columns to visible rows | `Ctrl+Alt+W` | File list → Columns → Fit visible rows. Fit headers and visible values only, including sort indicators. |

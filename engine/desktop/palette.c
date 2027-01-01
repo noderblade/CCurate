@@ -2,23 +2,6 @@
 #include "ui.h"
 #include <math.h>
 
-/* Presets, editor and portable files share the same ordered roles. */
-enum color_role {
-    role_bg,
-    role_surf,
-    role_line,
-    role_edge,
-    role_rose,
-    role_fg,
-    role_sub,
-    role_panel,
-    role_tab,
-    role_blue,
-    role_mint,
-    role_gold,
-    role_hover,
-    n_colors
-};
 G_STATIC_ASSERT(n_colors == G_N_ELEMENTS(((struct cc_custom_palette *)0)->colors));
 
 static const char *const names[] = {"bg",    "surf", "line", "edge", "rose", "fg",   "sub",
@@ -48,7 +31,18 @@ static const char *const presets[][n_colors] = {
      "#0a1714", "#95d3ff", "#89e7a9", "#ffce88", "#275042"},
     {"#faf8f3", "#fffefa", "#c3bdaf", "#746e62", "#9c2047", "#252422", "#55524a", "#eeece5",
      "#e4e0d9", "#184684", "#00624a", "#863c14", "#e5d8bb"},
+    /* Restore the four classic dark palettes. The lighter control edge
+     * and dark hover keep the same contrast rules as the custom editor. */
+    {"#1e1e2e", "#313244", "#585b70", "#9399b2", "#f38ba8", "#cdd6f4", "#a6adc8", "#181825",
+     "#11111b", "#cba6f7", "#a6e3a1", "#f9e2af", "#35364a"},
+    {"#1a1b26", "#24283b", "#565f89", "#8992b4", "#f7768e", "#c0caf5", "#a9b1d6", "#16161e",
+     "#11121a", "#7aa2f7", "#9ece6a", "#e0af68", "#283457"},
+    {"#282a36", "#343746", "#6272a4", "#949dbb", "#ff79c6", "#f8f8f2", "#b5b9d3", "#21222c",
+     "#191a21", "#bd93f9", "#50fa7b", "#f1fa8c", "#393b4e"},
+    {"#282828", "#3c3836", "#665c54", "#a89984", "#ff9381", "#ebdbb2", "#bdae93", "#1d2021",
+     "#181919", "#fabd2f", "#b8bb26", "#fecc72", "#3c3836"},
 };
+G_STATIC_ASSERT(G_N_ELEMENTS(presets) == CC_PRESET_COUNT);
 
 /* Accent text must contrast with the workspace, while action button fills
  * must contrast with white. Custom themes can choose their own text tones. */
@@ -59,6 +53,12 @@ static const char *const accents[][4] = {{"#a3d6ff", "#104b86", "#125096", "#175
 
 void cc_palette_buttons(const struct desk *d, GString *css)
 {
+    if (!d->accent && !d->custom_palette.enabled && d->palette >= 10)
+        g_string_append(css, ".cc button.primary:not(:disabled), .cc .brandbar "
+                             "{background:@blue;color:@tab;border-color:@blue;}"
+                             ".cc button.primary:not(:disabled):hover {background:@rose;}"
+                             ".cc button.primary:not(:disabled) .action-icon {color:@tab;}"
+                             ".cc button.primary:focus-visible {outline-color:@tab;}");
     if (!d->accent || d->accent > G_N_ELEMENTS(accents))
         return;
     const char *const *tones = accents[d->accent - 1];
@@ -78,12 +78,16 @@ static const char *base_color(const struct desk *d, guint role)
     return presets[d->palette][role];
 }
 
+const char *cc_palette_color(const struct desk *d, guint role)
+{
+    return d->custom_palette.enabled ? d->custom_palette.colors[role] : base_color(d, role);
+}
+
 char *cc_palette_css(const struct desk *d)
 {
     GString *css = g_string_new(NULL);
     for (guint i = 0; i < n_colors; ++i) {
-        const char *value =
-            d->custom_palette.enabled ? d->custom_palette.colors[i] : base_color(d, i);
+        const char *value = cc_palette_color(d, i);
         g_string_append_printf(css, "@define-color %s %s;", names[i], value);
     }
     return g_string_free(css, FALSE);

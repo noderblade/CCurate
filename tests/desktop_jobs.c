@@ -3,6 +3,7 @@
 #define main desktop_entry
 #include "../engine/desktop/main.c"
 #undef main
+#include "../engine/desktop/path_check.h"
 #ifdef G_OS_UNIX
 #include <sys/file.h>
 #endif
@@ -21,7 +22,7 @@ static void pump(const char *state)
 
 static void settle(void)
 {
-    while (desktop->busy || desktop->loading || desktop->restoring)
+    while (desktop->busy || desktop->loading || desktop->restoring || desktop->path_checks)
         pump("job completion");
 }
 
@@ -426,6 +427,8 @@ static void check_replacement(struct page *plan, const char *id)
     settle();
 }
 
+static struct page *choose_command(struct desk *d, gboolean typed, const char *query);
+
 static void check_virtual_edits(struct page *plan)
 {
     struct desk *d = plan->desk;
@@ -446,6 +449,15 @@ static void check_virtual_edits(struct page *plan)
     GtkWidget *folder = await_widget(plan, "›   Sorted", TRUE);
     GtkWidget *menu = gtk_widget_get_last_child(gtk_widget_get_parent(folder));
     g_assert_true(GTK_IS_MENU_BUTTON(menu));
+    gtk_widget_grab_focus(folder);
+    struct page *picker = choose_command(d, FALSE, "Move or rename");
+    g_assert_true(current(d, d->active) == plan);
+    GtkPopover *edit = gtk_menu_button_get_popover(GTK_MENU_BUTTON(menu));
+    g_assert_nonnull(edit);
+    g_assert_true(gtk_widget_get_visible(GTK_WIDGET(edit)));
+    gtk_menu_button_popdown(GTK_MENU_BUTTON(menu));
+    close_tab(NULL, picker);
+    show(d, output, NULL, side_group);
     gtk_widget_grab_focus(folder);
     g_assert_true(output_edit_key(d, GDK_KEY_F6));
     GtkWidget *popover = GTK_WIDGET(gtk_menu_button_get_popover(GTK_MENU_BUTTON(menu)));
@@ -804,7 +816,24 @@ static void check_home_shortcuts(struct desk *d, const char *target)
         g_assert_false(d->busy);
     }
     GtkWidget *open = home_form(d, "Open archive", "Inspect archive", target, NULL);
+    /* Even a cached path must go through the asynchronous check. An edit
+     * made before completion cancels the submitted intent, including when
+     * the user edits back to the original value or dismisses the form. */
     g_signal_emit_by_name(open, "clicked");
+    g_assert_cmpuint(d->path_checks, ==, 1);
+    GtkEditable *subject = g_object_get_data(G_OBJECT(open), "subject");
+    gtk_editable_set_text(subject, "/");
+    gtk_editable_set_text(subject, target);
+    settle();
+    g_assert_true(gtk_widget_get_visible(d->home));
+    g_signal_emit_by_name(open, "clicked");
+    g_assert_true(home_key(d, GDK_KEY_Escape, 0));
+    settle();
+    g_assert_true(gtk_widget_get_visible(d->home));
+    g_assert_null(g_object_get_data(G_OBJECT(d->home), "form-status"));
+    open = home_form(d, "Open archive", "Inspect archive", target, NULL);
+    g_signal_emit_by_name(open, "clicked");
+    settle();
     struct page *physical = current(d, d->active);
     g_assert_cmpint(physical->type, ==, archive);
     g_assert_cmpstr(d->project, ==, "");
@@ -912,7 +941,7 @@ static void check_preferences(struct desk *d)
     g_signal_emit_by_name(save, "clicked");
     settle();
     g_assert_true(g_hash_table_contains(d->searches, "folder;name"));
-    for (guint palette = 0; palette < 10; ++palette) {
+    for (guint palette = 0; palette < CC_PRESET_COUNT; ++palette) {
         d->palette = palette;
         theme(d);
         g_autoptr(GKeyFile) state = capture_layout(d, TRUE);
@@ -997,9 +1026,11 @@ static void check_reports(struct page *p)
     }
     const char *args[] = {d->cli, "report", d->project, "html", NULL};
     project_report(d, path, args);
+    settle();
     g_assert_false(d->busy);
     g_autofree char *bad_path = g_canonicalize_filename("one/report.html", NULL);
     project_report(d, bad_path, args);
+    settle();
     g_assert_false(d->busy);
     g_assert_false(g_file_test(bad_path, G_FILE_TEST_EXISTS));
     g_autofree char *bad = g_canonicalize_filename("invalid.html", NULL);
@@ -1550,6 +1581,8 @@ static void check_restored_hints(struct desk *d)
     g_assert_cmpuint(g_hash_table_size(d->stats), ==, d->sources->len);
 }
 
+static void check_large_marks(struct page *p);
+
 static void large_workspace(struct desk *d)
 {
     g_assert_cmpuint(d->sources->len, ==, 10);
@@ -1600,6 +1633,8 @@ static void large_workspace(struct desk *d)
     while (!current(d, main_group)->table) {
         pump("deferred folder");
     }
+    if (g_getenv("CC_TEST_LARGE_MARKS"))
+        check_large_marks(current(d, main_group));
     gtk_notebook_set_current_page(book, 15);
     struct page *focused = current(d, main_group);
     g_assert_null(g_object_get_data(G_OBJECT(focused->box), "deferred-view"));
@@ -1625,6 +1660,7 @@ static void large_workspace(struct desk *d)
 #include "statistics_ui.h"
 #include "wide_comparison.h"
 #include "manual_resume.h"
+#include "issues_ui.h"
 #include "archive_checks.h"
 #include "../engine/desktop/order_watch.h"
 
@@ -1797,17 +1833,20 @@ static void check_appearance_open(struct desk *d)
     settings = current(d, d->active);
     GObject *form = G_OBJECT(settings->box);
     gtk_spin_button_set_value(g_object_get_data(form, "grip"), 18);
+    gtk_spin_button_set_value(g_object_get_data(form, "scan-progress-ms"), 400);
     gtk_check_button_set_active(g_object_get_data(form, "stripes"), TRUE);
     gtk_check_button_set_active(g_object_get_data(form, "high-edges"), TRUE);
     gtk_drop_down_set_selected(g_object_get_data(form, "accent"), 2);
     g_signal_emit_by_name(g_object_get_data(form, "apply"), "clicked");
     g_assert_cmpuint(d->grip, ==, 18);
+    g_assert_cmpuint(d->scan_progress_ms, ==, 400);
     g_assert_true(d->stripes && d->high_edges);
     g_assert_cmpuint(d->accent, ==, 2);
     g_autoptr(GKeyFile) saved = capture_layout(d, TRUE);
     restore_appearance(d, original);
     restore_appearance(d, saved);
     g_assert_cmpuint(d->grip, ==, 18);
+    g_assert_cmpuint(d->scan_progress_ms, ==, 400);
     g_assert_true(d->stripes && d->high_edges);
     g_assert_cmpuint(d->accent, ==, 2);
     restore_appearance(d, original);
@@ -1977,6 +2016,7 @@ static gboolean exercise(gpointer data)
     click(queue, "Check target");
     click(queue, "Start or resume copy");
     settle();
+    check_issue_pages(queue, target);
     click(queue, "Verify migration");
     settle();
     await_widget(queue, "All approved placements verified", FALSE);
@@ -2077,10 +2117,11 @@ static gboolean exercise(gpointer data)
     g_assert_cmpstr(gtk_editable_get_text(subtree), ==, "private-000");
     g_assert_cmpstr(gtk_editable_get_text(g_object_get_data(G_OBJECT(physical->box), "source")),
                     ==, bound_source);
-    g_assert_false(cc_separate_destination(d, a, TRUE));
+    g_auto(GStrv) roots = cc_source_paths(d);
+    g_assert_false(cc_separate_destination(roots, a, TRUE));
     g_autofree char *project_parent = g_path_get_dirname(a);
-    g_assert_false(cc_separate_destination(d, project_parent, TRUE));
-    g_assert_true(cc_separate_destination(d, target, TRUE));
+    g_assert_false(cc_separate_destination(roots, project_parent, TRUE));
+    g_assert_true(cc_separate_destination(roots, target, TRUE));
     check_restore(physical, target);
     gtk_expander_set_expanded(g_object_get_data(G_OBJECT(physical->box), "archive-index"), FALSE);
     click(physical, "Inspect physical archive");

@@ -1,3 +1,5 @@
+#include "chart_style.h"
+#include "statistics.h"
 #include "usage.h"
 #include <math.h>
 
@@ -14,7 +16,7 @@ struct branch {
     GPtrArray *children;
     guint level;
     guint64 size, count, value, distinct, pending, branches;
-    double shade[3];
+    guint index;
     /* Radial bounds are (start, end, inner, outer). */
     double a, b, c, d;
     gboolean drawn;
@@ -27,11 +29,7 @@ struct chart {
     GtkSizeGroup *columns[6];
     double x, y, radius, step;
     guint depth;
-};
-
-static const double colors[][3] = {
-    {.30, .80, .71}, {.97, .68, .33}, {.39, .65, .95}, {.83, .60, .94},
-    {.91, .39, .50}, {.63, .79, .34}, {.29, .71, .85}, {.95, .51, .28},
+    struct cc_chart_style style;
 };
 
 static void free_branch(gpointer data)
@@ -83,14 +81,8 @@ static struct branch *append(struct chart *view, struct branch *parent, char **f
     if (parent) {
         v->level = parent->level + 1;
         view->depth = MAX(view->depth, v->level);
-        guint index = parent->children->len;
+        v->index = parent->children->len;
         g_ptr_array_add(parent->children, v);
-        for (guint i = 0; i < 3; ++i) {
-            double base = colors[index % G_N_ELEMENTS(colors)][i];
-            v->shade[i] = parent->level
-                              ? (index & 1 ? .75 * parent->shade[i] : .77 * parent->shade[i] + .23)
-                              : base;
-        }
         char **s = lookup(view->tab->desk, fields[3]);
         const char *path = fields[4];
         const char *end = strrchr(path, '/');
@@ -116,15 +108,31 @@ static struct branch *append(struct chart *view, struct branch *parent, char **f
     return v;
 }
 
+static GdkRGBA branch_color(const struct cc_chart_style *style, const struct branch *item)
+{
+    if (!item->parent || !item->parent->level)
+        return cc_chart_series(style, item->index);
+    GdkRGBA parent = branch_color(style, item->parent);
+    return cc_chart_mix(parent, style->color[item->index & 1 ? role_fg : role_tab], .2);
+}
+
 static void shade(cairo_t *cr, struct branch *item)
 {
-    cairo_set_source_rgb(cr, item->shade[0], item->shade[1], item->shade[2]);
+    const struct cc_chart_style *style = &item->chart->style;
+    GdkRGBA color = branch_color(style, item);
+    if (item->chart->hover == item)
+        color = cc_chart_mix(color, style->color[role_fg], .35);
+    gdk_cairo_set_source_rgba(cr, &color);
 }
 
 static void paint_key(GtkDrawingArea *widget, cairo_t *cr, int width, int height, gpointer data)
 {
     (void)widget;
-    shade(cr, data);
+    struct branch *v = data;
+    struct cc_chart_style style;
+    cc_chart_theme(&style, v->chart->tab->desk);
+    GdkRGBA color = branch_color(&style, v);
+    gdk_cairo_set_source_rgba(cr, &color);
     cairo_rectangle(cr, 0, (height - width) / 2., width, width);
     cairo_fill(cr);
 }
@@ -137,22 +145,6 @@ static void paint_arc(struct chart *view, cairo_t *cr, double start, double end,
     cairo_arc_negative(cr, view->x, view->y, inner, end, start);
     cairo_close_path(cr);
     cairo_fill(cr);
-}
-
-static void paint_label(cairo_t *cr, const char *text, double x, double y, double width, int size)
-{
-    g_autoptr(PangoLayout) layout = pango_cairo_create_layout(cr);
-    g_autoptr(PangoFontDescription) font = pango_font_description_new();
-    pango_font_description_set_family(font, "Sans");
-    pango_font_description_set_absolute_size(font, size * PANGO_SCALE);
-    pango_font_description_set_weight(font, PANGO_WEIGHT_SEMIBOLD);
-    pango_layout_set_font_description(layout, font);
-    pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
-    pango_layout_set_width(layout, (int)width * PANGO_SCALE);
-    pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
-    pango_layout_set_text(layout, text, -1);
-    cairo_move_to(cr, x - width / 2., y - size * .65);
-    pango_cairo_show_layout(cr, layout);
 }
 
 static void clear_geometry(struct branch *v)
@@ -170,10 +162,6 @@ static void sector(struct chart *view, cairo_t *cr, struct branch *v)
     v->d = v->c + band;
     shade(cr, v);
     paint_arc(view, cr, v->a, v->b, v->c, v->d);
-    if (view->hover == v) {
-        cairo_set_source_rgba(cr, 1, 1, 1, .34);
-        paint_arc(view, cr, v->a, v->b, v->c, v->d);
-    }
 }
 
 static void block(struct chart *view, cairo_t *cr, struct branch *v)
@@ -181,15 +169,21 @@ static void block(struct chart *view, cairo_t *cr, struct branch *v)
     shade(cr, v);
     cairo_rectangle(cr, v->a, v->b, v->c, v->d);
     cairo_fill(cr);
-    if (view->hover == v) {
-        cairo_set_source_rgba(cr, 1, 1, 1, .35);
-        cairo_rectangle(cr, v->a, v->b, v->c, v->d);
-        cairo_fill(cr);
-    }
-    if (v->c > 65 && v->d > 25) {
-        cairo_set_source_rgb(cr, .04, .08, .11);
-        paint_label(cr, v->name, v->a + v->c / 2, v->b + (v->children->len ? 12 : v->d / 2),
-                    v->c - 10, 12);
+    double z = view->style.zoom;
+    if (v->c > 65 * z && v->d > 25 * z) {
+        /* Repeated nesting changes the fill, so keep a stable label surface. */
+        const GdkRGBA *c = view->style.color;
+        double y = v->b + (v->children->len ? 12 * z : v->d / 2);
+        double width = v->c - 10 * z;
+        if (v->level > 1) {
+            gdk_cairo_set_source_rgba(cr, &c[role_tab]);
+            cairo_rectangle(cr, v->a + 4 * z, y - 9 * z, width + 2 * z, 18 * z);
+            cairo_fill(cr);
+            gdk_cairo_set_source_rgba(cr, &c[role_fg]);
+        } else {
+            gdk_cairo_set_source_rgba(cr, &c[role_tab]);
+        }
+        cc_chart_label(view->canvas, cr, v->name, v->a + v->c / 2, y, width, 12 * z);
     }
 }
 
@@ -203,13 +197,14 @@ static void draw_children(struct chart *view, cairo_t *cr, struct branch *parent
     }
     gboolean map = view->tab->usage_treemap;
     double inset = map && parent->level ? 3 : 0;
-    double top = inset && parent->c > 65 && parent->d > 25 ? 23 : inset;
+    double z = view->style.zoom;
+    double top = inset && parent->c > 65 * z && parent->d > 25 * z ? 23 * z : inset;
     double x = parent->a + inset, y = parent->b + top;
     double w = parent->c - 2 * inset, h = parent->d - inset - top;
     if (map && (w < 1 || h < 1)) {
         return;
     }
-    cairo_set_source_rgb(cr, .31, .35, .39);
+    gdk_cairo_set_source_rgba(cr, &view->style.color[role_edge]);
     if (map) {
         cairo_rectangle(cr, x, y, w, h);
         cairo_fill(cr);
@@ -253,7 +248,7 @@ static void draw(GtkDrawingArea *canvas, cairo_t *cr, int width, int height, gpo
 {
     struct chart *view = data;
     struct branch *base = view->root;
-    (void)canvas;
+    cc_chart_theme(&view->style, view->tab->desk);
     view->x = width * .5;
     view->y = height * .5;
     view->radius = MAX(1., MIN(width, height) * .475);
@@ -266,7 +261,7 @@ static void draw(GtkDrawingArea *canvas, cairo_t *cr, int width, int height, gpo
     } else {
         base->a = -G_PI_2;
         base->b = base->a + 2 * G_PI;
-        cairo_set_source_rgb(cr, .11, .16, .21);
+        gdk_cairo_set_source_rgba(cr, &view->style.color[role_tab]);
         cairo_arc(cr, view->x, view->y, view->radius * .31, 0, 2 * G_PI);
         cairo_fill(cr);
     }
@@ -275,8 +270,9 @@ static void draw(GtkDrawingArea *canvas, cairo_t *cr, int width, int height, gpo
         g_autofree char *value = view->tab->usage_measure == 1
                                      ? g_strdup_printf("%" G_GUINT64_FORMAT " files", base->count)
                                      : g_format_size_full(base->size, G_FORMAT_SIZE_IEC_UNITS);
-        cairo_set_source_rgb(cr, .91, .94, .96);
-        paint_label(cr, value, view->x, view->y, view->radius * .58, 12);
+        gdk_cairo_set_source_rgba(cr, &view->style.color[role_fg]);
+        cc_chart_label(GTK_WIDGET(canvas), cr, value, view->x, view->y, view->radius * .58,
+                       12 * view->style.zoom);
     }
 }
 
@@ -652,6 +648,8 @@ static void menu_action(GtkWidget *button, gpointer data)
 static void menu_item(GtkWidget *box, const char *title, struct page *p, guint key)
 {
     GtkWidget *item = action(box, title, "link", G_CALLBACK(menu_action), p);
+    const char *binding = key == GDK_KEY_F3 ? "F3" : key == GDK_KEY_w ? "Ctrl+Alt+W" : "Ctrl+Alt+L";
+    cc_shortcut_hint(p->desk, item, title, binding, CC_HINT_SUFFIX);
     g_object_set_data(G_OBJECT(item), "key", GUINT_TO_POINTER(key));
 }
 
@@ -674,10 +672,10 @@ static void columns(struct chart *view, GtkWidget *box)
         g_object_set_data(G_OBJECT(toggle), "index", GUINT_TO_POINTER(i));
         g_signal_connect(toggle, "toggled", G_CALLBACK(visible_changed), view);
     }
-    menu_item(body, "Fit visible rows    Ctrl+Alt+W", p, GDK_KEY_w);
-    menu_item(body, "Cycle split    Ctrl+Alt+L", p, GDK_KEY_l);
+    menu_item(body, "Fit visible rows", p, GDK_KEY_w);
+    menu_item(body, "Cycle split", p, GDK_KEY_l);
     if (!tree_actions(p))
-        menu_item(body, "Reveal in Files or output    F3", p, GDK_KEY_F3);
+        menu_item(body, "Reveal in Files or output", p, GDK_KEY_F3);
 }
 
 static void populate(struct branch *parent, GtkWidget *box);
@@ -737,6 +735,7 @@ static void populate(struct branch *parent, GtkWidget *box)
             }
         }
         GtkWidget *swatch = put(line, gtk_drawing_area_new(), NULL);
+        gtk_widget_add_css_class(swatch, "usage-key");
         gtk_widget_set_size_request(swatch, 10, 12);
         gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(swatch), paint_key, v, NULL);
         g_autofree char *name =
@@ -806,8 +805,8 @@ static void controls(struct chart *view, GtkWidget *nav)
     GtkWidget *menu = gtk_popover_new();
     cc_menu_content(menu, choices);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(picker), menu);
-    GtkWidget *reverse =
-        action(choices, "Reverse    Ctrl+Shift+S", "border", G_CALLBACK(order_click), p);
+    GtkWidget *reverse = action(choices, "Reverse", "border", G_CALLBACK(order_click), p);
+    cc_shortcut_hint(p->desk, reverse, "Reverse", "Ctrl+Shift+S", CC_HINT_SUFFIX);
     g_object_set_data(G_OBJECT(reverse), "order",
                       GUINT_TO_POINTER(order | ((p->sort_key ^ REVERSE_ORDER) & REVERSE_ORDER)));
     columns(view, nav);
@@ -866,6 +865,10 @@ void cc_usage_render_tree(struct page *p, char **lines)
         levels[level] = append(view, levels[level - 1], g_steal_pointer(&r));
     }
     summary(view);
+    if (!tree_actions(p)) {
+        char **r = view->root->fields;
+        cc_capacity_scope(p, p->content, number(r[3]), number(r[5]), number(r[6]), TRUE);
+    }
     GtkWidget *container = column(p->content, 10);
     g_object_set_data_full(G_OBJECT(container), "chart", view, free_chart);
     GtkWidget *split = put(container, gtk_paned_new(GTK_ORIENTATION_HORIZONTAL), NULL);
@@ -874,6 +877,7 @@ void cc_usage_render_tree(struct page *p, char **lines)
     gtk_widget_set_size_request(split, 370, 340);
     gtk_widget_set_vexpand(split, TRUE);
     view->canvas = gtk_drawing_area_new();
+    gtk_widget_add_css_class(view->canvas, "usage-canvas");
     gtk_widget_set_size_request(view->canvas, 175, 280);
     gtk_widget_set_cursor_from_name(view->canvas, "pointer");
     gtk_paned_set_start_child(GTK_PANED(split), view->canvas);
@@ -899,7 +903,14 @@ void cc_usage_render_tree(struct page *p, char **lines)
     populate(view->root, table);
     caption(container, "sub",
             "Select a folder to zoom or a file for its locations. Gray includes hidden siblings. "
-            "Areas use %s.    Ctrl+D  Details    %s    Alt+Left  Back",
-            p->usage_measure == 1 ? "file counts" : "logical bytes",
-            tree_actions(p) ? "Enter  Inspect" : "Ctrl+Enter  Reveal");
+            "Areas use %s.",
+            p->usage_measure == 1 ? "file counts" : "logical bytes");
+    GtkWidget *tips = row(container, 12);
+    cc_shortcut_hint(p->desk, caption(tips, "sub", "%s", ""), "Details", "Ctrl+D", CC_HINT_PREFIX);
+    if (tree_actions(p))
+        caption(tips, "sub", "Enter    Inspect");
+    else
+        cc_shortcut_hint(p->desk, caption(tips, "sub", "%s", ""), "Reveal", "Ctrl+Enter",
+                         CC_HINT_PREFIX);
+    cc_shortcut_hint(p->desk, caption(tips, "sub", "%s", ""), "Back", "Alt+Left", CC_HINT_PREFIX);
 }

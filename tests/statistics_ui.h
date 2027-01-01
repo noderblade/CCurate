@@ -117,6 +117,14 @@ static void check_grouped_usage(struct desk *d)
     await_widget(p, "alias", TRUE);
     g_assert_null(find_widget(p->content, "original", TRUE));
     check_usage_report(p);
+    d->active = main_group;
+    cc_statistics_open(p);
+    struct page *chart_stats = current(d, side_group);
+    g_assert_true(chart_stats->pinned);
+    GtkWidget *file_count = await_widget(chart_stats, "File paths", TRUE);
+    GtkWidget *count = gtk_widget_get_next_sibling(file_count);
+    g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(count)), ==, "1");
+    close_tab(NULL, chart_stats);
     close_tab(NULL, p);
     d->active = main_group;
     p = cc_new_tab(d, usage, NULL, side_group);
@@ -197,6 +205,25 @@ static void check_statistics(struct desk *d)
     g_assert_cmpint(drill->type, ==, statistics);
     g_assert_true(drill->pinned);
     await_widget(drill, "Primary    /    original", TRUE);
+    d->active = side_group;
+    GtkWidget *contribution = find_widget(drill->actions, "Contribution", TRUE);
+    g_assert_nonnull(contribution);
+    g_signal_emit_by_name(contribution, "clicked");
+    struct page *delta = current(d, main_group);
+    g_assert_true(delta->pinned);
+    await_widget(delta, "Groups gaining a second source", TRUE);
+    GtkWidget *scope = gtk_widget_get_first_child(delta->summary);
+    while (scope && !g_object_get_data(G_OBJECT(scope), "capacity-scope"))
+        scope = gtk_widget_get_next_sibling(scope);
+    g_assert_true(GTK_IS_EXPANDER(scope));
+    gtk_expander_set_expanded(GTK_EXPANDER(scope), TRUE);
+    await_widget(delta, "MINIMUM FILE DATA", FALSE);
+    d->active = main_group;
+    click(delta, "Additional names");
+    struct page *names = current(d, side_group);
+    await_widget(names, "Primary    /    original", TRUE);
+    close_tab(NULL, names);
+    close_tab(NULL, delta);
     close_tab(NULL, drill);
 
     struct page *src = cc_new_tab(d, files, second[uuid], main_group);
@@ -224,6 +251,14 @@ static void check_statistics(struct desk *d)
     g_assert_false(tab->pinned);
     await_widget(tab, "Child name contains", FALSE);
     await_widget(tab, "Shared groups", TRUE);
+    GtkWidget *inspect = find_widget(tab->actions, "Usage", TRUE);
+    g_assert_nonnull(inspect);
+    g_signal_emit_by_name(inspect, "clicked");
+    struct page *filtered = current(d, main_group);
+    g_assert_cmpint(filtered->type, ==, usage);
+    await_widget(filtered, "6 logical bytes", FALSE);
+    g_assert_cmpstr(cc_usage_child(filtered), ==, "alias");
+    close_tab(NULL, filtered);
     d->active = side_group;
     click(tab, "Shared groups");
     drill = current(d, main_group);

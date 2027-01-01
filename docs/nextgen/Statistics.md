@@ -17,6 +17,25 @@ Click a nonzero row to open its contributors in a separate pinned tab. Pages con
 
 Logical bytes include repeated, empty and unverified files. Distinct content, sharing and plan coverage use verified nonempty content with matching length and SHA-512. An empty marker has its own placement identity. Unknown paths never count as duplicates. Coverage elsewhere describes matching bytes on another source. It does not imply a matching directory structure, donor eligibility or a readable copy. Missing catalogs make the observed counts partial.
 
+## Moving between Statistics and Disk Usage
+
+Choose **Usage** on a Statistics summary for the project, a source, folder, entry, selected sources, marks, search, comparison results or virtual output. The new tab carries the applied filter and selection. Its **Report** menu exports the complete measured scope. From a chart, press **Ctrl+Alt+B** to open pinned statistics for the current folder or open bucket. Tree depth and pagination do not limit this calculation. A chart measures file paths, so its Statistics panel omits the directory count. Source sharing uses the project catalogs.
+
+## Source contribution
+
+Choose **Contribution** in a source's Statistics tab to compare that source with all other linked catalogs. In **Compare**, choose **Select sources**, apply the selection, then choose **Contribution** beside the source to evaluate it against the other checked sources only. The new panel keeps this choice when sources are added later.
+
+- **New distinct groups** and **Previously known groups** partition the source's verified nonempty content. Add **Local repeats** and the unverified lengths to recover logical bytes. Empty files have zero length.
+- **Groups gaining a second source** had exactly one other source in the comparison. Two aliases on one disk still provide only one source.
+- **Locations of known content** counts every path on the evaluated source whose content already occurs in the reference set. **New relative paths** counts those paths whose exact relative spelling was absent there for the same content. **Additional names** counts each new basename once per content group. Comparisons preserve case and raw filename bytes.
+- Select a row to inspect the contributing paths. A basename row links to one example. Additional names, relative paths and second-source coverage can overlap. Their byte counts do not increase the distinct total. Unverified files can change the observed overlap. Locate missing selected catalogs before running the comparison.
+
+## Capacity for a selected scope
+
+In **Capacity Planner**, use **Select sources** to size the union of the checked catalogs. In a Statistics summary or a Disk Usage tree or grouping, expand **Capacity Planner for this scope**. The calculator uses the complete scope, including pages outside the current view. It counts verified nonempty content once for the lower bound. The upper bound adds unverified lengths when the inventory is complete. **Current plan** always refers to the project. Changing drive units, overhead or free-space reserve only updates the estimate.
+
+**Mark all matching results** in Files or Find also works in Statistics and Disk Usage. Both follow the applied query and exclude individual paths you cleared. A selected directory contributes its descendants to storage measurements. A changed project publication invalidates the captured selection. A selection that depends on a live destination check must be made again after reopening the workspace.
+
 ## Checking project and archive coverage
 
 Use [Coverage](Planning.md#coverage-for-a-project-source-or-folder) to compare saved decisions with a live archive for a project, source or folder. A Statistics panel describes its own scope. An observed occurrence elsewhere, a match in the plan and an actual verified archive file answer different questions. Coverage lists the original names and metadata still missing even when duplicate bytes have already been verified.
@@ -35,6 +54,10 @@ These checks are dated observations in the current panel. Changing the subject o
 
 ```sh
 ccurate scope project.ccp --statistics summary 0 project
+ccurate scope project.ccp --statistics summary 0 chart - "" extension all .jpg sources "$A" "$B"
+ccurate scope project.ccp --statistics summary 0 contribution "$A" "$B" "$C"
+ccurate scope project.ccp --statistics new-names 0 contribution "$A" "$B" "$C"
+ccurate scope project.ccp --statistics summary 0 matches --except 1 "$A:Photos/skip.jpg" search "? ext:jpg"
 ccurate scope project.ccp --statistics shared 0 source "$A"
 ccurate scope project.ccp --statistics elsewhere 0 folder "$A" Photos "" eligible
 ccurate scope project.ccp --statistics planned 0 selection "$A" Folder "$B" file

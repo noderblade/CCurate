@@ -14,9 +14,16 @@ enum subject {
     PLAN,
     ARCHIVE,
     COMPARED,
+    CONTRIBUTION,
+    MARKED_RESULTS,
+    CHART_SCOPE,
     N_SUBJECTS
 };
 
+void cc_contribution_button(GtkWidget *box, struct page *p, const char *id);
+void cc_capacity_scope(struct page *p, GtkWidget *box, guint64 unique_bytes, guint64 extra,
+                       guint64 count, gboolean known);
+GtkWidget *cc_statistics_link(struct desk *d, const char *id, const char *key, const char *value);
 void cc_statistics_units(struct desk *d, GtkWidget *line);
 void cc_statistics_overlap(struct desk *d, char **source, const struct cc_overlap_row *shared);
 void cc_statistics_display(struct desk *d, struct page *p, char **lines, const char *error);

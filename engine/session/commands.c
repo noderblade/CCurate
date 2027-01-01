@@ -1,3 +1,4 @@
+#include "ccurate/folders.h"
 #include "ccurate/binding.h"
 #include "internal.h"
 #include "../project/job.h"
@@ -582,6 +583,8 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         rc = cc_prefer(p, v[0], v[1], v[2], err);
     else if (is("prefer-many") && n >= 3 && n % 3 == 0)
         rc = cc_prefer_many(p, n / 3, v, err);
+    else if (is("review") && n && !strcmp(v[0], "--matches"))
+        rc = cc_review_selected(p, n - 1, v + 1, err);
     else if (is("set-goal") || is("review") || is("reject") || is("tag") || is("collection"))
         rc = cc_decide(p, op, n, v, err);
     else if ((initial && n >= 4) || (is("attach") && n == 1)) {
@@ -630,7 +633,8 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
     } else if (is("validate") && !n) {
         /* Validation owns a private project. Discard captured facts on return. */
         return cc_validate_plan(p, err);
-    } else if (is("approve") && !n) {
+    } else if (is("approve") && (!n || (n == 1 && !strcmp(v[0], "--local-owner")))) {
+        cc_active_job->local_owner = n != 0;
         rc = cc_plan_run(p, NULL, err);
     } else if ((is("preflight") || is("execute")) && n == 1) {
         if (!p->approved)
@@ -954,11 +958,14 @@ int cc_run(struct cc_job *job, int argc, char **argv, struct cc_error *err)
     if (!job || cc_active_job)
         return cc_fail(err, "Invalid nested job");
     cc_listing_clear(job->listing);
+    cc_folder_page_clear(job->folders);
     cc_active_job = job;
     cc_stop_token = job->cancel;
     int rc = dispatch(argc, argv, err);
-    if (rc)
+    if (rc) {
         cc_listing_clear(job->listing);
+        cc_folder_page_clear(job->folders);
+    }
     for (size_t i = 0; i < locks.len; ++i)
         close(locks.fds[i]);
     free(locks.fds);

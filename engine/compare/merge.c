@@ -779,8 +779,14 @@ int cc_combinations(struct cc_project *p, int n, char **ids, uint64_t offset, ui
 }
 int cc_visit_members(struct cc_project *p, cc_member_fn visit, void *ctx, struct cc_error *err)
 {
+    return cc_visit_scope_members(p, 0, NULL, visit, ctx, err);
+}
+
+int cc_visit_scope_members(struct cc_project *p, int n, char **ids, cc_member_fn visit, void *ctx,
+                           struct cc_error *err)
+{
     struct group_filter filter = {.member = visit};
-    return merge(p, 0, NULL, 0, UINT64_MAX, NULL, ctx, false, &filter, NULL, err);
+    return merge(p, n, ids, 0, UINT64_MAX, NULL, ctx, false, &filter, NULL, err);
 }
 
 int cc_scope_totals(struct cc_project *p, int n, char **ids, struct cc_totals *out,

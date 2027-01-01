@@ -3,6 +3,14 @@
 #include "ui.h"
 
 gboolean cc_visible_selection(const struct page *p);
+GStrv cc_plain_scope(const struct page *p);
+guint cc_whole_excluded(const struct page *p);
+guint64 cc_whole_count(const struct page *p);
+gboolean cc_whole_active(const struct page *p, const char *path);
+void cc_whole_toggle(struct page *p, const char *path, gboolean active);
+gboolean cc_whole_valid(struct page *p);
+void cc_whole_save(GKeyFile *key, const char *section, const struct page *p);
+gboolean cc_whole_restore(GKeyFile *key, const char *section, struct page *p);
 GStrv cc_result_scope(const struct page *p);
 gboolean cc_result_applied(struct page *p);
 void cc_mark_matches(GtkWidget *button, gpointer data);

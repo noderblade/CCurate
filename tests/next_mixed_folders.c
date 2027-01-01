@@ -89,7 +89,7 @@ static int pages(struct cc_catalog *catalog, struct cc_error *err)
         rc = cc_fail(err, "Unexpected cache miss or incomplete directory output");
     cc_active_job = NULL;
     cc_directory_clear(&cache);
-    free(p.index);
+    cc_scratch_clear(&p.key_table);
     return rc;
 }
 

@@ -56,7 +56,7 @@ static int verify_one(const struct cc_source *s, const struct cc_entry *e, struc
     struct stat before, after;
     struct cc_key observed;
     bool ok = fd >= 0 && !fstat(fd, &before) && S_ISREG(before.st_mode) &&
-              (!flock(fd, LOCK_SH | LOCK_NB) || errno == ENOTSUP || errno == ENOSYS) &&
+              cc_read_guard(fd) &&
               (uint64_t)before.st_size == e->key.size && !cc_hash_fd(fd, &observed, err) &&
               !cc_key_cmp(&observed, &e->key);
     int check = ok ? cc_open_input(dir, e->path) : -1;

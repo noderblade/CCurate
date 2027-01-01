@@ -39,7 +39,10 @@ def destination():
     before = Path('p').read_bytes()
     run('validate', 'p')
     assert before == Path('p').read_bytes()
+    run('approve', 'p', '--local-owner')
+    assert 'Local ownership for 1 outputs' in run('preflight', 'p', 'out')
     run('approve', 'p')
+    assert 'Local ownership for 1 outputs' in run('preflight', 'p', 'out')
     token = reviewed()
     Path('out').rename('original')
     Path('out').mkdir()
@@ -70,6 +73,16 @@ def destination():
     check(planned=(1, 4), verified=(1, 4))
     Path('out/extra').write_bytes(b'extra')
     check(expected=2, planned=(1, 4), verified=(1, 4), unexpected=(1, 5))
+    extra = [Path(f'out/broken-{i}\t%') for i in range(129)]
+    for file in extra:
+        file.touch()
+    issues = [line.split('\t') for line in run('verify-migration', 'p', 'out', '--issues',
+                                              expected=2).splitlines() if line.startswith('issue\t')]
+    assert len(issues) == 130 and all(len(row) == 4 for row in issues)
+    assert {unquote_to_bytes(row[2]) for row in issues} == {
+        os.fsencode(file.name) for file in extra + [Path('extra')]}
+    for file in extra:
+        file.unlink()
     Path('out/extra').unlink()
     result.write_bytes(b'fake')
     check(expected=2, planned=(1, 4), mismatch=(1, 4))

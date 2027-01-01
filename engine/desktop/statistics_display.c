@@ -1,4 +1,5 @@
 #include "statistics.h"
+#include "usage.h"
 
 /* Each summary category links to the same worker query and predicate, with a
  * bounded page of contributing paths. Group rows use one representative. */
@@ -18,7 +19,10 @@ static const struct {
                {"folders", "Folders"},
                {"attributes", "Partial metadata"},
                {"eligible", "Non-rejected paths"},
-               {"placed", "Paths covered by plan"}};
+               {"placed", "Paths covered by plan"},
+               {"second", "Groups gaining a second source"},
+               {"new-paths", "New relative paths"},
+               {"new-names", "Additional names"}};
 
 guint cc_statistics_index(const char *key)
 {
@@ -286,6 +290,16 @@ static void metric_row(GtkWidget *box, struct page *p, char **r, gboolean partia
 {
     const char *name = !strcmp(r[1], "exclusive") && partial ? "Seen on one available source"
                                                              : cc_statistics_metric(r[1]);
+    if (p->usage_scope == CONTRIBUTION) {
+        if (!strcmp(r[1], "shared"))
+            name = "Previously known groups";
+        else if (!strcmp(r[1], "exclusive") && !partial)
+            name = "New distinct groups";
+        else if (!strcmp(r[1], "elsewhere"))
+            name = "Locations of known content";
+        else if (!strcmp(r[1], "repeats"))
+            name = "Local repeats";
+    }
     GtkWidget *line = row(box, 8);
     GtkWidget *b = stretch(action(line, name, "link", G_CALLBACK(cc_statistics_drill), p));
     g_object_set_data(G_OBJECT(b), "metric", GUINT_TO_POINTER(cc_statistics_index(r[1])));
@@ -320,7 +334,8 @@ void cc_statistics_display(struct desk *d, struct page *p, char **lines, const c
     g_auto(GStrv) entry = NULL;
     guint64 total = 0;
     gboolean partial = FALSE, unresolved = FALSE;
-    gboolean narrowed = p->usage_scope == SOURCES || p->usage_scope == COMPARED;
+    gboolean narrowed =
+        p->usage_scope == SOURCES || p->usage_scope == COMPARED || p->usage_scope == CONTRIBUTION;
     GtkWidget *sources = column(NULL, 4);
     for (char **line = lines; *line; ++line) {
         if (g_str_has_prefix(*line, "complete\t")) {
@@ -350,7 +365,10 @@ void cc_statistics_display(struct desk *d, struct page *p, char **lines, const c
             }
         }
     }
-    if (p->usage_scope == PLAN) {
+    g_auto(GStrv) chart = p->usage_scope == CHART_SCOPE ? cc_captured_matches(p) : NULL;
+    gboolean planned_scope =
+        p->usage_scope == PLAN || (chart && g_strv_length(chart) >= 7 && !strcmp(chart[6], "plan"));
+    if (planned_scope) {
         caption(box, "sub", "%s plan    /    placement totals only",
                 d->approved ? "Approved" : "Draft");
     } else {
@@ -382,9 +400,10 @@ void cc_statistics_display(struct desk *d, struct page *p, char **lines, const c
     } else if (file) {
         file_info(box, p, entry, lines, states);
     } else {
-        if (p->usage_scope != PLAN) {
+        if (!planned_scope) {
             caption(box, "sub", "Content coverage only. Folder layout and live copies unchecked.");
         }
+        guint64 unique_bytes = 0, unverified = 0, count = 0;
         GtkWidget *head = row(box, 8);
         stretch(caption(head, "small", "OPEN CONTRIBUTING ROWS"));
         caption(head, "small", "COUNT             SIZE");
@@ -392,13 +411,20 @@ void cc_statistics_display(struct desk *d, struct page *p, char **lines, const c
             if (g_str_has_prefix(*line, "metric\t")) {
                 g_auto(GStrv) r = fields(*line, 4);
                 if (r) {
+                    if (!strcmp(r[1], "distinct"))
+                        unique_bytes = g_ascii_strtoull(r[3], NULL, 10);
+                    if (!strcmp(r[1], "pending")) {
+                        count = g_ascii_strtoull(r[2], NULL, 10);
+                        unverified = g_ascii_strtoull(r[3], NULL, 10);
+                    }
                     metric_row(box, p, r, partial || unresolved);
                 }
             }
         }
+        cc_capacity_scope(p, box, unique_bytes, unverified, count, !partial || planned_scope);
     }
     put(box, sources, NULL);
-    if (p->usage_scope != PLAN) {
+    if (!planned_scope) {
         caption(box, "sub", "Mounted means the source root matched when checked.");
     }
 }

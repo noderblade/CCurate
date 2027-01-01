@@ -1,10 +1,11 @@
-#include "directory.h"
 #include "../project/portable.h"
-#include "selection.h"
-#include "ccurate/manual.h"
 #include "ccurate/embedded.h"
+#include "ccurate/manual.h"
+#include "directory.h"
 #include "internal.h"
 #include "search.h"
+#include "selection.h"
+#include "usage_groups.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -370,8 +371,7 @@ static void attribute_details(const struct cc_entry *e)
         }
         fputs("attribute\tbinary\t", cc_output());
         embedded_bytes(field.name, field.name_size);
-        fprintf(cc_output(), "\t%zu bytes%s\t", field.size,
-                field.size > 256 ? " in catalog" : "");
+        fprintf(cc_output(), "\t%zu bytes%s\t", field.size, field.size > 256 ? " in catalog" : "");
         if (field.size <= 256) {
             for (size_t i = 0; i < field.size; ++i) {
                 fprintf(cc_output(), "%02x", (unsigned)field.data[i]);
@@ -387,7 +387,7 @@ static void embedded_details(const struct cc_entry *e)
     if (e->kind != CC_FILE)
         return;
     const char *reason = cc_header_problem(e);
-    const char *scope = *reason ? reason
+    const char *scope = *reason        ? reason
                         : !e->verified ? "A stable file read is required."
                         : !e->key.size ? "Empty file."
                         : !(e->meta_flags & CC_META_EMBEDDED)
@@ -397,8 +397,10 @@ static void embedded_details(const struct cc_entry *e)
     size_t at = cc_attribute_size(e);
     struct cc_field field;
     while (cc_next_field(e, &at, &field)) {
-        const char *type = field.type == CC_TEXT ? "text" : field.type == CC_NUMBER ? "number"
-                           : field.type == CC_BINARY ? "binary" : "unavailable";
+        const char *type = field.type == CC_TEXT     ? "text"
+                           : field.type == CC_NUMBER ? "number"
+                           : field.type == CC_BINARY ? "binary"
+                                                     : "unavailable";
         fprintf(cc_output(), "embedded\t%s\t", type);
         embedded_bytes(field.name, field.name_size);
         fputc('\t', cc_output());
@@ -416,7 +418,7 @@ static void embedded_details(const struct cc_entry *e)
 /* Skip entire posting lists before the requested page. Even an unbounded
  * CLI export streams one origin at a time instead of retaining all aliases. */
 int cc_locations(struct cc_project *p, int id, struct cc_entry *file, uint64_t offset,
-                 uint64_t limit, bool details, struct cc_error *err)
+                 uint64_t limit, bool details, const char *order, struct cc_error *err)
 {
     if (details) {
         if (print_row(p, id, file, err))
@@ -428,43 +430,9 @@ int cc_locations(struct cc_project *p, int id, struct cc_entry *file, uint64_t o
                 file->atime_ns, file->ctime_ns, cc_attribute_size(file),
                 file->meta_flags & CC_META_LOCAL_OWNER ? "local" : "numeric");
     }
-    if (!file->verified || !file->key.size) {
-        if (!offset && limit)
-            match(p->sources[id].uuid, file);
-        return 0;
-    }
-    if (p->missing && !details)
+    if (p->missing && !details && file->verified && file->key.size)
         return cc_fail(err, "Location count unknown. Locate missing catalogs first");
-    for (size_t i = 0; i < p->count && limit; ++i) {
-        const struct cc_source *s = &p->sources[i];
-        if (!s->catalog)
-            continue;
-        struct cc_group g;
-        int rc = cc_find(s->catalog, &file->key, &g, err);
-        if (rc < 0)
-            return -1;
-        if (rc)
-            continue;
-        if (offset >= g.count) {
-            offset -= g.count;
-            continue;
-        }
-        for (uint64_t nth = offset; nth < g.count && limit; ++nth, --limit) {
-            struct cc_entry e = {0};
-            uint64_t row;
-            if (cc_cancelled)
-                return cc_fail(err, "Origin lookup cancelled");
-            if (cc_occurrence(s->catalog, &g, nth, &row, err) || cc_row(s->catalog, row, &e, err) ||
-                !e.verified || cc_key_cmp(&file->key, &e.key)) {
-                cc_entry_clear(&e);
-                return cc_fail(err, "Inconsistent origin list");
-            }
-            match(s->uuid, &e);
-            cc_entry_clear(&e);
-        }
-        offset = 0;
-    }
-    return 0;
+    return cc_order_locations(p, id, file, offset, limit, order, match, err);
 }
 
 /* Read from the same checked descriptor. Never reopen a display path. */
@@ -535,7 +503,7 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
 {
     uint64_t offset = 0, limit = 500;
     if (!strcmp(op, "usage") && n && !strcmp(args[0], "--tree")) {
-        return cc_usage_tree(p, n - 1, args + 1, err);
+        return cc_usage_tree_resolved(p, n - 1, args + 1, cc_visit_selected, err);
     }
     if (!strcmp(op, "scope") && n >= 2 && !strcmp(args[0], "--mark"))
         return cc_result_selection(p, n - 1, args + 1, NULL, err);
@@ -639,12 +607,23 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
     if (!strcmp(op, "search") && n == 3) {
         if (cc_decimal(args[1], &offset) || cc_decimal(args[2], &limit))
             goto bad;
-        struct cc_search *q = cc_search_open(p, args[0], err);
+        struct cc_search *q = cc_search_browse(p, args[0], false, err);
         if (!q)
             return -1;
         int result = cc_search_run(q, offset, limit, NULL, NULL, NULL, err);
         cc_search_close(q);
         return result;
+    }
+    if (!strcmp(op, "usage-groups") && n >= 9 && !strcmp(args[0], "--scope")) {
+        bool eligible = !strcmp(args[6], "eligible");
+        if (cc_decimal(args[4], &offset) || cc_decimal(args[5], &limit) ||
+            (!eligible && strcmp(args[6], "all")))
+            goto bad;
+        int focus = -1;
+        if (strcmp(args[1], "-") && (focus = cc_source_id(p, args[1])) < 0)
+            return cc_fail(err, "Unknown source");
+        return cc_usage_scoped(p, focus, args[2], args[3], offset, limit, *args[7] ? args[7] : NULL,
+                               eligible, n - 8, args + 8, NULL, err);
     }
     if (!strcmp(op, "usage-groups") && (n == 3 || (n >= 5 && n <= 10))) {
         if (n >= 5 && (cc_decimal(args[3], &offset) || cc_decimal(args[4], &limit)))
@@ -690,8 +669,7 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
         return cc_directory_scope(p, id, eligible, target, args[1], args[2], args[3], offset, limit,
                                   err);
     }
-    if (!strcmp(op, "unverified") &&
-        (n == 2 || (n == 3 && !strcmp(args[2], "--details")))) {
+    if (!strcmp(op, "unverified") && (n == 2 || (n == 3 && !strcmp(args[2], "--details")))) {
         if (cc_decimal(args[1], &offset)) {
             goto bad;
         }
@@ -747,11 +725,12 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
     }
     bool live = !strcmp(op, "live-path");
     bool hex_view = !strcmp(op, "hex");
-    bool inspect = n == 5 && !strcmp(args[4], "--inspect");
-    bool embedded = inspect || (n == 5 && !strcmp(args[4], "--embedded"));
-    bool details = embedded || (n == 5 && !strcmp(args[4], "--details"));
+    bool flag = n == 5 || n == 6;
+    bool inspect = flag && !strcmp(args[4], "--inspect");
+    bool embedded = inspect || (flag && !strcmp(args[4], "--embedded"));
+    bool details = embedded || (flag && !strcmp(args[4], "--details"));
     if ((live && n == 2) || (hex_view && n == 3) ||
-        (!strcmp(op, "locations") && (n == 2 || n == 4 || details))) {
+        (!strcmp(op, "locations") && (n == 2 || n == 4 || n == 5 || details))) {
         limit = UINT64_MAX;
         if (hex_view && cc_decimal(args[2], &offset))
             goto bad;
@@ -760,8 +739,9 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
         struct cc_entry e = {0};
         if (cc_lookup(c, args[1], &e, err))
             return cc_fail(err, "No such file");
+        const char *order = n == (details ? 6 : 5) ? args[n - 1] : "natural";
         int rc = (live || hex_view) ? live_path(p->sources + id, &e, hex_view, offset, err)
-                                    : cc_locations(p, id, &e, offset, limit, details, err);
+                                    : cc_locations(p, id, &e, offset, limit, details, order, err);
         if (!rc && embedded)
             embedded_details(&e);
         if (!rc && inspect) {

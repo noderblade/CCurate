@@ -1,4 +1,5 @@
 #include "confirmation.h"
+#include "context.h"
 #include "folder_picker.h"
 
 static void load_names(GtkWidget *button, gpointer data);
@@ -59,8 +60,9 @@ static void file_ready(struct desk *d, struct page *p, char **lines, const char 
     g_autofree char *display = cc_display_path(path);
     GtkWidget *bar = row(area, 6);
     stretch(caption(bar, "strong", "Verified archived copy    /    %s", display));
-    GtkWidget *open = action(bar, "Open archived copy    Ctrl+Enter", "border",
+    GtkWidget *open = action(bar, "Open archived copy", "border",
                              G_CALLBACK(open_copy), p);
+    cc_shortcut_hint(p->desk, open, "Open archived copy", "Ctrl+Enter", CC_HINT_SUFFIX);
     g_object_set_data(obj, "archive-verified", open);
     caption(area, "gold", "Opening in another application may change the archived file.");
     g_object_set_data(obj, "preview-panel", column(area, 4));
@@ -203,7 +205,9 @@ static void names_ready(struct desk *d, struct page *p, char **lines, const char
         }
         mappings |= *entry[5] != 0;
         GtkWidget *line = row(list, 8);
+        cc_row_context(line, p);
         g_autofree char *name = cc_display_path(entry[3]);
+        g_object_set_data_full(G_OBJECT(line), "archive-row", g_strdup(name), g_free);
         if (!strcmp(entry[1], "source")) {
             g_autofree char *source = cc_display_path(entry[4]);
             link_folder(line, source, p, entry[2], "", 0);
@@ -339,11 +343,6 @@ static void exchange(GtkWidget *button, gpointer data)
         message(d, "Choose absolute paths and wait for pending jobs.");
         return;
     }
-    gboolean saving = !strcmp(op, "archive-index");
-    if (!cc_separate_destination(d, saving ? file : target, !saving)) {
-        message(d, "Use a separate destination outside every project source.");
-        return;
-    }
     clear_names(NULL, p);
     request(d, p, exchanged, op, target, file, NULL);
 }
@@ -366,7 +365,8 @@ void cc_index_controls(GtkWidget *parent, struct page *p)
     g_object_set_data(obj, "archive-index", expand);
     GtkWidget *form = column(NULL, 6);
     gtk_expander_set_child(GTK_EXPANDER(expand), form);
-    GtkWidget *back = action(form, "Return to Files    Ctrl+H", "border", G_CALLBACK(return_source), p);
+    GtkWidget *back = action(form, "Return to Files", "border", G_CALLBACK(return_source), p);
+    cc_shortcut_hint(p->desk, back, "Return to Files", "Ctrl+H", CC_HINT_SUFFIX);
     g_object_set_data(obj, "archive-back", back);
     gtk_widget_set_visible(back, p->action_owner != 0);
     GtkWidget *browse = link_folder(form, "Browse original names", p, "", "", 0);

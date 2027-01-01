@@ -71,7 +71,7 @@ static int restore_rows(struct cc_project *p, struct cc_delta *d, struct cc_erro
 {
     size_t n = p->n + d->n;
     if (n > p->capacity) {
-        struct cc_selection *items = realloc(p->items, n * sizeof(*items));
+        struct cc_selection *items = cc_scratch_grow(&p->placements, n, sizeof(*items));
         if (!items)
             return cc_fail(err, "Cannot restore removed placements");
         p->items = items;

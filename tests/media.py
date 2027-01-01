@@ -106,6 +106,15 @@ with tempfile.TemporaryDirectory() as work:
         assert header[1] == b"video" and header[3] == b"2"
         assert inspect("sample.mp4", 1)[1] != initial
         inspect("sample.mp4", 2, 1)
+        Path("clips").mkdir()
+        Path("sample.mp4").rename("clips/a.mp4")
+        # Distinct byte streams, identical decoded frames.
+        Path("clips/b.mp4").write_bytes(Path("clips/a.mp4").read_bytes() + b"\0" * 8)
+        run("init", "clips-project", "Video similarity")
+        source = scan("clips-project", "clips")
+        for count in (1, 3, 5, 9):
+            result = run("similarity", "clips-project", "--samples", str(count), source, "")
+            assert f"across {count} sample(s)" in result, result
     print("Independent PDF pages, boundary checks and audio preview passed")
 
 
@@ -164,6 +173,16 @@ with tempfile.TemporaryDirectory() as work:
     assert 'review\tfuture.jpg\tImplausible DateTimeOriginal' in findings
     assert 'review\ttruncated.jpg\tEmbedded dates unavailable' in findings
     assert 'truncated.jpg\tMissing' not in findings
+    # The worker must receive the same filtered selection as the review.
+    # A changed exception cannot reuse the original token.
+    marked = ['--kind', 'image', '--checks', 'embedded', '--matches', '5',
+              '--except', '1', f'{a}:missing.jpg', 'search', '? ext:jpg']
+    review = run('scope', 'session', '--analysis', 'quality', *marked).split('\t')
+    assert review[1] == '3', review
+    result = run('quality', 'session', '--review', review[-1], *marked)
+    assert 'review\tconflict.jpg' in result and 'missing.jpg' not in result, result
+    marked[8] = f'{a}:conflict.jpg'
+    run('quality', 'session', '--review', review[-1], *marked, expected=1)
     args = ['--kind', 'image', '--checks', 'embedded', a, 'missing.jpg']
     reviewed = run('scope', 'session', '--analysis', 'quality', *args).split('\t')[-1]
     assert 'Missing capture date' in run('quality', 'session', '--review', reviewed, *args)
@@ -173,6 +192,13 @@ with tempfile.TemporaryDirectory() as work:
     for invalid in ('unknown', 'dates,dates', 'type,', ''):
         run('quality', 'session', '--checks', invalid, *pair, expected=1)
     run('similarity', 'session', '--checks', 'type', *pair, expected=1)
+    deeper = ['--samples', '9', *pair]
+    token = run('scope', 'session', '--analysis', 'similarity', *deeper).split('\t')[-1]
+    assert 'candidate' in run('similarity', 'session', '--review', token, *deeper)
+    run('similarity', 'session', '--review', token, '--samples', '5', *pair, expected=1)
+    run('quality', 'session', *deeper, expected=1)
+    for invalid in ('', '0', '2', '999', '5x'):
+        run('similarity', 'session', '--samples', invalid, *pair, expected=1)
     assert before == [Path(name).read_bytes() for name in ('session', 'A.ccs', 'B.ccs')]
     Path('B').rename('B-offline')
     run('similarity', 'session', '--review', scope[-1], *pair, expected=1)

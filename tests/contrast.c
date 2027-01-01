@@ -168,7 +168,7 @@ int main(void)
                                                GTK_STYLE_PROVIDER(d.style),
                                                GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     unsigned failed = 0;
-    for (d.palette = 0; d.palette < 10; ++d.palette) {
+    for (d.palette = 0; d.palette < CC_PRESET_COUNT; ++d.palette) {
         struct measurements m = {.palette = d.palette, .text = 21, .controls = 21};
         for (d.accent = 0; d.accent <= 4; ++d.accent) {
             m.accent = d.accent;

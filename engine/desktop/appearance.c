@@ -1,4 +1,5 @@
 #include "appearance_io.h"
+#include "ccurate/base.h"
 #include "icons.h"
 #include "shortcuts.h"
 #include "typography.h"
@@ -343,6 +344,7 @@ static void load_values(struct desk *d, GKeyFile *key)
     double scale = g_key_file_get_double(key, "ui", "scale", NULL);
     d->scale = isfinite(scale) && scale ? CLAMP(scale, 50, 400) : 100;
     d->compact = g_key_file_get_boolean(key, "ui", "compact", NULL);
+    d->scan_progress_ms = cc_scan_interval(g_key_file_get_integer(key, "ui", "scan-progress-ms", NULL));
     d->grip = g_key_file_get_integer(key, "ui", "grip", NULL);
     if (d->grip < 8 || d->grip > 20)
         d->grip = 12;
@@ -352,7 +354,7 @@ static void load_values(struct desk *d, GKeyFile *key)
     if (d->accent > 4)
         d->accent = 0;
     d->palette = g_key_file_get_integer(key, "ui", "palette", NULL);
-    if (d->palette > 9)
+    if (d->palette >= CC_PRESET_COUNT)
         d->palette = 0;
     d->family = g_key_file_get_integer(key, "ui", "font", NULL);
     if (d->family >= G_N_ELEMENTS(families) - 1)
@@ -447,6 +449,7 @@ void save_appearance(const struct desk *d, GKeyFile *key)
 
 static void save_values(const struct desk *d, GKeyFile *key)
 {
+    g_key_file_set_integer(key, "ui", "scan-progress-ms", cc_scan_interval(d->scan_progress_ms));
     g_key_file_set_integer(key, "ui", "grip", d->grip);
     g_key_file_set_boolean(key, "ui", "high-edges", d->high_edges);
     g_key_file_set_boolean(key, "ui", "stripes", d->stripes);
@@ -563,6 +566,8 @@ static void read_controls(GObject *form)
     d->accent = gtk_drop_down_get_selected(g_object_get_data(form, "accent"));
     d->scale = gtk_spin_button_get_value(g_object_get_data(form, "scale"));
     d->grip = gtk_spin_button_get_value_as_int(g_object_get_data(form, "grip"));
+    d->scan_progress_ms = gtk_spin_button_get_value_as_int(
+        g_object_get_data(form, "scan-progress-ms"));
     d->compact = gtk_check_button_get_active(g_object_get_data(form, "compact"));
     d->high_edges = gtk_check_button_get_active(g_object_get_data(form, "high-edges"));
     d->stripes = gtk_check_button_get_active(g_object_get_data(form, "stripes"));
@@ -596,6 +601,8 @@ static void sync_controls(GObject *form, struct desk *d)
     gtk_drop_down_set_selected(g_object_get_data(form, "accent"), d->accent);
     gtk_spin_button_set_value(g_object_get_data(form, "scale"), d->scale);
     gtk_spin_button_set_value(g_object_get_data(form, "grip"), d->grip);
+    gtk_spin_button_set_value(g_object_get_data(form, "scan-progress-ms"),
+                              cc_scan_interval(d->scan_progress_ms));
     gtk_check_button_set_active(g_object_get_data(form, "compact"), d->compact);
     gtk_check_button_set_active(g_object_get_data(form, "high-edges"), d->high_edges);
     gtk_check_button_set_active(g_object_get_data(form, "stripes"), d->stripes);
@@ -647,6 +654,7 @@ static void update_controls(GObject *form)
 {
     gtk_spin_button_update(g_object_get_data(form, "scale"));
     gtk_spin_button_update(g_object_get_data(form, "grip"));
+    gtk_spin_button_update(g_object_get_data(form, "scan-progress-ms"));
     cc_typography_update(form);
     read_controls(form);
 }
@@ -873,9 +881,12 @@ static void build_settings(struct page *p)
     gtk_widget_add_css_class(flow, "general");
     gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(flow), 1);
     gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(flow), 1);
-    const char *themes[] = {
-        "Graphite",       "Daylight",        "Tango",  "High contrast", "Carbon red", "Nord",
-        "Solarized dark", "Solarized light", "Forest", "Paper",         NULL};
+    const char *themes[] = {"Graphite",       "Daylight",         "Tango",
+                            "High contrast",  "Carbon red",       "Nord",
+                            "Solarized dark", "Solarized light",  "Forest",
+                            "Paper",          "Catppuccin Mocha", "Tokyo Night",
+                            "Dracula",        "Gruvbox Dark",     NULL};
+    G_STATIC_ASSERT(G_N_ELEMENTS(themes) == CC_PRESET_COUNT + 1);
     const char *accents[] = {"Theme default", "Blue", "Deep red", "Teal", "Amber", NULL};
     GtkWidget *layout = section(flow, "Colors and layout", "preferences-color-symbolic");
     choice(form, layout, "palette", "Theme", themes);
@@ -894,6 +905,15 @@ static void build_settings(struct page *p)
     check(form, layout, "high-edges", "Stronger panel borders");
     check(form, layout, "stripes", "Alternating row colors");
     check(form, layout, "compact", "Compact spacing");
+    GtkWidget *updates = row(layout, 8);
+    stretch(caption(updates, NULL, "Scan updates (ms)"));
+    GtkWidget *interval = put(updates, gtk_spin_button_new_with_range(
+        CC_SCAN_MIN_MS, CC_SCAN_MAX_MS, 50), NULL);
+    gtk_spin_button_set_numeric(GTK_SPIN_BUTTON(interval), TRUE);
+    cc_control_name(interval, "Scan updates (ms)");
+    gtk_widget_set_tooltip_text(interval,
+                                "100 to 5000 ms between progress samples for new scans. Default 250 ms.");
+    g_object_set_data(form, "scan-progress-ms", interval);
 
     GtkWidget *text = section(flow, "Text and fonts", "font-x-generic-symbolic");
     range(form, text, TRUE);

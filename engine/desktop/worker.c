@@ -1,10 +1,12 @@
 #include "ccurate/project.h"
+#include "ccurate/folders.h"
 #include "ccurate/coverage.h"
 #include "ui.h"
 #include "usage.h"
 #include "order_watch.h"
 #include "attempts.h"
 #include "manual_pause.h"
+#include "path_check.h"
 #include <fcntl.h>
 #include <glib/gstdio.h>
 #include <string.h>
@@ -35,14 +37,17 @@ struct operation {
 #endif
     atomic_int cancelled;
     gboolean history_unavailable;
-    char *report;
-    FILE *inventory, *exposure, *links;
+    char *report, *report_root;
+    char **roots;
+    gboolean available_only, local_owner;
+    FILE *inventory, *exposure, *links, *issues;
     GArray *source_rows;
     GBytes *mask;
     char snapshot[65];
     struct cc_review *target;
     struct cc_directory_cache *directory;
     struct cc_listing listing;
+    struct cc_folder_page folders;
     struct cc_status status_reply;
     struct cc_overview overview;
     struct cc_verification verification;
@@ -51,7 +56,7 @@ struct operation {
     GBytes *evidence;
     GMutex mutex;
     char *progress;
-    guint timer;
+    guint timer, scan_progress_ms;
     char *focus, *focus_source;
 };
 
@@ -88,6 +93,10 @@ void cc_window_removed(GtkApplication *app, GtkWindow *window, gpointer data)
     if (GTK_WIDGET(window) != d->window)
         return;
     d->stopped = TRUE;
+    d->closing = TRUE;
+    /* Drop focus while the notebook is still rooted. Otherwise a final
+     * switch-page during GTK disposal can follow a detached child. */
+    gtk_window_set_focus(window, NULL);
     g_clear_handle_id(&d->mount_timer, g_source_remove);
     for (GSList *link = d->operations; link; link = link->next) {
         struct operation *op = link->data;
@@ -602,6 +611,8 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
                 g_object_set_data_full(widget, restore ? "restore-paths" : "management-links",
                                        g_steal_pointer(&op->links), release_inventory);
         }
+        if (p && current && op->issues)
+            g_object_set_data_full(widget, "issues", g_steal_pointer(&op->issues), release_inventory);
         if (p && current && op->inventory)
             g_object_set_data_full(G_OBJECT(p->box), "inventory", g_steal_pointer(&op->inventory),
                                    release_inventory);
@@ -615,6 +626,8 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
         }
         /* Only the current request may present its borrowed page. The view
          * retains the cells it needs and no worker or catalog pointers. */
+        if (current && p && op->folders.ready && !op->error)
+            g_object_set_data(widget, "folder-page", &op->folders);
         if (current && p && op->listing.items && !op->error)
             g_object_set_data(widget, "listing-page", &op->listing);
         if (current && p && op->coverage && !op->error) {
@@ -642,6 +655,8 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
         d->overview_reply = NULL;
         d->status_reply = NULL;
         d->binding_reply = NULL;
+        if (current && p && op->folders.ready)
+            g_object_set_data(widget, "folder-page", NULL);
         if (current && p && op->listing.items)
             g_object_set_data(widget, "listing-page", NULL);
         if (current && p && op->coverage)
@@ -652,6 +667,8 @@ cleanup:
     release_aggregate(op->aggregate);
     cc_coverage_clear(op->coverage);
     cc_status_clear(&op->status_reply);
+    cc_folder_page_clear(&op->folders);
+    g_free(op->folders.rows);
     cc_listing_clear(&op->listing);
     g_free(op->listing.items);
 #endif
@@ -674,11 +691,15 @@ cleanup:
     g_free(op->tag);
     if (op->inventory)
         fclose(op->inventory);
+    if (op->issues)
+        fclose(op->issues);
     if (op->links)
         fclose(op->links);
     if (op->exposure)
         fclose(op->exposure);
     g_free(op->report);
+    g_free(op->report_root);
+    g_strfreev(op->roots);
     g_free(op->focus);
     g_free(op->focus_source);
     g_free(op->text);
@@ -687,13 +708,76 @@ cleanup:
     g_free(op);
 }
 
+/* Keep canonicalization and filesystem probes out of the GTK thread.
+ * This guard supplements the engine checks with every known project root,
+ * including disconnected sources that the archive itself cannot name. */
+static const char *destination(const struct operation *op, gboolean *tree)
+{
+    const char *verb = op->args[1];
+    *tree = FALSE;
+    if (op->report)
+        return op->report;
+    guint arg;
+    if (!strcmp(verb, "move-catalog"))
+        arg = 4;
+    else if (!strcmp(verb, "archive-index"))
+        arg = 3;
+    else {
+        *tree = TRUE;
+        if (!strcmp(verb, "archive-import") || !strcmp(verb, "archive-activate"))
+            arg = 2;
+        else if (!strcmp(verb, "restore-check") || !strcmp(verb, "restore"))
+            arg = 4;
+        else
+            return NULL;
+    }
+    return g_strv_length(op->args) > arg ? op->args[arg] : "";
+}
+
+static const char *destination_problem(const struct operation *op, char **report_path)
+{
+    if (!op->roots)
+        return NULL;
+    gboolean tree;
+    const char *path = destination(op, &tree);
+#ifdef G_OS_UNIX
+    if (op->report) {
+        GStatBuf st;
+        g_autofree char *selected = cc_canonical(path);
+        if (!selected || !g_lstat(path, &st) || errno != ENOENT)
+            return "Choose an unused report name in an existing folder.";
+        g_autofree char *target_path = cc_canonical(op->report_root);
+        if ((!strcmp(op->args[1], "export") && !target_path) || cc_under(target_path, selected))
+            return "Choose a report path outside the archive.";
+        path = *report_path = g_steal_pointer(&selected);
+    }
+#else
+    (void)report_path;
+#endif
+    if (!cc_separate_destination(op->roots, path, tree))
+        return op->report ? "Choose a report path outside the source folders."
+                          : "Use a separate destination outside every project source.";
+    return NULL;
+}
+
 static void process_job(GTask *task, gpointer object, gpointer data, GCancellable *cancel)
 {
     (void)object;
     (void)cancel;
     struct operation *op = data;
+    if (!op->mutation && atomic_load(&op->cancelled)) {
+        op->result = 2;
+        op->error = g_strdup("Operation cancelled");
+        g_task_return_boolean(task, TRUE);
+        return;
+    }
     cc_attempt_start(op->attempt);
-    if (op->helper) {
+    g_autofree char *report_path = NULL;
+    const char *problem = destination_problem(op, &report_path);
+    if (problem) {
+        op->result = -1;
+        op->error = g_strdup(problem);
+    } else if (op->helper) {
         g_autoptr(GError) error = NULL;
         g_autofree char *diagnostic = NULL;
         if (!g_subprocess_communicate_utf8(op->helper, NULL, NULL,
@@ -730,7 +814,7 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
         if (inventory)
             out = tmpfile();
         else if (op->report) {
-            g_autofree char *folder = g_path_get_dirname(op->report);
+            g_autofree char *folder = g_path_get_dirname(report_path);
             stage = g_build_filename(folder, ".ccurate-report-XXXXXX", NULL);
             int fd = g_mkstemp_full(stage, O_WRONLY | O_CLOEXEC, 0600);
             if (fd >= 0) {
@@ -746,7 +830,10 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                          g_strv_length(op->args) > 4 && g_str_has_prefix(op->args[4], "review-");
         if (!strcmp(op->args[1], "restore-check"))
             links = TRUE;
+        gboolean issues = !strcmp(op->args[1], "verify-migration") ||
+                          !strcmp(op->args[1], "preflight") || !strcmp(op->args[1], "validate");
         if (out && ((links && !(op->links = tmpfile())) ||
+                    (issues && !(op->issues = tmpfile())) ||
                     (!strcmp(op->args[1], "exposure") && !(op->exposure = tmpfile())))) {
             fclose(out);
             out = NULL;
@@ -755,6 +842,9 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
         }
         if (out) {
             struct cc_job job = {.exposure = op->exposure,
+                                 .available_only = op->available_only,
+                                 .local_owner = op->local_owner,
+                                 .issues = op->issues,
                                  .links = op->links,
                                  .coverage = op->coverage,
                                  .verification = &op->verification,
@@ -767,6 +857,7 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                                  .output = out,
                                  .expected = op->snapshot,
                                  .progress = record_progress,
+                                 .scan_progress_ms = op->scan_progress_ms,
                                  .context = op,
                                  .cancel = &op->cancelled};
             if (!strcmp(op->args[1], "status"))
@@ -778,12 +869,16 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                 job.save_mask = &saved;
             else if (op->mask)
                 job.mask = g_bytes_get_data(op->mask, NULL);
-            if (op->directory) {
+            if (op->directory && op->origin == folder_compare) {
+                op->folders.capacity = CC_VISIBLE_ROWS;
+                op->folders.rows = g_new0(struct cc_folder_row, CC_VISIBLE_ROWS);
+                job.folders = &op->folders;
+            } else if (op->directory) {
                 op->listing.capacity = CC_VISIBLE_ROWS;
                 op->listing.items = g_new0(struct cc_listing_item, CC_VISIBLE_ROWS);
                 job.listing = &op->listing;
             }
-            if (op->directory || op->origin == preview || op->origin == file_details) {
+            if (job.listing || op->origin == preview || op->origin == file_details) {
                 job.visible_sources = record_sources;
             }
             /* A restored workspace can open three views of the same data.
@@ -796,6 +891,10 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                     job.overview = &op->overview;
             }
             int rc = cc_run(&job, g_strv_length(op->args), op->args, &err);
+            if (op->issues && (fflush(op->issues) || ferror(op->issues))) {
+                g_clear_pointer(&op->issues, release_inventory);
+                rc = cc_fail(&err, "Issue list incomplete. Check temporary storage and repeat the check.");
+            }
             op->history_unavailable = job.history_unavailable;
             if (job.comparisons)
                 g_mutex_unlock(&op->aggregate->lock);
@@ -813,7 +912,7 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
             if (stage) {
                 /* No partial final files and no overwrite even when another
                  * process created the destination after the file dialog. */
-                if (!rc && link(stage, op->report))
+                if (!rc && link(stage, report_path))
                     rc = cc_fail(&err, "Cannot publish a new report. Check the name and the "
                                        "destination's hard-link support.");
                 unlink(stage);
@@ -844,6 +943,44 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
     }
     cc_attempt_finish(op->attempt, op->error, atomic_load(&op->cancelled));
     g_task_return_boolean(task, TRUE);
+}
+
+/* Only the main context touches this queue. Limit expensive reads before
+ * they reach GLib's shared pool, leaving workers available for navigation,
+ * project changes, preview and interactive checks. Completion starts the
+ * next request while the running task still holds the application. */
+static GQueue queued_reads = G_QUEUE_INIT;
+static guint running;
+
+static void read_slot_free(GObject *task, GParamSpec *spec, gpointer data)
+{
+    (void)task;
+    (void)spec;
+    (void)data;
+    g_autoptr(GTask) next = g_queue_pop_head(&queued_reads);
+    if (next)
+        cc_background(next, process_job);
+    else
+        --running;
+}
+
+static void dispatch(GTask *task, gboolean large, gboolean foreground)
+{
+    if (!large) {
+        cc_background(task, process_job);
+        return;
+    }
+    g_task_set_priority(task, G_PRIORITY_DEFAULT + (foreground ? 5 : 20));
+    g_signal_connect(task, "notify::completed", G_CALLBACK(read_slot_free), NULL);
+    if (running < 3) {
+        ++running;
+        cc_background(task, process_job);
+        return;
+    }
+    GList *at = queued_reads.head;
+    while (at && g_task_get_priority(at->data) <= g_task_get_priority(task))
+        at = at->next;
+    g_queue_insert_before(&queued_reads, at, g_object_ref(task));
 }
 
 static void launch(struct desk *d, struct page *p, response_fn done, const char **argv,
@@ -953,6 +1090,12 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
     op->origin = p ? p->type : view_count;
     op->helper = helper;
     op->inventory = findings;
+    if (p && (!strcmp(argv[1], "restore-check") || !strcmp(argv[1], "restore"))) {
+        GtkCheckButton *available = g_object_get_data(G_OBJECT(p->box), "available-only");
+        GtkCheckButton *owner = g_object_get_data(G_OBJECT(p->box), "local-owner");
+        op->available_only = available && gtk_check_button_get_active(available);
+        op->local_owner = owner && gtk_check_button_get_active(owner);
+    }
     op->desk = d;
     if (!strcmp(argv[1], "preflight") || !strcmp(argv[1], "restore-check")) {
         op->target = g_new0(struct cc_review, 1);
@@ -991,11 +1134,14 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
     gboolean folder_probe = p && !strcmp(argv[1], "list");
     gboolean report_preview = p && !strcmp(argv[1], "report") &&
                               argv[2] && argv[3] && !strcmp(argv[3], "preview");
-    gboolean ordered = !strcmp(argv[1], "directory") || !strcmp(argv[1], "search") ||
+    gboolean folders = !strcmp(argv[1], "folder-rank") || !strcmp(argv[1], "folder-diff");
+    gboolean merged = !strcmp(argv[1], "compare") || !strcmp(argv[1], "capacity");
+    gboolean usage_query = !strcmp(argv[1], "usage") || !strcmp(argv[1], "usage-groups");
+    gboolean ordered = folders || !strcmp(argv[1], "directory") || !strcmp(argv[1], "search") ||
                        !strcmp(argv[1], "content") || !strcmp(argv[1], "groups") ||
                        !strcmp(argv[1], "pair") || !strcmp(argv[1], "single");
-    if ((mutation && strcmp(argv[1], "locate")) || !strcmp(argv[1], "compare") ||
-        !strcmp(argv[1], "capacity") || ordered || !strcmp(argv[1], "check-folder") ||
+    if ((mutation && strcmp(argv[1], "locate")) || merged || ordered ||
+        !strcmp(argv[1], "check-folder") ||
         !strcmp(argv[1], "check-binding") ||
         !strcmp(argv[1], "unverified") || !strcmp(argv[1], "exclusion-impact") ||
         !strcmp(argv[1], "impact") || !strcmp(argv[1], "preflight") ||
@@ -1006,19 +1152,23 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         !strcmp(argv[1], "compare-archive") || !strcmp(argv[1], "plan-tree") ||
         !strcmp(argv[1], "labels") || !strcmp(argv[1], "decisions") ||
         !strcmp(argv[1], "members") || !strcmp(argv[1], "coverage") ||
-        !strcmp(argv[1], "folder-rank") || !strcmp(argv[1], "folder-diff") ||
-        report_preview || folder_probe || !strcmp(argv[1], "usage") ||
-        !strcmp(argv[1], "usage-groups") ||
+        report_preview || folder_probe || usage_query ||
         !strcmp(argv[1], "review-originals") || !strcmp(argv[1], "scope") ||
         !strcmp(argv[1], "originals") || !strcmp(argv[1], "replacement"))
         g_strlcpy(op->snapshot, d->snapshot, sizeof(op->snapshot));
     op->generation = d->generation;
     op->done = done;
     op->mutation = mutation;
+    op->scan_progress_ms = cc_scan_interval(d->scan_progress_ms);
     op->args = g_strdupv((char **)argv);
     op->advance = p && p->type == files && p->advance && !strcmp(argv[1], "add-mixed") &&
                   g_strv_length(op->args) == 6 && !g_hash_table_size(p->marks);
     op->report = g_strdup(report);
+    if (report)
+        op->report_root = g_strdup(!strcmp(argv[1], "export") ? argv[2] : d->target);
+    gboolean tree;
+    if (destination(op, &tree))
+        op->roots = cc_source_paths(d);
     if (!mask && p && (p->type == usage || p->type == statistics))
         mask = g_object_get_data(G_OBJECT(p->box), "unsecured-mask");
     if (mask)
@@ -1047,10 +1197,10 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         op->directory = g_object_steal_data(G_OBJECT(p->box), "directory-cache");
         if (!op->directory)
             op->directory = g_new0(struct cc_directory_cache, 1);
-    } else if (p && (stats || archive_read || !strcmp(argv[1], "usage-groups") || !strcmp(argv[1], "usage")))
+    } else if (p && (stats || archive_read || usage_query || merged))
         stop_directory(p);
     if (p && (op->directory || stats || archive_read || !strcmp(argv[1], "impact-results") ||
-              !strcmp(argv[1], "usage-groups") || !strcmp(argv[1], "usage"))) {
+              usage_query || merged)) {
         p->directory_request = op;
         op->timer = g_timeout_add(200, progress_tick, op);
     }
@@ -1085,12 +1235,14 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         g_autofree char *status =
             g_strdup_printf("Running    /    %s    %s", argv[1], subject ? subject : "");
         message(d, status);
-        op->timer = g_timeout_add(200, progress_tick, op);
+        op->timer = g_timeout_add(MIN(200u, op->scan_progress_ms), progress_tick, op);
     }
     g_autoptr(GTask) task = g_task_new(NULL, NULL, completed, op);
     g_task_set_task_data(task, op, NULL);
     d->operations = g_slist_prepend(d->operations, op);
-    cc_background(task, process_job);
+    gboolean large = !mutation && !report &&
+                     (stats || usage_query || merged || (ordered && strcmp(argv[1], "directory")));
+    dispatch(task, large, p && gtk_widget_get_mapped(p->box));
 }
 
 void request_locations_hint(struct desk *d, GtkWidget *button)
@@ -1114,40 +1266,6 @@ void submit(struct desk *d, struct page *p, response_fn done, const char **argv)
     launch(d, p, done, argv, NULL, NULL, NULL);
 }
 
-/* An archive can be opened on its own or from a project containing more
- * sources than its historical ledger. Protect all known bindings in either case. */
-gboolean cc_separate_destination(struct desk *d, const char *path, gboolean tree)
-{
-#ifdef G_OS_UNIX
-    g_autofree char *selected = cc_canonical(path);
-    if (!selected || !g_path_is_absolute(path)) {
-        return FALSE;
-    }
-    const guint indices[] = {root, original_root, bound_path};
-    for (guint i = 0; d->sources && i < d->sources->len; ++i) {
-        char **s = g_ptr_array_index(d->sources, i);
-        guint count = g_strv_length(s);
-        for (guint j = 0; j < G_N_ELEMENTS(indices); ++j) {
-            if (indices[j] >= count || !*s[indices[j]]) {
-                continue;
-            }
-            const char *src = s[indices[j]];
-            g_autofree char *resolved = cc_canonical(src);
-            if (cc_under(src, selected) || cc_under(resolved, selected) ||
-                (tree && (cc_under(selected, src) || cc_under(selected, resolved)))) {
-                return FALSE;
-            }
-        }
-    }
-    return TRUE;
-#else
-    (void)d;
-    (void)path;
-    (void)tree;
-    return FALSE;
-#endif
-}
-
 void cc_filtered_report(struct desk *d, const char *path, const char **argv, GBytes *mask)
 {
 #ifdef G_OS_UNIX
@@ -1155,22 +1273,7 @@ void cc_filtered_report(struct desk *d, const char *path, const char **argv, GBy
         message(d, "Wait for the project to load and choose an absolute path for a new report.");
         return;
     }
-    g_autofree char *selected = cc_canonical(path);
-    if (!selected || g_file_test(path, G_FILE_TEST_EXISTS | G_FILE_TEST_IS_SYMLINK)) {
-        message(d, "Choose an unused report name in an existing folder.");
-        return;
-    }
-    const char *root_path = !strcmp(argv[1], "export") ? argv[2] : d->target;
-    g_autofree char *target_path = root_path && *root_path ? cc_canonical(root_path) : NULL;
-    if ((!strcmp(argv[1], "export") && !target_path) || cc_under(target_path, selected)) {
-        message(d, "Choose a report path outside the archive.");
-        return;
-    }
-    if (!cc_separate_destination(d, path, FALSE)) {
-        message(d, "Choose a report path outside the source folders.");
-        return;
-    }
-    launch(d, NULL, changed, argv, selected, NULL, mask);
+    launch(d, NULL, changed, argv, path, NULL, mask);
 #else
     (void)mask;
     (void)path;

@@ -225,6 +225,12 @@ static void observe_header(void *data, const uint8_t *bytes, size_t count)
     cc_sample_input(&progress->sample, bytes, count);
 }
 
+static int64_t progress_interval(void)
+{
+    unsigned ms = cc_active_job ? cc_active_job->scan_progress_ms : 0;
+    return (int64_t)cc_scan_interval(ms) * 1000000;
+}
+
 /* The current file has a known observed length. Traversal has no such
  * denominator and never extrapolates an ETA from a previous catalog. */
 static void reading(void *data, uint64_t bytes)
@@ -232,7 +238,7 @@ static void reading(void *data, uint64_t bytes)
     struct file_progress *progress = data;
     struct scan *s = progress->scan;
     int64_t now = monotonic();
-    if (!now || now - s->last_progress < 250000000) {
+    if (!now || now - s->last_progress < progress_interval()) {
         return;
     }
     s->last_progress = now;
@@ -307,7 +313,7 @@ static int file_read(struct scan *s, int parent, const char *name, const struct 
         e->meta_flags |= CC_META_PARTIAL;
         goto done;
     }
-    if (flock(fd, LOCK_SH | LOCK_NB) && errno != ENOTSUP && errno != ENOSYS) {
+    if (!cc_read_guard(fd)) {
         e->read_issue = errno == EAGAIN || errno == EWOULDBLOCK ? CC_READ_BUSY : CC_READ_LOCK;
         e->attribute_issue = CC_ATTR_UNOBSERVED;
         if (e->path) {
@@ -531,11 +537,12 @@ static int check_coverage(struct scan *s, struct cc_error *err)
 static void report_scan(struct scan *s, bool final, const char *path)
 {
     const struct cc_info *info = &s->builder->info;
-    if (!final && (!cc_active_job || !cc_active_job->progress) && info->rows % 10000) {
+    if (!final && (!cc_active_job || (!cc_active_job->progress && !cc_active_job->scan_progress_ms)) &&
+        info->rows % 10000) {
         return;
     }
     int64_t now = monotonic();
-    if (!final && s->last_progress && now - s->last_progress < 250000000) {
+    if (!final && s->last_progress && now - s->last_progress < progress_interval()) {
         return;
     }
     s->last_progress = now;
@@ -756,7 +763,7 @@ static void listing_progress(struct scan *s, const char *name, size_t count)
     if (!s->builder || s->check || (count > 1 && count % 256))
         return;
     int64_t now = monotonic();
-    if (!now || (s->last_listing && now - s->last_listing < 250000000))
+    if (!now || (s->last_listing && now - s->last_listing < progress_interval()))
         return;
     char *path = cc_join(s->head->rel, name);
     if (!path)

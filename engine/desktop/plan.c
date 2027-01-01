@@ -1,6 +1,7 @@
 #include "confirmation.h"
 #include "order_watch.h"
 #include "replacement.h"
+#include "issues.h"
 
 static void verify_result(struct desk *d, struct page *p, char **lines, const char *error)
 {
@@ -349,6 +350,7 @@ static void migration_result(struct desk *d, struct page *p, char **lines, const
             target);
     if (error)
         caption(box, "gold", "%s", error);
+    cc_issue_list(p, box);
     const char *names[] = {"expected", "verified", "missing", "pending", "unexpected", "mismatch"};
     const char *labels[] = {"Planned", "Verified", "Missing", "Pending", "Unexpected", "Mismatch"};
     guint i = 0;
@@ -470,7 +472,9 @@ static void approve_reviewed(GtkWidget *button, gpointer data)
         return;
     }
     gtk_widget_set_sensitive(button, FALSE);
-    request(d, NULL, changed, "approve", d->project, NULL);
+    GtkCheckButton *owner = g_object_get_data(G_OBJECT(button), "owner");
+    request(d, NULL, changed, "approve", d->project,
+            gtk_check_button_get_active(owner) ? "--local-owner" : NULL, NULL);
 }
 
 static void show_validation(struct page *p, GtkWidget *box, char **lines)
@@ -522,6 +526,7 @@ static void validated(struct desk *d, struct page *p, char **lines, const char *
     clear_box(box);
     if (error) {
         caption(box, "gold", "%s", error);
+        cc_issue_list(p, box);
         show_validation(p, box, lines);
         return;
     }
@@ -533,8 +538,13 @@ static void validated(struct desk *d, struct page *p, char **lines, const char *
             d->placements, size);
     caption(box, "small", "REVISION    %.16s    /    NO FILES WRITTEN", d->snapshot);
     caption(box, "sub", "Freeze these names, metadata and eligible sources?");
+    GtkWidget *owner = gtk_check_button_new_with_label(
+        "Use my local account and destination group for newly approved outputs");
+    gtk_box_append(GTK_BOX(box), owner);
+    caption(box, "sub", "Original UID/GID stay in the archive. Frozen decisions keep their policy.");
     GtkWidget *approve =
         action(box, "Approve this plan", "primary", G_CALLBACK(approve_reviewed), p);
+    g_object_set_data(G_OBJECT(approve), "owner", owner);
     g_object_set_data_full(G_OBJECT(approve), "snapshot", g_strdup(d->snapshot), g_free);
 }
 
@@ -562,10 +572,6 @@ static void restore_now(GtkWidget *button, gpointer data)
         strcmp(id, gtk_editable_get_text(g_object_get_data(G_OBJECT(p->box), "source"))) ||
         strcmp(to, gtk_editable_get_text(g_object_get_data(G_OBJECT(p->box), "to")))) {
         message(d, "Paths changed. Check the restore location again.");
-        return;
-    }
-    if (!cc_separate_destination(d, to, TRUE)) {
-        message(d, "Choose a restore folder separate from every project source.");
         return;
     }
     if (d->busy || d->loading) {
@@ -613,6 +619,11 @@ static void restore_ready(struct desk *d, struct page *p, char **lines, const ch
     clear_box(report);
     GtkWidget *box = column(report, 6);
     g_object_set_data(G_OBJECT(box), "restore-review", GINT_TO_POINTER(1));
+    if (error && !strcmp(error, "Use a separate destination outside every project source.")) {
+        GtkWidget *folder = g_object_get_data(G_OBJECT(p->box), "to");
+        cc_field_problem(folder, error);
+        gtk_widget_grab_focus(folder);
+    }
     guint64 paths = 0;
     gboolean complete = FALSE;
     for (char **s = lines; s && *s; ++s) {
@@ -634,6 +645,9 @@ static void restore_ready(struct desk *d, struct page *p, char **lines, const ch
                 caption(box, "small", "ISSUES    /    %s EXAMPLES    /    ORIGINAL → ARCHIVE", f[9]);
             paths = g_ascii_strtoull(f[1], NULL, 10) + g_ascii_strtoull(f[2], NULL, 10);
             complete = paths > 0;
+        } else if (!strcmp(f[0], "restore-policy") && g_strv_length(f) == 4) {
+            caption(box, "gold", "%s paths eligible    /    %s skipped    /    Owner: %s",
+                    f[1], f[2], f[3]);
         } else if (g_str_has_prefix(f[0], "Available bytes    ")) {
             caption(box, "sub", "%s. Allow extra space for metadata and rounding.", f[0]);
         }
@@ -705,11 +719,6 @@ static void restore_check(GtkWidget *button, gpointer data)
     g_object_set_data_full(G_OBJECT(p->box), "archive-checked", g_strdup(from), g_free);
     g_object_set_data_full(G_OBJECT(p->box), "source-checked", g_strdup(id), g_free);
     g_object_set_data_full(G_OBJECT(p->box), "to-checked", g_strdup(to), g_free);
-    if (!cc_separate_destination(p->desk, to, TRUE)) {
-        cc_field_problem(folder, "Choose a restore folder separate from every project source.");
-        gtk_widget_grab_focus(folder);
-        return;
-    }
     g_object_set_data_full(G_OBJECT(p->box), "subtree-checked", g_strdup(subtree), g_free);
     clear_box(g_object_get_data(G_OBJECT(p->box), "report"));
     request(p->desk, p, restore_ready, "restore-check", from, id, to, *subtree ? subtree : NULL,
@@ -964,6 +973,7 @@ static void checked(struct desk *d, struct page *p, char **lines, const char *er
     report(d, p, lines, error);
     if (error) {
         GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
+        cc_issue_list(p, box);
         caption(box, "sub", "No target changes made. Choose an empty root or resolve the issues "
                             "and recheck this target.");
         GtkWidget *choices = row(box, 6);
@@ -1149,6 +1159,16 @@ void transfer(struct page *p)
         cc_field_hint(box, to);
         g_object_set_data(G_OBJECT(p->box), "source", source);
         g_object_set_data(G_OBJECT(p->box), "to", to);
+        GtkWidget *available = gtk_check_button_new_with_label(
+            "Restore only eligible paths and skip blocked subtrees");
+        GtkWidget *owner = gtk_check_button_new_with_label(
+            "Use my local account and destination group instead of recorded UID/GID");
+        gtk_box_append(GTK_BOX(box), available);
+        gtk_box_append(GTK_BOX(box), owner);
+        g_object_set_data(G_OBJECT(p->box), "available-only", available);
+        g_object_set_data(G_OBJECT(p->box), "local-owner", owner);
+        g_signal_connect(available, "toggled", G_CALLBACK(restore_edited), p);
+        g_signal_connect(owner, "toggled", G_CALLBACK(restore_edited), p);
         g_signal_connect(source, "changed", G_CALLBACK(restore_edited), p);
         g_signal_connect(subtree, "changed", G_CALLBACK(restore_edited), p);
         g_signal_connect(to, "changed", G_CALLBACK(restore_edited), p);

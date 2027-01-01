@@ -1,6 +1,7 @@
 #include "ccurate/manual.h"
 #include "ccurate/root.h"
 #include "reader.h"
+#include "ccurate/scratch.h"
 #include <fcntl.h>
 #include <gio/gio.h>
 #include <inttypes.h>
@@ -12,12 +13,14 @@
 
 struct sample {
     struct cc_source *source;
-    uint64_t bits[3], row, size;
+    uint64_t bits[9], row, size;
     unsigned color[3], frames;
     uint8_t digest[64];
     uint32_t next[8];
 };
 struct run {
+    struct cc_scratch index;
+    unsigned limit;
     struct sample *samples;
     uint32_t first[8][256];
     size_t n, cap;
@@ -214,21 +217,19 @@ static int similar(struct run *r, struct cc_entry *e, const char *file, struct c
     struct sample a = {.source = r->source, .row = e->row, .size = e->key.size};
     memcpy(a.digest, e->key.sha512, sizeof(a.digest));
     int count = 1;
-    g_autoptr(GdkPixbuf) image = cc_review_image(file, 0, &count);
+    g_autoptr(GdkPixbuf) image = cc_review_image(file, 0, r->limit, &count);
     if (!gradients(&a, image)) {
         skip(r, "Unsupported input or unavailable image, PDF or video sample");
         return 0;
     }
-    int positions[] = {count / 2, count - 1};
-    for (unsigned i = 0; count > 1 && i < G_N_ELEMENTS(positions); ++i) {
-        if (i && positions[i] == positions[i - 1]) {
-            break;
-        }
+    int samples = MIN(count, (int)r->limit);
+    for (int i = 1; i < samples; ++i) {
+        int position = ((int64_t)i * (count - 1) + (samples - 1) / 2) / (samples - 1);
         if (cc_manual_priority(err)) {
             return -1;
         }
         int ignored = 0;
-        g_autoptr(GdkPixbuf) next = cc_review_image(file, positions[i], &ignored);
+        g_autoptr(GdkPixbuf) next = cc_review_image(file, position, r->limit, &ignored);
         if (!gradients(&a, next)) {
             skip(r, "A later page or frame could not be decoded");
             return 0;
@@ -244,7 +245,7 @@ static int similar(struct run *r, struct cc_entry *e, const char *file, struct c
         if (cap <= r->cap || cap > UINT32_MAX || cap > SIZE_MAX / sizeof(*r->samples)) {
             return cc_fail(err, "Choose a smaller scope");
         }
-        struct sample *next = realloc(r->samples, cap * sizeof(*next));
+        struct sample *next = cc_scratch_grow(&r->index, cap, sizeof(*next));
         if (!next) {
             return cc_fail(err, "Cannot extend similarity index");
         }
@@ -436,6 +437,8 @@ int analysis(const char *op, const char *project, int n, char **args, struct cc_
         goto done;
     }
     int first = n >= 2 && !strcmp(args[0], "--kind") ? 2 : 0;
+    r.limit = n >= first + 2 && !strcmp(args[first], "--samples")
+                  ? (unsigned)(args[first + 1][0] - '0') : 3;
     r.checks = n >= first + 2 && !strcmp(args[first], "--checks")
                    ? cc_quality_checks(args[first + 1]) : CC_CHECK_ALL;
     rc = cc_manual_walk(&p, op, n, args, review, examine, &r, err);
@@ -458,7 +461,7 @@ int analysis(const char *op, const char *project, int n, char **args, struct cc_
         rc = cc_fail(err, "Analysis results incomplete. Check free space");
     }
 done:
-    free(r.samples);
+    cc_scratch_clear(&r.index);
     cc_project_close(&p);
     close(admission);
     return rc;

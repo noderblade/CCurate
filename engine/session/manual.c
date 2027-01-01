@@ -1,4 +1,6 @@
 #include "ccurate/manual.h"
+#include "internal.h"
+#include "selection.h"
 #include <inttypes.h>
 #include <openssl/evp.h>
 #include <stdlib.h>
@@ -15,6 +17,10 @@ struct scope {
     const char *kind;
     cc_manual_fn visit;
     void *context;
+    struct cc_project *p;
+    struct cc_error *err;
+    uint8_t **seen;
+    int source, lock;
 };
 
 static int compare_subject(const void *x, const void *y)
@@ -64,6 +70,19 @@ static int account(struct scope *scope, struct cc_source *s, struct cc_entry *e,
 {
     if (e->kind != CC_FILE || !accept_kind(scope->kind, e->format_hint)) {
         return 0;
+    }
+    /* Multiple result tabs can overlap each other or an explicit folder.
+     * One bit per source row is enough. Never deduplicate by content. */
+    if (scope->seen) {
+        uint8_t **bits = scope->seen + (s - scope->p->sources);
+        if (!*bits)
+            *bits = calloc(s->info->rows / 8 + 1, 1);
+        if (!*bits || e->row >= s->info->rows)
+            return cc_fail(err, "Cannot index the combined analysis scope");
+        uint8_t mask = 1u << (e->row % 8);
+        if ((*bits)[e->row / 8] & mask)
+            return 0;
+        (*bits)[e->row / 8] |= mask;
     }
     if (e->key.size > UINT64_MAX - scope->bytes) {
         return cc_fail(err, "Selected files exceed 64-bit totals");
@@ -184,10 +203,39 @@ unsigned cc_quality_checks(const char *list)
     }
 }
 
+static int source_lock(struct scope *scope, int id)
+{
+    if (!scope->visit || id == scope->source)
+        return 0;
+    if (scope->lock >= 0)
+        close(scope->lock);
+    scope->source = id;
+    scope->lock = cc_guard(scope->p->sources[id].file, false, scope->err);
+    return scope->lock < 0 ? -1 : 0;
+}
+
+static int selected_row(const char *uuid, struct cc_entry *row, uint64_t paths, size_t sources,
+                        void *context)
+{
+    (void)paths;
+    (void)sources;
+    struct scope *scope = context;
+    int id = cc_source_id(scope->p, uuid);
+    if (id < 0)
+        return cc_fail(scope->err, "Selected source is no longer available");
+    if (source_lock(scope, id) ||
+        (scope->visit && !(scope->files % 32) && cc_manual_priority(scope->err)))
+        return -1;
+    struct cc_source *s = scope->p->sources + id;
+    if (row->kind == CC_DIR)
+        return visit_root(scope, s, row->path, scope->err);
+    return account(scope, s, row, scope->err);
+}
+
 int cc_manual_walk(struct cc_project *p, const char *tool, int n, char **args, const char *review,
                    cc_manual_fn visit, void *ctx, struct cc_error *err)
 {
-    if (n < 2 || n % 2 || (strcmp(tool, "similarity") && strcmp(tool, "quality"))) {
+    if (n < 2 || (strcmp(tool, "similarity") && strcmp(tool, "quality"))) {
         return cc_fail(err, "Choose one manual check and source/path pairs");
     }
     char token[65];
@@ -206,9 +254,16 @@ int cc_manual_walk(struct cc_project *p, const char *tool, int n, char **args, c
         args += 2;
         n -= 2;
     }
-    if (!strcmp(args[0], "--checks")) {
+    if (!strcmp(args[0], "--samples")) {
+        if (strcmp(tool, "similarity") || n < 4 || strlen(args[1]) != 1 ||
+            !strchr("1359", *args[1]))
+            return cc_fail(err, "Choose 1, 3, 5 or 9 similarity samples and a scope");
+        args += 2;
+        n -= 2;
+    } else if (!strcmp(args[0], "--checks")) {
         if (strcmp(tool, "quality") || n < 4 || !cc_quality_checks(args[1]))
-            return cc_fail(err, "Choose quality checks from dates,fields,embedded,type and a scope");
+            return cc_fail(err,
+                           "Choose quality checks from dates,fields,embedded,type and a scope");
         args += 2;
         n -= 2;
     }
@@ -216,45 +271,58 @@ int cc_manual_walk(struct cc_project *p, const char *tool, int n, char **args, c
     if (!items) {
         return cc_fail(err, "Cannot allocate reviewed scope");
     }
-    int rc = -1;
+    int rc = -1, explicit = 0, scopes = 0;
+    struct scope scope = {
+        .visit = visit, .context = ctx, .kind = kind, .p = p, .err = err, .source = -1, .lock = -1};
     for (int i = 0; i < n; i += 2) {
+        if (i + 1 >= n) {
+            cc_fail(err, "Incomplete analysis selection");
+            goto done;
+        }
+        if (!strcmp(args[i], "--matches")) {
+            uint64_t count;
+            if (cc_decimal(args[i + 1], &count) || !count || count > (uint64_t)(n - i - 2)) {
+                cc_fail(err, "Specify --matches COUNT followed by one complete result scope");
+                goto done;
+            }
+            ++scopes;
+            i += (int)count;
+            continue;
+        }
         int id = cc_source_id(p, args[i]);
         if (id < 0 || !p->sources[id].catalog || (*args[i + 1] && !cc_valid_path(args[i + 1]))) {
             cc_fail(err, "Choose an available catalog and a relative folder or file");
             goto done;
         }
-        items[i / 2] = (struct subject){id, args[i + 1]};
+        items[explicit ++] = (struct subject){id, args[i + 1]};
     }
-    qsort(items, n / 2, sizeof(*items), compare_subject);
-    struct scope scope = {.visit = visit, .context = ctx, .kind = kind};
-    const struct subject *last = NULL;
-    int lock = -1;
-    for (int i = 0; i < n / 2; ++i) {
-        const struct subject *item = items + i;
-        bool same = last && item->id == last->id;
-        if (same && (!*last->path || cc_under(last->path, item->path))) {
-            continue;
-        }
-        struct cc_source *s = p->sources + item->id;
-        if (visit && !same) {
-            if (lock >= 0) {
-                close(lock);
-            }
-            lock = cc_guard(s->file, false, err);
-            if (lock < 0) {
-                goto done;
-            }
-        }
-        last = item;
-        if ((visit && cc_manual_priority(err)) || visit_root(&scope, s, item->path, err)) {
-            if (lock >= 0) {
-                close(lock);
-            }
+    if (scopes && (explicit || scopes > 1)) {
+        scope.seen = calloc(p->count + 1, sizeof(*scope.seen));
+        if (!scope.seen) {
+            cc_fail(err, "Cannot allocate combined analysis scope");
             goto done;
         }
     }
-    if (lock >= 0) {
-        close(lock);
+    for (int i = 0; scopes && i < n; i += 2) {
+        if (strcmp(args[i], "--matches"))
+            continue;
+        uint64_t count;
+        if (cc_decimal(args[i + 1], &count) ||
+            cc_visit_selected(p, (int)count, args + i + 2, selected_row, &scope, err))
+            goto done;
+        i += (int)count;
+    }
+    qsort(items, explicit, sizeof(*items), compare_subject);
+    const struct subject *last = NULL;
+    for (int i = 0; i < explicit; ++i) {
+        const struct subject *item = items + i;
+        bool same = last && item->id == last->id;
+        if (same && (!*last->path || cc_under(last->path, item->path)))
+            continue;
+        last = item;
+        if (source_lock(&scope, item->id) || (visit && cc_manual_priority(err)) ||
+            visit_root(&scope, p->sources + item->id, item->path, err))
+            goto done;
     }
     if (!visit) {
         fprintf(cc_output(),
@@ -263,6 +331,12 @@ int cc_manual_walk(struct cc_project *p, const char *tool, int n, char **args, c
     }
     rc = 0;
 done:
+    if (scope.lock >= 0)
+        close(scope.lock);
+    if (scope.seen)
+        for (size_t i = 0; i < p->count; ++i)
+            free(scope.seen[i]);
+    free(scope.seen);
     free(items);
     return rc;
 }

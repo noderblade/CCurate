@@ -9,10 +9,10 @@ static const char *usage_measure(const struct page *p)
     return names[p->usage_measure];
 }
 
-static gboolean append_usage(struct page *p, GPtrArray *args)
+static gboolean append_usage(struct page *p, GPtrArray *args, GPtrArray *owned)
 {
     GtkWidget *apply = g_object_get_data(G_OBJECT(p->header), "usage-apply");
-    if (!apply || !p->usage_mode)
+    if (!apply)
         return FALSE;
     GtkEditable *query = g_object_get_data(G_OBJECT(apply), "usage-query");
     GtkDropDown *mode = g_object_get_data(G_OBJECT(apply), "mode");
@@ -23,6 +23,22 @@ static gboolean append_usage(struct page *p, GPtrArray *args)
         return FALSE;
     const char *id = cc_usage_source(p);
     const char *child = cc_usage_child(p);
+    if (cc_usage_extended(p)) {
+        const char *values[] = {"--usage-scope",
+                                *id ? id : "-",
+                                p->path,
+                                cc_usage_dimension(p),
+                                usage_measure(p),
+                                p->sort_key & ELIGIBLE ? "eligible" : "all",
+                                p->usage_mode && p->selection ? p->selection : ""};
+        for (guint i = 0; i < G_N_ELEMENTS(values); ++i)
+            g_ptr_array_add(args, (gpointer)values[i]);
+        if (!cc_usage_scope_args(p, owned))
+            return FALSE;
+        for (guint i = 0; i < owned->len; ++i)
+            g_ptr_array_add(args, g_ptr_array_index(owned, i));
+        return TRUE;
+    }
     const char *scope[] = {"--usage",
                            *id ? id : "--all",
                            p->path,
@@ -33,7 +49,7 @@ static gboolean append_usage(struct page *p, GPtrArray *args)
                            child ? child : ""};
     for (guint i = 0; i < G_N_ELEMENTS(scope); ++i)
         g_ptr_array_add(args, (gpointer)scope[i]);
-    if (p->selection && *p->selection)
+    if (p->usage_mode && p->selection && *p->selection)
         g_ptr_array_add(args, p->selection);
     return TRUE;
 }
@@ -83,7 +99,7 @@ static void usage_scope(struct page *p, GtkWidget *box)
     const char *id = cc_usage_source(p);
     char **s = lookup(p->desk, id);
     caption(box, "strong", "%s    /%s    ·    Group by %s    ·    Measure %s",
-            s ? s[label] : "Project", p->path, cc_usage_dimension(p), usage_measure(p));
+            s ? s[label] : cc_usage_title(p), p->path, cc_usage_dimension(p), usage_measure(p));
     if (*cc_usage_expression(p))
         caption(box, "mono", "%s", cc_usage_expression(p));
     if (cc_usage_child(p))
@@ -92,7 +108,9 @@ static void usage_scope(struct page *p, GtkWidget *box)
         caption(box, "sub", "Project rejections excluded");
     if (g_object_get_data(G_OBJECT(p->box), "unsecured-mask"))
         caption(box, "gold", "Only entries unsecured at the Files check");
-    if (p->selection && *p->selection)
+    if (!p->usage_mode)
+        caption(box, "sub", "Complete tree scope grouped by containing folder.");
+    if (p->usage_mode && p->selection && *p->selection)
         caption(box, "sub", "Only this group    /    %s", p->selection);
     caption(box, "sub", "All matching paths across all pages. First five shown below.");
 }
@@ -119,8 +137,8 @@ static GStrv report_scope(struct page *p, gboolean marked)
     if (marked && !whole && !cc_marks_ready(p))
         return NULL;
     if (whole || (!marked && p->type == search)) {
-        parts = cc_result_scope(p);
-        if (whole && !g_strv_equal((const char *const *)parts, (const char *const *)whole)) {
+        parts = whole ? cc_result_scope(p) : cc_plain_scope(p);
+        if (whole && (!cc_whole_valid(p) || !cc_whole_count(p))) {
             message(d, "Scope changed. Mark the current matches again.");
             return NULL;
         }
@@ -136,7 +154,7 @@ static GStrv report_scope(struct page *p, gboolean marked)
         for (guint i = first; parts[i]; ++i)
             g_ptr_array_add(args, parts[i]);
     } else if (p->type == usage) {
-        if (!append_usage(p, args)) {
+        if (!append_usage(p, args, ids)) {
             message(d, "Apply the chart changes and review the report scope first.");
             return NULL;
         }
@@ -275,9 +293,8 @@ static void report_options(GtkWidget *menu, gpointer data)
     if (p->type == usage)
         usage_scope(p, box);
     else if (marked && cc_whole_marks(p)) {
-        guint64 *count = g_object_get_data(G_OBJECT(p->box), "result-count");
-        caption(box, "strong", "All %" G_GUINT64_FORMAT " marked paths across all pages",
-                count ? *count : 0);
+        caption(box, "strong", "%" G_GUINT64_FORMAT " marked paths across all pages · %u excluded",
+                cc_whole_count(p), cc_whole_excluded(p));
         if (p->type == files) {
             char **s = lookup(p->desk, p->id);
             caption(box, "sub", "%s    /%s    ·    Immediate children only", s ? s[label] : p->id,

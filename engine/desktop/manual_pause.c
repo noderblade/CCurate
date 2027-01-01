@@ -88,8 +88,9 @@ void cc_pause_expire(const char *project, const char *snapshot)
         if (!in)
             continue;
         struct stat opened, current;
-        if (strcmp(h.snapshot, snapshot) && !fstat(fileno(in), &opened) && !g_lstat(path, &current) &&
-            current.st_ino == opened.st_ino && current.st_dev == opened.st_dev) {
+        if (strcmp(h.snapshot, snapshot) && !fstat(fileno(in), &opened) &&
+            !g_lstat(path, &current) && current.st_ino == opened.st_ino &&
+            current.st_dev == opened.st_dev) {
             g_unlink(path);
         }
         fclose(in);
@@ -241,7 +242,7 @@ struct cc_paused_review *cc_pause_open(const char *path, const char *snapshot, G
     guint64 sizes[2];
     memcpy(sizes, h.lengths, sizeof(sizes));
     guint64 length = GUINT64_FROM_LE(sizes[0]), size = GUINT64_FROM_LE(sizes[1]);
-    if (length < 38 || length > MAX_SCOPE || size > G_MAXLONG) {
+    if (length < 2 || length > MAX_SCOPE || size > G_MAXLONG) {
         fclose(in);
         return NULL;
     }
@@ -269,18 +270,30 @@ struct cc_paused_review *cc_pause_open(const char *path, const char *snapshot, G
     }
     for (gsize i = 0; i < length;) {
         const char *text = (const char *)args + i;
-        if (!(saved->pairs->len % 2) && !g_uuid_string_is_valid(text) &&
-            (i || strcmp(text, "--kind")) &&
-            (saved->pairs->len > 2 || strcmp(text, "--checks"))) {
-            cc_pause_free(saved);
-            return NULL;
-        }
         g_ptr_array_add(saved->pairs, g_strdup(text));
         i += strlen(text) + 1;
     }
-    if (saved->pairs->len < 2 || saved->pairs->len % 2) {
-        cc_pause_free(saved);
-        return NULL;
+    GPtrArray *pairs = saved->pairs;
+    for (guint i = 0; i < pairs->len; i += 2) {
+        const char *arg = g_ptr_array_index(pairs, i);
+        if (i + 1 >= pairs->len) {
+            cc_pause_free(saved);
+            return NULL;
+        }
+        if (!strcmp(arg, "--matches")) {
+            guint64 count;
+            if (i + 2 >= pairs->len ||
+                !g_ascii_string_to_unsigned(g_ptr_array_index(pairs, i + 1), 10, 1,
+                                            pairs->len - i - 2, &count, NULL)) {
+                cc_pause_free(saved);
+                return NULL;
+            }
+            i += (guint)count;
+        } else if (!g_uuid_string_is_valid(arg) && (i || strcmp(arg, "--kind")) &&
+                   (i > 2 || (strcmp(arg, "--checks") && strcmp(arg, "--samples")))) {
+            cc_pause_free(saved);
+            return NULL;
+        }
     }
     return saved;
 }

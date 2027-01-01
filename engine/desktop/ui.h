@@ -66,7 +66,8 @@ enum field {
     original_root,
     partial_metadata,
     saved_birth,
-    observed_birth
+    observed_birth,
+    overlapping_root
 };
 
 static inline gboolean binding_conflict(char **source)
@@ -134,10 +135,10 @@ struct desk {
     char snapshot[65];
     GString *log;
     guint64 planned, placements, project_bytes;
-    unsigned generation, revision, busy, loading;
+    unsigned generation, revision, busy, loading, path_checks;
     int active;
     struct cc_binding shortcuts[CC_BINDING_LIMIT];
-    guint palette, family, font_weight, grip, accent;
+    guint palette, family, font_weight, grip, accent, scan_progress_ms;
     gboolean high_edges, stripes;
     PangoStyle font_style;
     double scale;
@@ -335,7 +336,6 @@ void review_action(struct page *p, const char *verb, const char *state);
 void win_catalog_home(struct desk *d);
 void report_menu(struct page *p, GtkWidget *parent);
 void project_report(struct desk *d, const char *path, const char **argv);
-gboolean cc_separate_destination(struct desk *d, const char *path, gboolean tree);
 char *cc_display_path(const char *path);
 void cc_preview_archive(struct page *p, gboolean open_external);
 void cc_archive_history(struct page *p);

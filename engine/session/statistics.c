@@ -1,9 +1,12 @@
 /* Scope statistics. Count requested paths independently of content. Only a
  * successful full-key join can make a group shared or covered by the plan. */
 #include "ccurate/statistics.h"
+#include "../compare/members.h"
 #include "directory.h"
 #include "internal.h"
 #include "search.h"
+#include "selection.h"
+#include "usage_groups.h"
 
 #include <inttypes.h>
 #include <stdlib.h>
@@ -25,12 +28,16 @@ enum bucket {
     ATTRIBUTES,
     ELIGIBLE,
     PLACED,
+    SECOND,
+    NEW_PATHS,
+    NEW_NAMES,
     N_BUCKETS
 };
 
 static const char *const buckets[N_BUCKETS] = {
-    "summary", "logical", "distinct", "repeats", "shared",     "exclusive", "elsewhere", "planned",
-    "outside", "pending", "empty",    "folders", "attributes", "eligible",  "placed"};
+    "summary",    "logical",  "distinct", "repeats", "shared",    "exclusive",
+    "elsewhere",  "planned",  "outside",  "pending", "empty",     "folders",
+    "attributes", "eligible", "placed",   "second",  "new-paths", "new-names"};
 
 struct amount {
     uint64_t count, bytes;
@@ -44,7 +51,7 @@ struct coverage {
     bool *scope;
     enum bucket list;
     uint64_t offset, returned, inspected, probes;
-    bool compact, eligible, indexed, stale;
+    bool compact, eligible, indexed, stale, virtual_chart;
     size_t mapped;
 };
 
@@ -192,7 +199,9 @@ static int path_row(struct coverage *c, size_t id, const struct cc_entry *e, boo
         if (!c->p->missing && !c->indexed && ++c->probes == 4096 && index_scope(c)) {
             return -1;
         }
-        if (c->indexed) {
+        /* A streamed whole selection can encounter a source after the
+         * index threshold. Fall back to exact lookups for unmapped rows. */
+        if (c->indexed && map->sources) {
             sources = map->sources[ordinal];
             covered = marked(map->covered, ordinal);
         } else {
@@ -363,7 +372,7 @@ static int selected(struct coverage *c, int n, char **args, bool file)
         }
         if (file) {
             rc = e.kind == CC_FILE && c->list == SUMMARY
-                     ? cc_locations(c->p, t->id, &e, c->offset, 100, true, c->err)
+                     ? cc_locations(c->p, t->id, &e, c->offset, 100, true, "natural", c->err)
                      : print_row(c->p, t->id, &e, c->err);
             if (!rc && e.kind == CC_FILE && c->list == SUMMARY) {
                 cc_statistics_availability(c->p->sources + t->id, &e);
@@ -473,46 +482,6 @@ static int one_group(void *ctx, size_t id, const struct cc_group *g, uint64_t pa
     int rc = account(c, LOGICAL, id, e.path, g->key.size) ||
              content(c, id, &e, cc_covered(c->p, &e, id), sources > 1, true);
     cc_entry_clear(&e);
-    return rc;
-}
-
-static int results(struct coverage *c, const char *subject, int n, char **args)
-{
-    bool groups = !strcmp(subject, "groups");
-    if (groups) {
-        for (int i = 2; i < n; ++i) {
-            int id = source_id(c, args[i]);
-            if (id < 0) {
-                return -1;
-            }
-            c->scope[id] = true;
-        }
-        return cc_visit_groups(c->p, n - 2, args + 2, args[0], args[1], one_group, c, c->err);
-    }
-    if (n == 1 && c->p->missing) {
-        return cc_fail(c->err, "Cannot identify exclusive groups until all catalogs are located");
-    }
-    char **ids = calloc(c->p->count + 2, sizeof(*ids));
-    if (!ids) {
-        return cc_fail(c->err, "Cannot allocate comparison scope");
-    }
-    for (int i = 0; i < n; ++i) {
-        int id = source_id(c, args[i]);
-        if (id < 0 || c->scope[id]) {
-            free(ids);
-            return cc_fail(c->err, "Choose distinct sources with available catalogs");
-        }
-        c->scope[id] = true;
-        ids[i] = args[i];
-    }
-    for (size_t i = 0; i < c->p->count; ++i) {
-        if (c->p->sources[i].catalog && !c->scope[i]) {
-            c->scope[i] = true;
-            ids[n++] = c->p->sources[i].uuid;
-        }
-    }
-    int rc = cc_visit_groups(c->p, n, ids, subject, NULL, one_group, c, c->err);
-    free(ids);
     return rc;
 }
 
@@ -638,14 +607,255 @@ static void evidence(const struct coverage *c)
     }
 }
 
+/* A source contributes one independent location per shared content key. Keep
+ * only the aliases of that key on the evaluated source. Reference paths are
+ * streamed in merge order, so no project-wide filename index is needed. */
+struct alias {
+    char *path;
+    const char *name;
+    bool same_path, same_name;
+};
+
+struct contribution {
+    struct coverage *c;
+    int *ids;
+    struct alias *paths, **names;
+    size_t count, remaining;
+};
+
+static int compare_paths(const void *x, const void *y)
+{
+    const struct alias *a = x, *b = y;
+    return strcmp(a->path, b->path);
+}
+
+static int compare_names(const void *x, const void *y)
+{
+    const struct alias *const *a = x, *const *b = y;
+    return strcmp((*a)->name, (*b)->name);
+}
+
+static void clear_aliases(struct contribution *t)
+{
+    for (size_t i = 0; i < t->count; ++i)
+        free(t->paths[i].path);
+    free(t->paths);
+    free(t->names);
+    t->paths = NULL;
+    t->names = NULL;
+    t->count = 0;
+}
+
+static int additional_names(struct contribution *t, uint64_t size)
+{
+    for (size_t i = 0; i < t->count; ++i)
+        if (!t->paths[i].same_path && account(t->c, NEW_PATHS, t->ids[0], t->paths[i].path, size))
+            return -1;
+    for (size_t i = 0; i < t->count;) {
+        const struct alias *a = t->names[i++];
+        bool known = a->same_name;
+        while (i < t->count && !strcmp(a->name, t->names[i]->name))
+            known |= t->names[i++]->same_name;
+        if (!known && account(t->c, NEW_NAMES, t->ids[0], a->path, size))
+            return -1;
+    }
+    clear_aliases(t);
+    return 0;
+}
+
+static int contribution_member(void *ctx, const struct cc_key *key, size_t index, uint64_t ordinal,
+                               bool first, size_t count, struct cc_error *err)
+{
+    struct contribution *t = ctx;
+    struct coverage *c = t->c;
+    /* The evaluated source is always first. Skip keys absent from it. */
+    if (first)
+        t->remaining = index ? 0 : count;
+    if (!t->remaining)
+        return 0;
+    --t->remaining;
+    int id = t->ids[index];
+    struct cc_catalog *catalog = c->p->sources[id].catalog;
+    struct cc_group g;
+    if (cc_group(catalog, ordinal, &g, err) || !g.count || cc_key_cmp(key, &g.key))
+        return cc_fail(err, "Cannot read contribution group");
+    if (first && count == 1) {
+        /* Private groups need no path resolution until an item is requested. */
+        for (uint64_t i = 0; i < g.count; ++i) {
+            if (cc_cancelled)
+                return cc_fail(err, "Contribution cancelled");
+            struct cc_entry e = {0};
+            bool wanted = c->list == (i ? REPEATS : DISTINCT) || (!i && c->list == EXCLUSIVE);
+            if (wanted && c->returned < 100 && c->totals[c->list].count >= c->offset) {
+                uint64_t row;
+                if (cc_occurrence(catalog, &g, i, &row, err) || cc_row_meta(catalog, row, &e, err))
+                    return -1;
+            }
+            int rc = (!i && account(c, EXCLUSIVE, id, e.path, key->size)) ||
+                     account(c, i ? REPEATS : DISTINCT, id, e.path, key->size);
+            cc_entry_clear(&e);
+            if (rc)
+                return -1;
+        }
+        return 0;
+    }
+    if (first) {
+        t->paths = calloc(g.count, sizeof(*t->paths));
+        t->names = calloc(g.count, sizeof(*t->names));
+        if (!t->paths || !t->names)
+            return cc_fail(err, "Cannot allocate contribution names");
+    }
+    for (uint64_t i = 0; i < g.count; ++i) {
+        if (cc_cancelled)
+            return cc_fail(err, "Contribution cancelled");
+        struct cc_entry e = {0};
+        uint64_t row;
+        if (cc_occurrence(catalog, &g, i, &row, err) || cc_row_meta(catalog, row, &e, err))
+            return -1;
+        const char *slash = strrchr(e.path, '/');
+        struct alias a = {.path = e.path, .name = slash ? slash + 1 : e.path};
+        if (first) {
+            t->paths[t->count++] = a;
+            e.path = NULL;
+            cc_entry_clear(&e);
+            if ((!i && account(c, SHARED, id, a.path, key->size)) ||
+                (!i && count == 2 && account(c, SECOND, id, a.path, key->size)) ||
+                account(c, ELSEWHERE, id, a.path, key->size) ||
+                account(c, i ? REPEATS : DISTINCT, id, a.path, key->size))
+                return -1;
+        } else {
+            struct alias *needle = &a;
+            struct alias *path = bsearch(&a, t->paths, t->count, sizeof(*t->paths), compare_paths);
+            struct alias **name =
+                bsearch(&needle, t->names, t->count, sizeof(*t->names), compare_names);
+            if (path)
+                path->same_path = true;
+            if (name)
+                (*name)->same_name = true;
+            cc_entry_clear(&e);
+        }
+    }
+    if (first) {
+        qsort(t->paths, t->count, sizeof(*t->paths), compare_paths);
+        for (size_t i = 0; i < t->count; ++i)
+            t->names[i] = t->paths + i;
+        qsort(t->names, t->count, sizeof(*t->names), compare_names);
+    }
+    return t->remaining ? 0 : additional_names(t, key->size);
+}
+
+static int contribution(struct coverage *c, int n, char **args)
+{
+    if (!n || (size_t)n > c->p->count)
+        return cc_fail(c->err, "Select a source and its comparison scope");
+    int *ids = calloc(n, sizeof(*ids));
+    if (!ids)
+        return cc_fail(c->err, "Cannot allocate contribution scope");
+    for (int i = 0; i < n; ++i) {
+        int id = source_id(c, args[i]);
+        if (id < 0 || c->scope[id]) {
+            free(ids);
+            return cc_fail(c->err, "Select distinct sources with available catalogs");
+        }
+        c->scope[id] = true;
+        ids[i] = id;
+    }
+    c->stale = false;
+    struct contribution t = {.c = c, .ids = ids};
+    int id = ids[0];
+    int rc = cc_visit_scope_members(c->p, n, args, contribution_member, &t, c->err);
+    clear_aliases(&t);
+    free(ids);
+    if (rc)
+        return -1;
+    struct cc_source *s = c->p->sources + id;
+    const struct cc_info *info = s->info;
+    struct amount *v = c->totals;
+    if (v[DISTINCT].bytes > info->logical_bytes ||
+        v[REPEATS].bytes > info->logical_bytes - v[DISTINCT].bytes)
+        return cc_fail(c->err, "Contribution exceeds source inventory");
+    if (c->list == LOGICAL || c->list == PENDING || c->list == EMPTY) {
+        for (uint64_t i = 0; i < info->rows; ++i) {
+            struct cc_entry e = {0};
+            if (cc_cancelled || cc_row_meta(s->catalog, i, &e, c->err))
+                return cc_fail(c->err, "Cannot list source paths");
+            if (e.kind == CC_FILE &&
+                (account(c, LOGICAL, id, e.path, e.key.size) ||
+                 (!e.verified && account(c, PENDING, id, e.path, e.key.size)) ||
+                 (e.verified && !e.key.size && account(c, EMPTY, id, e.path, 0))))
+                rc = -1;
+            cc_entry_clear(&e);
+            if (rc)
+                return -1;
+        }
+    } else {
+        v[LOGICAL] = (struct amount){info->files, info->logical_bytes};
+        v[EMPTY].count = info->empty;
+        v[PENDING] = (struct amount){info->unverified,
+                                     info->logical_bytes - v[DISTINCT].bytes - v[REPEATS].bytes};
+    }
+    return 0;
+}
+
+static int whole_path(const char *uuid, struct cc_entry *e, uint64_t paths, size_t sources,
+                      void *ctx)
+{
+    struct coverage *c = ctx;
+    (void)paths;
+    (void)sources;
+    int id = source_id(c, uuid);
+    if (id < 0)
+        return -1;
+    c->scope[id] = true;
+    if (path_row(c, id, e, false, 0, false))
+        return -1;
+    return e->kind == CC_DIR ? directory(c, id, e->path, "") : 0;
+}
+
+static int chart_member(void *ctx, const struct cc_source *s, const struct cc_entry *row,
+                        const char *bucket, bool covered)
+{
+    struct coverage *c = ctx;
+    (void)bucket;
+    (void)covered;
+    if (c->virtual_chart)
+        return account(c, LOGICAL, SIZE_MAX, row->path, row->key.size) ||
+               account(c, row->key.size ? DISTINCT : EMPTY, SIZE_MAX, row->path, row->key.size);
+    size_t id = s - c->p->sources;
+    c->scope[id] = true;
+    return path_row(c, id, row, false, 0, false);
+}
+
+static int chart_scope(struct coverage *c, int n, char **args)
+{
+    if (n < 6 || (strcmp(args[3], "all") && strcmp(args[3], "eligible")))
+        return cc_fail(c->err, "Choose an applied Disk Usage scope");
+    int id = -1;
+    if (strcmp(args[0], "-") && (id = source_id(c, args[0])) < 0)
+        return -1;
+    c->virtual_chart = !strcmp(args[5], "plan");
+    c->eligible = !strcmp(args[3], "eligible");
+    const struct cc_usage_writer writer = {c, chart_member, NULL};
+    return cc_usage_scoped(c->p, id, args[1], args[2], 0, UINT64_MAX, *args[4] ? args[4] : NULL,
+                           c->eligible, n - 5, args + 5, &writer, c->err);
+}
+
 static int measure(struct coverage *c, const char *subject, int n, char **args)
 {
+    if (!strcmp(subject, "chart"))
+        return chart_scope(c, n, args);
+    if (n && !strcmp(subject, "matches"))
+        return cc_visit_selected(c->p, n, args, whole_path, c, c->err);
+    if (!strcmp(subject, "contribution"))
+        return contribution(c, n, args);
+    if (c->list >= SECOND)
+        return cc_fail(c->err, "Choose a contribution scope for this metric");
     if ((!strcmp(subject, "project") && !n) || (!strcmp(subject, "sources") && n)) {
         return aggregate(c, n, args);
     }
     if ((!strcmp(subject, "pair") && n == 2) || (!strcmp(subject, "single") && n == 1) ||
         (!strcmp(subject, "groups") && n >= 3)) {
-        return results(c, subject, n, args);
+        return cc_visit_comparison(c->p, subject, n, args, c->scope, one_group, c, c->err);
     }
     if (!strcmp(subject, "plan") && n == 1) {
         return plan(c, args[0]);
@@ -712,12 +922,16 @@ int cc_statistics(struct cc_project *p, int n, char **args, struct cc_error *err
         bool broad = !strcmp(args[2], "project") || !strcmp(args[2], "sources") ||
                      !strcmp(args[2], "pair") || !strcmp(args[2], "single") ||
                      !strcmp(args[2], "groups");
-        bool output = !strcmp(args[2], "plan");
+        bool output = !strcmp(args[2], "plan") || c.virtual_chart;
+        bool source_delta = !strcmp(args[2], "contribution");
         if (!output) {
             evidence(&c);
         }
         for (int i = LOGICAL; i < N_BUCKETS; ++i) {
-            if ((broad && (i == ELIGIBLE || i == ATTRIBUTES)) ||
+            if ((i == FOLDERS && !strcmp(args[2], "chart")) || (!source_delta && i >= SECOND) ||
+                (source_delta && (i == FOLDERS || i == PLANNED || i == OUTSIDE || i == PLACED ||
+                                  i == ELIGIBLE || i == ATTRIBUTES)) ||
+                (broad && (i == ELIGIBLE || i == ATTRIBUTES)) ||
                 (output && i != LOGICAL && i != DISTINCT && i != EMPTY && i != FOLDERS)) {
                 continue;
             }

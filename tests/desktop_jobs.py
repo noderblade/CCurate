@@ -245,6 +245,9 @@ def workspace_case(folder, binaries, scratch):
             source.mkdir()
             (source / 'shared').write_bytes(b'the same')
             (source / 'private').write_bytes(bytes([i]))
+            if i == 9:
+                for index in range(520):
+                    (source / f'large-{index:03d}').write_text(str(index))
             uid = run('scan', project, folder / f'{i}.cci', source, f'Volume {i}', '')
             ids.append(uid)
             run('unbind', project, uid)
@@ -278,6 +281,8 @@ def workspace_case(folder, binaries, scratch):
     env = dict(os.environ, XDG_CONFIG_HOME=str(folder / 'config'),
                XDG_STATE_HOME=str(folder / 'state'), GTK_A11Y='none', CC_TEST_MANY_TABS='1',
                GSK_RENDERER='cairo', G_DEBUG='fatal-criticals')
+    if not count:
+        env['CC_TEST_LARGE_MARKS'] = '1'
     if os.environ.get('CC_TEST_ACCESSIBILITY'):
         env['GTK_A11Y'] = 'test'
     if count:

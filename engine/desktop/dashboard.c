@@ -1,7 +1,8 @@
-#include "ui.h"
+#include "chart_style.h"
 #include "compare_chart.h"
-#include "usage.h"
 #include "statistics.h"
+#include "ui.h"
+#include "usage.h"
 #include <math.h>
 
 struct point {
@@ -15,6 +16,7 @@ struct edge {
 
 struct plot {
     gboolean graph, treemap;
+    struct cc_chart_style style;
     GtkWidget *canvas, *focus, *minimum, *summary;
     guint highlighted, selected;
     struct point *nodes;
@@ -31,9 +33,6 @@ struct plot {
     GPtrArray *ids, *targets;
     cairo_rectangle_t *bounds;
 };
-
-static const double colors[][3] = {{.45, .85, .73}, {1, .79, .43},   {.55, .75, 1},
-                                   {.82, .66, .96}, {.97, .52, .62}, {.2, .64, .68}};
 
 static void free_plot(gpointer data)
 {
@@ -71,18 +70,10 @@ static struct point *coordinates(struct plot *plot, int w, int h)
 
 /* Reserve a clickable segment between two adjacent nodes even when
  * every checked source has a neighbor on each side. */
-static double node_radius(guint n, double w, double h)
+static double node_radius(guint n, double w, double h, double zoom)
 {
-    return n < 2 ? 22. : MIN(22., .24 * MIN(w, h) * sin(G_PI / n));
-}
-
-static void text_at(cairo_t *cr, double x, double y, const char *text, int size)
-{
-    cairo_text_extents_t ext = {0};
-    cairo_set_font_size(cr, size);
-    cairo_text_extents(cr, text, &ext);
-    cairo_move_to(cr, x - ext.width / 2, y + ext.height / 2);
-    cairo_show_text(cr, text);
+    double normal = 22. * zoom;
+    return n < 2 ? normal : MIN(normal, .24 * MIN(w, h) * sin(G_PI / n));
 }
 
 static void draw_blocks(cairo_t *cr, struct plot *plot, guint start, guint end, double x, double y,
@@ -93,16 +84,18 @@ static void draw_blocks(cairo_t *cr, struct plot *plot, guint start, guint end, 
     if (end - start == 1) {
         if (plot->bounds)
             plot->bounds[start] = (cairo_rectangle_t){x, y, w, h};
-        const double *c = colors[start % G_N_ELEMENTS(colors)];
-        cairo_set_source_rgb(cr, c[0], c[1], c[2]);
+        GdkRGBA color = cc_chart_series(&plot->style, start);
+        gdk_cairo_set_source_rgba(cr, &color);
         cairo_rectangle(cr, x, y, w - 1, h - 1);
         cairo_fill(cr);
-        if (w > 35 && h > 20) {
+        double z = plot->style.zoom;
+        if (w > 35 * z && h > 20 * z) {
             cairo_save(cr);
             cairo_rectangle(cr, x + 4, y + 1, w - 8, h - 2);
             cairo_clip(cr);
-            cairo_set_source_rgb(cr, .09, .14, .20);
-            text_at(cr, x + w / 2, y + h / 2, g_ptr_array_index(plot->labels, start), 13);
+            gdk_cairo_set_source_rgba(cr, &plot->style.color[role_tab]);
+            cc_chart_label(plot->canvas, cr, g_ptr_array_index(plot->labels, start), x + w / 2,
+                           y + h / 2, w - 8, 13 * z);
             cairo_restore(cr);
         }
         return;
@@ -134,7 +127,10 @@ static void draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data)
     double r = .39 * MIN(w, h);
     double angle = -G_PI / 2;
     guint n = plot->labels->len;
-    (void)area;
+    GtkWidget *canvas = GTK_WIDGET(area);
+    cc_chart_theme(&plot->style, plot->desk);
+    const GdkRGBA *c = plot->style.color;
+    double z = plot->style.zoom;
     if (plot->treemap) {
         if (plot->bounds)
             memset(plot->bounds, 0, n * sizeof(*plot->bounds));
@@ -142,40 +138,42 @@ static void draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data)
         return;
     }
     if (!plot->graph) {
-        cairo_set_source_rgb(cr, .25, .30, .36);
+        gdk_cairo_set_source_rgba(cr, &c[role_line]);
         cairo_set_line_width(cr, r / 4);
         cairo_arc(cr, w / 2., h / 2., r, 0, 2 * G_PI);
         cairo_stroke(cr);
     }
     struct point *nodes = plot->graph ? coordinates(plot, w, h) : NULL;
     guint emphasized = plot->highlighted ? plot->highlighted : plot->selected;
-    double radius = node_radius(n, w, h);
+    double radius = node_radius(n, w, h, z);
     for (guint i = 0; i < plot->edges->len; i++) {
         struct edge e = g_array_index(plot->edges, struct edge, i);
-        const double *c = colors[i % G_N_ELEMENTS(colors)];
+        GdkRGBA series = cc_chart_series(&plot->style, i);
         if (!visible_edge(plot, &e))
             continue;
         if (plot->graph) {
             struct point a = nodes[e.a];
             struct point b = nodes[e.b];
-            if (emphasized == i + 1)
-                cairo_set_source_rgb(cr, 1, .79, .43);
-            else
-                cairo_set_source_rgba(cr, .48, .72, 1, plot->highlighted ? .25 : .72);
-            cairo_set_line_width(cr, MIN(MAX(1., radius), 1 + sqrt(e.bytes / plot->max) * 8));
+            GdkRGBA stroke = c[emphasized == i + 1 ? role_gold : role_blue];
+            if (emphasized != i + 1)
+                stroke.alpha = plot->highlighted ? .25 : .72;
+            gdk_cairo_set_source_rgba(cr, &stroke);
+            cairo_set_line_width(cr, MIN(MAX(1., radius), z * (1 + sqrt(e.bytes / plot->max) * 8)));
             cairo_move_to(cr, a.x, a.y);
             cairo_line_to(cr, b.x, b.y);
             cairo_stroke(cr);
             if (n <= 5 || emphasized == i + 1 || (plot->focus_id && n <= 10)) {
                 g_autofree char *size = g_format_size_full(e.bytes, G_FORMAT_SIZE_IEC_UNITS);
-                cairo_set_source_rgb(cr, .09, .14, .20);
-                cairo_rectangle(cr, (a.x + b.x) / 2 - 46, (a.y + b.y) / 2 - 11, 92, 22);
+                double x = CLAMP((a.x + b.x) / 2, 53 * z, w - 53 * z);
+                double y = CLAMP((a.y + b.y) / 2, 11 * z, h - 11 * z);
+                gdk_cairo_set_source_rgba(cr, &c[role_tab]);
+                cairo_rectangle(cr, x - 53 * z, y - 11 * z, 106 * z, 22 * z);
                 cairo_fill(cr);
-                cairo_set_source_rgb(cr, .8, .9, 1);
-                text_at(cr, (a.x + b.x) / 2, (a.y + b.y) / 2, size, 13);
+                gdk_cairo_set_source_rgba(cr, &c[role_blue]);
+                cc_chart_label(canvas, cr, size, x, y, 104 * z, 13 * z);
             }
         } else {
-            cairo_set_source_rgb(cr, c[0], c[1], c[2]);
+            gdk_cairo_set_source_rgba(cr, &series);
             double end = angle + (2 * G_PI * e.bytes / plot->total);
             cairo_arc(cr, w / 2., h / 2., r, angle, end);
             cairo_stroke(cr);
@@ -183,25 +181,26 @@ static void draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data)
         }
     }
     if (!plot->graph) {
-        cairo_set_source_rgb(cr, .55, .72, .95);
-        text_at(cr, w / 2., h / 2., plot->text, 22);
+        gdk_cairo_set_source_rgba(cr, &c[role_blue]);
+        cc_chart_label(canvas, cr, plot->text, w / 2., h / 2., 1.65 * r, 20 * z);
     } else
         for (guint i = 0; i < n; i++) {
             struct point a = nodes[i];
-            const double *c = colors[i % G_N_ELEMENTS(colors)];
-            cairo_set_source_rgb(cr, c[0], c[1], c[2]);
+            GdkRGBA series = cc_chart_series(&plot->style, i);
+            gdk_cairo_set_source_rgba(cr, &series);
             gboolean focused = plot->focus_id == i + 1;
-            cairo_arc(cr, a.x, a.y, focused ? 22. : MAX(.5, radius), 0, G_PI * 2);
+            cairo_arc(cr, a.x, a.y, focused ? 22. * z : MAX(.5, radius), 0, G_PI * 2);
             cairo_fill(cr);
-            if (radius >= 8. || focused) {
-                cairo_set_source_rgb(cr, .09, .14, .20);
-                text_at(cr, a.x, a.y, g_ptr_array_index(plot->labels, i),
-                        focused ? 16 : MIN(16., radius));
+            if (radius >= 8. * z || focused) {
+                gdk_cairo_set_source_rgba(cr, &c[role_tab]);
+                cc_chart_label(canvas, cr, g_ptr_array_index(plot->labels, i), a.x, a.y,
+                               1.95 * (focused ? 22. * z : radius),
+                               focused ? 16 * z : MIN(16. * z, radius));
             }
         }
 }
 
-static struct plot *chart(GtkWidget *box, gboolean graph, const char *title)
+static struct plot *chart(struct desk *d, GtkWidget *box, gboolean graph, const char *title)
 {
     struct plot *plot = g_new0(struct plot, 1);
     plot->edges = g_array_new(FALSE, FALSE, sizeof(struct edge));
@@ -211,6 +210,8 @@ static struct plot *chart(GtkWidget *box, gboolean graph, const char *title)
     plot->graph = graph;
     GtkWidget *area = put(box, gtk_drawing_area_new(), NULL);
     plot->canvas = area;
+    plot->desk = d;
+    gtk_widget_add_css_class(area, graph ? "graph-canvas" : "ring-canvas");
     gtk_widget_set_size_request(area, graph ? 430 : 225, graph ? 340 : 225);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), draw, plot, free_plot);
     return plot;
@@ -231,14 +232,6 @@ static GtkWidget *card(GtkWidget *parent, const char *heading)
     caption(box, "strong", "%s", heading);
     put(box, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
     return box;
-}
-
-static void measure(GtkWidget *box, const char *name, guint64 bytes, const char *style)
-{
-    g_autofree char *size = g_format_size_full(bytes, G_FORMAT_SIZE_IEC_UNITS);
-    GtkWidget *line = row(box, 12);
-    stretch(caption(line, g_str_has_prefix(name, "●") ? style : NULL, "%s", name));
-    caption(line, style, "%s", size);
 }
 
 static guint source_number(struct plot *plot, const char *id)
@@ -264,11 +257,27 @@ static GtkWidget *pair_button(struct desk *d, const char *name, const char *a, c
     return button;
 }
 
+static void measure(struct desk *d, GtkWidget *box, const char *name, guint64 bytes,
+                    const char *style, const char *key)
+{
+    g_autofree char *size = g_format_size_full(bytes, G_FORMAT_SIZE_IEC_UNITS);
+    GtkWidget *line = row(box, 12);
+    stretch(caption(line, g_str_has_prefix(name, "●") ? style : NULL, "%s", name));
+    if (*key == '?') {
+        GtkWidget *button = put(line, pair_button(d, size, "", key), "metric-link");
+        g_autofree char *hint = g_strdup_printf("Show files    /    %s    /    %s", name, size);
+        cc_control_name(button, hint);
+    } else {
+        put(line, cc_statistics_link(d, NULL, key, size), NULL);
+    }
+}
+
 static guint hit_edge(struct plot *plot, double x, double y)
 {
     double w = gtk_widget_get_width(plot->canvas), h = gtk_widget_get_height(plot->canvas);
     struct point *nodes = coordinates(plot, w, h);
-    double best = 12 * 12;
+    double tolerance = 12 * cc_chart_zoom(plot->desk);
+    double best = tolerance * tolerance;
     guint chosen = 0;
     for (guint i = 0; i < plot->edges->len; i++) {
         const struct edge *e = &g_array_index(plot->edges, struct edge, i);
@@ -441,23 +450,30 @@ static void inspect_edge(GtkGestureClick *gesture, gint count, double x, double 
 {
     struct plot *plot = data;
     (void)gesture;
-    for (guint i = 0; i < plot->ids->len; ++i) {
-        struct point a = position(i, plot->ids->len, gtk_widget_get_width(plot->canvas),
-                                  gtk_widget_get_height(plot->canvas));
-        if (hypot(a.x - x, a.y - y) <= node_radius(plot->ids->len,
-                                                   gtk_widget_get_width(plot->canvas),
-                                                   gtk_widget_get_height(plot->canvas))) {
-            if (count == 2) {
-                if (plot->actions)
-                    plot->actions->groups(plot->actions->owner, "contains", plot->ids->pdata[i]);
-                else
-                    show(plot->desk, scan, g_ptr_array_index(plot->ids, i), main_group);
-            } else {
-                gtk_drop_down_set_selected(GTK_DROP_DOWN(plot->focus),
-                                           plot->focus_id == i + 1 ? 0 : i + 1);
-            }
-            return;
+    double w = gtk_widget_get_width(plot->canvas), h = gtk_widget_get_height(plot->canvas);
+    double zoom = cc_chart_zoom(plot->desk);
+    guint n = plot->ids->len, nearest = n;
+    double best = G_MAXDOUBLE;
+    struct point *nodes = coordinates(plot, w, h);
+    for (guint i = 0; i < n; ++i) {
+        double radius = plot->focus_id == i + 1 ? 22. * zoom : MAX(.5, node_radius(n, w, h, zoom));
+        double distance = hypot(nodes[i].x - x, nodes[i].y - y);
+        if (distance <= radius && distance < best) {
+            nearest = i;
+            best = distance;
         }
+    }
+    if (nearest < n) {
+        if (count == 2) {
+            if (plot->actions)
+                plot->actions->groups(plot->actions->owner, "contains", plot->ids->pdata[nearest]);
+            else
+                show(plot->desk, source_details, g_ptr_array_index(plot->ids, nearest), main_group);
+        } else {
+            gtk_drop_down_set_selected(GTK_DROP_DOWN(plot->focus),
+                                       plot->focus_id == nearest + 1 ? 0 : nearest + 1);
+        }
+        return;
     }
     guint hit = hit_edge(plot, x, y);
     if (!hit)
@@ -479,6 +495,10 @@ static void enlarge_graph(GtkToggleButton *toggle, gpointer data)
     struct plot *plot = data;
     gboolean enlarged = gtk_toggle_button_get_active(toggle);
     gint side = MIN(3072, 27 * plot->ids->len);
+    if (enlarged)
+        gtk_widget_add_css_class(plot->canvas, "large-graph");
+    else
+        gtk_widget_remove_css_class(plot->canvas, "large-graph");
     gtk_widget_set_size_request(plot->canvas, enlarged ? side : 430, enlarged ? side : 340);
 }
 
@@ -758,8 +778,7 @@ void cc_compare_rows(struct desk *d, struct page *p, char **lines)
         surface = column(NULL, 0);
         gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(frame), surface);
     }
-    struct plot *plot = chart(surface, TRUE, NULL);
-    plot->desk = d;
+    struct plot *plot = chart(d, surface, TRUE, NULL);
     plot->owner = p->box;
     plot->actions = actions;
     GtkWidget *area = plot->canvas;
@@ -794,6 +813,7 @@ void cc_compare_rows(struct desk *d, struct page *p, char **lines)
         } else {
             stretch(link_view(source, d, files, s[uuid], title, "link"));
             link_view(source, d, scan, s[uuid], "Details", "link");
+            cc_contribution_button(source, p, s[uuid]);
         }
         gint64 timestamp =
             s[field_count] && s[scan_timestamp] ? g_ascii_strtoll(s[scan_timestamp], NULL, 10) : 0;
@@ -1007,7 +1027,7 @@ static const char *usage_headings[] = {"Folder tree",
 
 const char *cc_usage_dimension(struct page *p)
 {
-    return usage_modes[p->usage_mode];
+    return p->usage_mode ? usage_modes[p->usage_mode] : "folder";
 }
 
 static void usage_apply(GtkWidget *button, gpointer data)
@@ -1121,7 +1141,7 @@ static void usage_rows(struct page *p, char **lines)
         char **s = lookup(p->desk, cc_usage_source(p));
         report_menu(p, p->header);
         GtkWidget *scope = row(p->content, 8);
-        caption(scope, "sub", "%s    /%s", s ? s[label] : "Project", p->path);
+        caption(scope, "sub", "%s    /%s", s ? s[label] : cc_usage_title(p), p->path);
         if (*cc_usage_expression(p))
             stretch(caption(scope, "mono", "Matching    /    %s", cc_usage_expression(p)));
         if (cc_usage_child(p))
@@ -1158,6 +1178,9 @@ static void usage_rows(struct page *p, char **lines)
         g_autofree char *unverified_size = size_text(totals[8]);
         caption(area, "mono", "%s repeated    /    %s potential plan growth    /    %s unverified",
                 repeated, growth, unverified_size);
+        cc_capacity_scope(p, area, g_ascii_strtoull(totals[3], NULL, 10),
+                          g_ascii_strtoull(totals[8], NULL, 10),
+                          g_ascii_strtoull(totals[5], NULL, 10), TRUE);
         if (p->usage_measure >= 2 && p->usage_measure != 5)
             caption(area, "sub",
                     "Groups may overlap. The overall total counts identical bytes once.");
@@ -1176,7 +1199,7 @@ static void usage_rows(struct page *p, char **lines)
     }
     GtkWidget *line = row(area, 20);
     GtkWidget *canvas = stretch(column(line, 12));
-    struct plot *plot = chart(canvas, FALSE, "");
+    struct plot *plot = chart(p->desk, canvas, FALSE, "");
     plot->treemap = p->usage_treemap;
     if (grouped) {
         plot->targets = g_ptr_array_new_with_free_func(g_object_unref);
@@ -1185,6 +1208,7 @@ static void usage_rows(struct page *p, char **lines)
         gtk_widget_add_controller(plot->canvas, GTK_EVENT_CONTROLLER(press));
     }
     GtkWidget *drawing = gtk_widget_get_first_child(canvas);
+    gtk_widget_add_css_class(drawing, "usage-buckets");
     gtk_widget_set_size_request(drawing, 285, 285);
     GtkWidget *toggle = action(canvas, plot->treemap ? "Rings" : "Treemap", "border",
                                G_CALLBACK(toggle_chart), plot);
@@ -1326,17 +1350,16 @@ static void change_unit(GtkDropDown *unit, GParamSpec *spec, gpointer data)
     estimate(GTK_WIDGET(unit), data);
 }
 
-static void capacity_form(struct page *p, const struct cc_overview *data)
+static void capacity_form(struct page *p, GtkWidget *parent, const char *title,
+                          guint64 unique_bytes, guint64 extra, guint64 count, gboolean known)
 {
-    GtkWidget *form =
-        card(p->content, "Capacity Planner    /    Offline    /    All project catalogs");
+    GtkWidget *form = card(parent, title);
     struct capacity_inputs *inputs = g_new0(struct capacity_inputs, 1);
     g_object_set_data_full(G_OBJECT(form), "capacity", inputs, g_free);
-    inputs->low = data->bytes;
+    inputs->low = unique_bytes;
     inputs->plan = p->desk->planned;
-    inputs->extra = data->unresolved;
-    inputs->known = data->requested == data->count;
-    guint64 count = data->pending;
+    inputs->extra = extra;
+    inputs->known = known;
     g_autofree char *minimum = units(inputs->low);
     g_autofree char *maximum =
         inputs->known ? units((long double)inputs->low + inputs->extra) : g_strdup("Unknown");
@@ -1360,7 +1383,7 @@ static void capacity_form(struct page *p, const struct cc_overview *data)
                     " unverified files    /    %s    /    May all repeat or all be new.",
                     count, unresolved);
         else
-            caption(form, "sub", "No unverified files in the catalog listings.");
+            caption(form, "sub", "No unverified files in this scope.");
     }
     GtkWidget *line = row(form, 12);
     inputs->drive = amount_entry(line, "DRIVE CAPACITY", "500");
@@ -1379,7 +1402,7 @@ static void capacity_form(struct page *p, const struct cc_overview *data)
         g_signal_connect(entries[i], "changed", G_CALLBACK(estimate), inputs);
     g_signal_connect(inputs->unit, "notify::selected", G_CALLBACK(change_unit), inputs);
     estimate(NULL, inputs);
-    GtkWidget *notes = card(p->content, "How the estimate works");
+    GtkWidget *notes = card(parent, "How the estimate works");
     caption(notes, "sub",
             "Required capacity = (file data + archive records + other overhead) ÷ (1 − reserve "
             "fraction).");
@@ -1389,6 +1412,36 @@ static void capacity_form(struct page *p, const struct cc_overview *data)
     caption(
         notes, "sub",
         "Logical lengths may differ from allocated space. Check the actual target before copying.");
+}
+
+/* Only build the calculator when requested. A rapidly following Statistics
+ * panel must not create controls or perform a second merge on every click. */
+struct capacity_scope {
+    struct page *p;
+    guint64 unique_bytes, extra, count;
+    gboolean known;
+};
+
+static void expand_capacity(GtkExpander *expander, GParamSpec *property, gpointer context)
+{
+    (void)property;
+    struct capacity_scope *scope = context;
+    if (!gtk_expander_get_expanded(expander) || gtk_expander_get_child(expander))
+        return;
+    GtkWidget *box = column(NULL, 8);
+    gtk_expander_set_child(expander, box);
+    capacity_form(scope->p, box, "Selected scope    /    Current plan across all sources",
+                  scope->unique_bytes, scope->extra, scope->count, scope->known);
+}
+
+void cc_capacity_scope(struct page *p, GtkWidget *box, guint64 unique_bytes, guint64 extra,
+                       guint64 count, gboolean known)
+{
+    struct capacity_scope *scope = g_new(struct capacity_scope, 1);
+    *scope = (struct capacity_scope){p, unique_bytes, extra, count, known};
+    GtkWidget *expander = put(box, gtk_expander_new("Capacity Planner for this scope"), NULL);
+    g_object_set_data_full(G_OBJECT(expander), "capacity-scope", scope, g_free);
+    g_signal_connect(expander, "notify::expanded", G_CALLBACK(expand_capacity), scope);
 }
 
 static void inventory_units(GtkToggleButton *toggle, gpointer data)
@@ -1477,17 +1530,15 @@ static void inventory(struct desk *d, GtkWidget *parent, const struct cc_overvie
                 cc_statistics_overlap(d, s, e);
             }
         }
-        g_autofree char *unverified = g_strdup_printf("? source:%s status:unverified", s[uuid]);
         GtkWidget *cells[] = {link_view(NULL, d, files, s[uuid], s[label], "link"),
-                              caption(NULL, NULL, "%s", s[n_files]),
-                              caption(NULL, NULL, "%s", all),
+                              cc_statistics_link(d, s[uuid], "logical", s[n_files]),
+                              cc_statistics_link(d, s[uuid], "logical", all),
                               inventory_cell(&scope, "contains", s[uuid], unique, s[groups]),
                               shared ? inventory_cell(&scope, "extra", s[uuid], shared, common)
                                      : caption(NULL, NULL, "—"),
                               local ? inventory_cell(&scope, "only", s[uuid], local, exclusive)
                                     : caption(NULL, NULL, "—"),
-                              strcmp(s[pending], "0") ? pair_button(d, s[pending], "", unverified)
-                                                      : caption(NULL, "sub", "0"),
+                              cc_statistics_link(d, s[uuid], "pending", s[pending]),
                               caption(NULL, NULL, "%s", db)};
         for (guint j = 0; j < G_N_ELEMENTS(cells); j++) {
             gtk_grid_attach(GTK_GRID(grid), cells[j], j, i + 1, 1, 1);
@@ -1535,7 +1586,11 @@ static void overview_rows(struct desk *d, struct page *p, char **lines, const ch
         return;
     }
     if (p->type == capacity) {
-        capacity_form(p, data);
+        const char *title = data->requested == d->sources->len
+                                ? "Capacity Planner    /    Offline    /    All project catalogs"
+                                : "Capacity Planner    /    Offline    /    Selected catalogs";
+        capacity_form(p, p->content, title, data->bytes, data->unresolved, data->pending,
+                      data->requested == data->count);
         return;
     }
     guint64 bytes = data->bytes, on_one = data->single, unverified = data->pending;
@@ -1554,9 +1609,9 @@ static void overview_rows(struct desk *d, struct page *p, char **lines, const ch
                 " known unverified files. Missing content and exclusivity are unknown.",
                 available, d->sources->len, unverified);
         GtkWidget *known = card(box, "Verified content    /    Lower bounds");
-        measure(known, "Distinct", bytes, "mint");
-        measure(known, "In the plan", bytes - MIN(bytes, outside), "mint");
-        measure(known, "Outside the plan", outside, "gold");
+        measure(d, known, "Distinct", bytes, "mint", "distinct");
+        measure(d, known, "In the plan", bytes - MIN(bytes, outside), "mint", "planned");
+        measure(d, known, "Outside the plan", outside, "gold", "outside");
         link_view(known, d, compare, NULL, "Inspect verified overlaps", "link");
         if (!d->unavailable)
             link_view(known, d, capacity, NULL, "Estimate capacity range", "link");
@@ -1567,20 +1622,22 @@ static void overview_rows(struct desk *d, struct page *p, char **lines, const ch
     GtkWidget *chart_box = card(cards, "All distinct content");
     GtkWidget *line = row(chart_box, 16);
     g_autofree char *size = g_format_size_full(bytes, G_FORMAT_SIZE_IEC_UNITS);
-    struct plot *plot = chart(line, FALSE, size);
+    struct plot *plot = chart(d, line, FALSE, size);
     edge(plot, 0, 0, bytes - MIN(bytes, outside));
     edge(plot, 0, 0, on_one);
     edge(plot, 0, 0, outside - MIN(outside, on_one));
     GtkWidget *legend = stretch(column(line, 18));
     gtk_widget_set_valign(legend, GTK_ALIGN_CENTER);
-    measure(legend, "●    In the plan", bytes - MIN(bytes, outside), "mint");
-    measure(legend, "●    One source, outside plan", on_one, "gold");
-    measure(legend, "●    Shared, outside plan", outside - MIN(outside, on_one), "link");
+    measure(d, legend, "●    In the plan", bytes - MIN(bytes, outside), "mint", "planned");
+    measure(d, legend, "●    One source, outside plan", on_one, "gold",
+            "? sources:1 plan:out distinct:yes");
+    measure(d, legend, "●    Shared, outside plan", outside - MIN(outside, on_one), "link",
+            "? sources:2.. plan:out distinct:yes");
     put(legend, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
     caption(legend, "sub", "%" G_GUINT64_FORMAT " %s verification", unverified,
             unverified == 1 ? "file needs" : "files need");
     GtkWidget *planning = card(cards, "Capacity Planner");
-    caption(planning, "title", "%s", size);
+    put(planning, cc_statistics_link(d, NULL, "distinct", size), "section-title");
     caption(planning, NULL, "For all verified content");
     caption(planning, "link", "≈ %.2f GB", bytes / 1e9);
     caption(planning, "sub", "Before overhead and free space.");
@@ -1674,6 +1731,30 @@ void dashboard(struct page *p)
             g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
             const char *source = cc_usage_source(p);
             const char *child = cc_usage_child(p);
+            if (cc_usage_extended(p)) {
+                const char *values[] = {d->cli,
+                                        "usage-groups",
+                                        d->project,
+                                        "--scope",
+                                        *source ? source : "-",
+                                        p->path,
+                                        usage_modes[p->usage_mode],
+                                        offset,
+                                        bucket ? "61" : "60",
+                                        p->sort_key & ELIGIBLE ? "eligible" : "all",
+                                        bucket ? bucket : ""};
+                g_autoptr(GPtrArray) args = g_ptr_array_new_with_free_func(g_free);
+                for (guint i = 0; i < G_N_ELEMENTS(values); ++i)
+                    g_ptr_array_add(args, g_strdup(values[i]));
+                if (!cc_usage_scope_args(p, args)) {
+                    clear_box(p->content);
+                    caption(p->content, "gold", "Selection unavailable. Choose the scope again.");
+                    return;
+                }
+                g_ptr_array_add(args, NULL);
+                submit(d, p, overview_rows, (const char **)args->pdata);
+                return;
+            }
             if (!cc_usage_editable(p) && !child && !*cc_usage_expression(p)) {
                 clear_box(p->content);
                 caption(p->content, "gold", "Search unavailable. Choose the scope again.");
@@ -1684,7 +1765,7 @@ void dashboard(struct page *p)
                     p->sort_key & ELIGIBLE ? "--eligible-report" : "--report",
                     cc_usage_expression(p), child ? "--children" : bucket, child, bucket, NULL);
         }
-    } else if (p->type == compare) {
+    } else if (p->type == compare || p->type == capacity) {
         GtkWidget *checks = column(NULL, 3);
         GtkWidget *selector = gtk_menu_button_new();
         gtk_menu_button_set_label(GTK_MENU_BUTTON(selector), "Select sources");
@@ -1698,7 +1779,7 @@ void dashboard(struct page *p)
         put(p->header, selector, NULL);
         g_autoptr(GPtrArray) args = g_ptr_array_new();
         g_ptr_array_add(args, d->cli);
-        g_ptr_array_add(args, "compare");
+        g_ptr_array_add(args, p->type == capacity ? "capacity" : "compare");
         g_ptr_array_add(args, d->project);
         guint selected = 0;
         for (guint i = 0; i < d->sources->len; i++) {
@@ -1711,14 +1792,24 @@ void dashboard(struct page *p)
             g_object_set_data_full(G_OBJECT(check), "uuid", g_strdup(s[uuid]), g_free);
             if (!g_hash_table_contains(p->omit, s[uuid])) {
                 ++selected;
-                if (!missing_catalog(s))
+                if (p->type == capacity || !missing_catalog(s))
                     g_ptr_array_add(args, s[uuid]);
                 gtk_check_button_set_active(GTK_CHECK_BUTTON(check), TRUE);
             }
         }
-        caption(p->header, "sub", "Compare · %u sources    /    Project · %u sources", selected,
-                d->sources->len);
+        caption(p->header, "sub", "%s · %u sources    /    Project · %u sources",
+                p->type == capacity ? "Capacity" : "Compare", selected, d->sources->len);
         cc_usage_button(p->header, p);
+        if (p->type == capacity) {
+            if (!selected) {
+                caption(p->content, "gold", "Select at least one source");
+                return;
+            }
+            g_ptr_array_add(args, NULL);
+            submit(d, p, overview_rows, (const char **)args->pdata);
+            caption(p->content, "sub", "Reading indexed content…");
+            return;
+        }
         guint available = args->len - 3;
         if (!available) {
             if (selected)
@@ -1749,7 +1840,7 @@ void dashboard(struct page *p)
             link_view(p->content, d, add_source, NULL, "＋    Add source", "primary");
             return;
         }
-        request(d, p, overview_rows, p->type == capacity ? "capacity" : "compare", d->project,
+        request(d, p, overview_rows, "compare", d->project,
                 p->type == overview ? "--explorer" : NULL, NULL);
     }
     caption(p->content, "sub", "Reading indexed content…");

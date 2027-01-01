@@ -273,7 +273,7 @@ static int directory_queries(struct cc_catalog *catalog, struct cc_error *err)
     cc_active_job = NULL;
     cc_directory_clear(&cache);
     fclose(job.output);
-    free(project.index);
+    cc_scratch_clear(&project.key_table);
     return rc;
 }
 
@@ -313,7 +313,7 @@ static int result_queries(struct cc_catalog *catalog, struct cc_error *err)
     cc_active_job = NULL;
     cc_directory_clear(&cache);
     fclose(job.output);
-    free(project.index);
+    cc_scratch_clear(&project.key_table);
     return rc;
 }
 
@@ -465,7 +465,7 @@ static int full_overlap(unsigned count, struct cc_error *err)
         rc = lookup_queries(sources, count, false, err);
     }
 done:
-    free(project.index);
+    cc_scratch_clear(&project.key_table);
     for (unsigned i = 0; i < count; ++i) {
         cc_catalog_close(sources[i].catalog);
     }

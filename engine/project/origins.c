@@ -74,6 +74,10 @@ int cc_capture(struct cc_project *p, struct cc_selection *a, struct cc_placement
         f->ctime_ns = e->ctime_ns;
         f->btime_ns = e->btime_ns;
         f->meta_flags = e->meta_flags;
+        /* Freeze the output policy only when capturing a new decision.
+         * Numeric IDs and every alternate donor remain in the record. */
+        if (!i && cc_active_job && cc_active_job->local_owner)
+            f->meta_flags |= CC_META_LOCAL_OWNER;
         f->metadata_size = e->metadata_size;
         f->metadata = e->metadata;
         e->metadata = NULL;

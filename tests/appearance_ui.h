@@ -59,6 +59,7 @@ static void check_custom_appearance(struct desk *d)
     gtk_editable_set_text(bg, "#171717");
     gtk_check_button_set_active(g_object_get_data(form, "custom-enabled"), FALSE);
     gtk_spin_button_set_value(g_object_get_data(form, "icon-scale"), 175);
+    gtk_spin_button_set_value(g_object_get_data(form, "scan-progress-ms"), 650);
     gtk_spin_button_set_value(g_object_get_data(form, "file-size"), 17);
     gtk_check_button_set_active(g_object_get_data(form, "toolbar-labels"), FALSE);
     cc_open_appearance(d, "export-path");
@@ -69,6 +70,7 @@ static void check_custom_appearance(struct desk *d)
     g_autoptr(GKeyFile) exported = g_key_file_new();
     g_assert_true(g_key_file_load_from_file(exported, path, G_KEY_FILE_NONE, NULL));
     g_assert_cmpint(g_key_file_get_integer(exported, "ui", "icon-scale", NULL), ==, 175);
+    g_assert_cmpint(g_key_file_get_integer(exported, "ui", "scan-progress-ms", NULL), ==, 650);
     g_assert_false(g_key_file_get_boolean(exported, "ui", "custom-enabled", NULL));
     g_assert_false(g_key_file_has_group(exported, "group0"));
     g_autoptr(GKeyFile) layout = capture_layout(d, TRUE);
@@ -81,6 +83,7 @@ static void check_custom_appearance(struct desk *d)
     settings_file(form, path, FALSE, TRUE);
     g_assert_cmpuint(d->icon_scale, ==, 175);
     g_assert_cmpuint(d->file_size, ==, 17);
+    g_assert_cmpuint(d->scan_progress_ms, ==, 650);
     g_assert_false(d->toolbar.labels);
     g_assert_false(d->custom_palette.enabled);
     gtk_check_button_set_active(g_object_get_data(form, "custom-enabled"), TRUE);
@@ -95,7 +98,8 @@ static void check_custom_appearance(struct desk *d)
     const char *bad[][2] = {{"scale", "nan"},         {"file-size", "29"},
                             {"font-name", "x\""},     {"custom-colors", "#ffffff;"},
                             {"toolbar", "find find"}, {"shortcuts", "help=F2;"},
-                            {"compact", "sometimes"}};
+                            {"compact", "sometimes"}, {"palette", "14"},
+                            {"scan-progress-ms", "99"}, {"scan-progress-ms", "5001"}};
     for (guint i = 0; i < G_N_ELEMENTS(bad); ++i) {
         const char *name = bad[i][0];
         g_autofree char *old = g_key_file_get_value(exported, "ui", name, NULL);

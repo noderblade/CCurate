@@ -171,7 +171,7 @@ static void normalize(guint *key, GdkModifierType *mods)
 
 static gboolean permitted(guint key, GdkModifierType mods)
 {
-    if (mods & ~(C | S | A) || key == GDK_KEY_Escape)
+    if (mods & ~(C | S | A) || key == GDK_KEY_Escape || (key == GDK_KEY_F10 && mods == S))
         return FALSE;
     if (key >= GDK_KEY_F1 && key <= GDK_KEY_F24)
         return TRUE;
@@ -361,7 +361,11 @@ static void update_hint(const struct desk *d, const struct hint *hint)
     g_autofree char *text = !*key                          ? g_strdup(title)
                             : hint->mode == CC_HINT_PREFIX ? g_strconcat(key, "    ", title, NULL)
                                                            : g_strconcat(title, "    ", key, NULL);
-    if (hint->mode != CC_HINT_TOOLTIP) {
+    if (GTK_IS_LABEL(hint->widget)) {
+        gtk_label_set_text(GTK_LABEL(hint->widget), text);
+    } else if (GTK_IS_MENU_BUTTON(hint->widget) && hint->mode != CC_HINT_TOOLTIP) {
+        gtk_menu_button_set_label(GTK_MENU_BUTTON(hint->widget), text);
+    } else if (hint->mode != CC_HINT_TOOLTIP) {
         GtkWidget *child = gtk_button_get_child(GTK_BUTTON(hint->widget));
         if (GTK_IS_BOX(child))
             child = gtk_widget_get_last_child(child);
@@ -375,6 +379,12 @@ static void update_hint(const struct desk *d, const struct hint *hint)
 GtkWidget *cc_shortcut_hint(struct desk *d, GtkWidget *widget, const char *title,
                             const char *standard, enum cc_hint_mode mode)
 {
+    if (!d->window) {
+        struct hint fallback = {.widget = widget, .title = (char *)title, .standard = (char *)standard,
+                                .mode = mode};
+        update_hint(d, &fallback);
+        return widget;
+    }
     GObject *window = G_OBJECT(d->window);
     GHashTable *registry = g_object_get_data(window, "shortcut-hints");
     if (!registry) {

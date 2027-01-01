@@ -87,11 +87,56 @@ with tempfile.TemporaryDirectory() as temp:
     # selection runs the same predicate again against the unchanged plan.
     marks = run('scope', 'p', '--mark', 'search', expression).splitlines()
     assert len(marks) == 513 and marks[-1] == 'whole'
+    # Omit exact, source-qualified paths across every page. An identically
+    # hashed occurrence on the other source remains independently addressable.
+    omit = ('--except', '3', f'{a}:file0001.bin', f'{a}:file4099.bin', f'{b}:mirror4096.dat')
+    selected = (*omit, 'search', expression)
+    manual = ('--matches', str(len(selected)), *selected)
+    counts = run('scope', 'p', '--analysis', 'quality', '--checks', 'dates', *manual).split('\t')
+    assert counts[:4] == ['manual', '4101', '16404', '0'], counts
+    again = run('scope', 'p', '--analysis', 'quality', '--checks', 'dates',
+                *manual, a, 'file0020.bin', *manual).split('\t')
+    assert again[:6] == counts[:6] and again[6] != counts[6]
+    assert run('scope', 'p', '--analysis', 'quality', '--kind', 'pdf', *manual).split()[1] == '0'
+    assert run('scope', 'p', '--analysis', 'similarity', *manual).split()[1] == '4101'
+    assert run('impact-results', 'p', '--from', 'Found', *selected).splitlines()[0].split()[1:4] == [
+        '4099', '16396', '2']
+    export = [json.loads(r) for r in run('report', 'p', 'jsonl', '--matches', *selected).splitlines()]
+    assert export[-1]['files'] == 4101 and export[-1]['groups'] == 4099
+    assert export[-1]['bytes'] == 16396 and export[-1]['logical_bytes'] == 16404
+    directory = ('--except', '1', f'{a}:file4099.bin', 'directory', a, '', 'file409', 'all')
+    assert len(run('scope', 'p', '--mark', *directory).splitlines()) == 9
+    assert run('scope', 'p', '--analysis', 'quality', '--matches', str(len(directory)),
+               *directory).split()[1] == '9'
+    assert json.loads(run('report', 'p', 'jsonl', '--matches', *directory).splitlines()[-1])['files'] == 9
+    for invalid in [('--except', '1', f'{a}:twin'), ('--except', '2', omit[2], omit[2]),
+                    ('--except', '1', f'{a}:lost'), ('--except', '9', omit[2])]:
+        run('add-results', 'p', '--from', 'Invalid', *invalid, 'search', expression, expected=1)
+    run('scope', 'p', '--analysis', 'quality', '--matches', '8', 'search', expression, expected=1)
+    Path('bulk').write_bytes(before)
+    run('review', 'bulk', '--matches', 'on', *selected)
+    only = '? status:reviewed ext:bin,dat'
+    assert len(run('search', 'bulk', only, '0', '5000').splitlines()) == 4101
+    assert len(run('search', 'bulk', '? status:unreviewed ext:bin,dat', '0', '10').splitlines()) == 3
+    flagged = Path('bulk').read_bytes()
+    run('review', 'bulk', '--matches', 'off', '--except', '1', f'{a}:twin',
+        'search', only, expected=1)
+    assert Path('bulk').read_bytes() == flagged
+    run('review', 'bulk', '--matches', 'off', 'search', only)
+    assert run('search', 'bulk', only, '0', '1') == ''
+    assert first in run('search', 'bulk', '? status:reviewed', '0', '1')
+    run('verify', 'bulk')
+    run('add-results', 'clone', '--from', 'Reviewed', *selected)
+    assert 'file0001.bin' in run('search', 'clone', expression, '0', '10')
+    run('undo', 'clone')
     assert run('scope', 'p', '--mark', 'directory', a, '', 'file409', 'all').splitlines() == [
         f'mark\t{a}\tfile409{i}.bin' for i in range(10)]
     assert run('scope', 'p', '--mark', 'directory', b, '', 'other', 'eligible') == ''
     pair = run('scope', 'p', '--mark', 'pair', b, a).splitlines()
     assert len(pair) == 5 and all(v.startswith(f'mark\t{b}\t') for v in pair)
+    skip = ('--except', '1', f'{b}:mirror4095.dat', 'pair', b, a)
+    assert len(run('scope', 'p', '--mark', *skip).splitlines()) == 4
+    assert run('scope', 'p', '--analysis', 'quality', '--matches', str(len(skip)), *skip).split()[1] == '4'
     assert pair == run('scope', 'p', '--mark', 'groups', 'sources', '2', b, a).splitlines()
     assert run('impact-results', 'p', '--from', 'Found', 'pair', b, a).splitlines()[0].split()[1:4] == [
         '4', '16', '1']
@@ -164,6 +209,12 @@ with tempfile.TemporaryDirectory() as temp:
         run('content', 'p', key, '0', '100', expected=1)
     assert before == Path('p').read_bytes()
     Path('b.cci').rename('missing')
+    scoped = f'? source:{a} ext:raw'
+    assert search(scoped)[0][-1] == 'partial-coverage'
+    assert ordered('search', [scoped], 'name', 1, partial=True)[0][2] == first
+    assert ordered('search', ['Baltic'], 'name', 1, partial=True)[0][2] == first
+    run('search', 'p', '? paths:1', 'name', '0', '10', expected=1)
+    run('search', 'p', '? source:' + b, '0', '10', expected=1)
     run('search', 'p', '? sources:1', '0', '20', expected=1)
     run('report', 'p', 'jsonl', '--search', query, expected=1)
     os.chdir('/')
@@ -245,10 +296,13 @@ with tempfile.TemporaryDirectory() as temp:
     assert before == Path('p').read_bytes()
 
     Path('c.cci').rename('missing')
+    available = [record for record in paths if record[1] != c]
+    partial_rows = ordered('search', (query,), 'natural', len(available), partial=True)
+    assert [r[:4] for r in partial_rows] == [r[:4] for r in available]
     assert ordered('pair', (a, b), '-paths', 70, partial=True) == scoped
     assert ordered('groups', ('sources', '2'), '-paths', 70, scope=(a, b)) == scoped
     for op, args in [('pair', (a, c)), ('pair', (a, a)), ('single', (a,)),
-                     ('search', (query,)), ('content', ())]:
+                     ('content', ())]:
         run(op, 'p', *args, 'natural', '0', '10', expected=1)
     os.chdir('/')
 with tempfile.TemporaryDirectory() as temp:

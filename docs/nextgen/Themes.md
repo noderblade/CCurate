@@ -2,11 +2,15 @@
 
 Open **Appearance** with the toolbar or `Ctrl+,`. The [settings tab](Workspace.md#appearance) follows the active workspace. Changes preview immediately. Use **Apply** or `Ctrl+Enter` to keep them. **Cancel**, Escape or closing the tab restores the last accepted settings. Saving the workspace during a preview preserves the accepted settings.
 
+The last four presets restore the earlier CCurate color schemes. Top row, left to right — Catppuccin Mocha and Tokyo Night. Bottom row — Dracula and Gruvbox Dark.
+
+![Classic dark themes in the GTK workspace](images/classic-themes.png)
+
 ## Build a theme
 
 ![Custom palette swatches and RGB fields](images/theme-gtk.png)
 
-1. On **General**, choose a theme and accent. The ten presets are Graphite, Daylight, Tango, High contrast, Carbon red, Nord, Solarized dark, Solarized light, Forest and Paper. Each has a default accent. Blue, Deep red, Teal and Amber are available across presets.
+1. On **General**, choose a theme and accent. The fourteen presets are Graphite, Daylight, Tango, High contrast, Carbon red, Nord, Solarized dark, Solarized light, Forest, Paper, Catppuccin Mocha, Tokyo Night, Dracula and Gruvbox Dark. Each has a default accent. Blue, Deep red, Teal and Amber are available across presets.
 2. Select **Edit colors** or open **Theme editor**. Choose a swatch to open the color picker or enter a six-digit RGB value such as `#243343`. The first edit enables **Custom colors**.
 3. Check text, control edges, active tabs and selected rows in the workspace. The editor keeps the last readable preview while an edit is incomplete. A message identifies a malformed field or a pair with insufficient contrast. Adjust either color in that pair. Use **Check theme colors** above the tabs to return to the editor. **Apply** and **Export** become available once all colors are valid.
 4. To compare the custom theme with a preset, turn **Custom colors** off in **General**. The preset picker becomes available again. Turning custom colors back on restores your edits. While custom colors are active, **Accent** still sets primary button fills.
@@ -33,7 +37,7 @@ The exporter uses UTF-8 INI with a single `[ui]` section. The importer accepts r
 
 | Keys | Accepted values |
 | --- | --- |
-| `palette`, `accent` | Theme index 0–9 in the order above. Accent 0 uses the theme default, 1–4 use Blue, Deep red, Teal or Amber. |
+| `palette`, `accent` | Theme index 0–13 in the order above. Accent 0 uses the theme default, 1–4 use Blue, Deep red, Teal or Amber. |
 | `custom-enabled`, `custom-colors` | Boolean and a semicolon-separated list of thirteen `#RRGGBB` colors. An empty list requires custom colors to be off. |
 | `scale`, `icon-scale` | Text percentage 50–400 and integer icon percentage 50–250. |
 | `ui-size`, `tree-size`, `file-size` | Integer base sizes 9–28 pixels at 100% text scale. |

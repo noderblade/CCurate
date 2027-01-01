@@ -4,11 +4,15 @@ The project-wide workflow below applies to the POSIX desktop. For the separate W
 
 Open **Analysis** and select sources, folders or individual files. **Add path** includes another item from the same source. **Use marks from all open Files and Search tabs** includes marked items on other pages. Overlapping selections count each source path once.
 
+A tab marked with **Mark all matching results** contributes the complete applied set, even beyond 512 paths. Unchecked rows stay excluded from that tab. A folder contributes its descendants. Another tab can independently include the same path. The file type and metadata check options still apply to the combined scope. Changing the selection, its exceptions or the project requires another review.
+
+For scripts, a source and path pair can be replaced by `--matches COUNT SCOPE`. Count all arguments in the scope, including the exception prefix and any empty arguments. For example, `ccurate scope PROJECT --analysis quality --matches 5 --except 1 UUID:skip.raw search "? ext:raw"` reviews matching files except the specified occurrence. Use the same arguments with the review token when starting the analysis.
+
 **Recorded type** can limit the selection to image, video container or PDF hints already present in the catalogs. Unknown and unobserved hints are omitted from filtered scopes. **All selected files** includes them. A type hint does not guarantee that the helper will be able to decode the input.
 
 Choose **Review similarity scope** or **Review metadata scope**. This step reads catalog information and reports file counts, logical bytes, unverified items and offline inputs. It does not start either analysis. Inspect those totals before choosing the corresponding **Run** action.
 
-- **Run similarity** compares image gradients and color. The helper samples up to three video frames or PDF pages. It reports skipped inputs and omits exact digest matches from candidate pairs. A visual candidate cannot replace a verified source.
+- **Run similarity** compares image gradients and color. Choose **Similarity samples** to inspect up to 1, 3, 5 or 9 video frames or PDF pages per input. The default is three. The first page or frame supplies the initial candidate index. Later samples refine the distance. Video samples are spread across the reported duration, independently of the ten-second preview steps. An image supplies a single sample. It reports skipped inputs and omits exact digest matches from candidate pairs. A visual candidate cannot replace a verified source.
 - **Run metadata quality** checks observed dates, file names and signatures. The live embedded-date check reads up to 256 KiB of JPEG, TIFF or PNG data. This limit is independent of the catalog scanner’s sample of up to 1 MiB. A malformed or incomplete date field is reported as unavailable. A missing capture date requires a readable header where that field is expected.
 
 During an active run, the current item, finding count and skipped count are sampled without blocking the helper. **Inspect current input** opens the reported path in File details. A path too long for a progress sample has no inspection shortcut. Inspect it in the final results instead. Inspection never authorizes or restarts analysis.
@@ -28,6 +32,13 @@ A competing scan takes priority. The POSIX desktop can retain one paused review 
 A changed publication, binding, selection or incompatible checkpoint requires a fresh review. On observing a new project snapshot the desktop expires older pending work. A damaged checkpoint cannot supply results or authorize a run. Cancelling or completing the same review clears its checkpoint. The helper emits a checkpoint on a cooperative interruption for a scan. A crash or forced process termination can lose unfinished work.
 
 ## Command line
+
+For similarity, put `--samples 1`, `--samples 3`, `--samples 5` or `--samples 9` after the optional type filter and before the scope. Repeat the same arguments at review and execution. A different sample count invalidates the review token and any checkpoint.
+
+~~~sh
+ccurate scope PROJECT --analysis similarity --kind video --samples 5 UUID Camera
+ccurate similarity PROJECT --review TOKEN --kind video --samples 5 UUID Camera
+~~~
 
 The last field of the scope response is the review token. Use the same tool and the same ordered source and path pairs when running the check. An empty path selects the entire source.
 

@@ -6,7 +6,8 @@
 
 static const char *const names[] = {
     "Project",      "Source",           "Folder",         "Entry",         "Marked paths",
-    "Find results", "Selected sources", "Virtual output", "Archive index", "Comparison results"};
+    "Find results", "Selected sources", "Virtual output", "Archive index", "Comparison results",
+    "Contribution", "Marked results",   "Disk Usage"};
 
 static const char *const subjects[] = {"project",   "source", "folder",  "entry",
                                        "selection", "search", "sources", "plan"};
@@ -14,6 +15,7 @@ static const char *const subjects[] = {"project",   "source", "folder",  "entry"
 static void reset(struct page *p, guint scope, const char *id, const char *path)
 {
     cc_copy_filter(p, NULL);
+    g_object_set_data(G_OBJECT(p->box), "whole-live", NULL);
     p->usage_scope = scope;
     p->usage_mode = 0;
     p->usage_treemap = FALSE;
@@ -48,6 +50,8 @@ static void copy_scope(struct page *p, struct page *src)
     reset(p, src->usage_scope, src->selection_id, src->path);
     p->usage_treemap = src->usage_treemap;
     cc_copy_filter(p, src);
+    const char *live = g_object_get_data(G_OBJECT(src->box), "whole-live");
+    g_object_set_data_full(G_OBJECT(p->box), "whole-live", g_strdup(live), g_free);
     replace(&p->folder_filter, src->folder_filter);
     replace(&p->publication, src->publication);
     p->hidden_excluded = src->hidden_excluded;
@@ -78,9 +82,10 @@ void cc_statistics_entry(GtkWidget *button, gpointer data)
 
 static gboolean transferable(const struct page *p)
 {
-    return p && (p->type == files || p->type == search || p->type == compare || p->type == output ||
-                 p->type == archive || p->type == overview || p->type == source_details ||
-                 p->type == scan || p->type == file_details || p->type == preview);
+    return p && (p->type == files || p->type == search || p->type == compare ||
+                 p->type == capacity || p->type == output || p->type == archive ||
+                 p->type == overview || p->type == source_details || p->type == scan ||
+                 p->type == file_details || p->type == preview);
 }
 
 static void capture(struct page *p, struct page *src)
@@ -89,8 +94,15 @@ static void capture(struct page *p, struct page *src)
     if (src->type == statistics) {
         copy_scope(p, src);
         p->pinned = TRUE;
+    } else if (src->type == usage) {
+        reset(p, CHART_SCOPE, NULL, cc_usage_title(src));
+        cc_capture_chart(p, src);
+        p->pinned = TRUE;
     } else if (src->type == files || src->type == search) {
-        if (g_hash_table_size(src->marks)) {
+        if (cc_whole_marks(src)) {
+            reset(p, MARKED_RESULTS, NULL, NULL);
+            cc_capture_matches(p, src);
+        } else if (g_hash_table_size(src->marks)) {
             reset(p, MARKS, NULL, NULL);
             char **s = lookup(d, src->id);
             p->publication = search_publication(d);
@@ -102,8 +114,8 @@ static void capture(struct page *p, struct page *src)
                 copy_set(p->marks, visible, src->type == files ? src->id : NULL);
                 p->hidden_excluded = g_hash_table_size(src->marks) - g_hash_table_size(visible);
             }
-        } else if (!cc_whole_marks(src) && src->selection && *src->selection &&
-                   src->selection_id && *src->selection_id) {
+        } else if (!cc_whole_marks(src) && src->selection && *src->selection && src->selection_id &&
+                   *src->selection_id) {
             reset(p, ENTRY, src->selection_id, src->selection);
         } else if (src->type == files) {
             reset(p, FOLDER, src->id, src->path);
@@ -121,7 +133,7 @@ static void capture(struct page *p, struct page *src)
         reset(p, ENTRY, src->path, src->selection);
     } else if (src->type == scan || src->type == source_details) {
         reset(p, SOURCE, src->id, "");
-    } else if (src->type == compare) {
+    } else if (src->type == compare || src->type == capacity) {
         reset(p, SOURCES, NULL, NULL);
         /* Save inclusions, so adding a new source cannot broaden a pinned comparison. */
         for (guint i = 0; i < d->sources->len; ++i) {
@@ -291,13 +303,26 @@ static void submit_scope(struct page *p)
         if (scope < G_N_ELEMENTS(subjects)) {
             g_ptr_array_add(args, (char *)subjects[scope]);
         }
-        if (scope == MARKS) {
+        if (scope == MARKED_RESULTS || scope == CHART_SCOPE) {
+            parts = cc_captured_matches(p);
+            if (!parts) {
+                caption(p->content, "gold", "Selection expired. Mark the current results again.");
+                return;
+            }
+            g_ptr_array_add(args, scope == CHART_SCOPE ? "chart" : "matches");
+            for (guint i = 1; parts[i]; ++i)
+                g_ptr_array_add(args, parts[i]);
+        } else if (scope == MARKS) {
             if (!selection_args(p, args, owned)) {
                 caption(p->content, "gold",
                         "Selection expired. Mark paths in the current catalogs.");
                 return;
             }
-        } else if (scope == SOURCES) {
+        } else if (scope == SOURCES || scope == CONTRIBUTION) {
+            if (scope == CONTRIBUTION) {
+                g_ptr_array_add(args, "contribution");
+                g_ptr_array_add(args, p->selection_id);
+            }
             GHashTableIter iter;
             gpointer key;
             g_hash_table_iter_init(&iter, p->omit);
@@ -335,6 +360,30 @@ static void submit_scope(struct page *p)
     submit(d, p, cc_statistics_display, (const char **)args->pdata);
 }
 
+static void open_contribution(GtkWidget *button, gpointer data)
+{
+    struct page *src = data;
+    const char *id = g_object_get_data(G_OBJECT(button), "uuid");
+    struct desk *d = src->desk;
+    struct page *p = new_panel(d);
+    reset(p, CONTRIBUTION, id, NULL);
+    p->pinned = TRUE;
+    for (guint i = 0; i < d->sources->len; ++i) {
+        char **s = g_ptr_array_index(d->sources, i);
+        if (strcmp(s[uuid], id) &&
+            (src->type != compare || !g_hash_table_contains(src->omit, s[uuid])))
+            g_hash_table_add(p->omit, g_strdup(s[uuid]));
+    }
+    render(p);
+}
+
+void cc_contribution_button(GtkWidget *box, struct page *p, const char *id)
+{
+    GtkWidget *b = action(box, "Contribution", "link", G_CALLBACK(open_contribution), p);
+    g_object_set_data_full(G_OBJECT(b), "uuid", g_strdup(id), g_free);
+    gtk_widget_set_tooltip_text(b, "Compare this source with all other selected sources");
+}
+
 void cc_statistics_page(struct page *p)
 {
     struct desk *d = p->desk;
@@ -355,6 +404,8 @@ void cc_statistics_page(struct page *p)
     char **s = lookup(d, p->selection_id);
     g_autofree char *path = cc_display_path(p->path);
     caption(p->header, "sub", "%s    /    %s", p->pinned ? "Pinned" : "Following", names[scope]);
+    if (cc_usage_transferable(p))
+        cc_usage_button(p->actions, p);
     if (scope == ARCHIVE) {
         p->entry = input(p->actions, "Archive root or .ccr", p->path);
         choose(p->actions, p->entry, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
@@ -387,6 +438,30 @@ void cc_statistics_page(struct page *p)
                 return;
         }
         caption(p->content, "strong", "%u marked paths   /   nested marks count once", included);
+    } else if (scope == CHART_SCOPE) {
+        g_auto(GStrv) result = cc_captured_matches(p);
+        if (result && g_strv_length(result) >= 7) {
+            char **source = lookup(d, result[1]);
+            caption(p->content, "strong", "%s    /%s", source ? source[label] : p->path, result[2]);
+            if (*result[5])
+                caption(p->content, "sub", "%s    /    %s", result[3], result[5]);
+            if (!strcmp(result[4], "eligible"))
+                caption(p->content, "sub", "Project rejections excluded");
+            if (!strcmp(result[6], "search") && result[7])
+                caption(p->content, "mono", "%s", result[7]);
+        }
+    } else if (scope == MARKED_RESULTS) {
+        caption(p->content, "strong", "All marked results    /    Omitted paths excluded");
+    } else if (scope == CONTRIBUTION) {
+        if (!s) {
+            caption(p->content, "gold", "Selected source unavailable.");
+            return;
+        }
+        caption(p->content, "strong", "%s    /    Compared with %u other sources", s[label],
+                g_hash_table_size(p->omit));
+        caption(p->content, "sub", "New names and relative paths refer to already known content.");
+        caption(p->content, "sub",
+                "One basename per content key. Path counts include local repeats.");
     } else if (scope == SOURCES) {
         caption(p->content, "strong", "%u selected sources", g_hash_table_size(p->omit));
     } else if (scope == COMPARED && g_str_has_prefix(p->path, "@groups:")) {
@@ -406,6 +481,8 @@ void cc_statistics_page(struct page *p)
             return;
         }
         caption(p->content, "strong", "%s    /    %s", s[label], *path ? path : "Root");
+        if (scope == SOURCE)
+            cc_contribution_button(p->actions, p, s[uuid]);
         if (p->folder_filter && *p->folder_filter) {
             caption(p->content, "sub", "Child name contains “%s” and includes descendants",
                     p->folder_filter);
@@ -427,10 +504,21 @@ static void source_metric(GtkWidget *button, gpointer data)
     const char *id = g_object_get_data(G_OBJECT(button), "uuid");
     const char *metric = g_object_get_data(G_OBJECT(button), "metric");
     struct page *p = new_panel(d);
-    reset(p, SOURCE, id, NULL);
+    reset(p, id ? SOURCE : PROJECT, id, NULL);
     p->usage_mode = cc_statistics_index(metric);
     p->pinned = TRUE;
     render(p);
+}
+
+GtkWidget *cc_statistics_link(struct desk *d, const char *id, const char *key, const char *value)
+{
+    GtkWidget *button = action(NULL, value, "metric-link", G_CALLBACK(source_metric), d);
+    g_object_set_data_full(G_OBJECT(button), "uuid", g_strdup(id), g_free);
+    g_object_set_data_full(G_OBJECT(button), "metric", g_strdup(key), g_free);
+    g_autofree char *hint =
+        g_strdup_printf("Show files    /    %s    /    %s", cc_statistics_metric(key), value);
+    cc_control_name(button, hint);
+    return button;
 }
 
 enum { BOTH, SIZES, COUNTS };

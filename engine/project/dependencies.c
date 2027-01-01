@@ -84,6 +84,7 @@ int cc_check_selections(struct cc_project *p, void (*escaped)(const char *), str
                 cc_fail(err, "Approval review cancelled");
                 goto done;
             }
+            cc_issue("validation", a->dest, problem.message);
             if (v.bad++ < 100) {
                 fputs("invalid\t", cc_output());
                 escaped(a->dest);

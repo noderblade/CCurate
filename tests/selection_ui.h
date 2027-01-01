@@ -40,6 +40,62 @@ static GtkWidget *selection_action(struct page *p, const char *title)
     return item;
 }
 
+/* A real 520-row filter, two distant omissions, then a workspace round
+ * trip. The recorded scope must not expand to a catalog-sized name list. */
+static void check_large_marks(struct page *source)
+{
+    struct page *p = cc_new_tab(source->desk, files, source->id, main_group);
+    replace(&p->folder_filter, "large-");
+    render(p);
+    await_widget(p, "large-000", TRUE);
+    select_all_matches(p);
+    g_assert_nonnull(cc_whole_marks(p));
+    g_assert_cmpuint(cc_whole_count(p), ==, 520);
+    for (guint page = 0; page < 2; ++page) {
+        p->offset = page ? 500 : 0;
+        render(p);
+        await_widget(p, page ? "large-500" : "large-000", TRUE);
+        GtkWidget *line = gtk_widget_get_first_child(p->table);
+        GtkCheckButton *check = g_object_get_data(G_OBJECT(line), "mark-check");
+        g_assert_true(gtk_widget_is_sensitive(GTK_WIDGET(check)));
+        g_assert_true(gtk_check_button_get_active(check));
+        gtk_check_button_set_active(check, FALSE);
+        g_assert_cmpuint(cc_whole_count(p), ==, 519 - page);
+        g_assert_cmpuint(g_hash_table_size(p->marks), ==, 0);
+    }
+    g_autoptr(GKeyFile) key = g_key_file_new();
+    save_marks(key, "scope", p);
+    g_assert_true(g_key_file_has_key(key, "scope", "whole-scope", NULL));
+    g_assert_false(g_key_file_has_key(key, "scope", "marks", NULL));
+    cc_marks_reset(p);
+    restore_marks(key, "scope", p);
+    g_assert_true(cc_whole_valid(p));
+    g_assert_false(cc_whole_active(p, "large-000"));
+    g_assert_false(cc_whole_active(p, "large-500"));
+    g_assert_cmpuint(cc_whole_count(p), ==, 518);
+    g_auto(GStrv) result = cc_result_scope(p);
+    g_assert_cmpstr(result[1], ==, "--except");
+    g_assert_cmpstr(result[2], ==, "2");
+    g_assert_cmpstr(result[5], ==, "directory");
+    g_assert_cmpuint(g_strv_length(result), ==, 10);
+    struct page chart = {.desk = p->desk, .box = source->box};
+    cc_capture_matches(&chart, p);
+    g_auto(GStrv) copied = cc_captured_matches(&chart);
+    g_assert_true(g_strv_equal((const char *const *)copied, (const char *const *)result));
+    g_free(chart.folder_filter);
+    check_marked_preview(p, "518 files    /", "Volume 9    /    large-001");
+    cc_marks_reset(p);
+    replace(&p->folder_filter, "other");
+    restore_marks(key, "scope", p);
+    g_assert_null(cc_whole_marks(p));
+    replace(&p->folder_filter, "large-");
+    g_key_file_set_string(key, "scope", "whole-check", "incomplete");
+    restore_marks(key, "scope", p);
+    g_assert_null(cc_whole_marks(p));
+    close_tab(NULL, p);
+    settle();
+}
+
 static void check_unsecured_filter(struct desk *d)
 {
     char **first = g_ptr_array_index(d->sources, 0);

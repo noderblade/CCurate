@@ -1,4 +1,5 @@
 #include "appearance_io.h"
+#include "ccurate/base.h"
 #include "shortcuts.h"
 #include "ui.h"
 #include <math.h>
@@ -10,9 +11,15 @@ static const char *validate(GKeyFile *key)
     static const struct {
         const char *name;
         int min, max;
-    } ranges[] = {{"palette", 0, 9},      {"accent", 0, 4},         {"font", 0, 4},
-                  {"font-style", 0, 2},   {"font-weight", 0, 1000}, {"grip", 8, 20},
-                  {"ui-size", 9, 28},     {"tree-size", 9, 28},     {"file-size", 9, 28},
+    } ranges[] = {{"palette", 0, CC_PRESET_COUNT - 1},
+                  {"accent", 0, 4},
+                  {"font", 0, 4},
+                  {"font-style", 0, 2},
+                  {"font-weight", 0, 1000},
+                  {"grip", 8, 20},
+                  {"ui-size", 9, 28},
+                  {"tree-size", 9, 28},
+                  {"file-size", 9, 28},
                   {"icon-scale", 50, 250}};
     static const char *const flags[] = {"compact",         "high-edges", "stripes",
                                         "custom-enabled",  "file-icons", "toolbar-labels",
@@ -22,8 +29,10 @@ static const char *validate(GKeyFile *key)
     g_auto(GStrv) sections_list = g_key_file_get_groups(key, &sections);
     g_auto(GStrv) keys = g_key_file_get_keys(key, "ui", &count, NULL);
     gboolean family = g_key_file_has_key(key, "ui", "font-name", NULL);
+    /* Older appearance exports have no sampling preference. */
+    gboolean interval = g_key_file_has_key(key, "ui", "scan-progress-ms", NULL);
     if (sections != 1 || strcmp(sections_list[0], "ui") ||
-        count != G_N_ELEMENTS(ranges) + G_N_ELEMENTS(flags) + G_N_ELEMENTS(others) + family)
+        count != G_N_ELEMENTS(ranges) + G_N_ELEMENTS(flags) + G_N_ELEMENTS(others) + family + interval)
         return "Choose a complete CCurate appearance file with only the [ui] section.";
     for (guint i = 0; i < G_N_ELEMENTS(others); ++i)
         if (!g_key_file_has_key(key, "ui", others[i], NULL))
@@ -42,6 +51,12 @@ static const char *validate(GKeyFile *key)
             return "A size, font, theme or accent setting is missing or outside its allowed range.";
         if (!strcmp(ranges[i].name, "font-weight") && number && number < 100)
             return "Use a font weight of zero or a value from 100 to 1000.";
+    }
+    if (interval) {
+        g_autofree char *value = g_key_file_get_value(key, "ui", "scan-progress-ms", NULL);
+        gint64 ms;
+        if (!value || !g_ascii_string_to_signed(value, 10, CC_SCAN_MIN_MS, CC_SCAN_MAX_MS, &ms, NULL))
+            return "Scan updates must be between 100 and 5000 milliseconds.";
     }
     double scale = g_key_file_get_double(key, "ui", "scale", NULL);
     if (!isfinite(scale) || scale < 50 || scale > 400)

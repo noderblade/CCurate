@@ -21,6 +21,7 @@ struct cc_source_status {
     struct cc_root_hint expected, observed;
     enum cc_connection connection;
     bool missing, changed;
+    size_t overlap; /* One-based example of another overlapping root, or zero. */
 };
 
 /* Owned by the caller. No project, file descriptor or catalog reference

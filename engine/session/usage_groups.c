@@ -3,6 +3,7 @@
 #include "directory.h"
 #include "internal.h"
 #include "search.h"
+#include "selection.h"
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
@@ -159,9 +160,12 @@ struct report {
     enum dimension mode;
     struct usage_table table;
     struct projection *labels;
+    struct cc_group_map *frequency;
+    size_t *ids;
+    uint64_t probes;
     struct cc_usage_bucket total;
     uint64_t unknown, offset, limit, serial;
-    bool extended, eligible;
+    bool extended, eligible, plan;
 };
 
 static int remember(struct projection *v, uint64_t groups, uint32_t group, uint32_t label,
@@ -230,6 +234,10 @@ static int measure(void *data, size_t source, const struct cc_entry *row, uint64
             free(copy);
             return -1;
         }
+        if (!r->writer->summary) {
+            free(copy);
+            return 0;
+        }
     } else if (r->filter) {
         if (!strcmp(r->filter, name)) {
             if (r->offset)
@@ -255,6 +263,14 @@ static int measure(void *data, size_t source, const struct cc_entry *row, uint64
     r->unknown += !row->verified;
     if (!row->verified || !row->key.size)
         return 0;
+    if (r->plan) {
+        /* The validated output already contains each nonempty key once. */
+        ++r->total.groups;
+        ++r->table.rows[label - 1].groups;
+        r->total.distinct += row->key.size;
+        r->table.rows[label - 1].distinct += row->key.size;
+        return 0;
+    }
     uint32_t group;
     if (cc_group_ref(s->catalog, row->row, &group, err))
         return -1;
@@ -282,6 +298,8 @@ static int account(void *data, const struct cc_key *key, size_t source, uint64_t
     (void)count;
     (void)err;
     struct report *r = data;
+    if (r->ids)
+        source = r->ids[source];
     struct projection *v = r->labels + source;
     if (first)
         ++r->serial;
@@ -309,8 +327,26 @@ static int distinct(struct report *r, struct cc_error *err)
     }
     if (!any)
         return 0;
-    if (r->id < 0)
-        return cc_visit_members(r->p, account, r, err);
+    if (r->id < 0) {
+        /* Only merge catalogs that actually contribute to the projection.
+         * A missing reference outside a checked set must not block it. */
+        char **ids = calloc(r->p->count + 1, sizeof(*ids));
+        r->ids = calloc(r->p->count + 1, sizeof(*r->ids));
+        if (!ids || !r->ids) {
+            free(ids);
+            return cc_fail(err, "Cannot allocate grouped usage scope");
+        }
+        int n = 0;
+        for (size_t i = 0; i < r->p->count; ++i) {
+            if (r->labels[i].first) {
+                r->ids[n] = i;
+                ids[n++] = r->p->sources[i].uuid;
+            }
+        }
+        int rc = cc_visit_scope_members(r->p, n, ids, account, r, err);
+        free(ids);
+        return rc;
+    }
     struct cc_source *s = r->p->sources + r->id;
     for (uint64_t i = 0; i < s->info->groups; ++i) {
         if (cc_cancelled)
@@ -385,10 +421,45 @@ static void output(const struct report *r)
     }
 }
 
+static int scoped_member(void *ctx, size_t source, const struct cc_entry *row, struct cc_error *err)
+{
+    struct report *r = ctx;
+    uint64_t paths = 0;
+    uint64_t sources = 0;
+    if (r->mode == copies && row->verified && row->key.size) {
+        /* Small selections use direct probes. For large ones one project
+         * merge avoids a lookup on every source for every matching path. */
+        if (++r->probes == 4096) {
+            r->frequency = calloc(r->p->count + 1, sizeof(*r->frequency));
+            if (!r->frequency)
+                return cc_fail(err, "Cannot allocate source count index");
+            for (size_t i = 0; i < r->p->count; ++i) {
+                if (r->id >= 0 && i != (size_t)r->id)
+                    continue;
+                uint64_t n = r->p->sources[i].info->groups;
+                r->frequency[i].sources = calloc(n + 1, sizeof(*r->frequency[i].sources));
+                if (!r->frequency[i].sources)
+                    return cc_fail(err, "Cannot allocate source frequencies");
+            }
+            if (cc_group_maps(r->p, r->frequency, NULL, err))
+                return -1;
+        }
+        if (r->frequency) {
+            uint32_t ordinal;
+            struct cc_source *s = r->p->sources + source;
+            if (cc_group_ref(s->catalog, row->row, &ordinal, err) || ordinal >= s->info->groups)
+                return cc_fail(err, "Invalid source count group");
+            sources = r->frequency[source].sources[ordinal];
+        } else if (cc_matches(r->p, &row->key, NULL, &paths, &sources, err))
+            return -1;
+    }
+    return measure(r, source, row, paths, sources, r->plan || cc_covered(r->p, row, source), err);
+}
+
 static int run_usage(struct cc_project *p, int id, const char *dir, const char *mode_name,
                      uint64_t offset, uint64_t limit, const char *filter, const char *expression,
-                     bool eligible, const char *child, const struct cc_usage_writer *writer,
-                     struct cc_error *err)
+                     bool eligible, const char *child, const struct cc_usage_writer *writer, int n,
+                     char **args, struct cc_error *err)
 {
     const char *names[] = {"extension", "year",   "created", "size",   "copies",
                            "status",    "format", "source",  "folder", NULL};
@@ -408,33 +479,40 @@ static int run_usage(struct cc_project *p, int id, const char *dir, const char *
                        .offset = offset,
                        .limit = limit,
                        .filter = filter,
-                       .extended = expression != NULL,
+                       .extended = expression != NULL || n,
+                       .plan = n && !strcmp(args[0], "plan"),
                        .eligible = eligible,
                        .child = child,
                        .writer = writer};
     r.labels = calloc(p->count + 1, sizeof(*r.labels));
     if (!r.labels)
         return cc_fail(err, "Cannot allocate usage index");
-    int rc = collect(&r, expression, err);
-    if (!rc && (writer || !filter))
+    int rc =
+        n ? cc_usage_walk(p, id, dir, eligible, n, args, scoped_member, &r, cc_visit_selected, err)
+          : collect(&r, expression, err);
+    if (!rc && (writer ? writer->summary != NULL : !filter))
         rc = distinct(&r, err);
-    if (!rc && writer) {
+    if (!rc && writer && writer->summary) {
         if (r.table.count)
             qsort(r.table.rows, r.table.count, sizeof(*r.table.rows), by_usage);
         for (size_t i = 0; !rc && i < r.table.count; ++i)
             rc = writer->summary(writer->context, r.table.rows + i);
         if (!rc)
             rc = writer->summary(writer->context, &r.total);
-    } else if (!rc && !filter)
+    } else if (!rc && !writer && !filter)
         output(&r);
     for (size_t i = 0; i < r.table.count; ++i)
         free((char *)r.table.rows[i].name);
     free(r.table.rows);
     free(r.table.head);
     for (size_t i = 0; i < p->count; ++i) {
+        if (r.frequency)
+            free(r.frequency[i].sources);
         free(r.labels[i].first);
         free(r.labels[i].pairs);
     }
+    free(r.ids);
+    free(r.frequency);
     free(r.labels);
     return rc;
 }
@@ -443,8 +521,8 @@ int cc_usage_groups(struct cc_project *p, int id, const char *dir, const char *m
                     uint64_t offset, uint64_t limit, const char *filter, const char *expression,
                     bool eligible, const char *child, struct cc_error *err)
 {
-    return run_usage(p, id, dir, mode, offset, limit, filter, expression, eligible, child, NULL,
-                     err);
+    return run_usage(p, id, dir, mode, offset, limit, filter, expression, eligible, child, NULL, 0,
+                     NULL, err);
 }
 
 int cc_usage_export(struct cc_project *p, int id, const char *dir, const char *mode,
@@ -452,5 +530,15 @@ int cc_usage_export(struct cc_project *p, int id, const char *dir, const char *m
                     const struct cc_usage_writer *writer, struct cc_error *err)
 {
     return run_usage(p, id, dir, mode, 0, UINT64_MAX, filter, expression, eligible, child, writer,
+                     0, NULL, err);
+}
+
+int cc_usage_scoped(struct cc_project *p, int id, const char *dir, const char *mode,
+                    uint64_t offset, uint64_t limit, const char *filter, bool eligible, int n,
+                    char **args, const struct cc_usage_writer *writer, struct cc_error *err)
+{
+    if (!n)
+        return cc_fail(err, "Specify a Disk Usage scope");
+    return run_usage(p, id, dir, mode, offset, limit, filter, NULL, eligible, NULL, writer, n, args,
                      err);
 }

@@ -1,6 +1,8 @@
+#include "context.h"
 #include "icons.h"
-#include "shortcuts.h"
 #include "marks.h"
+#include "shortcuts.h"
+#include "usage.h"
 #include <math.h>
 
 /* F2 and F9 share a catalog. Filtering never invokes an action. Source, plan
@@ -9,6 +11,11 @@ enum requirement {
     anywhere,
     listing,
     folder,
+    child_folder,
+    markable,
+    has_marks,
+    output_row,
+    archive_page,
     marked,
     selected,
     plannable,
@@ -32,6 +39,8 @@ static const struct command actions[] = {
      view_count},
     {"path", "folder-open-symbolic", "Go to folder", "Ctrl+G", "Enter a relative path", folder,
      view_count},
+    {"enter", "folder-open-symbolic", "Open folder", "Enter", "Browse this folder in Files",
+     child_folder, view_count},
     {"open", "go-jump-symbolic", "Open in default application", "Ctrl+Enter",
      "Uses the connected source file", selected, view_count},
     {"preview", "view-reveal-symbolic", "Preview", "F3", "Inspect the focused file", selected,
@@ -42,6 +51,20 @@ static const struct command actions[] = {
      "Inspect current matches", selected, view_count},
     {"hex", "utilities-terminal-symbolic", "Hex view", "Ctrl+X",
      "Show live bytes of the selected file", selected, view_count},
+    {"tree", "folder-new-symbolic", "Review eligible tree", "Ctrl+F5",
+     "Check eligible descendants before adding to the plan", plannable, view_count},
+    {"selection", "view-list-symbolic", "Selection menu", "",
+     "Work with marks and inspect the selection", listing, view_count},
+    {"toggle-mark", "object-select-symbolic", "Toggle mark", "Space",
+     "Mark or unmark the focused row", markable, view_count},
+    {"mark-page", "select-all-symbolic", "Mark page", "", "Mark all rows on this page", listing,
+     view_count},
+    {"invert", "object-flip-horizontal-symbolic", "Invert page", "*", "Invert marks on this page",
+     listing, view_count},
+    {"mark-all", "edit-select-all-symbolic", "Mark all matching results", "",
+     "Mark every page of the applied filter", listing, view_count},
+    {"clear-marks", "edit-clear-symbolic", "Clear marks", "", "Clear this tab's complete selection",
+     has_marks, view_count},
     {"review", "object-select-symbolic", "Mark reviewed", "",
      "Review all marks, including off-page paths", marked, view_count},
     {"unreview", "edit-clear-symbolic", "Mark unreviewed", "", "Review changes to this tab's marks",
@@ -87,8 +110,16 @@ static const struct command actions[] = {
      anywhere, curation},
     {"plan", "folder-documents-symbolic", "Virtual output", "Tab",
      "Review planned files and folders", anywhere, output},
+    {"edit-output", "document-edit-symbolic", "Move or rename", "F6",
+     "Edit the focused virtual file or folder", output_row, view_count},
+    {"new-folder", "folder-new-symbolic", "New folder", "F7", "Create a virtual folder in the plan",
+     anywhere, view_count},
     {"unplan", "list-remove-symbolic", "Remove from plan", "",
-     "Edit a virtual placement. Archive files stay intact", anywhere, output},
+     "Review a virtual placement. Archive files stay intact", output_row, view_count},
+    {"archive-move", "document-edit-symbolic", "Review physical move", "F6",
+     "Open Manage files for an archive path", archive_page, view_count},
+    {"archive-folder", "folder-new-symbolic", "Review new physical folder", "F7",
+     "Open Manage files for a new archive folder", archive_page, view_count},
     {"copy", "edit-copy-symbolic", "Compile and copy jobs", "",
      "Check the approved result before starting", anywhere, jobs},
     {"history", "document-open-recent-symbolic", "Original paths", "Ctrl+H",
@@ -111,6 +142,10 @@ static const struct command actions[] = {
      anywhere, jobs},
     {"sort", "view-sort-ascending-symbolic", "Sort folder", "Ctrl+S",
      "Choose a column and direction", folder, view_count},
+    {"sort-name", "view-sort-ascending-symbolic", "Sort by name", "Ctrl+F3",
+     "Order the entire result by name", listing, view_count},
+    {"sort-size", "view-sort-descending-symbolic", "Sort by size", "Ctrl+F6",
+     "Order the entire result by size", listing, view_count},
     {"reverse", "view-sort-descending-symbolic", "Reverse sort", "Ctrl+Shift+S",
      "Keep folders first", listing, view_count},
     {"columns", "view-dual-symbolic", "Column widths", "Ctrl+Alt+C", "Edit one column", listing,
@@ -151,7 +186,25 @@ static const char *reason(const struct command *op, struct page *p)
     case folder:
         return p && p->type == files ? NULL : "Open a folder in Files";
     case listing:
-        return list ? NULL : "Open Files or Find";
+        if (!list || !p->table)
+            return "Open Files or Find and wait for the results";
+        if (!strcmp(op->name, "mark-all") && (cc_whole_marks(p) || g_hash_table_size(p->marks)))
+            return "Clear prior marks first";
+        return NULL;
+    case markable:
+        if (list && cc_visible_selection(p))
+            return NULL;
+        return "Focus a row in Files or Find";
+    case has_marks:
+        return list && (cc_whole_marks(p) || g_hash_table_size(p->marks)) ? NULL
+                                                                          : "Mark paths first";
+    case child_folder:
+        return list && cc_visible_selection(p) && cc_listing_folder(p) ? NULL
+                                                                       : "Focus a folder first";
+    case output_row:
+        return cc_output_selection(p) ? NULL : "Focus a row in Virtual output";
+    case archive_page:
+        return p && p->type == archive && *p->desk->project ? NULL : "Open Archive in a project";
     case subject:
         return p ? NULL : "Open Actions from the view you want to inspect";
     case plannable:
@@ -169,11 +222,13 @@ static const char *reason(const struct command *op, struct page *p)
                    ? NULL
                    : "Focus a file first";
     case marked:
-        return list && g_hash_table_size(p->marks) ? NULL : "Mark paths in Files or Find first";
-    case scope_view:
-        return list || (p && (p->type == output || p->type == overview || p->type == compare))
+        return list && (g_hash_table_size(p->marks) || (cc_whole_marks(p) && cc_whole_count(p)))
                    ? NULL
-                   : "Choose Overview, Files, Find, Compare or Virtual output";
+                   : "Mark paths in Files or Find first";
+    case scope_view:
+        return cc_usage_transferable(p)
+                   ? NULL
+                   : "Choose Files, Find, Compare, Virtual output or visible marks";
     case source_view: {
         char **src = p && p->id && *p->id ? lookup(p->desk, p->id) : NULL;
         if (!src)
@@ -260,7 +315,27 @@ static void run_command(struct desk *d, const struct command *op, struct page *p
         open_page(op, d, op->need == source_view ? p->id : NULL);
         return;
     }
-    if (!strcmp(name, "file")) {
+    if (!strcmp(name, "new-folder")) {
+        output_edit_key(d, GDK_KEY_F7);
+    } else if (!strcmp(name, "edit-output") || !strcmp(name, "unplan")) {
+        GtkMenuButton *menu = cc_output_selection(p);
+        if (menu) {
+            gtk_widget_grab_focus(GTK_WIDGET(menu));
+            gtk_menu_button_popup(menu);
+            if (!strcmp(name, "unplan")) {
+                GtkPopover *popup = gtk_menu_button_get_popover(menu);
+                GtkWidget *remove = g_object_get_data(G_OBJECT(popup), "remove");
+                if (remove)
+                    gtk_widget_grab_focus(remove);
+            }
+        }
+    } else if (!strcmp(name, "archive-move") || !strcmp(name, "archive-folder")) {
+        GtkExpander *panel = g_object_get_data(G_OBJECT(p->box), "manage");
+        if (panel) {
+            gtk_expander_set_expanded(panel, TRUE);
+            gtk_widget_grab_focus(g_object_get_data(G_OBJECT(p->box), "actual"));
+        }
+    } else if (!strcmp(name, "file")) {
         cc_file_page(cc_file_tab(d));
     } else if (!strcmp(name, "shortcuts")) {
         cc_open_appearance(d, "shortcuts");
@@ -315,6 +390,8 @@ static void run_command(struct desk *d, const struct command *op, struct page *p
         render(p);
     } else if (p && (!strcmp(name, "columns") || !strcmp(name, "autofit"))) {
         cc_columns(p, !strcmp(name, "autofit"));
+    } else if (p) {
+        cc_listing_command(p, name);
     }
 }
 
@@ -336,6 +413,191 @@ gboolean cc_shortcut_command(struct desk *d, struct page *origin, const char *co
         return TRUE;
     }
     return FALSE;
+}
+
+static const char *binding(struct desk *d, const struct command *op)
+{
+    if (*op->shortcut)
+        return cc_shortcut_label(d, op->shortcut);
+    if (!strcmp(op->name, "mark-page"))
+        return "";
+    const char *shortcut = cc_shortcut_label(d, op->name);
+    return strcmp(shortcut, op->name) ? shortcut : "";
+}
+
+static void invoke_item(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    const struct command *op = g_object_get_data(G_OBJECT(button), "command");
+    const char *why = reason(op, p);
+    gtk_popover_popdown(GTK_POPOVER(gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER)));
+    if (why)
+        message(p->desk, why);
+    else
+        run_command(p->desk, op, p);
+}
+
+static void append_items(GtkWidget *body, struct page *p, const char *names)
+{
+    g_auto(GStrv) verbs = g_strsplit(names, " ", -1);
+    for (char **verb = verbs; *verb; ++verb) {
+        for (guint i = 0; i < G_N_ELEMENTS(actions); i++) {
+            const struct command *op = actions + i;
+            if (strcmp(op->name, *verb))
+                continue;
+            const char *key = binding(p->desk, op);
+            const char *title = op->label_text;
+            if (!strcmp(*verb, "add") && (cc_whole_marks(p) || g_hash_table_size(p->marks)))
+                title = "Review marked batch in plan";
+            g_autofree char *text = *key ? g_strconcat(title, "    ", key, NULL) : g_strdup(title);
+            GtkWidget *b = action(body, text, "link", G_CALLBACK(invoke_item), p);
+            cc_button_icon(b, op->icon);
+            g_object_set_data(G_OBJECT(b), "command", (gpointer)op);
+            const char *why = reason(op, p);
+            gtk_widget_set_tooltip_text(b, why ? why : op->effect);
+            gtk_widget_set_sensitive(b, !why);
+            break;
+        }
+    }
+}
+
+/* Archive and output rows already own the verified path, source and any
+ * revision token. Forward only to controls in this exact row. */
+static void invoke_control(GtkWidget *button, GtkWidget *control)
+{
+    g_object_ref(control);
+    gtk_popover_popdown(GTK_POPOVER(gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER)));
+    if (gtk_widget_get_root(control) && gtk_widget_is_sensitive(control))
+        g_signal_emit_by_name(control, "clicked");
+    g_object_unref(control);
+}
+
+static void row_controls(GtkWidget *box, GtkWidget *line)
+{
+    for (GtkWidget *w = gtk_widget_get_first_child(line); w; w = gtk_widget_get_next_sibling(w)) {
+        if (!GTK_IS_BUTTON(w))
+            continue;
+        const char *title = g_object_get_data(G_OBJECT(w), "open-output");
+        if (!title)
+            title = g_object_get_data(G_OBJECT(w), "uuid") ? "Browse originals"
+                                                           : gtk_button_get_label(GTK_BUTTON(w));
+        if (!title)
+            continue;
+        GtkWidget *item = action(box, title, "link", NULL, NULL);
+        cc_button_icon(item, "go-next-symbolic");
+        g_signal_connect_object(item, "clicked", G_CALLBACK(invoke_control), w, 0);
+        gtk_widget_set_sensitive(item, gtk_widget_is_sensitive(w));
+    }
+}
+
+static void copy_path(GtkWidget *button, gpointer data)
+{
+    (void)data;
+    const char *path = g_object_get_data(G_OBJECT(button), "display-path");
+    gdk_clipboard_set_text(gtk_widget_get_clipboard(button), path);
+    gtk_popover_popdown(GTK_POPOVER(gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER)));
+}
+
+static void release_popup(GtkWidget *popup, gpointer data)
+{
+    (void)data;
+    gtk_widget_unparent(popup);
+}
+
+static void row_menu(GtkWidget *line, struct page *p, double x, double y)
+{
+    if (!gtk_widget_get_mapped(line) || p->desk->closing)
+        return;
+    GtkWidget *body = column(NULL, 2);
+    gboolean listing_row = p->type == files || p->type == search;
+    if (listing_row) {
+        cc_focus_listing_item(p, line);
+        g_autofree char *path = cc_display_path(p->selection);
+        GtkWidget *title = caption(body, "strong", "%s", path);
+        gtk_label_set_max_width_chars(GTK_LABEL(title), 36);
+        gtk_widget_set_tooltip_text(title, path);
+        append_items(body, p, cc_listing_folder(p) ? "enter details" : "preview details hex open");
+        put(body, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
+        append_items(body, p, "toggle-mark selection add tree");
+        if (cc_whole_marks(p) || g_hash_table_size(p->marks))
+            append_items(body, p, "review unreview");
+        if (cc_whole_marks(p) || g_hash_table_size(p->marks))
+            append_items(body, p, "clear-marks");
+        else
+            append_items(body, p, "mark-all");
+        put(body, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
+        append_items(body, p, "usage stats reject restore");
+        if (p->type == files)
+            append_items(body, p, "history");
+    } else {
+        GtkWidget *edit = g_object_get_data(G_OBJECT(line), "output-edit");
+        if (edit)
+            gtk_widget_grab_focus(edit);
+        else
+            gtk_widget_grab_focus(line);
+        caption(body, "strong", "%s", edit ? "Virtual output" : "Archive");
+        row_controls(body, line);
+        if (edit)
+            append_items(body, p, "edit-output unplan new-folder stats usage");
+        else {
+            const char *path = g_object_get_data(G_OBJECT(line), "archive-row");
+            if (path) {
+                GtkWidget *copy =
+                    action(body, "Copy displayed path", "link", G_CALLBACK(copy_path), NULL);
+                cc_button_icon(copy, "edit-copy-symbolic");
+                g_object_set_data_full(G_OBJECT(copy), "display-path", g_strdup(path), g_free);
+            }
+        }
+    }
+    GtkWidget *popup = gtk_popover_new();
+    gtk_widget_set_parent(popup, line);
+    GdkRectangle anchor = {(int)x, (int)y, 1, 1};
+    gtk_popover_set_pointing_to(GTK_POPOVER(popup), &anchor);
+    gtk_popover_set_has_arrow(GTK_POPOVER(popup), FALSE);
+    cc_menu_content(popup, body);
+    g_signal_connect(popup, "closed", G_CALLBACK(release_popup), NULL);
+    gtk_popover_popup(GTK_POPOVER(popup));
+}
+
+static gboolean menu_key(GtkEventControllerKey *keys, guint key, guint code, GdkModifierType state,
+                         gpointer data)
+{
+    (void)code;
+    if (key != GDK_KEY_Menu &&
+        (key != GDK_KEY_F10 || (state & gtk_accelerator_get_default_mod_mask()) != GDK_SHIFT_MASK))
+        return FALSE;
+    GtkWidget *line = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(keys));
+    GtkWidget *focus = gtk_root_get_focus(gtk_widget_get_root(line));
+    if (!focus || gtk_widget_get_ancestor(focus, GTK_TYPE_POPOVER))
+        return FALSE;
+    graphene_rect_t pos;
+    double x = gtk_widget_compute_bounds(focus, line, &pos) ? pos.origin.x + 12 : 12;
+    row_menu(line, data, x, gtk_widget_get_height(line) / 2.);
+    return TRUE;
+}
+
+static void row_click(GtkGestureClick *gesture, int count, double x, double y, gpointer data)
+{
+    if (count != 1)
+        return;
+    GtkWidget *line = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
+    gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+    row_menu(line, data, x, y);
+}
+
+void cc_row_context(GtkWidget *line, struct page *p)
+{
+    if (p->type == archive)
+        gtk_widget_set_focusable(line, TRUE);
+    GtkGesture *right = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(right), GDK_BUTTON_SECONDARY);
+    gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(right), GTK_PHASE_CAPTURE);
+    g_signal_connect(right, "pressed", G_CALLBACK(row_click), p);
+    gtk_widget_add_controller(line, GTK_EVENT_CONTROLLER(right));
+    GtkEventController *keys = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(menu_key), p);
+    gtk_widget_add_controller(line, keys);
 }
 
 static void run_action(GtkListBox *box, GtkListBoxRow *line, gpointer data)
@@ -403,7 +665,7 @@ static void append_command(struct page *p, const char *why, const struct command
      * below wraps independently, even with large text in a narrow split. */
     gtk_label_set_single_line_mode(GTK_LABEL(heading), TRUE);
     if (op) {
-        const char *shortcut = cc_shortcut_label(p->desk, *op->shortcut ? op->shortcut : op->name);
+        const char *shortcut = binding(p->desk, op);
         if (*shortcut)
             gtk_widget_set_valign(caption(line, "shortcut", "%s", shortcut), GTK_ALIGN_CENTER);
         caption(line, "mono", "%s", op->name);
@@ -451,8 +713,7 @@ static void filter(GtkEditable *entry, gpointer data)
                 (!strcmp(op->name, "scale") && g_str_has_prefix(query, "scale "))) {
                 continue;
             }
-            const char *shortcut =
-                cc_shortcut_label(p->desk, *op->shortcut ? op->shortcut : op->name);
+            const char *shortcut = binding(p->desk, op);
             g_autofree char *line = g_strjoin(" ", op->label_text, shortcut, op->effect, NULL);
             g_autofree char *lower = g_utf8_casefold(line, -1);
             if (strstr(op->name, query) || (!typed && strstr(lower, query))) {

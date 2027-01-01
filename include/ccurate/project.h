@@ -1,6 +1,7 @@
 #ifndef CC_PROJECT_H
 #define CC_PROJECT_H
 #include "ccurate/catalog.h"
+#include "ccurate/scratch.h"
 #include "ccurate/root.h"
 #include "ccurate/transfer.h"
 
@@ -77,6 +78,9 @@ struct cc_project {
     char archive[37], revision[37], snapshot[65];
     uint8_t prior[32];
     struct cc_source *sources;
+    /* Process-local backing for the dense tables. A view borrows the
+     * frozen image and owns only any tables it separately reconciles. */
+    struct cc_scratch placements, destination_order, key_table;
     struct cc_selection *items;
     struct cc_selection **by_destination; /* validated order, owned by a project image */
     struct cc_stamp *stamps;

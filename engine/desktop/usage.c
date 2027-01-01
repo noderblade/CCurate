@@ -1,13 +1,26 @@
 #include "usage.h"
 #include "marks.h"
+#include "statistics.h"
 
 /* A chart owns a copy of the input scope. Navigating inside it cannot broaden
  * a filtered result, reassign a mark or change the current output folder. */
-enum display_scope { LOCAL, WHOLE, VIRTUAL, CHECKED, MARKED, RESULTS, SCOPE_COUNT };
+enum display_scope {
+    LOCAL,
+    WHOLE,
+    VIRTUAL,
+    CHECKED,
+    MARKED,
+    FIND_RESULTS,
+    MATCHES,
+    ALL_MARKS,
+    SCOPE_COUNT
+};
 enum { FOLLOW = 16 };
-static const char *const modes[] = {"source", "project", "plan", "sources", "selection", "search"};
-static const char *const names[] = {"Source",           "Project",   "Virtual output",
-                                    "Selected sources", "Selection", "Search results"};
+static const char *const modes[] = {"source",    "project", "plan",     "sources",
+                                    "selection", "search",  "compared", "matches"};
+static const char *const names[] = {
+    "Source",    "Project",        "Virtual output",     "Selected sources",
+    "Selection", "Search results", "Comparison results", "Marked results"};
 static const char *const orders[] = {"bytes", "files", "name", "distinct", "repeats", "unverified"};
 
 /* A destination check is a view of one catalog publication. Share its
@@ -43,8 +56,19 @@ const char *cc_usage_source(struct page *p)
 
 gboolean cc_usage_groups_enabled(const struct page *p)
 {
+    return subject(p) < SCOPE_COUNT;
+}
+
+const char *cc_usage_title(const struct page *p)
+{
+    return cc_usage_groups_enabled(p) ? names[subject(p)] : "Unknown scope";
+}
+
+gboolean cc_usage_extended(const struct page *p)
+{
     guint mode = subject(p);
-    return mode == LOCAL || mode == WHOLE || mode == RESULTS;
+    return mode == VIRTUAL || mode == CHECKED || mode == MARKED || mode == MATCHES ||
+           mode == ALL_MARKS;
 }
 
 const char *cc_usage_child(const struct page *p)
@@ -54,12 +78,12 @@ const char *cc_usage_child(const struct page *p)
 
 gboolean cc_usage_editable(const struct page *p)
 {
-    return cc_usage_groups_enabled(p) && subject(p) != RESULTS && !cc_usage_child(p);
+    return (subject(p) == LOCAL || subject(p) == WHOLE) && !cc_usage_child(p);
 }
 
 const char *cc_usage_expression(const struct page *p)
 {
-    if (subject(p) == RESULTS)
+    if (subject(p) == FIND_RESULTS)
         return p->folder_filter ? p->folder_filter : "";
     return cc_usage_editable(p) && p->usage_query ? p->usage_query : "";
 }
@@ -79,6 +103,7 @@ void cc_usage_reset(struct page *p)
 static void reset_scope(struct page *p, guint scope)
 {
     cc_usage_reset(p);
+    g_object_set_data(G_OBJECT(p->box), "whole-live", NULL);
     cc_copy_filter(p, NULL);
     g_hash_table_remove_all(p->omit);
     g_hash_table_remove_all(p->marks);
@@ -104,22 +129,117 @@ static char *selection_publication(struct page *p)
     return g_strdup(s && g_strv_length(s) > publication_token ? s[publication_token] : "");
 }
 
+/* Omitted filenames may contain any byte except NUL, including separators.
+ * Retain the snapshot as part of the frozen query. Live destination evidence
+ * remains session-local even if a named workspace is saved. */
+static void save_scope(struct page *tab, struct page *src, char **result)
+{
+    g_autoptr(GVariant) value =
+        g_variant_ref_sink(g_variant_new_bytestring_array((const char *const *)result, -1));
+    g_autofree char *scope = g_variant_print(value, TRUE);
+    if (g_object_get_data(G_OBJECT(src->box), "unsecured-target") ||
+        g_object_get_data(G_OBJECT(src->box), "whole-live") ||
+        g_object_get_data(G_OBJECT(src->box), "unsecured-mask"))
+        g_object_set_data_full(G_OBJECT(tab->box), "whole-live", g_steal_pointer(&scope), g_free);
+    else
+        replace(&tab->folder_filter, scope);
+}
+
+void cc_capture_matches(struct page *tab, struct page *src)
+{
+    if (!cc_whole_valid(src))
+        return;
+    g_auto(GStrv) result = cc_result_scope(src);
+    save_scope(tab, src, result);
+}
+
+GStrv cc_captured_matches(const struct page *p)
+{
+    const char *scope = g_object_get_data(G_OBJECT(p->box), "whole-live");
+    if (!scope)
+        scope = p->folder_filter;
+    if (!scope || !*scope)
+        return NULL;
+    g_autoptr(GVariant) value =
+        g_variant_parse(G_VARIANT_TYPE_BYTESTRING_ARRAY, scope, NULL, NULL, NULL);
+    if (!value || g_variant_n_children(value) < 2)
+        return NULL;
+    g_auto(GStrv) result = g_variant_dup_bytestring_array(value, NULL);
+    if (g_strcmp0(result[0], p->desk->snapshot))
+        return NULL;
+    return g_steal_pointer(&result);
+}
+
+/* Statistics stores positive source sets and fully qualified marks. Preserve
+ * those identities instead of recomputing a scope from the current Files tab. */
+static void from_statistics(struct page *tab, const struct page *src)
+{
+    static const guint subjects[] = {[PROJECT] = WHOLE,    [SOURCE] = LOCAL,
+                                     [FOLDER] = LOCAL,     [ENTRY] = MARKED,
+                                     [MARKS] = MARKED,     [RESULTS] = FIND_RESULTS,
+                                     [SOURCES] = CHECKED,  [PLAN] = VIRTUAL,
+                                     [COMPARED] = MATCHES, [MARKED_RESULTS] = ALL_MARKS};
+    guint mode = subjects[src->usage_scope];
+    reset_scope(tab, mode);
+    if (mode == LOCAL || mode == VIRTUAL) {
+        replace(&tab->path, src->path);
+        replace(&tab->selection_id, src->selection_id);
+        replace(&tab->folder_filter, src->folder_filter);
+        if (mode == LOCAL && src->usage_treemap) {
+            tab->sort_key |= ELIGIBLE;
+            cc_copy_filter(tab, src);
+        }
+    } else if (mode == CHECKED || mode == MARKED) {
+        GHashTableIter iter;
+        gpointer key;
+        g_hash_table_iter_init(&iter, mode == CHECKED ? src->omit : src->marks);
+        while (g_hash_table_iter_next(&iter, &key, NULL))
+            g_hash_table_add(mode == CHECKED ? tab->omit : tab->marks, g_strdup(key));
+        if (src->usage_scope == ENTRY) {
+            g_hash_table_add(tab->marks, g_strdup_printf("%s:%s", src->selection_id, src->path));
+            tab->publication = search_publication(tab->desk);
+        } else if (mode == MARKED)
+            replace(&tab->publication, src->publication);
+    } else if (mode == FIND_RESULTS) {
+        replace(&tab->folder_filter, src->path);
+    } else if (mode == MATCHES) {
+        g_autofree char *scope = g_str_has_prefix(src->path, "@groups:") ? g_strdup(src->path + 1)
+                                 : *src->path
+                                     ? g_strdup_printf("pair:%s:%s", src->selection_id, src->path)
+                                     : g_strdup_printf("single:%s", src->selection_id);
+        replace(&tab->folder_filter, scope);
+    } else if (mode == ALL_MARKS) {
+        const char *live = g_object_get_data(G_OBJECT(src->box), "whole-live");
+        g_object_set_data_full(G_OBJECT(tab->box), "whole-live", g_strdup(live), g_free);
+        replace(&tab->folder_filter, src->folder_filter);
+    }
+    render(tab);
+}
+
 static void copy_scope(struct page *tab, struct page *src, gboolean follow)
 {
     gboolean marks = (src->type == files || src->type == search) && g_hash_table_size(src->marks);
-    guint mode = marks                  ? MARKED
-                 : src->type == files   ? LOCAL
-                 : src->type == compare ? CHECKED
-                 : src->type == output  ? VIRTUAL
-                 : src->type == search  ? RESULTS
-                                        : WHOLE;
+    gboolean whole = (src->type == files || src->type == search) && cc_whole_marks(src);
+    guint mode = whole                                           ? ALL_MARKS
+                 : marks                                         ? MARKED
+                 : src->type == files                            ? LOCAL
+                 : src->type == compare || src->type == capacity ? CHECKED
+                 : src->type == output                           ? VIRTUAL
+                 : src->type == search ? (*src->id ? MATCHES : FIND_RESULTS)
+                                       : WHOLE;
     guint grouping = tab->usage_mode, measure = tab->usage_measure;
     reset_scope(tab, mode | (follow ? FOLLOW : 0));
     if (follow && cc_usage_groups_enabled(tab)) {
         tab->usage_mode = grouping;
         tab->usage_measure = measure;
     }
-    if (mode == MARKED) {
+    if (mode == ALL_MARKS) {
+        cc_capture_matches(tab, src);
+        if (src->type == files) {
+            replace(&tab->selection_id, src->id);
+            replace(&tab->path, src->path);
+        }
+    } else if (mode == MARKED) {
         GHashTableIter iter;
         gpointer value;
         g_autoptr(GHashTable) visible_marks = cc_visible_marks(src);
@@ -153,7 +273,12 @@ static void copy_scope(struct page *tab, struct page *src, gboolean follow)
                 g_hash_table_add(tab->omit, g_strdup(s[uuid]));
             }
         }
-    } else if (mode == RESULTS) {
+    } else if (mode == MATCHES) {
+        /* Only comparison kinds, dimensions, numeric values and UUIDs. */
+        g_auto(GStrv) result = cc_result_scope(src);
+        g_autofree char *scope = g_strjoinv(":", result + 1);
+        replace(&tab->folder_filter, scope);
+    } else if (mode == FIND_RESULTS) {
         g_autoptr(GString) query = search_expression(*src->path ? src->path : "? distinct:yes");
         replace(&tab->folder_filter, query->str);
     } else if (mode == VIRTUAL) {
@@ -162,13 +287,19 @@ static void copy_scope(struct page *tab, struct page *src, gboolean follow)
     render(tab);
 }
 
-static gboolean transferable(const struct page *p)
+gboolean cc_usage_transferable(const struct page *p)
 {
+    if (!p)
+        return FALSE;
+    if (p->type == statistics)
+        return !p->usage_mode && p->usage_scope <= MARKED_RESULTS && p->usage_scope != ARCHIVE &&
+               p->usage_scope != CONTRIBUTION;
     if (p->type == search) {
-        return g_hash_table_size(p->marks) ||
-               (!*p->id && g_object_get_data(G_OBJECT(p->header), "query"));
+        return g_hash_table_size(p->marks) || *p->id ||
+               g_object_get_data(G_OBJECT(p->header), "query");
     }
-    return p->type == files || p->type == compare || p->type == output || p->type == overview;
+    return p->type == files || p->type == compare || p->type == capacity || p->type == output ||
+           p->type == overview;
 }
 
 static struct page *visible(struct desk *d, int i)
@@ -184,7 +315,7 @@ static gboolean resume_following(struct page *p)
     struct page *last = NULL;
     for (int i = 0; i < p->desk->n_groups; ++i) {
         struct page *candidate = visible(p->desk, i);
-        if (candidate && transferable(candidate) &&
+        if (candidate && candidate->type != statistics && cc_usage_transferable(candidate) &&
             (!last || candidate->visit_order > last->visit_order))
             last = candidate;
     }
@@ -197,7 +328,7 @@ static gboolean resume_following(struct page *p)
 void cc_usage_follow(struct page *p)
 {
     struct desk *d = p->desk;
-    if (d->restoring || d->loading || !transferable(p)) {
+    if (d->restoring || d->loading || p->type == statistics || !cc_usage_transferable(p)) {
         return;
     }
     for (int i = 0; i < d->n_groups; ++i) {
@@ -210,14 +341,22 @@ void cc_usage_follow(struct page *p)
 
 void cc_inspect_usage(struct page *p)
 {
-    if (!p || !transferable(p)) {
+    if (!p || !cc_usage_transferable(p)) {
         if (p) {
             message(p->desk, "Choose Files, a search, a comparison or the virtual output.");
         }
         return;
     }
+    if (p->type == statistics) {
+        struct page *chart = cc_new_tab(p->desk, usage, NULL, main_group);
+        if (chart)
+            from_statistics(chart, p);
+        return;
+    }
     struct page *tab = show(p->desk, usage, p->type == files ? p->id : NULL, main_group);
-    if (tab != p) {
+    if (tab && tab->pinned)
+        tab = cc_new_tab(p->desk, usage, p->type == files ? p->id : NULL, main_group);
+    if (tab && tab != p) {
         copy_scope(tab, p, FALSE);
     }
 }
@@ -293,7 +432,7 @@ static void depth_changed(GtkSpinButton *spin, gpointer data)
 
 void cc_usage_controls(struct page *p)
 {
-    if (!p->usage_scope && !*p->id) {
+    if (!p->usage_scope && subject(p) == WHOLE) {
         p->usage_scope = WHOLE;
     }
     if (subject(p) >= SCOPE_COUNT) {
@@ -339,7 +478,8 @@ void cc_usage_controls(struct page *p)
     if (subject(p) != VIRTUAL) {
         GtkWidget *filter = action(p->header, p->sort_key & ELIGIBLE ? "Eligible" : "All", "border",
                                    G_CALLBACK(candidates), p);
-        gtk_widget_set_tooltip_text(filter, "Include or exclude project rejections    /    Ctrl+F");
+        cc_shortcut_hint(p->desk, filter, "Include or exclude project rejections", "Ctrl+F",
+                         CC_HINT_TOOLTIP);
     }
     if (g_object_get_data(G_OBJECT(p->box), "unsecured-mask"))
         caption(p->header, "gold", "Unsecured at Files check");
@@ -353,6 +493,10 @@ void cc_usage_controls(struct page *p)
 
 void cc_usage_open(struct page *p, const char *id, const char *path)
 {
+    if (subject(p) == VIRTUAL && p->usage_mode) {
+        cc_usage_reveal_at(p, "", path);
+        return;
+    }
     if (!*id || !lookup(p->desk, id)) {
         message(p->desk, "Original source unavailable.");
         return;
@@ -566,6 +710,7 @@ static void tree_ready(struct desk *d, struct page *p, char **lines, const char 
         return;
     }
     cc_usage_render_tree(p, lines);
+    report_menu(p, p->header);
 }
 
 static gboolean append_scope(struct page *p, GPtrArray *args)
@@ -606,7 +751,23 @@ static gboolean append_scope(struct page *p, GPtrArray *args)
         }
         return g_hash_table_size(p->marks) > 0;
     }
-    case RESULTS:
+    case ALL_MARKS: {
+        g_auto(GStrv) result = cc_captured_matches(p);
+        if (!result)
+            return FALSE;
+        for (guint i = 1; result[i]; ++i)
+            g_ptr_array_add(args, g_strdup(result[i]));
+        break;
+    }
+    case MATCHES: {
+        if (!p->folder_filter || !*p->folder_filter)
+            return FALSE;
+        g_auto(GStrv) result = g_strsplit(p->folder_filter, ":", -1);
+        for (guint i = 0; result[i]; ++i)
+            g_ptr_array_add(args, g_strdup(result[i]));
+        break;
+    }
+    case FIND_RESULTS:
         if (!p->folder_filter || !*p->folder_filter) {
             return FALSE;
         }
@@ -614,6 +775,40 @@ static gboolean append_scope(struct page *p, GPtrArray *args)
         break;
     }
     return TRUE;
+}
+
+void cc_capture_chart(struct page *tab, struct page *src)
+{
+    if (!cc_usage_groups_enabled(src))
+        return;
+    const char *id = cc_usage_source(src);
+    const char *expression = cc_usage_expression(src);
+    const char *bucket = src->usage_mode && src->selection ? src->selection : "";
+    const char *values[] = {src->desk->snapshot,
+                            *id ? id : "-",
+                            src->path,
+                            cc_usage_dimension(src),
+                            src->sort_key & ELIGIBLE ? "eligible" : "all",
+                            bucket,
+                            *expression ? modes[FIND_RESULTS] : modes[subject(src)]};
+    g_autoptr(GPtrArray) args = g_ptr_array_new_with_free_func(g_free);
+    for (guint i = 0; i < G_N_ELEMENTS(values); ++i)
+        g_ptr_array_add(args, g_strdup(values[i]));
+    if (*expression)
+        g_ptr_array_add(args, g_strdup(expression));
+    else if (!append_scope(src, args))
+        return;
+    g_ptr_array_add(args, NULL);
+    save_scope(tab, src, (char **)args->pdata);
+    cc_copy_filter(tab, src);
+}
+
+gboolean cc_usage_scope_args(struct page *p, GPtrArray *args)
+{
+    if (!cc_usage_extended(p))
+        return FALSE;
+    g_ptr_array_add(args, g_strdup(modes[subject(p)]));
+    return append_scope(p, args);
 }
 
 void cc_usage_start(struct page *p)
@@ -638,7 +833,7 @@ void cc_usage_start(struct page *p)
                             order,
                             p->sort_key & ELIGIBLE ? "eligible" : "all",
                             cursor,
-                            *expression ? modes[RESULTS] : modes[subject(p)],
+                            *expression ? modes[FIND_RESULTS] : modes[subject(p)],
                             *id ? id : "-",
                             p->path};
     for (guint i = 0; i < G_N_ELEMENTS(values); ++i) {

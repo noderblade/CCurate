@@ -203,7 +203,7 @@ int cc_open_input(int root, const char *rel)
  * before/after observations and a complete digest. The owner closes fd. */
 static bool can_read_file(int fd)
 {
-    return !flock(fd, LOCK_SH | LOCK_NB) || errno == ENOTSUP || errno == ENOSYS;
+    return cc_read_guard(fd);
 }
 
 static int verify_locked(int fd, const struct cc_entry *e, struct cc_error *err)
