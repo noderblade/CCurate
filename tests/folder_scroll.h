@@ -15,32 +15,13 @@ static void scroll_edge(struct page *p, gboolean end, const char *leaf)
 static void check_folder_scroll(struct desk *d)
 {
     char **first = g_ptr_array_index(d->sources, 0);
-    GtkWidget *source = gtk_widget_get_first_child(d->tree);
-    while (source && g_strcmp0(first[uuid], g_object_get_data(G_OBJECT(source), "source-id")))
-        source = gtk_widget_get_next_sibling(source);
-    g_assert_nonnull(source);
-    gtk_expander_set_expanded(GTK_EXPANDER(source), TRUE);
-    GtkWidget *details = gtk_expander_get_child(GTK_EXPANDER(source));
-    GtkWidget *branch = gtk_widget_get_first_child(details);
-    while (branch && !g_object_get_data(G_OBJECT(branch), "folder-branch"))
-        branch = gtk_widget_get_next_sibling(branch);
-    g_assert_nonnull(branch);
-    gtk_expander_set_expanded(GTK_EXPANDER(branch), TRUE);
-    GtkAdjustment *vertical =
-        gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(d->tree_scroll));
-    while (!find_widget(branch, "child-229", TRUE)) {
-        GtkWidget *marker = find_widget(branch, "More folders", FALSE);
-        if (marker && gtk_widget_get_height(marker)) {
-            graphene_rect_t area;
-            if (gtk_widget_compute_bounds(marker, d->tree, &area))
-                gtk_adjustment_set_value(vertical, area.origin.y - 120);
-        }
-        pump("Explorer continuation");
-    }
-    g_assert_nonnull(find_widget(branch, "child-000", TRUE));
-    g_assert_null(find_widget(branch, "Next folders", TRUE));
-    gtk_expander_set_expanded(GTK_EXPANDER(branch), FALSE);
-    struct page *p = show(d, files, first[uuid], main_group);
+    GtkWidget *source = source_heading(d, first[uuid]);
+    GtkWidget *open = gtk_widget_get_first_child(source);
+    g_signal_emit_by_name(open, "clicked");
+    struct page *p = current(d, d->active);
+    g_assert_cmpint(p->type, ==, files);
+    g_assert_cmpstr(p->path, ==, "");
+    g_assert_cmpstr(p->id, ==, first[uuid]);
     while (!p->table || !gtk_widget_get_mapped(p->table))
         pump("initial folder");
     GtkWidget *stable = p->table;
@@ -80,6 +61,22 @@ static void check_folder_scroll(struct desk *d)
     g_assert_cmpuint(*(guint64 *)g_object_get_data(G_OBJECT(p->box), "result-count"), ==, 460);
     g_assert_cmpstr(p->selection, ==, "child-229");
     g_assert_cmpfloat_with_epsilon(gtk_adjustment_get_value(files_y), position, 1.);
+    /* The source name returns to the root even when the existing Files
+     * tab has moved deeper. The previous location remains in history. */
+    history(p, TRUE);
+    await_widget(p, "This folder is empty.", FALSE);
+    g_assert_null(find_widget(d->tree, "child-229", TRUE));
+    g_signal_emit_by_name(open, "clicked");
+    g_assert_true(current(d, d->active) == p);
+    await_widget(p, "child-000", TRUE);
+    g_assert_cmpstr(p->path, ==, "");
+    history(p, FALSE);
+    await_widget(p, "This folder is empty.", FALSE);
+    g_assert_cmpstr(p->path, ==, "child-229");
+    history(p, TRUE);
+    await_widget(p, "child-000", TRUE);
+    g_assert_cmpstr(p->path, ==, "");
+
     struct page *q = show(d, output, NULL, side_group);
     while (!find_widget(q->content, "item-001", TRUE))
         pump("first planned folder");
@@ -94,7 +91,7 @@ static void check_folder_scroll(struct desk *d)
     scroll_edge(results, TRUE, "item-229");
     scroll_edge(results, FALSE, "item-000");
     g_assert_true(results->table == stable);
-    g_print("Explorer, Files, Find and Virtual output scrolled continuously and preserved marks.\n");
+    g_print("Explorer opened Files. Files, Find and Virtual output scrolled continuously and preserved marks.\n");
 }
 
 /* A visible last row matters even when the query returned the right name.

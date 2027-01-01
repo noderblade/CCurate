@@ -1793,7 +1793,7 @@ void edit_source(struct page *p)
     rules->list = gtk_list_view_new(NULL, factory);
     gtk_widget_add_css_class(rules->list, "path-list");
     cc_control_name(rules->list, "Excluded paths");
-    rules->frame = scroll(scope, rules->list);
+    rules->frame = cc_file_scroll(scroll(scope, rules->list));
     gtk_widget_set_vexpand(rules->frame, FALSE);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(rules->frame), GTK_POLICY_NEVER,
                                    GTK_POLICY_AUTOMATIC);

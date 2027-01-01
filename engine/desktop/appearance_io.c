@@ -24,6 +24,10 @@ static const char *validate(GKeyFile *key)
     static const char *const flags[] = {"compact",         "high-edges", "stripes",
                                         "custom-enabled",  "file-icons", "toolbar-labels",
                                         "integrated-title"};
+    static const struct {
+        const char *width, *always;
+    } scrollbars[] = {{"file-scroll-width", "file-scroll-always"},
+                      {"ui-scroll-width", "ui-scroll-always"}};
     static const char *const others[] = {"scale", "custom-colors", "shortcuts", "toolbar"};
     gsize sections = 0, count = 0;
     g_auto(GStrv) sections_list = g_key_file_get_groups(key, &sections);
@@ -31,9 +35,30 @@ static const char *validate(GKeyFile *key)
     gboolean family = g_key_file_has_key(key, "ui", "font-name", NULL);
     /* Older appearance exports have no sampling preference. */
     gboolean interval = g_key_file_has_key(key, "ui", "scan-progress-ms", NULL);
-    if (sections != 1 || strcmp(sections_list[0], "ui") ||
-        count != G_N_ELEMENTS(ranges) + G_N_ELEMENTS(flags) + G_N_ELEMENTS(others) + family + interval)
+    /* Accept an older export without scrollbar preferences, but never
+     * silently apply a partial or malformed set to the current preview. */
+    gsize supplied = 0;
+    for (guint i = 0; i < G_N_ELEMENTS(scrollbars); ++i) {
+        supplied += g_key_file_has_key(key, "ui", scrollbars[i].width, NULL);
+        supplied += g_key_file_has_key(key, "ui", scrollbars[i].always, NULL);
+    }
+    if (supplied && supplied != 2 * G_N_ELEMENTS(scrollbars))
+        return "Include widths and visibility for both sets of scrollbars.";
+    gsize expected = G_N_ELEMENTS(ranges) + G_N_ELEMENTS(flags) + G_N_ELEMENTS(others) +
+                     family + interval + supplied;
+    if (sections != 1 || strcmp(sections_list[0], "ui") || count != expected)
         return "Choose a complete CCurate appearance file with only the [ui] section.";
+    for (guint i = 0; supplied && i < G_N_ELEMENTS(scrollbars); ++i) {
+        g_autofree char *value = g_key_file_get_value(key, "ui", scrollbars[i].width, NULL);
+        gint64 width;
+        if (!value || !g_ascii_string_to_signed(value, 10, CC_SCROLL_MIN_WIDTH,
+                                                CC_SCROLL_MAX_WIDTH, &width, NULL))
+            return "Scrollbar widths must be between 8 and 36 pixels.";
+        g_autoptr(GError) error = NULL;
+        g_key_file_get_boolean(key, "ui", scrollbars[i].always, &error);
+        if (error)
+            return "Scrollbar visibility must be true or false.";
+    }
     for (guint i = 0; i < G_N_ELEMENTS(others); ++i)
         if (!g_key_file_has_key(key, "ui", others[i], NULL))
             return "This file is missing required appearance settings.";

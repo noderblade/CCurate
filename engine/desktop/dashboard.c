@@ -1485,7 +1485,7 @@ static GtkWidget *usage_list(struct page *p, GtkWidget *box, GListModel *model, 
     GtkWidget *list = gtk_list_view_new(GTK_SELECTION_MODEL(selection), factory);
     gtk_widget_add_css_class(list, "path-list");
     cc_control_name(list, members ? "Files in group" : "Disk Usage groups");
-    GtkWidget *frame = scroll(box, list);
+    GtkWidget *frame = cc_file_scroll(scroll(box, list));
     gtk_widget_set_size_request(frame, 240, 290);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(frame), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
     return list;

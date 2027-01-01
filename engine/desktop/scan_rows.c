@@ -171,13 +171,13 @@ void cc_scan_ended(struct desk *d, const char *tag, char **args, const char *id,
 }
 
 /* A refresh belongs to an existing UUID. Keep its progress alongside the
- * source even when collapsed, without replacing the last published record. */
-void cc_attach_refresh(struct desk *d, const char *id, GtkWidget *expander)
+ * source row without replacing the last published record. */
+void cc_attach_refresh(struct desk *d, const char *id, GtkWidget *source_row)
 {
     GHashTable *rows = refreshes(d);
     GtkWidget *button = rows ? g_hash_table_lookup(rows, id) : NULL;
     if (button)
-        gtk_box_insert_child_after(GTK_BOX(d->tree), button, expander);
+        gtk_box_insert_child_after(GTK_BOX(d->tree), button, source_row);
 }
 
 void cc_refresh_row(struct desk *d, const char *id, const char *text, gboolean failed)

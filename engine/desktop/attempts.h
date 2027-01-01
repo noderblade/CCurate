@@ -16,7 +16,7 @@ char **cc_running_scan(const struct page *p);
 GKeyFile *cc_attempt_record(struct cc_attempt *attempt);
 void cc_review_attempt(struct desk *d, GtkWidget *buttons, GKeyFile *record);
 void cc_scan_rows(struct desk *d);
-void cc_attach_refresh(struct desk *d, const char *id, GtkWidget *expander);
+void cc_attach_refresh(struct desk *d, const char *id, GtkWidget *source_row);
 void cc_refresh_row(struct desk *d, const char *id, const char *text, gboolean failed);
 void cc_clear_scan_rows(struct desk *d);
 void cc_scan_started(struct desk *d, const char *tag, char **args);

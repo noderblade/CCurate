@@ -353,6 +353,12 @@ static void load_values(struct desk *d, GKeyFile *key)
     d->scale = isfinite(scale) && scale ? CLAMP(scale, 50, 400) : 100;
     d->compact = g_key_file_get_boolean(key, "ui", "compact", NULL);
     d->scan_progress_ms = cc_scan_interval(g_key_file_get_integer(key, "ui", "scan-progress-ms", NULL));
+    d->file_scroll_width = cc_scroll_width(
+        g_key_file_get_integer(key, "ui", "file-scroll-width", NULL), CC_FILE_SCROLL_WIDTH);
+    d->ui_scroll_width = cc_scroll_width(
+        g_key_file_get_integer(key, "ui", "ui-scroll-width", NULL), CC_UI_SCROLL_WIDTH);
+    d->file_scroll_always = g_key_file_get_boolean(key, "ui", "file-scroll-always", NULL);
+    d->ui_scroll_always = g_key_file_get_boolean(key, "ui", "ui-scroll-always", NULL);
     d->grip = g_key_file_get_integer(key, "ui", "grip", NULL);
     if (d->grip < 8 || d->grip > 20)
         d->grip = 12;
@@ -458,6 +464,12 @@ void save_appearance(const struct desk *d, GKeyFile *key)
 static void save_values(const struct desk *d, GKeyFile *key)
 {
     g_key_file_set_integer(key, "ui", "scan-progress-ms", cc_scan_interval(d->scan_progress_ms));
+    g_key_file_set_integer(key, "ui", "file-scroll-width",
+                           cc_scroll_width(d->file_scroll_width, CC_FILE_SCROLL_WIDTH));
+    g_key_file_set_integer(key, "ui", "ui-scroll-width",
+                           cc_scroll_width(d->ui_scroll_width, CC_UI_SCROLL_WIDTH));
+    g_key_file_set_boolean(key, "ui", "file-scroll-always", d->file_scroll_always);
+    g_key_file_set_boolean(key, "ui", "ui-scroll-always", d->ui_scroll_always);
     g_key_file_set_integer(key, "ui", "grip", d->grip);
     g_key_file_set_boolean(key, "ui", "high-edges", d->high_edges);
     g_key_file_set_boolean(key, "ui", "stripes", d->stripes);
@@ -485,6 +497,8 @@ char *appearance_css(struct desk *d)
         d->scale = 100;
     if (!d->grip)
         d->grip = 12;
+    d->file_scroll_width = cc_scroll_width(d->file_scroll_width, CC_FILE_SCROLL_WIDTH);
+    d->ui_scroll_width = cc_scroll_width(d->ui_scroll_width, CC_UI_SCROLL_WIDTH);
     g_autoptr(GString) css = g_string_new(NULL);
     cc_palette_buttons(d, css);
     if (d->family)
@@ -574,6 +588,10 @@ static void read_controls(GObject *form)
     d->accent = gtk_drop_down_get_selected(g_object_get_data(form, "accent"));
     d->scale = gtk_spin_button_get_value(g_object_get_data(form, "scale"));
     d->grip = gtk_spin_button_get_value_as_int(g_object_get_data(form, "grip"));
+    d->file_scroll_width = gtk_spin_button_get_value_as_int(g_object_get_data(form, "file-scroll-width"));
+    d->ui_scroll_width = gtk_spin_button_get_value_as_int(g_object_get_data(form, "ui-scroll-width"));
+    d->file_scroll_always = gtk_check_button_get_active(g_object_get_data(form, "file-scroll-always"));
+    d->ui_scroll_always = gtk_check_button_get_active(g_object_get_data(form, "ui-scroll-always"));
     d->scan_progress_ms = gtk_spin_button_get_value_as_int(
         g_object_get_data(form, "scan-progress-ms"));
     d->compact = gtk_check_button_get_active(g_object_get_data(form, "compact"));
@@ -609,6 +627,10 @@ static void sync_controls(GObject *form, struct desk *d)
     gtk_drop_down_set_selected(g_object_get_data(form, "accent"), d->accent);
     gtk_spin_button_set_value(g_object_get_data(form, "scale"), d->scale);
     gtk_spin_button_set_value(g_object_get_data(form, "grip"), d->grip);
+    gtk_spin_button_set_value(g_object_get_data(form, "file-scroll-width"), d->file_scroll_width);
+    gtk_spin_button_set_value(g_object_get_data(form, "ui-scroll-width"), d->ui_scroll_width);
+    gtk_check_button_set_active(g_object_get_data(form, "file-scroll-always"), d->file_scroll_always);
+    gtk_check_button_set_active(g_object_get_data(form, "ui-scroll-always"), d->ui_scroll_always);
     gtk_spin_button_set_value(g_object_get_data(form, "scan-progress-ms"),
                               cc_scan_interval(d->scan_progress_ms));
     gtk_check_button_set_active(g_object_get_data(form, "compact"), d->compact);
@@ -661,6 +683,8 @@ static void update_controls(GObject *form)
 {
     gtk_spin_button_update(g_object_get_data(form, "scale"));
     gtk_spin_button_update(g_object_get_data(form, "grip"));
+    gtk_spin_button_update(g_object_get_data(form, "file-scroll-width"));
+    gtk_spin_button_update(g_object_get_data(form, "ui-scroll-width"));
     gtk_spin_button_update(g_object_get_data(form, "scan-progress-ms"));
     cc_typography_update(form);
     read_controls(form);
@@ -828,6 +852,36 @@ static GtkWidget *preferences(struct page *p)
     return preference_page(form, "general-page", "General", "preferences-system-symbolic");
 }
 
+static void scrollbar_controls(GObject *form, GtkWidget *page, gboolean file_list)
+{
+    const char *width = file_list ? "file-scroll-width" : "ui-scroll-width";
+    const char *always = file_list ? "file-scroll-always" : "ui-scroll-always";
+    const char *name = file_list ? "File list scrollbar width (px)" : "Panel scrollbar width (px)";
+    GtkWidget *box = column(page, 8);
+    gtk_widget_add_css_class(box, "card");
+    GtkWidget *heading = row(box, 8);
+    put(heading, cc_icon(file_list ? "folder-symbolic" : "view-list-symbolic"), "accent");
+    caption(heading, "strong", "%s", file_list ? "Files and folders" : "Other panels");
+    caption(box, "sub", "%s", file_list ? "Files, Find, Virtual output, Disk Usage and folder selection"
+                                         : "Project Explorer, Appearance, activity logs and menus");
+    GtkWidget *line = row(box, 12);
+    caption(line, NULL, "Width (px)");
+    GtkWidget *spin = gtk_spin_button_new_with_range(CC_SCROLL_MIN_WIDTH, CC_SCROLL_MAX_WIDTH, 1);
+    GtkAdjustment *value = gtk_spin_button_get_adjustment(GTK_SPIN_BUTTON(spin));
+    GtkWidget *slider = stretch(put(line, gtk_scale_new(GTK_ORIENTATION_HORIZONTAL, value), NULL));
+    gtk_range_set_round_digits(GTK_RANGE(slider), 0);
+    gtk_scale_set_digits(GTK_SCALE(slider), 0);
+    gtk_spin_button_set_numeric(GTK_SPIN_BUTTON(spin), TRUE);
+    cc_control_name(spin, name);
+    cc_control_name(slider, name);
+    put(line, spin, NULL);
+    bind_preview(form, width, spin, "notify::value");
+    check(form, box, always, "Always show the vertical scrollbar");
+    cc_control_name(g_object_get_data(form, always),
+                    file_list ? "Always show vertical scrollbars in file lists"
+                              : "Always show vertical scrollbars in other panels");
+}
+
 static void preference_editors(struct page *p)
 {
     GObject *form = G_OBJECT(p->box);
@@ -837,9 +891,15 @@ static void preference_editors(struct page *p)
         preference_page(form, "shortcuts-page", "Shortcuts", "input-keyboard-symbolic");
     /* The list owns vertical scrolling. Let its box fill the tab instead
      * of stopping at the controls' minimum height. */
+    GtkWidget *shell = gtk_widget_get_ancestor(shortcuts, GTK_TYPE_SCROLLED_WINDOW);
+    gtk_widget_add_css_class(shell, "scroll-shell");
     gtk_widget_set_valign(shortcuts, GTK_ALIGN_FILL);
     gtk_widget_set_vexpand(shortcuts, TRUE);
     g_object_set_data(form, "shortcuts", cc_shortcuts_editor(shortcuts, p));
+    GtkWidget *bars = preference_page(form, "scrollbars-page", "Scrollbars", "view-list-symbolic");
+    scrollbar_controls(form, bars, TRUE);
+    scrollbar_controls(form, bars, FALSE);
+    caption(bars, "sub", "Horizontal bars use the same thickness and appear only when needed.");
     GtkWidget *editor =
         preference_page(form, "colors-page", "Theme editor", "preferences-color-symbolic");
     cc_palette_editor(form, editor);

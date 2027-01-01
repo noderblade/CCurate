@@ -374,7 +374,7 @@ def exercise_navigation(root, bin_dir):
         key("Right")
         assert path() == b"Travel"
         key("Home")
-        # Tree shortcuts must not change the file selected in the background.
+        # Explorer shortcuts must not change the file selected in the background.
         rows = command(engine, "search", project, "landscape", "0", "10")
         key("ctrl+alt+j")
         key("F5")
@@ -402,7 +402,15 @@ def exercise_navigation(root, bin_dir):
         assert path() == b""
         key("alt+shift+Right")
         assert path() == b"Travel"
+        key("ctrl+alt+j")
+        key("shift+F10")
+        key("Escape")
+        assert path() == b"Travel"
+        key("Return")
+        assert path() == b""
         key("alt+shift+Left")
+        assert path() == b"Travel"
+        key("alt+shift+Right")
         assert path() == b""
         key("ctrl+k")
         command("xdotool", "type", "discard")

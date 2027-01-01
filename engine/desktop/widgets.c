@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "appearance_io.h"
 #include "icons.h"
 #include "typography.h"
 #include <fcntl.h>
@@ -170,11 +171,81 @@ GtkWidget *input(GtkWidget *parent, const char *placeholder, const char *value)
     return stretch(w);
 }
 
+/* The CSS provider is shared by the windows on this display. Store only
+ * the visibility bits there, never references to windows or project data.
+ * A new or previously hidden tab picks up the current settings on map. */
+enum { show_file_scroll = 1, show_ui_scroll = 2 };
+
+static void scroll_policy(GtkWidget *frame, gpointer unused)
+{
+    (void)unused;
+    GdkDisplay *display = gtk_widget_get_display(frame);
+    guint flags = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(display), "cc-scroll-policy"));
+    guint bit = gtk_widget_has_css_class(frame, "file-scroll") ? show_file_scroll : show_ui_scroll;
+    GtkScrolledWindow *window = GTK_SCROLLED_WINDOW(frame);
+    GtkPolicyType x, y;
+    gtk_scrolled_window_get_policy(window, &x, &y);
+    if (y != GTK_POLICY_AUTOMATIC && y != GTK_POLICY_ALWAYS) {
+        return;
+    }
+    /* A notebook shell and its inner list would otherwise reserve two
+     * adjacent tracks even when the shell fits entirely in its pane. */
+    gboolean shell = gtk_widget_has_css_class(frame, "scroll-shell");
+    GtkPolicyType prefer = !shell && (flags & bit) ? GTK_POLICY_ALWAYS : GTK_POLICY_AUTOMATIC;
+    if (y != prefer) {
+        gtk_scrolled_window_set_policy(window, x, prefer);
+    }
+}
+
+static void refresh_scrollbars(GtkWidget *widget)
+{
+    if (!gtk_widget_get_mapped(widget)) {
+        return;
+    }
+    if (GTK_IS_SCROLLED_WINDOW(widget) && gtk_widget_has_css_class(widget, "cc-scroll")) {
+        scroll_policy(widget, NULL);
+    }
+    for (GtkWidget *child = gtk_widget_get_first_child(widget); child;
+         child = gtk_widget_get_next_sibling(child)) {
+        refresh_scrollbars(child);
+    }
+}
+
+static void scrollbar_preferences(const struct desk *d)
+{
+    GdkDisplay *display = d->window ? gtk_widget_get_display(d->window) : gdk_display_get_default();
+    guint flags = (d->file_scroll_always ? show_file_scroll : 0) |
+                  (d->ui_scroll_always ? show_ui_scroll : 0);
+    if (!display || flags == GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(display),
+                                                               "cc-scroll-policy"))) {
+        return;
+    }
+    g_object_set_data(G_OBJECT(display), "cc-scroll-policy", GUINT_TO_POINTER(flags));
+    GListModel *windows = gtk_window_get_toplevels();
+    for (guint i = 0; i < g_list_model_get_n_items(windows); ++i) {
+        g_autoptr(GtkWidget) window = g_list_model_get_item(windows, i);
+        if (gtk_widget_get_display(window) == display) {
+            refresh_scrollbars(window);
+        }
+    }
+}
+
+GtkWidget *cc_file_scroll(GtkWidget *frame)
+{
+    gtk_widget_add_css_class(frame, "file-scroll");
+    if (gtk_widget_get_mapped(frame)) {
+        scroll_policy(frame, NULL);
+    }
+    return frame;
+}
+
 /* Keep the thumb in its own gutter so it cannot cover row actions.
  * Let GTK handle the wheel, touchpad, keyboard and focus adjustments. */
 GtkWidget *cc_scrolled_window_new(void)
 {
     GtkWidget *frame = gtk_scrolled_window_new();
+    gtk_widget_add_css_class(frame, "cc-scroll");
+    g_signal_connect(frame, "map", G_CALLBACK(scroll_policy), NULL);
     gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(frame), FALSE);
     gtk_scrolled_window_set_kinetic_scrolling(GTK_SCROLLED_WINDOW(frame), FALSE);
     return frame;
@@ -526,6 +597,22 @@ static void redraw_charts(GtkWidget *widget)
         redraw_charts(child);
 }
 
+/* Style the immediate scrollbar only. File choosers and lists nested
+ * inside a settings pane must keep their own track and thumb width. */
+static void scrollbar_css(GString *css, const char *role, guint width)
+{
+    for (guint axis = 0; axis < 2; ++axis) {
+        const char *orientation = axis ? "horizontal" : "vertical";
+        const char *size = axis ? "height" : "width";
+        const char *nodes[] = {"", " range", " trough", " slider"};
+        for (guint i = 0; i < G_N_ELEMENTS(nodes); ++i) {
+            g_string_append_printf(css, "scrolledwindow.%s > scrollbar.%s%s {"
+                                   "min-%s:%upx;margin:0;padding:0;border:0;}", role,
+                                   orientation, nodes[i], size, width);
+        }
+    }
+}
+
 void theme(struct desk *d)
 {
     /* Keep panel separators quiet. Interactive borders use a separate
@@ -691,9 +778,13 @@ void theme(struct desk *d)
         d->high_edges ? "@edge" : "mix(@line,@edge,0.33)", d->grip, d->grip);
     const char *stripes = d->stripes ?
         ".cc .file-rows > box:nth-child(even):not(.selected):not(:hover) {background:@surf;}" : "";
+    g_autoptr(GString) tracks = g_string_new(NULL);
+    scrollbar_css(tracks, "cc-scroll", cc_scroll_width(d->ui_scroll_width, CC_UI_SCROLL_WIDTH));
+    scrollbar_css(tracks, "file-scroll", cc_scroll_width(d->file_scroll_width, CC_FILE_SCROLL_WIDTH));
+    scrollbar_preferences(d);
     g_autofree char *type = cc_typography_css(d);
     g_autofree char *css = g_strconcat(palette, dividers, style, chrome, settings, stripes,
-                                      overrides, type, lists, charts, NULL);
+                                      overrides, type, lists, charts, tracks->str, NULL);
 #if GTK_CHECK_VERSION(4, 12, 0)
     gtk_css_provider_load_from_string(d->style, css);
 #else

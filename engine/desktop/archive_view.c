@@ -142,7 +142,7 @@ static void differences(struct desk *d, struct page *p, char **lines, const char
     GtkWidget *list = gtk_list_view_new(GTK_SELECTION_MODEL(selection), factory);
     cc_control_name(list, "Archive differences");
     gtk_widget_add_css_class(list, "path-list");
-    GtkWidget *frame = scroll(box, list);
+    GtkWidget *frame = cc_file_scroll(scroll(box, list));
     gtk_widget_set_size_request(frame, 240, 320);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(frame), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
 }

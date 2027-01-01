@@ -40,7 +40,26 @@ static void check_issue_pages(struct page *queue, const char *target)
     GtkWidget *panel = gtk_widget_get_parent(await_widget(queue, "Issues from this check", FALSE));
     await_widget(queue, "103 issues loaded", FALSE);
     g_assert_null(find_widget(panel, "Next", TRUE));
-    scroll_to_widget(queue, "Unexpected-%102", FALSE);
+    /* Enumeration order depends on the filesystem. Walk through each
+     * boundary instead of jumping to the bottom and assuming that the
+     * final name is in the last viewport. All 103 fit in the row buffer. */
+    GtkWidget *first = find_widget(panel, "Unexpected-%", FALSE);
+    g_assert_nonnull(first);
+    GtkWidget *batch = gtk_widget_get_parent(gtk_widget_get_parent(first));
+    GtkAdjustment *y = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(queue->scroller));
+    g_autoptr(GListModel) children = gtk_widget_observe_children(batch);
+    while (g_list_model_get_n_items(children) < 103) {
+        GtkWidget *end = gtk_widget_get_last_child(batch);
+        while (end == gtk_widget_get_last_child(batch)) {
+            graphene_rect_t area;
+            if (gtk_widget_get_height(end) &&
+                gtk_widget_compute_bounds(end, queue->content, &area)) {
+                gtk_adjustment_set_value(y, MAX(0., area.origin.y - 60.));
+            }
+            pump("next range of diagnostic rows");
+        }
+    }
+    g_assert_nonnull(find_widget(panel, "Unexpected-%102", FALSE));
     g_assert_null(find_widget(panel, "Previous", TRUE));
     GtkWidget *filter = issue_entry(panel, "Filter paths or reasons");
     g_assert_nonnull(filter);

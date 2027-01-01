@@ -8,7 +8,10 @@ the retained-tree decision, the scale exercise and the evidence index.
 The index covers 102 product IDs, 27 continuity checks, 10 scale requirements
 and 103 action entries including four retired bindings. It distinguishes
 implemented behavior from outstanding verification. The [GUI report register](Backlog.md)
-tracks subsequent fixes through GUI-09. The Shortcuts list
+tracks subsequent fixes through GUI-11. Click a source in Project Explorer
+to open its root in Files. A separate chart button toggles the statistics.
+**Appearance → Scrollbars** sets the width and vertical visibility for
+file lists and other panels independently. The Shortcuts list
 expands with the window. The status bar stays on one line. The source
 chooser scrolls continuously and exclusions are optional. Sources shows
 active scans with progress and a link back to the full Scan tab. Separate

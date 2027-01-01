@@ -607,18 +607,31 @@ static void check_unallocated_dock(void)
     g_assert_cmpfloat_with_epsilon((320 * y) / height, 0.5, 0.0001);
 }
 
+static GtkWidget *source_heading(struct desk *d, const char *id)
+{
+    GtkWidget *source = gtk_widget_get_first_child(d->tree);
+    while (source && g_strcmp0(id, g_object_get_data(G_OBJECT(source), "source-id")))
+        source = gtk_widget_get_next_sibling(source);
+    g_assert_true(GTK_IS_BOX(source));
+    g_assert_true(GTK_IS_BUTTON(gtk_widget_get_first_child(source)));
+    return source;
+}
+
 static void check_explorer(struct desk *d)
 {
     char **second = g_ptr_array_index(d->sources, 1);
-    GtkWidget *source = gtk_widget_get_first_child(d->tree);
-    while (source && g_strcmp0(second[uuid], g_object_get_data(G_OBJECT(source), "source-id"))) {
-        source = gtk_widget_get_next_sibling(source);
-    }
-    g_assert_nonnull(source);
-    gtk_expander_set_expanded(GTK_EXPANDER(source), TRUE);
-    GtkWidget *details = gtk_expander_get_child(GTK_EXPANDER(source));
-    GtkWidget *name = gtk_expander_get_label_widget(GTK_EXPANDER(source));
-    GtkMenuButton *menu = GTK_MENU_BUTTON(gtk_widget_get_last_child(name));
+    GtkWidget *source = source_heading(d, second[uuid]);
+    GtkWidget *open = gtk_widget_get_first_child(source);
+    GtkWidget *toggle = gtk_widget_get_next_sibling(open);
+    g_assert_true(GTK_IS_TOGGLE_BUTTON(toggle));
+    GtkWidget *stats = g_hash_table_lookup(d->stats, second[uuid]);
+    struct page *before = current(d, d->active);
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(toggle), FALSE);
+    g_assert_false(gtk_widget_get_visible(gtk_widget_get_parent(stats)));
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(toggle), TRUE);
+    g_assert_true(gtk_widget_get_visible(gtk_widget_get_parent(stats)));
+    g_assert_true(before == current(d, d->active));
+    GtkMenuButton *menu = GTK_MENU_BUTTON(gtk_widget_get_last_child(source));
     GtkWidget *options = GTK_WIDGET(gtk_menu_button_get_popover(menu));
     GtkWidget *inspect = find_widget(options, "Details", TRUE);
     g_assert_nonnull(inspect);
@@ -637,21 +650,18 @@ static void check_explorer(struct desk *d)
     g_assert_cmpstr(other->id, ==, info->id);
     close_tab(NULL, other);
     close_tab(NULL, info);
-    GtkWidget *branch = gtk_widget_get_first_child(details);
-    while (branch && !g_object_get_data(G_OBJECT(branch), "folder-branch")) {
-        branch = gtk_widget_get_next_sibling(branch);
-    }
-    g_assert_nonnull(branch);
-    gtk_expander_set_expanded(GTK_EXPANDER(branch), TRUE);
-    GtkWidget *open;
-    while (!(open = find_widget(branch, "refresh-test", TRUE))) {
-        pump("offline Explorer folders");
-    }
+    g_assert_null(find_widget(d->tree, "refresh-test", TRUE));
     g_signal_emit_by_name(open, "clicked");
     struct page *p = current(d, d->active);
     g_assert_cmpint(p->type, ==, files);
+    g_assert_cmpstr(p->id, ==, second[uuid]);
+    g_assert_cmpstr(p->path, ==, "");
+    g_assert_true(gtk_widget_has_css_class(open, "selected"));
+    await_widget(p, "refresh-test", TRUE);
+    click(p, "refresh-test");
+    g_assert_true(browser_key(p, GDK_KEY_Return, 0));
     g_assert_cmpstr(p->path, ==, "refresh-test");
-    g_assert_true(gtk_widget_has_css_class(gtk_widget_get_parent(open), "selected"));
+    g_assert_true(gtk_widget_has_css_class(open, "selected"));
     GtkWidget *owner = g_object_get_data(G_OBJECT(d->window), "view-owner");
     g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(owner)), "B    Files"));
     g_assert_nonnull(strstr(gtk_widget_get_tooltip_text(owner), second[uuid]));
@@ -661,7 +671,8 @@ static void check_explorer(struct desk *d)
     g_assert_true(gtk_paned_get_end_child(GTK_PANED(d->panes[0])) == d->tree_scroll);
     g_autoptr(GKeyFile) key = capture_layout(d, TRUE);
     g_assert_true(g_key_file_get_boolean(key, "ui", "explorer-right", NULL));
-    g_assert_cmpint(g_key_file_get_integer(key, "folders", "count", NULL), >, 0);
+    g_assert_false(g_key_file_has_group(key, "folders"));
+    g_assert_true(g_key_file_get_boolean(key, "expanded", second[uuid], NULL));
     undo_layout(d);
     g_assert_true(gtk_paned_get_start_child(GTK_PANED(d->panes[0])) == d->tree_scroll);
 }

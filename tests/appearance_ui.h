@@ -1,4 +1,5 @@
 #include <glib/gstdio.h>
+#include "scrollbars.h"
 
 /* Exercise the native editor and its async file controls through public signals.
  * Every case starts in an isolated folder and leaves the project unchanged. */
@@ -19,6 +20,7 @@ static void check_custom_appearance(struct desk *d)
     g_autoptr(GKeyFile) original = capture_layout(d, TRUE);
     g_autoptr(GKeyFile) defaults = g_key_file_new();
     restore_appearance(d, defaults);
+    check_scrollbar_appearance(d);
     g_autofree char *folder = g_dir_make_tmp("ccurate-settings-XXXXXX", NULL);
     g_assert_nonnull(folder);
     g_autofree char *path = g_build_filename(folder, "appearance.ini", NULL);
@@ -60,6 +62,9 @@ static void check_custom_appearance(struct desk *d)
     gtk_check_button_set_active(g_object_get_data(form, "custom-enabled"), FALSE);
     gtk_spin_button_set_value(g_object_get_data(form, "icon-scale"), 175);
     gtk_spin_button_set_value(g_object_get_data(form, "scan-progress-ms"), 650);
+    gtk_spin_button_set_value(g_object_get_data(form, "file-scroll-width"), 8);
+    gtk_spin_button_set_value(g_object_get_data(form, "ui-scroll-width"), 36);
+    gtk_check_button_set_active(g_object_get_data(form, "ui-scroll-always"), TRUE);
     gtk_spin_button_set_value(g_object_get_data(form, "file-size"), 17);
     gtk_check_button_set_active(g_object_get_data(form, "toolbar-labels"), FALSE);
     cc_open_appearance(d, "export-path");
@@ -71,6 +76,10 @@ static void check_custom_appearance(struct desk *d)
     g_assert_true(g_key_file_load_from_file(exported, path, G_KEY_FILE_NONE, NULL));
     g_assert_cmpint(g_key_file_get_integer(exported, "ui", "icon-scale", NULL), ==, 175);
     g_assert_cmpint(g_key_file_get_integer(exported, "ui", "scan-progress-ms", NULL), ==, 650);
+    g_assert_cmpint(g_key_file_get_integer(exported, "ui", "file-scroll-width", NULL), ==, 8);
+    g_assert_cmpint(g_key_file_get_integer(exported, "ui", "ui-scroll-width", NULL), ==, 36);
+    g_assert_false(g_key_file_get_boolean(exported, "ui", "file-scroll-always", NULL));
+    g_assert_true(g_key_file_get_boolean(exported, "ui", "ui-scroll-always", NULL));
     g_assert_false(g_key_file_get_boolean(exported, "ui", "custom-enabled", NULL));
     g_assert_false(g_key_file_has_group(exported, "group0"));
     g_autoptr(GKeyFile) layout = capture_layout(d, TRUE);
@@ -84,6 +93,21 @@ static void check_custom_appearance(struct desk *d)
     g_assert_cmpuint(d->icon_scale, ==, 175);
     g_assert_cmpuint(d->file_size, ==, 17);
     g_assert_cmpuint(d->scan_progress_ms, ==, 650);
+    check_scrollbar_values(d, 8, 36, FALSE, TRUE);
+    g_autoptr(GKeyFile) legacy = g_key_file_new();
+    g_assert_true(g_key_file_load_from_file(legacy, path, G_KEY_FILE_NONE, NULL));
+    g_key_file_remove_key(legacy, "ui", "file-scroll-width", NULL);
+    g_assert_true(g_key_file_save_to_file(legacy, edited, NULL));
+    settings_file(form, edited, FALSE, FALSE);
+    check_scrollbar_values(d, 8, 36, FALSE, TRUE);
+    g_key_file_remove_key(legacy, "ui", "ui-scroll-width", NULL);
+    g_key_file_remove_key(legacy, "ui", "file-scroll-always", NULL);
+    g_key_file_remove_key(legacy, "ui", "ui-scroll-always", NULL);
+    g_assert_true(g_key_file_save_to_file(legacy, edited, NULL));
+    settings_file(form, edited, FALSE, TRUE);
+    check_scrollbar_values(d, 16, 12, FALSE, FALSE);
+    settings_file(form, path, FALSE, TRUE);
+    check_scrollbar_values(d, 8, 36, FALSE, TRUE);
     g_assert_false(d->toolbar.labels);
     g_assert_false(d->custom_palette.enabled);
     gtk_check_button_set_active(g_object_get_data(form, "custom-enabled"), TRUE);
@@ -99,7 +123,9 @@ static void check_custom_appearance(struct desk *d)
                             {"font-name", "x\""},     {"custom-colors", "#ffffff;"},
                             {"toolbar", "find find"}, {"shortcuts", "help=F2;"},
                             {"compact", "sometimes"}, {"palette", "14"},
-                            {"scan-progress-ms", "99"}, {"scan-progress-ms", "5001"}};
+                            {"scan-progress-ms", "99"}, {"scan-progress-ms", "5001"},
+                            {"file-scroll-width", "7"}, {"ui-scroll-width", "37"},
+                            {"file-scroll-always", "maybe"}, {"ui-scroll-always", "maybe"}};
     for (guint i = 0; i < G_N_ELEMENTS(bad); ++i) {
         const char *name = bad[i][0];
         g_autofree char *old = g_key_file_get_value(exported, "ui", name, NULL);
@@ -107,6 +133,7 @@ static void check_custom_appearance(struct desk *d)
         g_assert_true(g_key_file_save_to_file(exported, edited, NULL));
         settings_file(form, edited, FALSE, FALSE);
         g_assert_cmpuint(d->icon_scale, ==, 175);
+        check_scrollbar_values(d, 8, 36, FALSE, TRUE);
         g_assert_true(d->custom_palette.enabled);
         if (old)
             g_key_file_set_value(exported, "ui", name, old);
@@ -116,12 +143,15 @@ static void check_custom_appearance(struct desk *d)
     g_key_file_set_string(exported, "ui", "shortcuts", "help=F12;");
     g_key_file_set_string(exported, "ui", "toolbar", "find actions");
     g_key_file_set_boolean(exported, "ui", "custom-enabled", TRUE);
+    g_key_file_set_boolean(exported, "ui", "file-scroll-always", TRUE);
     g_assert_true(g_key_file_save_to_file(exported, edited, NULL));
     settings_file(form, edited, FALSE, TRUE);
     g_assert_cmpuint(d->toolbar.count, ==, 2);
     g_assert_cmpstr(cc_shortcut_label(d, "F1"), ==, "F12");
     g_assert_cmpuint(d->icon_scale, ==, 120);
+    check_scrollbar_values(d, 8, 36, TRUE, TRUE);
     g_assert_true(cc_appearance_escape(d));
+    check_scrollbar_values(d, 16, 12, FALSE, FALSE);
     g_assert_cmpuint(d->icon_scale, ==, 100);
     g_assert_cmpstr(cc_shortcut_label(d, "F1"), ==, "F1");
 
@@ -132,6 +162,7 @@ static void check_custom_appearance(struct desk *d)
     g_autoptr(GKeyFile) saved = capture_layout(d, TRUE);
     restore_appearance(d, defaults);
     restore_appearance(d, saved);
+    check_scrollbar_values(d, 8, 36, TRUE, TRUE);
     g_assert_true(d->custom_palette.enabled);
     g_assert_cmpstr(d->custom_palette.colors[0], ==, "#171717");
     g_assert_cmpuint(d->icon_scale, ==, 120);

@@ -43,7 +43,12 @@ The exporter uses UTF-8 INI with a single `[ui]` section. The importer accepts r
 | `ui-size`, `tree-size`, `file-size` | Integer base sizes 9–28 pixels at 100% text scale. |
 | `font`, `font-name`, `font-weight`, `font-style` | Built-in index 0–4, optional family name, weight 0 or 100–1000 and style 0–2. |
 | `grip` | Divider width 8–20 pixels. |
+| `file-scroll-width`, `ui-scroll-width` | Integer thickness in pixels from 8 to 36. Defaults are 16 for file lists and 12 for other panels. |
+| `file-scroll-always`, `ui-scroll-always` | Set either to `true` for a permanent vertical scrollbar. Both default to `false` for automatic visibility. |
+| `scan-progress-ms` | Progress sampling interval in milliseconds from 100 to 5000. Defaults to 250. |
 | `compact`, `high-edges`, `stripes`, `file-icons`, `toolbar-labels`, `integrated-title` | Boolean switches written as `true` or `false`. |
 | `toolbar`, `shortcuts` | Ordered space-separated toolbar IDs and a semicolon-separated list of shortcut overrides. Use the editors to pick valid action IDs and bindings. |
+
+Older exports can omit the sampling interval and the entire set of four scrollbar settings. Missing groups use their defaults. If any scrollbar setting is present, all four are required.
 
 The custom color list follows the editor order. Its entries are Background, Cards, Separators, Controls, Emphasis, Text, Secondary text, Panels, Tabs and inputs, Links and focus, Success, Warning and Hover.

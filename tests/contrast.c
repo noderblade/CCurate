@@ -196,6 +196,7 @@ int main(void)
                     gtk_window_set_child(GTK_WINDOW(d.window), box);
                     run(box, &m);
                     gtk_window_destroy(GTK_WINDOW(d.window));
+                    d.window = NULL;
                 }
             }
         }

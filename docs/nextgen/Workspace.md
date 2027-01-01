@@ -68,7 +68,9 @@ Drag dividers to resize panes. Drag a tab to another group's tab strip to move i
 
 Save with `Ctrl+Alt+S`. Reopening a project restores its split directions, divider positions, occupied tabs, active group, maximized view, locks and floating groups. If the window size changes between sessions, CCurate scales horizontal and vertical dividers to the available space. Explorer normally keeps its width. **Layout → Save as** also stores these arrangements as named layouts within the project.
 
-In **Project Explorer**, expand a source and then **Folders** to browse the offline catalog. Use the disclosure arrow to load child folders or click the folder name to open Files. Scrolling near the end of a branch loads more folders automatically. Right-click a source heading or press **Shift+F10** there to open Files, Disk Usage, Scan or Details in the main group or in a new side tab. Source details show the catalog path, source UUID, mount identity and inventory without changing the catalog. A missing catalog keeps its identity and a link to Locate.
+In **Project Explorer**, click a source name to open its root in a **Files** tab. With the source focused, **Enter** does the same. Browse folders and files in that tab, even when the drive is offline. Clicking the source again from a subfolder returns to the root. **Alt+Shift+Left** takes you back to the subfolder.
+
+The chart button beside a source shows or hides its statistics. Choose **⋮**, right-click the source or press **Shift+F10** for Files, Disk Usage, Scan and Details. Each command also has an **Open to the side** option. Source details show the catalog path, source UUID, mount identity and inventory without changing the catalog. For a missing catalog, click the source name to locate it.
 
 Use **Project** to save notes with the project or switch directly to a different project. The switch saves your current layout first. A remembered destination only fills in the path. Review it again before copying.
 
@@ -108,6 +110,8 @@ In **Colors and layout**, use **Icon scale** to make icons smaller or larger wit
 **Show file type icons** starts enabled in Files, Find and the virtual output folder tree. Folder icons use the recorded entry kind. File icons use the filename extension as a visual hint. This works offline and never reads file contents. Unknown types use a plain page. Hiding these icons leaves navigation, sort indicators and action icons in place.
 
 Files and Find store column widths at 100% zoom with a 14-pixel file font. Changing **File lists** or the global zoom resizes visible and inactive tables while keeping the saved proportions, current query and marks. Drag a column edge or double-click to fit the loaded rows at the current size. This includes the small buffer of adjacent rows.
+
+In **Appearance → Scrollbars**, set the width for **Files and folders** and **Other panels** independently. File lists start at 16 px and panels such as Project Explorer at 12 px. Use the slider or enter a value from 8 to 36 px. Each category has its own switch to keep vertical scrollbars visible even when the content fits. Both start off. Horizontal bars use the same thickness and appear only when content overflows. Apply saves both choices. Escape restores the previous appearance.
 
 The bottom status bar stays on one line. When text exceeds the available width it ends in an ellipsis. Hover to read the full message. At high magnification use the scrollbars on the top bar, folder tools and action rows to reach commands beyond the edge. Menus scroll independently when their contents exceed the available space. Use **Ctrl+Alt+Space** to maximize the current group.
 

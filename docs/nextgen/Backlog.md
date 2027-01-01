@@ -63,8 +63,8 @@ Use the same chooser for exclusions with files enabled. Keep path entry and
 keyboard selection. Continue browsing long catalog directories by scrolling.
 
 **Checks** · `tests/archive_checks.h` reaches the end of a 311-entry chooser.
-`tests/folder_scroll.h` exercises multiple batches in Project Explorer,
-Files and Virtual output. See GUI-07 and GUI-08 for result lists.
+`tests/folder_scroll.h` exercises multiple batches in Files and Virtual
+output. Source navigation from Project Explorer is covered under GUI-10. See GUI-07 and GUI-08 for result lists.
 
 ## GUI-05 · Active scans in Sources
 
@@ -185,3 +185,31 @@ an 8 MiB file with a three-byte final block in both directions. Statistics,
 placement evidence and diagnostic results also recycle rows. A checked
 Files test changes 101 destination files during navigation and checks the
 difference after refresh. Physical input testing remains separate.
+
+## GUI-10 · Open sources in Files
+
+**Reported** · Project Explorer duplicated folder browsing inside the sidebar.
+
+**Acceptance** · Open the catalog root in Files with a single click or Enter.
+Keep nested folders in that tab and preserve navigation history. Allow
+statistics to be toggled independently and keep source actions accessible.
+
+**Checks** · The GTK workspace tests cover entering a source, returning to a
+previous folder, toggling statistics and reaching source actions. The X11
+navigation test opens the context menu with Shift+F10, returns focus with
+Escape and enters Files at 150% scale.
+
+## GUI-11 · Separate scrollbar preferences
+
+**Reported** · Narrow file scrollbars were difficult to grab. Explorer and
+other panels need their own width and visibility settings.
+
+**Acceptance** · Provide two independent controls in Appearance for each
+category. Allow widths of 8–36 px, preview the actual thumb and track
+sizes, and optionally keep vertical bars visible. Preserve horizontal
+scrolling on overflow. Cancel restores both categories.
+
+**Checks** · `tests/scrollbars.h` checks mapped GTK widgets, including
+the default 16 px and 12 px tracks, both limits, visibility, remapping,
+Escape and Apply. Appearance import tests cover older exports and reject
+partial settings or invalid values.

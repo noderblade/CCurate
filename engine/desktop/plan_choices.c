@@ -208,7 +208,7 @@ static void edit_requests(GtkWidget *button, gpointer data)
     GtkWidget *body = dialog(c);
     caption(body, "strong", "Edit the requested output paths or untick a request to skip it.");
     GtkWidget *box = column(NULL, 6);
-    scroll(body, box);
+    cc_file_scroll(scroll(body, box));
     request_rows(c, box);
     GtkWidget *bar = row(body, 8);
     action(bar, "Check destinations", "primary", G_CALLBACK(preview_page), c);
@@ -224,7 +224,7 @@ static void conflicts(struct choices *c, char **lines, const char *error)
         body, "sub",
         "Change a destination or untick a request below. The entire plan will be checked again.");
     GtkWidget *box = column(NULL, 8);
-    scroll(body, box);
+    cc_file_scroll(scroll(body, box));
     for (; *lines; lines++) {
         g_auto(GStrv) entry = fields(*lines, 9);
         if (!entry || strcmp(entry[0], "conflict")) {
@@ -372,7 +372,7 @@ static void preview_result(struct desk *d, struct page *p, char **lines, const c
         caption(body, "gold", "Any change to this plan will require a new approval.");
     }
     GtkWidget *box = column(NULL, 8);
-    scroll(body, box);
+    cc_file_scroll(scroll(body, box));
     c->first = 0;
     if (c->count)
         cc_scroll_more(column(box, 4), G_CALLBACK(requested_paths), c);

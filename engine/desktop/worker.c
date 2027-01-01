@@ -562,9 +562,7 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
     struct desk *d = op->desk;
     g_autoptr(GObject) widget = g_weak_ref_get(&op->page);
     struct page *p = widget ? g_object_get_data(widget, "page") : NULL;
-    if (!p && widget && !strcmp(op->args[1], "folder-nodes")) {
-        p = g_object_get_data(widget, "folder-branch");
-    } else if (!p && widget && !strcmp(op->args[1], "check-folder")) {
+    if (!p && widget && !strcmp(op->args[1], "check-folder")) {
         p = g_object_get_data(widget, "folder-query");
     } else if (!p && widget && (!strcmp(op->args[1], "source-order") ||
                                 !strcmp(op->args[1], "job-progress"))) {

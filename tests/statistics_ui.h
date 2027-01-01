@@ -188,8 +188,7 @@ static void check_statistics(struct desk *d)
     guint before = d->loading;
     gtk_drop_down_set_selected(units, 2);
     g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(shared)), ==, "Shared    1 group");
-    g_autoptr(GKeyFile) saved = g_key_file_new();
-    cc_capture_folders(d, saved);
+    g_autoptr(GKeyFile) saved = capture_layout(d, TRUE);
     g_assert_cmpint(g_key_file_get_integer(saved, "ui", "source-units", NULL), ==, 2);
     gtk_drop_down_set_selected(units, 1);
     g_autofree char *bytes = size_text("526");

@@ -1011,7 +1011,7 @@ void cc_usage_render_tree(struct page *p, char **lines)
         rows = column(NULL, 3);
         populate(view->root, rows);
     }
-    view->list = scroll(table, rows);
+    view->list = cc_file_scroll(scroll(table, rows));
     gtk_widget_set_size_request(view->list, 180, 280);
     g_object_set_data(G_OBJECT(p->content), "usage-scroll", view->list);
     g_object_set_data(G_OBJECT(p->content), "usage-canvas", view->canvas);

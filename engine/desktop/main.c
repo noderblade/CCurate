@@ -99,15 +99,11 @@ static void highlight_source(struct desk *d, struct page *p)
         if (!source) {
             continue;
         }
-        GtkWidget *name = gtk_expander_get_label_widget(GTK_EXPANDER(w));
-        GtkWidget *children = gtk_expander_get_child(GTK_EXPANDER(w));
-        if (!g_strcmp0(id, source)) {
-            gtk_widget_add_css_class(name, "selected");
-            cc_focus_folders(children, folder);
-        } else if (gtk_widget_has_css_class(name, "selected")) {
-            gtk_widget_remove_css_class(name, "selected");
-            cc_focus_folders(children, NULL);
-        }
+        GtkWidget *button = gtk_widget_get_first_child(w);
+        if (!g_strcmp0(id, source))
+            gtk_widget_add_css_class(button, "selected");
+        else
+            gtk_widget_remove_css_class(button, "selected");
     }
     if (!d->loading && current(d, d->active) == p) {
         cc_statistics_follow(p);
@@ -837,6 +833,12 @@ static struct page *new_tab(struct desk *d, enum view type, const char *id, int 
     gtk_widget_add_css_class(p->header, "band");
     gtk_widget_add_css_class(p->content, "pad");
     p->scroller = scroll(p->box, p->content);
+    if (type == files || type == search || type == output || type == originals ||
+        type == folder_compare || type == archive || type == file_details || type == preview) {
+        cc_file_scroll(p->scroller);
+    } else if (type == appearance_view || type == usage || type == commands) {
+        gtk_widget_add_css_class(p->scroller, "scroll-shell");
+    }
     p->review = command_strip(p->box, 6);
     gtk_widget_add_css_class(p->review, "band");
     gtk_widget_set_visible(p->review, FALSE);
@@ -1224,17 +1226,6 @@ void render(struct page *p)
     }
 }
 
-static void expand_source(GtkExpander *expander, GParamSpec *spec, gpointer data)
-{
-    struct desk *d = data;
-    (void)spec;
-    const char *id = g_object_get_data(G_OBJECT(expander), "source-id");
-    if (gtk_expander_get_expanded(expander))
-        g_hash_table_add(d->expanded, g_strdup(id));
-    else
-        g_hash_table_remove(d->expanded, id);
-}
-
 static void explorer_item(GtkWidget *box, struct desk *d, enum view type, const char *title,
                           const char *icon)
 {
@@ -1254,65 +1245,14 @@ static void explorer(struct desk *d)
     explorer_item(box, d, search, "All content", "system-search-symbolic");
     put(box, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
     GtkWidget *line = row(box, 0);
-    stretch(caption(line, "small", "⌄   SOURCES    %u", d->sources->len));
+    stretch(caption(line, "small", "SOURCES  %u", d->sources->len));
     cc_statistics_units(d, line);
-    link_view(line, d, add_source, NULL, "＋", "link");
+    GtkWidget *add = link_view(line, d, add_source, NULL, "", "branch");
+    gtk_button_set_child(GTK_BUTTON(add), cc_icon("list-add-symbolic"));
+    cc_control_name(add, "Add source");
     cc_scan_rows(d);
-    for (guint i = 0; i < d->sources->len; i++) {
-        char **s = g_ptr_array_index(d->sources, i);
-        GtkWidget *expander = put(box, gtk_expander_new(NULL), NULL);
-        GtkWidget *name = row(NULL, 6);
-        gtk_expander_set_label_widget(GTK_EXPANDER(expander), name);
-        if (i < 26)
-            caption(name, "link", "%c", 'A' + i);
-        else
-            caption(name, "link", "%u", i + 1);
-        stretch(caption(name, "strong", "%s", s[label]));
-        gboolean missing = s[field_count] && !strcmp(s[field_count], "missing");
-        gboolean stale = s[field_count] && !strcmp(s[field_count], "changed");
-        gboolean conflict = binding_conflict(s);
-        caption(name,
-                conflict || missing || stale ? "gold"
-                : *s[root]                   ? "mint"
-                                             : "sub",
-                "%s",
-                missing    ? "Missing"
-                : conflict ? "Check mount"
-                : stale    ? "Changed"
-                : connection_label(s));
-        if (!missing && g_strv_length(s) > overlapping_root) {
-            GtkWidget *warning = link_view(box, d, source_details, s[uuid], "Overlapping root", "gold");
-            gtk_widget_set_tooltip_text(warning, s[overlapping_root]);
-            cc_button_icon(warning, "dialog-warning-symbolic");
-        }
-        GtkWidget *details = column(NULL, 1);
-        gtk_expander_set_child(GTK_EXPANDER(expander), details);
-        gtk_expander_set_expanded(GTK_EXPANDER(expander),
-                                  g_hash_table_contains(d->expanded, s[uuid]));
-        g_object_set_data_full(G_OBJECT(expander), "source-id", g_strdup(s[uuid]), g_free);
-        g_signal_connect(expander, "notify::expanded", G_CALLBACK(expand_source), d);
-        cc_attach_refresh(d, s[uuid], expander);
-        if (missing) {
-            link_view(details, d, scan, s[uuid], "   Locate catalog…", "gold");
-            link_view(details, d, source_details, s[uuid], "   Source details", NULL);
-            cc_source_actions(d, name, details, s);
-            continue;
-        }
-        cc_statistics_source(details, d, s);
-        g_autofree char *db = size_text(s[catalog_size]);
-        if (g_strv_length(s) > scan_timestamp && !strcmp(s[scan_timestamp], "0")) {
-            caption(details, "gold", "Scan required");
-        }
-        if (atoi(s[pending])) {
-            caption(details, "gold", "%s unverified files", s[pending]);
-        }
-        caption(details, "sub", "Catalog    %s", db);
-        link_view(details, d, files, s[uuid], "   Files", NULL);
-        link_view(details, d, usage, s[uuid], "   Disk Usage", NULL);
-        link_view(details, d, scan, s[uuid], "   Scan", NULL);
-        link_view(details, d, source_details, s[uuid], "   Source details", NULL);
-        cc_source_actions(d, name, details, s);
-    }
+    for (guint i = 0; i < d->sources->len; ++i)
+        cc_source_row(d, g_ptr_array_index(d->sources, i), i);
     put(box, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
     explorer_item(box, d, compare, "Compare", "cc-compare");
     explorer_item(box, d, analysis, "Analysis", "system-run-symbolic");
@@ -2060,7 +2000,10 @@ static GKeyFile *capture_layout(struct desk *d, gboolean session)
         g_key_file_set_string(key, "ui", "selected-id", d->selected_id);
         g_key_file_set_string(key, "ui", "selected", selected);
     }
-    cc_capture_folders(d, key);
+    if (d->tree)
+        g_key_file_set_integer(
+            key, "ui", "source-units",
+            GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(d->tree), "source-units")));
     /* Restore the most recent work view when a temporary form owned focus. */
     struct page *active = current(d, d->active);
     gboolean transient = active && utility_tab(active->type);
@@ -2622,7 +2565,8 @@ static void apply_snapshot(struct desk *d, GKeyFile *key, gboolean preset)
         if (g_key_file_get_boolean(key, "expanded", s[uuid], NULL))
             g_hash_table_add(d->expanded, g_strdup(s[uuid]));
     }
-    cc_restore_folders(d, key);
+    guint units = g_key_file_get_integer(key, "ui", "source-units", NULL);
+    g_object_set_data(G_OBJECT(d->tree), "source-units", GUINT_TO_POINTER(units < 3 ? units : 0));
     explorer(d);
     for (int i = 0; i < d->n_groups; i++) {
         g_autofree char *group = g_strdup_printf("group%d", i);
@@ -3115,7 +3059,7 @@ void cc_toggle_explorer(struct desk *d)
     gboolean visible = !gtk_widget_get_visible(d->tree_scroll);
     gtk_widget_set_visible(d->tree_scroll, visible);
     finish_layout(d);
-    message(d, visible ? "Explorer visible. Select a source in the project tree."
+    message(d, visible ? "Explorer visible. Select a source to open Files."
                        : "Explorer hidden. Choose Toggle Explorer in Layout to show it again.");
 }
 
@@ -3134,7 +3078,7 @@ static void focus_explorer(struct desk *d)
     for (GtkWidget *w = gtk_widget_get_first_child(d->tree); p && p->id && w;
          w = gtk_widget_get_next_sibling(w)) {
         const char *id = g_object_get_data(G_OBJECT(w), "source-id");
-        if (id && !strcmp(id, p->id) && gtk_widget_grab_focus(w)) {
+        if (id && !strcmp(id, p->id) && gtk_widget_grab_focus(gtk_widget_get_first_child(w))) {
             return;
         }
     }
@@ -4072,7 +4016,7 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
         }
     }
     /* Explorer owns navigation. File actions must never modify or launch
-     * an earlier selection while the user is moving through the tree. */
+     * an earlier selection while the user is moving through Explorer. */
     if (focus && gtk_widget_is_ancestor(focus, d->tree_scroll)) {
         if (!(state & (GDK_CONTROL_MASK | GDK_ALT_MASK))) {
             if (key == GDK_KEY_Escape) {
@@ -4567,10 +4511,9 @@ static void activate(GtkApplication *app, gpointer data)
     d->tree = column(NULL, 6);
     gtk_widget_add_css_class(d->tree, "side");
     g_object_add_weak_pointer(G_OBJECT(d->tree), (gpointer *)&d->tree);
+    /* Allow long names to ellipsize without scrolling the source actions
+     * out of the Explorer viewport. */
     GtkWidget *tree = d->tree_scroll = scroll(NULL, d->tree);
-    gtk_scrollable_set_hscroll_policy(
-        GTK_SCROLLABLE(gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(tree))),
-        GTK_SCROLL_NATURAL);
     d->n_groups = base_groups;
     d->maximized = -1;
     for (int i = 0; i < d->n_groups; ++i)

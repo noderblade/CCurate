@@ -9,7 +9,7 @@ Choose **Statistics** in Project Explorer for project totals. Press **Ctrl+Alt+B
 
 ## Reading the numbers
 
-In Project Explorer, expand a source to see its scan date, verified file count and project coverage. The menu beside **Sources** switches between **Both**, **Sizes** and **Counts** without reloading the catalogs. This choice follows the saved workspace. File and extra-path counts refer to paths. Distinct, shared and exclusive counts refer to content groups.
+In Project Explorer, use the chart button beside a source to see its scan date, verified file count and project coverage. The menu beside **Sources** switches between **Both**, **Sizes** and **Counts** without reloading the catalogs. This choice follows the saved workspace. File and extra-path counts refer to paths. Distinct, shared and exclusive counts refer to content groups.
 
 The **All content** view still shows verified groups when some catalogs are missing. Its header states the available and expected catalog counts. Membership and path counts are lower bounds. A result tab keeps the comparison selection that created it. Use its source-count menu for the full list of labels and IDs when several sources are selected.
 

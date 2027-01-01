@@ -1015,7 +1015,7 @@ static void draft_form(struct catalog_view *v)
                            "Use / between folders and %%25 for a percent sign.");
     GtkWidget *columns = row(form, 8);
     v->draft_list = column(NULL, 4);
-    gtk_widget_set_size_request(scroll(columns, v->draft_list), 350, 115);
+    gtk_widget_set_size_request(cc_file_scroll(scroll(columns, v->draft_list)), 350, 115);
     v->draft_totals = caption(NULL, "mono", "%s", "");
     gtk_label_set_selectable(GTK_LABEL(v->draft_totals), TRUE);
     gtk_label_set_ellipsize(GTK_LABEL(v->draft_totals), PANGO_ELLIPSIZE_NONE);
@@ -2333,7 +2333,7 @@ void win_catalog_home(struct desk *d)
     v->table = column(NULL, 5);
     v->properties = column(NULL, 8);
     scroll(columns, v->summary);
-    scroll(columns, v->table);
+    cc_file_scroll(scroll(columns, v->table));
     scroll(columns, v->properties);
     GtkWidget *bar = row(d->home, 10);
     gtk_widget_add_css_class(bar, "status");

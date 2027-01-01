@@ -310,7 +310,7 @@ static void inspect_marks(GtkWidget *popover, gpointer data)
                     result);
         }
     }
-    GtkWidget *scroller = scroll(NULL, paths);
+    GtkWidget *scroller = cc_file_scroll(scroll(NULL, paths));
     gtk_widget_set_size_request(scroller, 450, 230);
     gtk_popover_set_child(GTK_POPOVER(popover), scroller);
 }
@@ -538,6 +538,27 @@ static void step(GtkWidget *button, gpointer data)
     history(data, !!g_object_get_data(G_OBJECT(button), "forward"));
 }
 
+static void enter_folder(struct page *p, const char *path)
+{
+    g_ptr_array_add(p->back, current_folder(p));
+    replace(&p->folder_filter, "");
+    g_ptr_array_set_size(p->forward, 0);
+    replace(&p->path, path);
+    p->offset = 0;
+    replace(&p->selection, NULL);
+    render(p);
+}
+
+/* Explorer opens an unfiltered root. Keep the old folder in the same
+ * history as a breadcrumb click, including selection and scroll position. */
+void cc_open_source_root(struct desk *d, const char *id)
+{
+    struct page *p = show(d, files, id, main_group);
+    if ((p->path && *p->path) || *folder_filter(p))
+        enter_folder(p, "");
+    gtk_widget_grab_focus(d->books[d->active]);
+}
+
 static void navigate(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
@@ -546,13 +567,7 @@ static void navigate(GtkWidget *button, gpointer data)
         const char *id = g_object_get_data(G_OBJECT(button), "uuid");
         p = show(p->desk, files, id, main_group);
     }
-    g_ptr_array_add(p->back, current_folder(p));
-    replace(&p->folder_filter, "");
-    g_ptr_array_set_size(p->forward, 0);
-    replace(&p->path, path);
-    p->offset = 0;
-    replace(&p->selection, NULL);
-    render(p);
+    enter_folder(p, path);
 }
 
 /* Editing, closing or leaving the popover abandons this lookup alone. A
