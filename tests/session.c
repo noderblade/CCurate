@@ -857,10 +857,14 @@ static void test_wide_sets(void)
     cc_sets_free(sets);
 }
 
+#include "job_history.h"
+
 int main(void)
 {
     char temp[] = "/tmp/ccurate-session-XXXXXX";
     check(mkdtemp(temp) && !chdir(temp));
+    check(!setenv("XDG_STATE_HOME", temp, 1));
+    test_job_history();
     test_wide_sets();
     test_simultaneous_scans();
     check(!mkdir("source", 0700) && !mkdir("target", 0700));

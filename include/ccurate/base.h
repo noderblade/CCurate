@@ -85,6 +85,8 @@ bool cc_valid_path(const char *rel); /* nonempty safe POSIX relative path */
 void cc_hex(const uint8_t *in, size_t len, char *out);
 extern _Thread_local atomic_int cc_interrupted;
 extern _Thread_local atomic_int *cc_stop_token;
+/* All nonzero values request a safe stop. Copy records the user's intent. */
+enum cc_stop_reason { CC_STOP_PAUSE = 1, CC_STOP_CANCEL = 2 };
 #define cc_cancelled (*(cc_stop_token ? cc_stop_token : &cc_interrupted))
 typedef void (*cc_progress_fn)(void *context, const char *message);
 void cc_progress(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -185,6 +187,7 @@ struct cc_verification {
 };
 
 struct cc_job {
+    bool history_unavailable; /* Output for execute, independent of archive success. */
     struct cc_verification *verification; /* Filled only on a complete check. */
     const char *focus; /* optional catalog path to retain when reordering a directory */
     const char *focus_source; /* exact source UUID for an explicit result reorder */

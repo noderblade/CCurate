@@ -34,6 +34,7 @@ struct operation {
     struct cc_manual_progress item;
 #endif
     atomic_int cancelled;
+    gboolean history_unavailable;
     char *report;
     FILE *inventory, *exposure, *links;
     GArray *source_rows;
@@ -90,7 +91,10 @@ void cc_window_removed(GtkApplication *app, GtkWindow *window, gpointer data)
     g_clear_handle_id(&d->mount_timer, g_source_remove);
     for (GSList *link = d->operations; link; link = link->next) {
         struct operation *op = link->data;
-        if (!op->mutation && !op->report)
+        if (op->mutation && !strcmp(op->args[1], "execute")) {
+            int running = 0;
+            atomic_compare_exchange_strong(&op->cancelled, &running, CC_STOP_PAUSE);
+        } else if (!op->mutation && !op->report)
             atomic_store(&op->cancelled, 1);
     }
 }
@@ -185,15 +189,24 @@ static void stop_clicked(GtkWidget *button, gpointer data)
     struct page *p = data;
     struct desk *d = p->desk;
     struct operation *op = page_job(p);
-    if (button != p->stop || !op || op->token != p->stop_token)
+    if (!p->stop || !op || op->token != p->stop_token)
         return;
-    atomic_store(&op->cancelled, 1);
+    gboolean copying = !strcmp(op->args[1], "execute");
+    gboolean cancel = button != p->stop;
+    if (cancel && (!copying || button != g_object_get_data(G_OBJECT(p->stop), "cancel-copy")))
+        return;
+    int running = 0;
+    int reason = cancel ? CC_STOP_CANCEL : CC_STOP_PAUSE;
+    if (!atomic_compare_exchange_strong(&op->cancelled, &running, reason))
+        return;
 #ifdef G_OS_UNIX
     if (op->helper)
         g_subprocess_send_signal(op->helper, SIGINT);
 #endif
-    gtk_widget_set_sensitive(button, FALSE);
-    diagnostic(d, "WARN", "Stop requested. Waiting for the worker to finish safely.");
+    sync_job(p);
+    diagnostic(d, "WARN", !copying ? "Stop requested. Waiting for the worker to finish safely."
+                          : cancel ? "Cancelling the copy. Verified outputs will be kept."
+                                   : "Pausing the copy. Waiting for a safe checkpoint.");
 }
 
 void sync_job(struct page *p)
@@ -213,9 +226,22 @@ void sync_job(struct page *p)
     gboolean own = op != NULL;
     if (!op && p->type == jobs && d->writer && !d->writer->tag)
         op = d->writer;
-    gtk_widget_set_sensitive(p->stop, own && !atomic_load(&op->cancelled));
-    gtk_widget_set_tooltip_text(p->stop, own ? "Request a safe stop for this job"
-                                             : "No running job for this view");
+    gboolean enabled = own && !atomic_load(&op->cancelled);
+    gboolean copying = own && !strcmp(op->args[1], "execute");
+    GtkWidget *cancel = g_object_get_data(G_OBJECT(p->stop), "cancel-copy");
+    if (cancel) {
+        if (gtk_widget_get_visible(cancel) != copying) {
+            gtk_widget_set_visible(cancel, copying);
+            gtk_button_set_label(GTK_BUTTON(p->stop), copying ? "Pause copy" : "Stop check");
+            cc_button_icon(p->stop, copying ? "media-playback-pause-symbolic"
+                                            : "media-playback-stop-symbolic");
+        }
+        gtk_widget_set_sensitive(cancel, copying && enabled);
+    }
+    gtk_widget_set_sensitive(p->stop, enabled);
+    gtk_widget_set_tooltip_text(p->stop, !own ? "No running job for this view"
+                                 : copying ? "Pause safely and resume after checking the target"
+                                           : "Request a safe stop for this job");
     gboolean visible = own || (p->type == jobs && op);
     gtk_widget_set_visible(p->job_label, visible);
     if (visible) {
@@ -297,9 +323,17 @@ void job_controls(struct page *p)
 {
     const char *name = p->type == scan       ? "Stop scan"
                        : p->type == analysis ? "Stop analysis"
-                       : p->type == jobs     ? "Stop copy or check"
+                       : p->type == jobs     ? "Stop check"
                                              : "Stop archive job";
     p->stop = action(p->header, name, "border", G_CALLBACK(stop_clicked), p);
+    if (p->type == jobs) {
+        GtkWidget *cancel = action(p->header, "Cancel copy", "border", G_CALLBACK(stop_clicked), p);
+        cc_button_icon(p->stop, "media-playback-stop-symbolic");
+        cc_button_icon(cancel, "media-playback-stop-symbolic");
+        cc_initial_tooltip(cancel, "End this run and keep verified outputs and records");
+        gtk_widget_set_visible(cancel, FALSE);
+        g_object_set_data(G_OBJECT(p->stop), "cancel-copy", cancel);
+    }
     p->job_label = caption(p->content, "mint", "%s", "");
     sync_job(p);
 }
@@ -506,6 +540,8 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
     if (d->generation == op->generation && !cc_attempt_saved(op->attempt)) {
         diagnostic(d, "WARN", "Could not save this job's local recovery notice.");
     }
+    if (d->generation == op->generation && op->history_unavailable)
+        diagnostic(d, "WARN", "Offline progress could not be saved. Recheck the archive ledger.");
     if (op->hint) {
         if (d->generation == op->generation && widget && gtk_widget_get_root(GTK_WIDGET(widget)) &&
             !op->error && op->text && !d->closing && !strcmp(op->snapshot, d->snapshot)) {
@@ -760,6 +796,7 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                     job.overview = &op->overview;
             }
             int rc = cc_run(&job, g_strv_length(op->args), op->args, &err);
+            op->history_unavailable = job.history_unavailable;
             if (job.comparisons)
                 g_mutex_unlock(&op->aggregate->lock);
             if (saved)

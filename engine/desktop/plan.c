@@ -79,12 +79,10 @@ static void local_evidence(struct desk *d, struct page *p, char **lines, const c
     caption(box, "sub", "%" G_GUINT64_FORMAT " unfinished    /    %" G_GUINT64_FORMAT " bytes remaining",
             planned - count, bytes - recorded);
     checkpoint_totals(box, lines[1]);
+    cc_checkpoint_phase(box, result[4]);
     caption(box, "gold", "Historical evidence only. Reconnect and verify the current migration.");
     if (count == planned || strcmp(result[3], "same-revision")) {
         return;
-    }
-    if (!strcmp(result[4], "copying")) {
-        caption(box, "gold", "No final checkpoint. These rows may lag behind the archive.");
     }
     if (d->approved && p->entry)
         cc_waiting_actions(p, box, NULL);
@@ -156,7 +154,7 @@ static void defer_queue(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
     if (p->desk->busy || p->desk->loading) {
-        message(p->desk, "Use Stop copy or check for a running operation.");
+        message(p->desk, "Use Pause copy, Cancel copy or Stop check for the running operation.");
         return;
     }
     g_autofree char *source = g_strdup(g_object_get_data(G_OBJECT(button), "supplier"));

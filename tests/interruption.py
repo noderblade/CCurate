@@ -30,6 +30,15 @@ int __real_linkat(int oldfd, const char *old, int newfd, const char *name, int f
 int __real_fchmod(int fd, mode_t mode);
 #include "engine/transfer/internal.h"
 
+int __real_cc_stream(int, int, const struct cc_entry *, bool *, struct cc_error *);
+int __wrap_cc_stream(int src, int dst, const struct cc_entry *entry, bool *changed,
+                     struct cc_error *error)
+{
+    if (getenv("CC_TEST_BEFORE_ALTERNATE") && !strcmp(entry->path, "alternate"))
+        kill(getpid(), SIGKILL);
+    return __real_cc_stream(src, dst, entry, changed, error);
+}
+
 struct dirent64 *__real_readdir64(DIR *dir);
 struct dirent64 *__wrap_readdir64(DIR *dir)
 {
@@ -186,7 +195,7 @@ def wrapped_cli():
     cmd = compiler + options + ['-std=c11', '-Wall', '-Wextra', '-Werror', '-x', 'c', '-', '-x',
                                 'none', str(out / 'engine/cli/main.o'), str(out / 'libccurate.a'),
                                 '-Wl,--wrap=cc_verify_observation', '-Wl,--wrap=cc_verify_fd',
-                                '-Wl,--wrap=cc_discard', '-Wl,--wrap=cc_sync',
+                                '-Wl,--wrap=cc_discard', '-Wl,--wrap=cc_sync', '-Wl,--wrap=cc_stream',
                                 '-Wl,--wrap=fgetxattr', '-Wl,--wrap=flistxattr', '-Wl,--wrap=readdir64',
                                 '-Wl,--wrap=linkat', '-Wl,--wrap=fchmod', '-lcrypto', '-lzstd',
                                 '-lm', '-pthread', '-o', 'interrupt']
@@ -397,6 +406,69 @@ def limited_refresh():
     print('Constrained refresh preserved the previous catalog and approval through a checked retry')
 
 
+def donor_changes(tool):
+    """Both changed candidates must be current before the alternate is read."""
+    for case in ('before-alternate', 'failed-correction', 'after-alternate'):
+        Path(case).mkdir()
+        os.chdir(case)
+        try:
+            for name in ('primary', 'backup', 'target'):
+                Path(name).mkdir()
+            for path in ('primary/chosen', 'primary/alias', 'backup/alternate'):
+                Path(path).write_bytes(b'old!')
+            Path('primary/chosen').chmod(0o640)
+            Path('backup/alternate').chmod(0o600)
+            Path('primary/anchor').write_bytes(b'independent source evidence')
+            if case == 'failed-correction':
+                for i in range(1024):
+                    Path(f'primary/file-{i:04d}').write_bytes(i.to_bytes(4, 'little'))
+            run('init', 'session', 'Immediate supplier correction')
+            uid = scan('session', 'primary')
+            alternate = scan('session', 'backup')
+            run('add', 'session', uid, 'chosen', 'critical-payload')
+            run('approve', 'session')
+            before = Path('primary.ccs').read_bytes()
+            for name, payload in [('chosen', b'new1'), ('alias', b'new2')]:
+                path = Path('primary', name)
+                st = path.stat()
+                path.write_bytes(payload)
+                os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+            env = os.environ.copy()
+            if case == 'before-alternate':
+                env['CC_TEST_BEFORE_ALTERNATE'] = '1'
+            elif case == 'after-alternate':
+                env['CC_TEST_INTERRUPT_LINK'] = '1'
+            limit = case == 'failed-correction'
+            proc = subprocess.run([tool, 'execute', 'session', 'target', '--interactive'],
+                                  env=env, input=b'COPY\n', capture_output=True,
+                                  preexec_fn=(lambda: limited_write(32768)) if limit else None,
+                                  timeout=60)
+            assert b'runtime error:' not in proc.stderr, proc
+            output = Path('target/critical-payload')
+            if limit:
+                assert len(before) > 32768 and proc.returncode == 1, proc
+                assert b'Review source' in proc.stderr, proc
+                assert not output.exists() and Path('primary.ccs').read_bytes() == before
+                assert rows('status', 'session')[0][2] == '0'
+                continue
+            assert proc.returncode == -signal.SIGKILL, proc
+            status = rows('status', 'session')
+            assert status[0][2] == '1' and status[1][13] == 'current', status
+            actual = {r[2]: r[-1] for r in rows('list', 'session', uid, '')}
+            assert actual['chosen'] == hashlib.sha512(b'new1').hexdigest()
+            assert actual['alias'] == hashlib.sha512(b'new2').hexdigest()
+            if case == 'before-alternate':
+                assert not output.exists()
+            run('execute', 'session', 'target')
+            run('verify-migration', 'session', 'target')
+            assert output.read_bytes() == b'old!' and output.stat().st_mode & 0o777 == 0o640
+            facts = [json.loads(row) for row in run('export', 'target').splitlines()]
+            assert len(facts) == 3 and [r['uuid'] for r in facts if r['supplier']] == [alternate]
+        finally:
+            os.chdir('..')
+    print('Supplier corrections precede alternate reads and survive interrupted publication')
+
+
 def exercise(tool, case):
     Path(case).mkdir()
     os.chdir(case)
@@ -539,6 +611,7 @@ if sys.platform == 'linux':
             initial_resume(wrapped)
             interrupted_scan(wrapped)
             limited_refresh()
+            donor_changes(wrapped)
             for fault in ('linked', 'limited', 'metadata', 'permissions', 'bytes'):
                 exercise(wrapped, fault)
         finally:

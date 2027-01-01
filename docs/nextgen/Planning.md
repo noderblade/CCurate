@@ -63,6 +63,8 @@ Preflight reads the target. It reports file reuse, payload bytes, allocation rou
 
 ## When source bytes change
 
+During copying, a discrepancy triggers a fresh read of that path against the pinned source. When the source identity and a stable change are confirmed, CCurate publishes the corrected catalog and saves its new token in the project before reading another supplier or publishing the staged output. This can require a catalog rewrite for each changed path. It leaves the approved names, metadata and original locations intact. A failed correction stops the transfer for review. A disconnected root or [unreconciled shared catalog](Refresh.md) cannot authorize an individual correction.
+
 An eligible original with the approved content can supply the bytes. If the chosen path has changed and no approved equivalent remains, open **Changed file** in Placements or the validation results. Review the new size, hash, metadata, deduplication effect and resulting total. **Use current file** changes one draft row. **Omit from plan** removes it. Both choices require a new approval.
 
 ~~~sh
@@ -80,11 +82,26 @@ The first command returns a review token as the second field. Use it only after 
 | `ccurate job-status PROJECT TARGET` | Connected archive ledger compared with the approved plan, including unfinished work and potential suppliers |
 | `ccurate verify-migration PROJECT TARGET` | Live check of the approved result, recorded operations and physical files |
 
-In **Inspect queue**, use **Affected outputs** next to one potential supplier to see every remaining read it can provide, including shared alternatives. **Locate** opens that source's Scan page so one reviewed binding applies to all its files. **Retry** recomputes demand from current source bindings and the archive ledger. **Pause** stops following connection changes and releases the checked target. Retry preserves the selected source. **Work on available files** checks the destination for the entire approved plan. Confirm **Start or resume copy** to allow writes. A source filter never restricts the copy to those rows. During copying use **Stop copy or check** to request a safe stop.
+In **Inspect queue**, use **Affected outputs** next to one potential supplier to see every remaining read it can provide, including shared alternatives. **Locate** opens that source's Scan page so one reviewed binding applies to all its files. **Retry** recomputes demand from current source bindings and the archive ledger. **Pause** stops following connection changes and releases the checked target. Retry preserves the selected source. **Work on available files** checks the destination for the entire approved plan. Confirm **Start or resume copy** to allow writes. A source filter never restricts the copy to those rows.
+
+During a copy, **Pause copy** (also Escape in the job tab) requests a safe stop for later resumption. **Cancel copy** ends this run and records the cancellation. Both preserve verified outputs, the archive ledger and any pending operations. Neither rolls back published files or automatically restarts a copy. Check the target and confirm **Start or resume copy** before continuing. During a migration check use **Stop check**. In the CLI, SIGINT pauses a running copy and SIGTERM cancels it. A request received after completion does not change the result.
 
 Opening **Copy jobs** for an approved project checks for a local checkpoint in the background. It shows the date, phase and counts for finished, waiting, pending verification and uncertain placements of the same revision. Opening the page does not probe a saved destination or start a copy. Dismiss the summary or cancel the local check without affecting any operation.
 
-**Offline progress** reads a private local record under `$XDG_STATE_HOME/ccurate/jobs` or `$HOME/.local/state/ccurate/jobs`. Its lookup depends on the project location and it checks the archive UUID. Moving the project or changing machines can make the record unavailable. An interruption can leave an older count or a last state of `copying`. A private two-bit map per approved placement records completion, waiting, unsettled or outstanding work. When a blocking operation stops the job, the affected row distinguishes incomplete staging, failed payload verification, a metadata failure after a successful byte check, incomplete directory attributes and uncertain publication. A successful staged byte check does not imply a completed output. In plans larger than 4,096 placements, updates during copying are coalesced within the same second. The last checkpoint at a clean stop, failure or pause includes the final observed set. An earlier revision is labeled separately and cannot supply individual paths. Rejected aliases are excluded from the list of approved sources. Recheck current source eligibility after reconnecting. The record can never authorize a write, skip verification or establish that a file is still present. Reconnect and inspect the queue before resuming.
+**Offline progress** reads a private local record under `$XDG_STATE_HOME/ccurate/jobs` or `$HOME/.local/state/ccurate/jobs`. Its lookup depends on the project location and it checks the archive UUID. Moving the project or changing machines can make the record unavailable. An earlier revision supplies historical totals only. Rejected aliases are excluded from the list of approved sources. Recheck current source eligibility after reconnecting.
+
+| Local phase | Meaning at the checkpoint |
+| --- | --- |
+| `copying` | A writer holds the active record. Counts may change as it verifies outputs. |
+| `waiting` | A verified supplier is missing for at least one output. Dependent folders can also be waiting. |
+| `paused`, `cancelled` | The run stopped after a pause or cancellation request. The record distinguishes the two. |
+| `attention` | A blocking operation failed. Inspect the affected path and the archive before retrying. |
+| `incomplete` | The active record has no final checkpoint and no current writer. Counts may lag behind the archive. |
+| `recorded` | Copy completed. Use **Verify migration** to check the current files. |
+
+A private two-bit map per approved placement records completion, waiting, unsettled or outstanding work. When a blocking operation stops the job, the affected row distinguishes incomplete staging, failed payload verification, a metadata failure after a successful byte check, incomplete directory attributes and uncertain publication. A successful staged byte check does not imply a completed output.
+
+Each new completion or deferral appends a checksummed 64-byte update. A new snapshot replaces the file when another append would exceed the larger of 64 KiB and the map size. The writer flushes updates when an append enters a new second and synchronizes a compact snapshot on completion, waiting, failure, pause or cancellation. A short last append after an interruption cannot advance the count. An invalid complete update causes a read error. A failed local write triggers a fresh snapshot attempt, with further retries limited to once per second and another attempt at the final checkpoint. A process killed between archive publication and the local update, a power loss or unavailable local storage can leave older evidence. The record can never authorize a write, skip verification or establish that a file is still present. Reconnect and inspect the queue before resuming.
 
 ## Coverage for a project, source or folder
 

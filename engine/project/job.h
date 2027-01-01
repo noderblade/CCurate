@@ -7,7 +7,10 @@ struct cc_local_job {
     const struct cc_target *target;
     int directory;
     char name[65];
-    bool disabled;
+    bool failed;
+    int journal;
+    uint8_t previous[32];
+    size_t tail;
     int64_t last_flush;
 };
 

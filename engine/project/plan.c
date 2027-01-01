@@ -87,6 +87,7 @@ struct publication {
     struct cc_project *project;
     const char *file;
     struct cc_local_job local;
+    bool correction_failed;
 };
 
 static void save_checkpoint(const struct cc_checkpoint *counts, void *ctx)
@@ -127,69 +128,35 @@ static int corrected_source(struct cc_source *s, const char *published, struct c
     return 0;
 }
 
-/* Never reinterpret a missing mount as a complete source inventory. Correct
- * only the specific donor paths for which the reader observed a discrepancy. */
-static int correct_donors(struct cc_project *p, const char *file, struct cc_placement *items,
-                          struct cc_error *err)
+/* The execution borrows its paths and metadata from the approved project
+ * facts, never from a live catalog mapping. Updating that mapping therefore
+ * leaves later placements and the original archive evidence intact. */
+static int correct_donor(const struct cc_origin *o, void *context, struct cc_error *err)
 {
-    struct observed {
-        const char **paths;
-        size_t n, cap;
-    };
-    struct observed *sources = calloc(p->count, sizeof(*sources));
-    if (!sources && p->count)
-        return cc_fail(err, "Out of memory while reconciling sources");
-    int rc = 0;
-    for (size_t i = 0; i < p->n; i++) {
-        for (size_t j = 0; j < items[i].count; j++) {
-            struct cc_origin *o = items[i].origins + j;
-            if (!o->observed_change)
-                continue;
-            int id = cc_source_id(p, o->uuid);
-            if (id < 0)
-                continue;
-            struct observed *list = sources + id;
-            if (list->n == list->cap) {
-                size_t cap = list->cap ? 2 * list->cap : 8;
-                const char **next = realloc(list->paths, cap * sizeof(*next));
-                if (!next) {
-                    rc = cc_fail(err, "Cannot collect changed source paths");
-                    goto done;
-                }
-                list->cap = cap;
-                list->paths = next;
-            }
-            list->paths[list->n++] = o->entry.path;
-        }
+    struct publication *pub = context;
+    struct cc_project *p = pub->project;
+    int id = cc_source_id(p, o->uuid);
+    struct cc_error problem = {0};
+    const char *path = o->entry.path;
+    char published[37];
+    if (id < 0 || !p->sources[id].online) {
+        pub->correction_failed = true;
+        return cc_fail(err, "Cannot identify changed source %s", o->uuid);
     }
-    bool changed = false;
-    for (size_t i = 0; i < p->count; i++) {
-        struct cc_source *s = p->sources + i;
-        struct observed *list = sources + i;
-        if (!list->n || !s->online)
-            continue;
-        struct cc_error problem = {0};
-        char published[37];
-        if (cc_correct_bound(s, list->paths, list->n, published, &problem) ||
-            (*published && corrected_source(s, published, &problem))) {
-            rc = cc_fail(err, "Review source %s before resuming: %s", s->uuid, problem.message);
-        } else if (*published) {
-            changed = true;
-        }
+    struct cc_source *s = &p->sources[id];
+    if (cc_correct_bound(s, &path, 1, published, &problem) ||
+        (*published && corrected_source(s, published, &problem))) {
+        pub->correction_failed = true;
+        return cc_fail(err, "Review source %s before resuming: %s", s->uuid, problem.message);
     }
-    if (!rc && changed) {
-        /* The approved plan and its revision are unchanged. The new
-         * catalog tokens independently invalidate pending review snapshots. */
-        struct cc_error problem = {0};
-        if (cc_decision_prune(p, &problem) || cc_project_store(file, p, false, &problem)) {
-            rc = cc_fail(err, "Review corrected catalogs before resuming. %s", problem.message);
-        }
+    /* A disconnected or uncertain root is not a new inventory. A verified
+     * publication invalidates pending reviews via its token alone. */
+    if (*published &&
+        (cc_decision_prune(p, &problem) || cc_project_store(pub->file, p, false, &problem))) {
+        pub->correction_failed = true;
+        return cc_fail(err, "Review corrected catalogs before resuming. %s", problem.message);
     }
-done:
-    for (size_t i = 0; i < p->count; i++)
-        free(sources[i].paths);
-    free(sources);
-    return rc;
+    return 0;
 }
 
 /* One origin span for the complete batch. A plan with millions of placements
@@ -328,11 +295,11 @@ int cc_plan_run(struct cc_project *p, const struct cc_target *target, struct cc_
         struct publication pub = {.project = p, .file = target->file,
                                   .local = {.project = p, .target = target, .directory = -1}};
         rc = cc_execute_tracked(target->root, items, p->n, target->expected, target->fd, bind_target,
-                                save_checkpoint, &pub, err);
+                                save_checkpoint, correct_donor, &pub, err);
         if (pub.local.directory >= 0) {
             close(pub.local.directory);
         }
-        if (correct_donors(p, target->file, items, err)) {
+        if (pub.correction_failed) {
             /* The new archive binding may already have published a revision.
              * Reuse its checksum when revoking approval after a failed correction. */
             struct cc_project stale = {0};

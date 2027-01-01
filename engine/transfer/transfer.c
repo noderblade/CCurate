@@ -6,6 +6,7 @@ struct destination_binding {
     int (*bind)(const char *uuid, void *ctx, struct cc_error *err);
     void *ctx;
     cc_checkpoint_fn record;
+    cc_donor_change_fn correct;
 };
 
 #ifndef _WIN32
@@ -111,7 +112,8 @@ static int check_file(int fd, const struct cc_entry *approved, const char *path,
 }
 
 static int stage_file(struct cc_book *book, const struct cc_placement *p, size_t *id,
-                      enum cc_copy_issue *issue, struct cc_error *err)
+                      const struct destination_binding *binding, enum cc_copy_issue *issue,
+                      struct cc_error *err)
 {
     const struct cc_entry *approved = &p->origins->entry;
     char name[37];
@@ -136,7 +138,15 @@ static int stage_file(struct cc_book *book, const struct cc_placement *p, size_t
             rc = cc_fail(err, "Copy interrupted while selecting a donor");
             break;
         }
-        rc = read_donor(p->origins + i, stage, err);
+        struct cc_origin *origin = p->origins + i;
+        rc = read_donor(origin, stage, err);
+        /* An alternate may take hours to read. Reconcile this observation
+         * first, then recheck the pinned archive after the owner's I/O. */
+        if (origin->observed_change && binding && binding->correct &&
+            (binding->correct(origin, binding->ctx, err) || cc_book_check(book, err))) {
+            rc = -1;
+            break;
+        }
         if (rc == 2) {
             continue;
         }
@@ -241,7 +251,8 @@ done:
 }
 
 static int copy_file(struct cc_book *book, size_t id, const struct cc_placement *p,
-                     enum cc_copy_issue *issue, struct cc_error *err)
+                     const struct destination_binding *binding, enum cc_copy_issue *issue,
+                     struct cc_error *err)
 {
     struct cc_operation *op = id == SIZE_MAX ? NULL : book->ops + id;
     if (op && op->state == CC_COMPLETE) {
@@ -276,7 +287,7 @@ static int copy_file(struct cc_book *book, size_t id, const struct cc_placement 
             if (errno != ENOENT) {
                 return cc_fail(err, "Destination inaccessible: %s", p->dest);
             }
-            int rc = stage_file(book, p, &id, issue, err);
+            int rc = stage_file(book, p, &id, binding, issue, err);
             if (rc < 0 && *issue == CC_COPY_UNCERTAIN) {
                 *issue = CC_COPY_STAGE;
             }
@@ -523,6 +534,7 @@ static bool complete(const struct cc_book *book, size_t id)
 
 static void record_state(struct cc_checkpoint *t, size_t index, enum cc_record_state state)
 {
+    t->row = index;
     if (t->map) {
         size_t shift = 2 * (index % 4);
         uint8_t *byte = &t->map[index / 4];
@@ -535,6 +547,7 @@ static void record_new(const struct destination_binding *binding, struct cc_chec
 {
     if (binding && binding->record && !prior && complete(book, id)) {
         record_state(t, index, CC_FINISHED);
+        t->supplied = book->ops[id].supplier != 0;
         count_record(t, book->ops + id);
         binding->record(t, binding->ctx);
     }
@@ -644,7 +657,7 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
                         waiting);
         size_t id = ids[i] == SIZE_MAX ? book.count : ids[i];
         bool prior = complete(&book, id);
-        int result = copy_file(&book, ids[i], p, &tally.issue, err);
+        int result = copy_file(&book, ids[i], p, binding, &tally.issue, err);
         if (result && !prior) {
             record_state(&tally, i, result == 2 ? CC_NEED_SOURCE : CC_UNSETTLED);
         }
@@ -654,6 +667,8 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
             goto done;
         }
         if (result == 2) {
+            if (tracking && !prior)
+                binding->record(&tally, binding->ctx);
             defer_parents(created, made, p->dest);
             if (!waiting) {
                 first = p->dest;
@@ -676,6 +691,8 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
             record_new(binding, &tally, &book, d->id, d->plan_index, prior);
         } else {
             record_state(&tally, d->plan_index, CC_NEED_SOURCE);
+            if (tracking)
+                binding->record(&tally, binding->ctx);
         }
     }
     if (cc_book_check(&book, err)) {
@@ -690,11 +707,17 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
     }
 done:
     if (tracking) {
-        if (cc_cancelled) {
+        int stop = cc_cancelled;
+        if (stop && rc < 0) {
             tally.issue = CC_COPY_UNCERTAIN;
+            if (err) {
+                struct cc_error detail = *err;
+                cc_fail(err, "Copy %s. %s", stop == CC_STOP_CANCEL ? "cancelled" : "paused",
+                        detail.message);
+            }
         }
         tally.phase = !rc ? CC_RECORDED : rc == 2 ? CC_WAITING :
-                      cc_cancelled ? CC_PAUSED : CC_ATTENTION;
+                      stop == CC_STOP_CANCEL ? CC_CANCELLED : stop ? CC_PAUSED : CC_ATTENTION;
         binding->record(&tally, binding->ctx);
     }
     /* A cancelled run keeps its private directories pending for the next
@@ -745,17 +768,18 @@ int cc_execute_bound(const char *target, const struct cc_placement *items, size_
                      int (*bind)(const char *uuid, void *ctx, struct cc_error *err), void *ctx,
                      struct cc_error *err)
 {
-    return cc_execute_tracked(target, items, n, expected, target_fd, bind, NULL, ctx, err);
+    return cc_execute_tracked(target, items, n, expected, target_fd, bind, NULL, NULL, ctx, err);
 }
 
 int cc_execute_tracked(const char *target, const struct cc_placement *items, size_t n,
                        const char *expected, int target_fd,
                        int (*bind)(const char *uuid, void *ctx, struct cc_error *err),
-                       cc_checkpoint_fn record, void *ctx, struct cc_error *err)
+                       cc_checkpoint_fn record, cc_donor_change_fn correct, void *ctx,
+                       struct cc_error *err)
 {
     if (!expected || !bind || target_fd < -1) {
         return cc_fail(err, "Missing destination binding");
     }
-    const struct destination_binding binding = {expected, target_fd, bind, ctx, record};
+    const struct destination_binding binding = {expected, target_fd, bind, ctx, record, correct};
     return run(target, items, n, true, &binding, err);
 }

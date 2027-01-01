@@ -157,6 +157,7 @@ static const char *const help[] = {
     "ccurate preflight PROJECT TARGET\n",
     "ccurate execute PROJECT TARGET [--review TOKEN | --interactive]\n"
     "  Use the preflight token or interactive confirmation for the first write.\n"
+    "  SIGINT pauses a copy. SIGTERM cancels the run. Verified outputs remain.\n"
     "  Resume an already bound project with execute PROJECT TARGET.\n",
     "ccurate compare-archive PROJECT TARGET_OR_LEDGER [OFFSET LIMIT]\n",
     "ccurate compare-archive PROJECT TARGET [OFFSET LIMIT] --verify\n",
@@ -270,8 +271,8 @@ static char *sibling(const char *name)
 }
 static void cancel(int sig)
 {
-    (void)sig;
-    cc_cancelled = 1;
+    if (!cc_cancelled)
+        cc_cancelled = sig == SIGTERM ? CC_STOP_CANCEL : CC_STOP_PAUSE;
 }
 static int dispatch(int argc, char **argv, struct cc_error *err)
 {

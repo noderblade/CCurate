@@ -55,7 +55,7 @@ int cc_execute_bound(const char *target, const struct cc_placement *items, size_
 int cc_archive_evidence(const char *target, const char *expected, struct cc_key **keys,
                         size_t *count, size_t *pending, struct cc_error *err);
 /* Historical counts only. No observation authorizes publication or reuse. */
-enum cc_job_phase { CC_COPYING, CC_WAITING, CC_PAUSED, CC_ATTENTION, CC_RECORDED };
+enum cc_job_phase { CC_COPYING, CC_WAITING, CC_PAUSED, CC_ATTENTION, CC_RECORDED, CC_CANCELLED };
 /* Two bits per placement, indexed only within this exact approved revision. */
 enum cc_record_state { CC_OUTSTANDING, CC_FINISHED, CC_NEED_SOURCE, CC_UNSETTLED };
 /* Copy stops at the first blocking output. Only its unsettled row can
@@ -73,13 +73,21 @@ struct cc_checkpoint {
     enum cc_job_phase phase;
     enum cc_copy_issue issue;
     uint8_t *map; /* borrowed during callback, size ceil(placement count / 4) */
+    /* Each intermediate callback after the initial snapshot changes one row. */
+    size_t row;
+    bool supplied;
 };
 
 typedef void (*cc_checkpoint_fn)(const struct cc_checkpoint *, void *ctx);
+/* Called synchronously after a discrepant source read, before trying an
+ * alternate or publishing the staged output. A nonzero result stops the job.
+ * The owner may replace its live catalog but must preserve frozen origins. */
+typedef int (*cc_donor_change_fn)(const struct cc_origin *, void *ctx, struct cc_error *err);
 int cc_execute_tracked(const char *target, const struct cc_placement *items, size_t n,
                        const char *expected, int target_fd,
                        int (*bind)(const char *uuid, void *ctx, struct cc_error *err),
-                       cc_checkpoint_fn record, void *ctx, struct cc_error *err);
+                       cc_checkpoint_fn record, cc_donor_change_fn correct, void *ctx,
+                       struct cc_error *err);
 int cc_unrecorded(const char *target, const char *archive, const char *dest, struct cc_error *err);
 int cc_archive_verify(const char *target, bool audit, struct cc_error *err);
 /* Inventory the live archive against the ledger without a project. A matching

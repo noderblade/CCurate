@@ -11,5 +11,6 @@ void cc_order_event(struct desk *d, const char *verb, const char *target, gboole
                     int result);
 void cc_order_mount_changed(struct page *p, const char *path);
 void cc_order_observed(struct page *p, char **lines);
+void cc_checkpoint_phase(GtkWidget *box, const char *phase);
 
 #endif

@@ -115,6 +115,27 @@ static void show_summary(struct watch *w, struct page *p, char **lines)
     caption(box, "sub", "Keep originals. Wait for all jobs to stop and use the system eject action.");
 }
 
+void cc_checkpoint_phase(GtkWidget *box, const char *phase)
+{
+    const char *description = NULL;
+    if (!strcmp(phase, "copying"))
+        description = "Copy in progress. Counts can change while files are verified.";
+    else if (!strcmp(phase, "incomplete"))
+        description = "No final checkpoint. These rows may lag behind the archive.";
+    else if (!strcmp(phase, "paused"))
+        description = "Copy paused. Check the target to resume.";
+    else if (!strcmp(phase, "cancelled"))
+        description = "Run cancelled. Verified outputs and records were kept.";
+    else if (!strcmp(phase, "waiting"))
+        description = "Waiting for a verified source. Check the queue before resuming.";
+    else if (!strcmp(phase, "attention"))
+        description = "Copy needs attention. Inspect unfinished paths and check the archive.";
+    else if (!strcmp(phase, "recorded"))
+        description = "Copy completed. Verify migration to check the current files.";
+    if (description)
+        caption(box, "sub", "%s", description);
+}
+
 static void local_summary(struct watch *w, char **lines, const char *error)
 {
     gboolean first = w->opening;
@@ -141,10 +162,11 @@ static void local_summary(struct watch *w, char **lines, const char *error)
     stretch(caption(bar, "strong", "Last local checkpoint    /    %s    /    %s",
                     when ? when : "Unknown date", h[4]));
     action(bar, "Dismiss", "link", G_CALLBACK(dismiss), w);
+    cc_checkpoint_phase(box, h[4]);
+    caption(box, "sub", "%s copied    /    %s reused    /    %s folders", h[7], h[9], h[11]);
     caption(box, "sub", "%s finished    /    %s waiting    /    %s pending verification    /    "
                         "%s uncertain or failed", totals[1], totals[3], totals[5], totals[7]);
-    caption(box, "gold", "Historical counts may lag. Use Offline progress for affected paths. "
-                         "Verify migration to check the current files.");
+    caption(box, "gold", "Historical counts may lag. Use Offline progress for affected paths.");
 }
 
 static void updated(struct desk *d, struct page *query, char **lines, const char *error)
