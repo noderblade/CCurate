@@ -55,11 +55,12 @@ jobs:
           CC_BENCH_DIRECTORY=1 make bench SCALE=200000 SOURCES=3
           make install DESTDIR="$RUNNER_TEMP/install"
           make package
-          if ldd out/ccurate | grep -iq sqlite; then exit 1; fi
+          xvfb-run -a bash tests/linux_bundle.sh dist/ccurate-Linux-*.tar.gz
       - name: Exercise the desktop and resume a real copy in an isolated project
         if: matrix.cc == 'gcc'
         timeout-minutes: 9
         run: |
+          xvfb-run -a make check-contrast
           xvfb-run -a -s '-screen 0 1600x900x24' make check-desktop-jobs
           make out/catalog-scale
           CC_WORKSPACE_ROWS=4097 CC_WORKSPACE_PROBES=1 CC_TEST_ACCESSIBILITY=1 xvfb-run -a -s '-screen 0 1600x900x24' python3 tests/desktop_jobs.py out --workspace-only

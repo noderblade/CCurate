@@ -97,6 +97,8 @@ Removing a rule keeps the existing inventory and marks the expanded scope **Scan
 
 ## Progress and stability
 
+Directory enumeration can take time before a folder is sorted. The status line samples an included path with the label **Pending** and the number of names seen so far in that directory. The directory count includes names before filtering. The sampled path does not enter any coverage calculation. Progress messages escape control bytes, backslashes and invalid UTF-8 bytes. The view can abbreviate a very long path while the catalog preserves every original byte.
+
 During a scan the status line reports enumerated rows, observed file bytes, verified and unverified files, reused hashes, incomplete metadata reads, retries and elapsed time. Throughput measures newly hashed stable content. A large file has its own progress and throughput. An estimate appears for that file after a second of reading when its observed length still exceeds the bytes read. The full traversal has no assumed end time.
 
 If a regular file changes during a read, the scanner discards the first observation and attempts one fresh read with new attributes. A second unstable observation stays unverified. A failed directory listing or detected source replacement still blocks publication of the scan.

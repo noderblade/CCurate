@@ -166,24 +166,6 @@ int cc_key_cmp(const struct cc_key *a, const struct cc_key *b)
     return rc ? rc : (a->size > b->size) - (a->size < b->size);
 }
 
-bool cc_valid_path(const char *rel)
-{
-    if (!rel || !*rel || *rel == '/') {
-        return false;
-    }
-    for (;;) {
-        const char *end = strchr(rel, '/');
-        size_t n = end ? (size_t)(end - rel) : strlen(rel);
-        if (!n || (n == 1 && *rel == '.') || (n == 2 && !memcmp(rel, "..", 2))) {
-            return false;
-        }
-        if (!end) {
-            return true;
-        }
-        rel = end + 1;
-    }
-}
-
 char *cc_join(const char *root, const char *rel)
 {
     if (!root || !rel) {

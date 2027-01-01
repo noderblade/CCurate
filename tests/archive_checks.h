@@ -310,6 +310,45 @@ static void check_removal_choices(GtkWidget *guard)
     g_assert_null(find_widget(guard, "Remove physical copy", TRUE));
 }
 
+static void check_mapping_pages(struct page *physical)
+{
+    GObject *obj = G_OBJECT(physical->box);
+    GtkWidget *guard = g_object_get_data(obj, "maintenance-review");
+    GtkWidget *action_button = g_object_get_data(obj, "relocate-action");
+    GtkExpander *panel = g_object_get_data(obj, "manage");
+    gtk_expander_set_expanded(panel, TRUE);
+    gtk_editable_set_text(g_object_get_data(obj, "actual"), "new-folder");
+    gtk_editable_set_text(g_object_get_data(obj, "recorded"), "missing-item");
+    g_signal_emit_by_name(action_button, "clicked");
+    settle();
+    g_assert_null(g_object_get_data(obj, "management-links"));
+    g_assert_null(g_object_get_data(obj, "maintenance-action"));
+    gtk_editable_set_text(g_object_get_data(obj, "recorded"), "Sorted");
+    g_signal_emit_by_name(action_button, "clicked");
+    g_assert_true(gtk_widget_get_sensitive(physical->stop));
+    g_signal_emit_by_name(physical->stop, "clicked");
+    settle();
+    g_assert_null(g_object_get_data(obj, "management-links"));
+    g_assert_null(g_object_get_data(obj, "maintenance-action"));
+    g_signal_emit_by_name(action_button, "clicked");
+    settle();
+    g_assert_nonnull(find_widget(guard, "1–25 of 101", FALSE));
+    g_assert_nonnull(g_object_get_data(obj, "management-links"));
+    gpointer apply = g_object_get_data(obj, "maintenance-action");
+    g_assert_nonnull(apply);
+    for (guint i = 0; i < 4; ++i)
+        click(physical, "Next originals");
+    g_assert_nonnull(find_widget(guard, "101–101 of 101", FALSE));
+    g_assert_null(find_widget(guard, "Next originals", TRUE));
+    click(physical, "Previous originals");
+    g_assert_nonnull(find_widget(guard, "76–100 of 101", FALSE));
+    g_assert_true(g_object_get_data(obj, "maintenance-action") == apply);
+    g_assert_false(physical->desk->busy);
+    gtk_expander_set_expanded(panel, FALSE);
+    g_assert_null(g_object_get_data(obj, "management-links"));
+    g_assert_null(g_object_get_data(obj, "maintenance-action"));
+}
+
 static void check_restore(struct page *physical, const char *target_path)
 {
     GObject *page_box = G_OBJECT(physical->box);
@@ -367,4 +406,5 @@ static void check_restore(struct page *physical, const char *target_path)
     click(physical, "Write original paths");
     settle();
     g_assert_true(g_file_test(leaf, G_FILE_TEST_IS_REGULAR));
+    check_mapping_pages(physical);
 }

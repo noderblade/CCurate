@@ -52,6 +52,17 @@ static int locations(struct cc_project *p, const char *uuid, char *path, uint64_
     return rc;
 }
 
+/* Compare only recorded path components. Matching spellings are a reason
+ * for caution, never evidence of mounted hardware or independent copies. */
+static bool recorded_parent(const char *base, const char *path)
+{
+    size_t len = strlen(base);
+    if (!len || strncmp(base, path, len))
+        return false;
+    char slash = *base == '/' ? '/' : '\\';
+    return base[len - 1] == slash || !path[len] || path[len] == slash;
+}
+
 static int compare(struct cc_project *p, bool plan, int n, char **args, struct cc_error *err)
 {
     bool groups = n >= 3 && !strcmp(args[0], "--groups");
@@ -83,12 +94,22 @@ static int compare(struct cc_project *p, bool plan, int n, char **args, struct c
         if (plan && p->count != expected)
             return cc_fail(err, "Choose only catalogs from the selected project");
         ids[used++] = active;
-        const struct cc_info *m = p->sources[cc_source_id(p, active)].info;
+        int id = cc_source_id(p, active);
+        const struct cc_info *m = p->sources[id].info;
         partial |= m->unverified || !m->scanned;
         printf("source\t%s\t", active);
         cc_reader_escape(m->label);
         printf("\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRId64 "\t%zu\n",
                m->groups, m->unique_bytes, m->unverified, m->scanned, m->n_exclude);
+        for (size_t j = 0; j < p->count; ++j) {
+            const struct cc_info *other = p->sources[j].info;
+            if ((int)j == id || !other)
+                continue;
+            if (recorded_parent(other->root, m->root) || recorded_parent(m->root, other->root)) {
+                printf("overlap\t%s\t%s\n", active, other->uuid);
+                break;
+            }
+        }
     }
     printf("scope\t%d\t%zu\t%s\t%s\n", count, expected,
            !plan ? "no_plan" : p->approved ? "approved" : "draft", partial ? "partial" : "verified");

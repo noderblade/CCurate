@@ -1,6 +1,6 @@
 # Share the production catalog and project readers, and the native Windows writer.
 # The POSIX build also runs the exact same command and fixture tests.
-reader_sources := engine/base/base.c engine/base/embedded.c engine/base/format.c engine/catalog/read.c engine/catalog/wire.c \
+reader_sources := engine/base/base.c engine/base/path.c engine/base/embedded.c engine/base/format.c engine/catalog/read.c engine/catalog/wire.c \
                   engine/catalog/verify.c engine/project/codec.c engine/project/index.c engine/project/draft.c engine/project/edits.c \
                   engine/project/dependencies.c engine/project/origins.c engine/project/choices.c engine/project/exclusions.c \
                   engine/windows/reader.c engine/windows/new_project.c engine/windows/project.c engine/windows/archive.c \

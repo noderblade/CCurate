@@ -360,7 +360,13 @@ def check_native_scan(reader):
         second = Path(work) / "full.cci"
         run(reader, "scan", second, source, "All", "", "--whole")
         run(reader, "verify", second)
-        assert dict(run(reader, "info", second))["unverified"] == "0"
+        second_info = dict(run(reader, "info", second))
+        assert second_info["unverified"] == "0"
+        overlap = run(reader, "compare-catalogs", "0", "24", "--catalog", target,
+                      info["publication"], "--catalog", second, second_info["publication"])
+        assert ["scope", "2", "0", "no_plan", "partial"] in overlap
+        assert ["unverified", "1"] in overlap
+        assert ["overlap", second_info["source"], info["source"]] in overlap
         assert len(list(Path(work).iterdir())) == 3
         updated = Path(work) / "updated.cci"
         checked = Path(work) / "checked.cci"

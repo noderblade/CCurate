@@ -33,7 +33,7 @@ struct operation {
 #endif
     atomic_int cancelled;
     char *report;
-    FILE *inventory, *exposure;
+    FILE *inventory, *exposure, *links;
     GArray *source_rows;
     GBytes *mask;
     char snapshot[65];
@@ -450,7 +450,9 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
     }
     /* A click after the worker finishes, before this callback, still
      * cancels the review. Never expose a confirmation from such a race. */
-    if (op->target && !op->mutation && atomic_load(&op->cancelled))
+    gboolean folder_review = !strcmp(op->args[1], "archive-folder") && g_strv_length(op->args) == 5;
+    if (((op->target && !op->mutation) || op->links || folder_review) &&
+        atomic_load(&op->cancelled))
         replace(&op->error, "Check cancelled. No files written.");
     release_directory(op->directory);
     if (op->timer)
@@ -541,6 +543,9 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
             g_object_set_data_full(widget, "exposure", g_steal_pointer(&op->exposure),
                                    release_inventory);
         }
+        if (p && current && op->links && !op->error)
+            g_object_set_data_full(widget, "management-links", g_steal_pointer(&op->links),
+                                   release_inventory);
         if (p && current && op->inventory)
             g_object_set_data_full(G_OBJECT(p->box), "inventory", g_steal_pointer(&op->inventory),
                                    release_inventory);
@@ -574,6 +579,8 @@ cleanup:
     g_free(op->tag);
     if (op->inventory)
         fclose(op->inventory);
+    if (op->links)
+        fclose(op->links);
     if (op->exposure)
         fclose(op->exposure);
     g_free(op->report);
@@ -638,7 +645,10 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
             }
         } else
             out = open_memstream(&buffer, &length);
-        if (out && !strcmp(op->args[1], "exposure") && !(op->exposure = tmpfile())) {
+        gboolean links = !strcmp(op->args[1], "archive-manage") &&
+                         g_strv_length(op->args) > 4 && g_str_has_prefix(op->args[4], "review-");
+        if (out && ((links && !(op->links = tmpfile())) ||
+                    (!strcmp(op->args[1], "exposure") && !(op->exposure = tmpfile())))) {
             fclose(out);
             out = NULL;
             free(buffer);
@@ -646,6 +656,7 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
         }
         if (out) {
             struct cc_job job = {.exposure = op->exposure,
+                                 .links = op->links,
                                  .target = op->target,
                                  .scan_batch = op->batch,
                                  .project_cache = &project_cache,

@@ -210,6 +210,24 @@ out/ccurate-gui.exe
 
 The executables use the UCRT64 runtime and shared libraries. Run them in that environment or put the runtime dependencies on the process search path. The CLI alone requires neither GTK nor the media helper.
 
+## Compare offline catalogs
+
+Open a catalog and select **Add to comparison**. Repeat for the other catalogs. Under **Compare catalogs**, check the sources to include and select **Compare sources**. The browser, draft and comparison have separate selections. **Use saved plan in comparison** adds coverage from a specifically opened project. Each checked catalog must then match a source UUID and publication in that project. You can compare a subset. Its size and the saved project's source count are shown separately.
+
+The verified union, matrix, weighted graph, pair list and distributions all use nonempty files with a full SHA-512 and matching length. Select a matrix cell, graph link, pair difference, source or path count, or exact combination to open its matching groups. Select a group for the recorded names and metadata. **All verified groups** pages through the entire checked union. A pending hash or a required scan makes coverage partial. Overlapping recorded paths are flagged. The reader cannot establish how many independent physical copies exist.
+
+Use the publication from each catalog's **info** and the plan's **project-info** in these commands.
+
+~~~powershell
+$links = @('--catalog', 'first.cci', $firstToken, '--catalog', 'second.cci', $secondToken)
+.\out\ccurate-reader.exe compare-catalogs 0 24 @links
+.\out\ccurate-reader.exe compare-catalogs --plan plan.ccp $projectToken 0 24 @links
+.\out\ccurate-reader.exe compare-catalogs --groups min-sources 2 0 100 @links
+.\out\ccurate-reader.exe compare-catalogs --locations $sourceUUID 'Photos/beach.jpg' 0 100 @links
+~~~
+
+Offsets start at zero. The summary pages exact combinations in catalog argument order, with the first source represented by the lowest bit. Without a project the coverage baseline is empty. The **scope** row marks this as **no_plan**. **--groups** accepts **sources**, **paths**, **min-sources** or **min-paths** with a positive count. **contains**, **only** and **extra** take comma-separated UUIDs. **except** takes two UUIDs in order. **unplanned 1** restricts the result to verified content observed on one checked source outside the plan. **more** indicates whether another group page is available. The **--locations** query accepts a group's representative UUID and escaped path. Plan coverage counts saved placements only. No command in this section reads original files or checks archive bytes.
+
 ## Inspect a project
 
 ~~~powershell
@@ -271,4 +289,4 @@ python tests/windows_reader.py check out/ccurate-reader.exe fixture
 make check-reader-gui
 ```
 
-The GTK test opens the same Linux fixture, checks metadata and locations, visits multiple pages and rejects an unexpected publication. A second fixture checks offline projects, placement details, source totals and decisions. The Windows job also creates fresh catalogs and tests exclusion previews, Unicode names, busy files, indexed hashes, empty files, no-replace publication and temporary-file cleanup.
+The GTK test compares two Linux catalogs against their saved project, opens matching groups and locations, checks metadata, visits multiple pages and rejects an unexpected publication. A second fixture checks offline projects, placement details, source totals and decisions. The Windows job also creates fresh catalogs and tests exclusion previews, Unicode names, busy files, indexed hashes, empty files, no-replace publication and temporary-file cleanup.

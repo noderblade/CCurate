@@ -246,6 +246,8 @@ static void test_name_boundaries(void)
 static void mutate_source(void *context, const char *message)
 {
     int *counter = context;
+    if (!strncmp(message, "Listing folder", 14))
+        return;
     if (!strncmp(message, "Checking ", 9)) {
         write_file("disk/n/a", "changed after stable re-read");
         *counter = 1;
@@ -267,6 +269,49 @@ static void change_during_read(void *context, const char *text)
         check(strstr(text, "verified=1") && strstr(text, "retries=1"));
         ++*state;
     }
+}
+
+static void pending_name(void *data, const char *line)
+{
+    int *stage = data;
+    check(!strstr(line, "excluded"));
+    if (!strncmp(line, "Listing folder", 14)) {
+        check(!*stage && strstr(line, "Pending") && !strstr(line, "ETA"));
+        check(strstr(line, "visible\\x0A\\x5C") && strchr(line, '\n') == line + strlen(line) - 1);
+        *stage = 1;
+    } else if (strstr(line, "Traversal complete")) {
+        if (*stage == 2)
+            check(strstr(line, "files=0"));
+        else
+            check(*stage == 1 && strstr(line, "verified=1"));
+        ++*stage;
+    }
+}
+
+static void test_listing_progress(void)
+{
+    check(!mkdir("disk", 0700));
+    write_file("disk/visible\n\\", "data");
+    int stage = 0;
+    struct cc_job job = {.progress = pending_name, .context = &stage};
+    cc_active_job = &job;
+    check(!cc_scan("source.ccs", "disk", NULL, NULL, NULL, 0, true, &problem));
+    cc_active_job = NULL;
+    check(stage == 2);
+    struct cc_catalog *c = catalog();
+    struct cc_entry e = {0};
+    check(!cc_lookup(c, "visible\n\\", &e, &problem) && e.verified && e.key.size == 4);
+    cc_entry_clear(&e);
+    cc_catalog_close(c);
+    check(!unlink("disk/visible\n\\"));
+    write_file("disk/excluded", "data");
+    const char *excluded[] = {"excluded"};
+    cc_active_job = &job;
+    check(!unlink("source.ccs"));
+    check(!cc_scan("source.ccs", "disk", NULL, NULL, excluded, 1, true, &problem));
+    check(stage == 3);
+    cc_active_job = NULL;
+    check(!unlink("disk/excluded") && !rmdir("disk") && !unlink("source.ccs"));
 }
 
 static void test_unstable_retry(void)
@@ -555,6 +600,7 @@ int main(int argc, char **argv)
     check(temp && mkdtemp(temp) && !chdir(temp));
     test_lifecycle();
     test_publication_guard();
+    test_listing_progress();
     test_unstable_retry();
     test_correction();
     test_name_boundaries();

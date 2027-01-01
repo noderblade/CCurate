@@ -255,7 +255,7 @@ Management and restore reviews are tied to the mounted archive root, control dir
 
 From **Original names**, choose **Select in Manage files** beside a recorded file. This selects the current physical location even when several original names share it. A name with control bytes or invalid UTF-8 is shown escaped and held separately. Choose **Clear selection** to type another path. Selection alone never starts a review or a write.
 
-Focus a command in **Manage files** and press **Ctrl+Delete** to review removal. Text entry fields retain their editing keys. In a review, Cancel starts focused and the affected paths scroll above the buttons. **Left**, **Right**, **Tab** and **Shift+Tab** move between the choices. **Space** or **Enter** activates the focused choice and **Esc** cancels. Editing the paths or closing the management section discards the review. Target and restore checks also focus the non-writing choice first.
+Focus a command in **Manage files** and press **Ctrl+Delete** to review removal. Text entry fields retain their editing keys. In a review, Cancel starts focused. The worker saves affected original paths in a private temporary file. Use **Previous originals** and **Next originals** to inspect 25 at a time without repeating physical checks. An interrupted or unreadable list cancels the review. **Left**, **Right**, **Tab** and **Shift+Tab** move between the choices. **Space** or **Enter** activates the focused choice and **Esc** cancels. Editing the paths or closing the management section discards the review. Target and restore checks also focus the non-writing choice first.
 
 ~~~sh
 ccurate archive-folder PROJECT TARGET RELATIVE_PATH

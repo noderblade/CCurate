@@ -314,6 +314,20 @@ A follow-up ran ten new CLI processes per pass on the same catalogs. For each vo
 
 Peak child RSS decreased by about 43%. The paired order reduces the effect of progressive cache warming. These elapsed times still include concurrent compilation, process startup, project validation and result formatting. They cannot be treated as isolated warm lookup timings or GUI latency.
 
+### Workspace with independent routing
+
+The subsequent Linux development build with independent routing repeated the entire scenario on the same ten input files. Each run used a new project and five separate desktop processes. Each of the 45 pair checks and both the before and after comparisons passed. Median time to the first painted table was 3.686 s. The complete comparison and plan took 125.18 s. Last-page access took 0.020–0.130 s and the shared location commands took 0.012–0.041 s. CPU load and cache state differed across runs, so timing differences alone do not establish the contribution of any one change.
+
+| Restart | Active folder ready | Folder painted | All visible groups painted |
+| ---: | ---: | ---: | ---: |
+| 1 | 3.620 s | 3.928 s | 3.937 s |
+| 2 | 3.125 s | 3.282 s | 3.319 s |
+| 3 | 3.529 s | 3.686 s | 3.689 s |
+| 4 | 3.471 s | 3.578 s | 3.586 s |
+| 5 | 4.266 s | 4.480 s | 4.486 s |
+
+The ten catalogs ranged from 1,565,609,984 to 1,565,720,576 bytes per volume and used 15,656,652,800 bytes in total. The independent routing probe opened ten full tables in 3.028 s. Across 800 hits and 200 misses in each mode, p95 was 16.109 ms and 8.325 ms for digests, 1.369 ms and 2.851 ms for paths. Cache residency was uncontrolled. The [mixed sibling test](MixedFolders.md) measures the additional case of one million children containing both folders and files.
+
 ### Repeating the independent run
 
 Use an isolated display and enough working space for ten catalogs plus transient build files. The temporary folders must support the atomic publication operations. Use one scratch directory or ten parent directories in CC_WORKSPACE_DIRS, separated by the platform path separator. A lower worker count reduces overlapping scratch allocations.

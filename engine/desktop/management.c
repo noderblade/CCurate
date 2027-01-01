@@ -53,6 +53,7 @@ static void reset_review(GtkWidget *field, gpointer data)
 {
     struct page *p = data;
     (void)field;
+    g_object_set_data(G_OBJECT(p->box), "management-links", NULL);
     g_object_set_data(G_OBJECT(p->box), "maintenance-action", NULL);
     g_object_set_data(G_OBJECT(p->box), "maintenance", NULL);
     clear_box(g_object_get_data(G_OBJECT(p->box), "maintenance-review"));
@@ -140,18 +141,125 @@ static void apply_change(GtkWidget *button, gpointer data)
     submit(d, p, completed_edit, (const char **)args);
 }
 
+static void incomplete_links(struct page *p)
+{
+    reset_review(NULL, p);
+    GtkWidget *review = g_object_get_data(G_OBJECT(p->box), "maintenance-review");
+    caption(review, "gold", "Incomplete list of affected originals. Check the selection again.");
+}
+
+#ifdef G_OS_UNIX
+/* The worker streams every affected path exactly once. Paging this view
+ * cannot recheck the archive, change the token or perform a write. */
+struct mapping_pages {
+    struct page *owner;
+    GArray *offsets;
+    guint64 count;
+    guint index;
+    GtkWidget *text, *scope, *previous, *next;
+};
+
+static void free_pages(gpointer data)
+{
+    struct mapping_pages *pages = data;
+    g_array_unref(pages->offsets);
+    g_free(pages);
+}
+
+static gboolean show_mappings(struct mapping_pages *pages, guint index)
+{
+    enum { batch = 25 };
+    FILE *stream = g_object_get_data(G_OBJECT(pages->owner->box), "management-links");
+    guint64 start = (guint64)index * batch;
+    guint64 end = MIN(start + batch, pages->count);
+    if (!stream || index >= pages->offsets->len || start >= end ||
+        fseeko(stream, g_array_index(pages->offsets, off_t, index), SEEK_SET))
+        return FALSE;
+    g_autoptr(GString) text = g_string_new(NULL);
+    g_autofree char *line = NULL;
+    size_t size = 0;
+    for (guint64 i = start; i < end; i++) {
+        ssize_t n = getline(&line, &size, stream);
+        if (n <= 0 || line[n - 1] != '\n')
+            return FALSE;
+        line[n - 1] = 0;
+        g_auto(GStrv) entry = fields(line, 4);
+        if (!entry || strcmp(entry[0], "link"))
+            return FALSE;
+        g_autofree char *path = cc_display_path(entry[2]);
+        g_autofree char *target = cc_display_path(entry[3]);
+        g_string_append_printf(text, "%s    %s → %s\n", entry[1], path, target);
+    }
+    off_t next = ftello(stream);
+    if (next < 0 || ferror(stream))
+        return FALSE;
+    if (end < pages->count && index + 1 == pages->offsets->len)
+        g_array_append_val(pages->offsets, next);
+    pages->index = index;
+    g_autofree char *scope = g_strdup_printf(
+        "%" G_GUINT64_FORMAT "–%" G_GUINT64_FORMAT " of %" G_GUINT64_FORMAT,
+        start + 1, end, pages->count);
+    gtk_label_set_text(GTK_LABEL(pages->scope), scope);
+    gtk_label_set_text(GTK_LABEL(pages->text), text->str);
+    GtkWidget *pane = gtk_widget_get_ancestor(pages->text, GTK_TYPE_SCROLLED_WINDOW);
+    if (pane)
+        gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(pane)), 0);
+    gtk_widget_set_sensitive(pages->previous, index > 0);
+    gtk_widget_set_sensitive(pages->next, end < pages->count);
+    return TRUE;
+}
+
+static void page_mappings(GtkWidget *button, gpointer data)
+{
+    struct mapping_pages *pages = data;
+    guint index = button == pages->next ? pages->index + 1 : pages->index - 1;
+    if (!show_mappings(pages, index))
+        incomplete_links(pages->owner);
+}
+
+static gboolean mapping_list(struct page *p, GtkWidget *panel, GtkWidget *body, char **lines)
+{
+    const char *total = lines[1];
+    if (total && g_str_has_prefix(total, "recovery\t"))
+        total = lines[2];
+    guint64 count;
+    if (!total || !g_str_has_prefix(total, "links\t") ||
+        !g_ascii_string_to_unsigned(total + 6, 10, 0, G_MAXUINT64, &count, NULL))
+        return FALSE;
+    if (!count) {
+        g_object_set_data(G_OBJECT(p->box), "management-links", NULL);
+        return !strcmp(lines[1], "recovery\tuntracked");
+    }
+    struct mapping_pages *pages = g_new0(struct mapping_pages, 1);
+    g_object_set_data_full(G_OBJECT(panel), "mapping-pages", pages, free_pages);
+    pages->owner = p;
+    pages->count = count;
+    pages->offsets = g_array_new(FALSE, FALSE, sizeof(off_t));
+    off_t start = 0;
+    g_array_append_val(pages->offsets, start);
+    caption(body, "small", "AFFECTED ORIGINALS    /    SOURCE AND ARCHIVE PATH");
+    pages->text = caption(body, "mono", "%s", "");
+    GtkWidget *nav = row(panel, 6);
+    pages->scope = stretch(caption(nav, "sub", "%s", ""));
+    pages->previous = action(nav, "Previous originals", "border", G_CALLBACK(page_mappings), pages);
+    pages->next = action(nav, "Next originals", "border", G_CALLBACK(page_mappings), pages);
+    return show_mappings(pages, 0);
+}
+#endif
+
 static void reviewed(struct desk *d, struct page *p, char **lines, const char *error)
 {
     GObject *obj = G_OBJECT(p->box);
     char **pending_args = g_object_get_data(obj, "maintenance");
     if (!pending_args || !gtk_expander_get_expanded(g_object_get_data(obj, "manage"))) {
+        g_object_set_data(obj, "management-links", NULL);
         return;
     }
     GtkWidget *review = g_object_get_data(obj, "maintenance-review");
     clear_box(review);
     g_auto(GStrv) result = !error && lines[0] ? fields(lines[0], 4) : NULL;
     if (!result || strcmp(result[0], "review") || strlen(result[1]) != 64) {
-        g_object_set_data(obj, "maintenance", NULL);
+        reset_review(NULL, p);
         caption(review, "gold", "%s", error ? error : "Review expired. Check the file again.");
         return;
     }
@@ -198,20 +306,13 @@ static void reviewed(struct desk *d, struct page *p, char **lines, const char *e
             confirm = "Update mappings";
         }
     }
-    if (lines[1] && *lines[1]) {
-        g_autoptr(GString) links = g_string_new(NULL);
-        for (size_t i = 1; lines[i]; ++i) {
-            g_auto(GStrv) entry = fields(lines[i], 4);
-            if (entry && !strcmp(entry[0], "link")) {
-                g_autofree char *path = cc_display_path(entry[2]);
-                g_autofree char *target = cc_display_path(entry[3]);
-                g_string_append_printf(links, "%s    %s → %s\n", entry[1], path, target);
-            }
-        }
-        if (links->len) {
-            caption(body, "small", "AFFECTED ORIGINALS    /    SOURCE AND ARCHIVE PATH");
-            caption(body, "mono", "%s", links->str);
-        }
+#ifdef G_OS_UNIX
+    if (!folder && !mapping_list(p, panel, body, lines)) {
+#else
+    if (!folder) {
+#endif
+        incomplete_links(p);
+        return;
     }
     for (GtkWidget *child = gtk_widget_get_first_child(body); child;
          child = gtk_widget_get_next_sibling(child)) {
@@ -273,6 +374,7 @@ static void request_edit(GtkWidget *button, gpointer data)
 void cc_archive_management(GtkWidget *parent, struct page *p)
 {
     GObject *obj = G_OBJECT(p->box);
+    g_object_set_data(obj, "management-links", NULL);
     g_object_set_data(obj, "maintenance", NULL);
     GtkWidget *expand = put(parent, gtk_expander_new("Manage files    /    Physical archive"), NULL);
     g_object_set_data(obj, "manage", expand);

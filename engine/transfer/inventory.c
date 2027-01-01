@@ -204,16 +204,21 @@ int cc_managed_tree(struct cc_book *book, int fd, const char *path, struct cc_er
     return rc;
 }
 
-void cc_affected_links(struct cc_book *book, const char *prefix)
+int cc_affected_links(struct cc_book *book, const char *prefix, struct cc_error *err)
 {
-    FILE *out = cc_output();
-    size_t n = strlen(prefix);
-    for (size_t i = 0; i < book->count && !cc_cancelled; ++i) {
+    FILE *private = cc_active_job ? cc_active_job->links : NULL;
+    FILE *out = private ? private : cc_output();
+    size_t n = prefix ? strlen(prefix) : 0;
+    uint64_t count = 0;
+    for (size_t i = 0; prefix && i < book->count && !cc_cancelled; ++i) {
         const struct cc_placement *p = &book->ops[i].item;
         if (strncmp(prefix, p->dest, n) || (p->dest[n] && p->dest[n] != '/')) {
             continue;
         }
         for (size_t j = 0; j < p->count; ++j) {
+            if (cc_cancelled || ferror(out) || count == UINT64_MAX)
+                return cc_fail(err, "Incomplete archive mapping review");
+            ++count;
             fprintf(out, "link\t%s\t", p->origins[j].uuid);
             field(out, p->origins[j].entry.path);
             fputc('\t', out);
@@ -221,6 +226,11 @@ void cc_affected_links(struct cc_book *book, const char *prefix)
             fputc('\n', out);
         }
     }
+    if (cc_cancelled || ferror(out) || fflush(out) || cc_book_check(book, err))
+        return cc_fail(err, "Incomplete archive mapping review");
+    if (private)
+        fprintf(cc_output(), "links\t%" PRIu64 "\n", count);
+    return 0;
 }
 
 static void finding(FILE *out, const char *kind, const char *path, const char *original,

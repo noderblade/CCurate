@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "compare_chart.h"
 #include "usage.h"
 #include "statistics.h"
 #include <math.h>
@@ -26,6 +27,7 @@ struct plot {
     double max, total;
     char *text;
     struct desk *desk;
+    struct cc_compare_actions *actions;
     GPtrArray *ids, *targets;
     cairo_rectangle_t *bounds;
 };
@@ -287,6 +289,8 @@ static guint hit_edge(struct plot *plot, double x, double y)
 }
 
 static char *coverage_text(guint64 shared, char **source);
+static GtkWidget *group_button(struct plot *plot, const char *title, const char *metric,
+                               const char *value);
 
 /* Keep the checked source order with the result, regardless of later changes
  * in focus, open tabs or the list of sources attached to the project. */
@@ -405,14 +409,14 @@ static void select_pair(struct plot *plot, const char *pair)
         g_autofree char *title = g_strdup_printf(
             "Selected   %s  %s    ↔    %s  %s    /    %" G_GUINT64_FORMAT " groups   ·   %s",
             sa[label], left, sb[label], right, e.groups, size);
-        g_autofree char *query = group_query(plot, "contains", pair);
-        const char *first = g_ptr_array_index(plot->ids, 0);
-        put(plot->selection, pair_button(plot->desk, title, first, query), NULL);
+        GtkWidget *chosen = group_button(plot, title, "contains", pair);
+        /* This pair is selected already. Avoid rebuilding its own controls. */
+        g_object_set_data(G_OBJECT(chosen), "comparison", NULL);
+        put(plot->selection, chosen, NULL);
         if (e.elsewhere != G_MAXUINT64) {
-            g_autofree char *more = group_query(plot, "extra", pair);
             g_autofree char *amount = g_format_size_full(e.elsewhere, G_FORMAT_SIZE_IEC_UNITS);
             g_autofree char *text = g_strdup_printf("Also on others    /    %s", amount);
-            put(plot->selection, pair_button(plot->desk, text, first, more), NULL);
+            put(plot->selection, group_button(plot, text, "extra", pair), NULL);
         }
         return;
     }
@@ -444,7 +448,10 @@ static void inspect_edge(GtkGestureClick *gesture, gint count, double x, double 
                                                    gtk_widget_get_width(plot->canvas),
                                                    gtk_widget_get_height(plot->canvas))) {
             if (count == 2) {
-                show(plot->desk, scan, g_ptr_array_index(plot->ids, i), main_group);
+                if (plot->actions)
+                    plot->actions->groups(plot->actions->owner, "contains", plot->ids->pdata[i]);
+                else
+                    show(plot->desk, scan, g_ptr_array_index(plot->ids, i), main_group);
             } else {
                 gtk_drop_down_set_selected(GTK_DROP_DOWN(plot->focus),
                                            plot->focus_id == i + 1 ? 0 : i + 1);
@@ -459,6 +466,10 @@ static void inspect_edge(GtkGestureClick *gesture, gint count, double x, double 
     g_autofree char *pair = g_strdup_printf("%s,%s", (char *)g_ptr_array_index(plot->ids, chosen.a),
                                             (char *)g_ptr_array_index(plot->ids, chosen.b));
     remember_pair(plot, pair);
+    if (plot->actions) {
+        plot->actions->groups(plot->actions->owner, "contains", pair);
+        return;
+    }
     g_autofree char *query = group_query(plot, "contains", pair);
     filter_matches(plot->desk, g_ptr_array_index(plot->ids, 0), query);
 }
@@ -517,6 +528,11 @@ static void open_group(GtkWidget *button, gpointer data)
     struct plot *graph = g_object_get_data(G_OBJECT(button), "comparison");
     if (graph)
         remember_pair(graph, value);
+    struct cc_compare_actions *actions = g_object_get_data(G_OBJECT(button), "group-actions");
+    if (actions) {
+        actions->groups(actions->owner, metric, value);
+        return;
+    }
     g_autofree char *query = group_query(&scope, metric, value);
     filter_matches(data, g_ptr_array_index(scope.ids, 0), query);
 }
@@ -525,6 +541,8 @@ static GtkWidget *group_button(struct plot *plot, const char *title, const char 
                                const char *value)
 {
     GtkWidget *button = action(NULL, title, "link", G_CALLBACK(open_group), plot->desk);
+    if (plot->actions)
+        g_object_set_data(G_OBJECT(button), "group-actions", plot->actions);
     if (plot->graph && !strcmp(metric, "contains") && strchr(value, ','))
         g_object_set_data(G_OBJECT(button), "comparison", plot);
     g_object_set_data_full(G_OBJECT(button), "ids", g_ptr_array_ref(plot->ids),
@@ -558,7 +576,14 @@ static void difference(GtkWidget *box, struct plot *plot, guint a, guint b, guin
     stretch(put(box, group_button(plot, title, "except", pair), NULL));
 }
 
-enum { combination_page = 24 };
+static void refresh_comparison(struct page *p)
+{
+    struct cc_compare_actions *actions = g_object_get_data(G_OBJECT(p->box), "compare-actions");
+    if (actions)
+        actions->refresh(actions->owner);
+    else
+        render(p);
+}
 
 static void page_sets(GtkWidget *button, gpointer data)
 {
@@ -568,7 +593,7 @@ static void page_sets(GtkWidget *button, gpointer data)
     } else {
         p->offset -= MIN(p->offset, combination_page);
     }
-    render(p);
+    refresh_comparison(p);
 }
 
 static void combination_controls(struct page *p, GtkWidget *box, guint64 total)
@@ -626,8 +651,6 @@ static void combination_row(GtkWidget *box, struct plot *plot, char **entry)
     caption(line, "sub", "%s groups    /    %s", entry[2], bytes);
 }
 
-enum { matrix_side = 12 };
-
 static gboolean missing_catalog(char **s)
 {
     return s[field_count] && !strcmp(s[field_count], "missing");
@@ -648,7 +671,7 @@ static void switch_block(GtkWidget *button, gpointer data)
         guint start = gtk_drop_down_get_selected(choice) * matrix_side;
         g_object_set_data(G_OBJECT(p->box), axis[i], GUINT_TO_POINTER(start));
     }
-    render(p);
+    refresh_comparison(p);
 }
 
 static GtkWidget *choose_block(GtkWidget *line, struct plot *plot, guint start)
@@ -692,9 +715,10 @@ static void matrix_entry(GtkWidget *grid, struct plot *plot, const char *label_t
                         b - left + 1, a - top + 1, 1, 1);
 }
 
-static void compare_rows(struct desk *d, struct page *p, char **lines)
+void cc_compare_rows(struct desk *d, struct page *p, char **lines)
 {
     GtkWidget *box = p->content;
+    struct cc_compare_actions *actions = g_object_get_data(G_OBJECT(p->box), "compare-actions");
     guint available = 0, selected = 0;
     gboolean partial = FALSE;
     for (guint i = 0; i < d->sources->len; ++i) {
@@ -702,10 +726,11 @@ static void compare_rows(struct desk *d, struct page *p, char **lines)
         if (!g_hash_table_contains(p->omit, s[uuid])) {
             ++selected;
             available += !missing_catalog(s);
-            partial |= missing_catalog(s) || strcmp(s[pending], "0");
+            partial |= missing_catalog(s) || strcmp(s[pending], "0") ||
+                       (actions && !strcmp(s[scan_timestamp], "0"));
         }
     }
-    if (available == selected)
+    if (!actions && available == selected)
         report_menu(p, p->header);
     if (available < selected) {
         caption(box, "gold",
@@ -736,6 +761,7 @@ static void compare_rows(struct desk *d, struct page *p, char **lines)
     struct plot *plot = chart(surface, TRUE, NULL);
     plot->desk = d;
     plot->owner = p->box;
+    plot->actions = actions;
     GtkWidget *area = plot->canvas;
     GtkGesture *press = gtk_gesture_click_new();
     g_signal_connect(press, "released", G_CALLBACK(inspect_edge), plot);
@@ -763,8 +789,12 @@ static void compare_rows(struct desk *d, struct page *p, char **lines)
         guint n = plot->ids->len - 1;
         g_autofree char *title = g_strdup_printf("%s    %s", letter, s[label]);
         GtkWidget *source = row(legend, 8);
-        stretch(link_view(source, d, files, s[uuid], title, "link"));
-        link_view(source, d, scan, s[uuid], "Details", "link");
+        if (actions) {
+            stretch(put(source, group_button(plot, title, "contains", s[uuid]), NULL));
+        } else {
+            stretch(link_view(source, d, files, s[uuid], title, "link"));
+            link_view(source, d, scan, s[uuid], "Details", "link");
+        }
         gint64 timestamp =
             s[field_count] && s[scan_timestamp] ? g_ascii_strtoll(s[scan_timestamp], NULL, 10) : 0;
         g_autoptr(GDateTime) scanned =
@@ -812,7 +842,8 @@ static void compare_rows(struct desk *d, struct page *p, char **lines)
                     entry[1]);
             caption(sets, "gold", "Partial coverage    ·    %s unverified files excluded",
                     entry[1]);
-        } else if (!partial && !strcmp(entry[0], "single-outside") && entry[2]) {
+        } else if ((!actions || actions->plan) && !partial &&
+                   !strcmp(entry[0], "single-outside") && entry[2]) {
             g_autofree char *amount = size_text(entry[2]);
             g_autofree char *name =
                 g_strdup_printf("One checked source, outside the plan    ·    %s groups    /    %s",
@@ -906,8 +937,9 @@ static void compare_rows(struct desk *d, struct page *p, char **lines)
     }
     graph_controls(graph, plot);
     caption(graph, "sub",
-            "Select a node to focus or double-click it for details. Select a link to inspect "
-            "shared files.");
+            actions ? "Select a node to focus or double-click it for files. Select a link for shared files."
+                    : "Select a node to focus or double-click it for details. Select a link to inspect "
+                      "shared files.");
     caption(pairs, "sub",
             "Percentages show the fraction of each source’s verified distinct bytes.");
 }
@@ -1489,7 +1521,7 @@ static void overview_rows(struct desk *d, struct page *p, char **lines, const ch
         return;
     }
     if (p->type == compare) {
-        compare_rows(d, p, lines);
+        cc_compare_rows(d, p, lines);
         return;
     }
     g_auto(GStrv) total = lines[0] ? fields(lines[0], 3) : NULL;
@@ -1705,7 +1737,7 @@ void dashboard(struct page *p)
         guint available = args->len - 3;
         if (!available) {
             if (selected)
-                compare_rows(d, p, NULL);
+                cc_compare_rows(d, p, NULL);
             else
                 caption(p->content, "gold", "Select at least one source");
             return;

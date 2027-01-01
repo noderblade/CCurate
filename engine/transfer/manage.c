@@ -465,8 +465,7 @@ int cc_manage_archive(struct cc_project *p, const char *target, int n, char **ar
             if (links) {
                 if (check_recovery)
                     fprintf(cc_output(), "recovery\t%s\n", detached ? "untracked" : "recorded");
-                if (!detached)
-                    cc_affected_links(&book, move ? to : from);
+                rc = cc_affected_links(&book, detached ? NULL : move ? to : from, err);
             }
         }
     } else if (!rc) {

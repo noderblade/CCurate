@@ -139,7 +139,7 @@ typedef int (*cc_observe_fn)(void *ctx, int fd, const char *path, const struct s
                              struct cc_error *err);
 int cc_visit_folder(int fd, const char *path, cc_observe_fn observe, void *ctx, struct cc_error *err);
 int cc_managed_tree(struct cc_book *book, int fd, const char *path, struct cc_error *err);
-void cc_affected_links(struct cc_book *book, const char *prefix);
+int cc_affected_links(struct cc_book *book, const char *prefix, struct cc_error *err);
 int cc_walk_target(struct cc_book *book, cc_observe_fn observe, void *ctx, struct cc_error *err);
 #endif
 

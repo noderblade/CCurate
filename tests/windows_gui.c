@@ -91,6 +91,65 @@ static void check_live_payload(struct catalog_view *v, const char *ledger)
     g_assert_cmpint(g_rmdir(archive_dir), ==, 0);
 }
 
+static GtkWidget *pair_control(GtkWidget *widget)
+{
+    if (GTK_IS_BUTTON(widget) && g_object_get_data(G_OBJECT(widget), "comparison"))
+        return widget;
+    for (GtkWidget *child = gtk_widget_get_first_child(widget); child;
+         child = gtk_widget_get_next_sibling(child)) {
+        GtkWidget *button = pair_control(child);
+        if (button)
+            return button;
+    }
+    return NULL;
+}
+
+static void check_compare(struct catalog_view *v, const char *file)
+{
+    g_autofree char *dir = g_path_get_dirname(file);
+    g_autofree char *other = g_build_filename(dir, "other.cci", NULL);
+    g_autofree char *saved = g_build_filename(dir, "offline.ccp", NULL);
+    reader_click(v, "Add to comparison");
+    gtk_editable_set_text(GTK_EDITABLE(v->entry), other);
+    reader_click(v, "Open catalog");
+    reader_click(v, "Add to comparison");
+    gtk_editable_set_text(GTK_EDITABLE(v->entry), saved);
+    reader_click(v, "Open project");
+    reader_click(v, "Use saved plan in comparison");
+    reader_click(v, "Compare sources");
+    g_assert_nonnull(find_control(v->body, "Compare · 2 sources    /    Saved approved project · 2 sources", FALSE));
+    g_assert_nonnull(find_control(v->body, "Pair matrix    /    Select a cell to inspect shared files", FALSE));
+    g_assert_nonnull(find_control(v->body, "Exact source combinations    /    Checked sources", FALSE));
+    GtkWidget *cell = pair_control(v->body);
+    g_assert_nonnull(cell);
+    g_signal_emit_by_name(cell, "clicked");
+    wait_reader(v);
+    g_assert_nonnull(find_control(v->body, "Matching files", FALSE));
+    reader_click(v, "Back to overlap");
+    reader_click(v, "Only these two");
+    g_assert_nonnull(find_control(v->body, "Matching files", FALSE));
+    reader_click(v, "Alias.bin");
+    g_assert_nonnull(find_control(v->body, "3 paths   ·   2 sources", FALSE));
+    g_assert_nonnull(find_control(v->body, "other", FALSE));
+    reader_click(v, "Back to groups");
+    reader_click(v, "Back to overlap");
+    reader_click(v, "All verified groups");
+    reader_click(v, "Next matches");
+    g_assert_nonnull(find_control(v->body, "101–200", FALSE));
+    reader_click(v, "Previous matches");
+    reader_click(v, "Remove source");
+    g_assert_null(find_control(v->body, "Matching files", FALSE));
+    reader_click(v, "Compare sources");
+    g_assert_nonnull(find_control(v->body, "Compare · 1 source    /    Saved approved project · 2 sources", FALSE));
+    reader_click(v, "Remove plan");
+    reader_click(v, "Compare sources");
+    g_assert_nonnull(find_control(v->body, "Compare · 1 source    /    No plan selected", FALSE));
+    reader_click(v, "Remove source");
+    g_assert_cmpuint(v->draft_sources->len, ==, 0);
+    gtk_editable_set_text(GTK_EDITABLE(v->entry), file);
+    reader_click(v, "Open catalog");
+}
+
 int main(int argc, char **argv)
 {
     g_assert_cmpint(argc, ==, 2);
@@ -107,6 +166,7 @@ int main(int argc, char **argv)
     gtk_editable_set_text(GTK_EDITABLE(v->entry), file);
     reader_click(v, "Open catalog");
     g_assert_nonnull(find_control(v->summary, "Łąka", FALSE));
+    check_compare(v, file);
     g_assert_false(gtk_widget_get_sensitive(v->refresh));
     reader_click(v, "Needs attention");
     g_assert_nonnull(find_control(v->table, "Malformed or truncated embedded fields.", FALSE));

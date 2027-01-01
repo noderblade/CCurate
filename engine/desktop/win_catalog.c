@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "win_compare.h"
 
 #if defined(G_OS_WIN32) || defined(CC_READER_GUI_TEST)
 #ifdef G_OS_WIN32
@@ -13,7 +14,7 @@ enum reader_op {
     reader_refresh_review, reader_payload, reader_payloads, reader_draft_review, reader_draft_create,
     reader_issues, reader_approval_review, reader_approval_create, reader_matches,
     reader_replacement_review, reader_replacement_create, reader_link_review, reader_link_create,
-    reader_reconcile, reader_reverify
+    reader_reconcile, reader_reverify, reader_compare
 };
 
 struct draft_link {
@@ -21,6 +22,7 @@ struct draft_link {
 };
 
 struct catalog_view {
+    struct cc_win_compare *comparison;
     GtkWidget *body, *entry, *controls, *summary, *table, *properties;
     GtkWidget *status, *spinner, *cancel, *term;
     GtkWidget *archive_root, *payload_result, *approved_project;
@@ -99,6 +101,11 @@ static void free_catalog_view(gpointer data)
 static void read_catalog(struct catalog_view *v, enum reader_op op);
 static void launch_reader(struct catalog_view *v, const char *const *args, enum reader_op op);
 
+static void launch_compare(gpointer data, const char *const *args)
+{
+    launch_reader(data, args, reader_compare);
+}
+
 static void cancel_reader(GtkWidget *button, gpointer data)
 {
     struct catalog_view *v = data;
@@ -115,6 +122,7 @@ static void reset_catalog(GtkEditable *entry, gpointer data)
     struct catalog_view *v = data;
     if (v->child)
         cancel_reader(v->cancel, v);
+    cc_win_browser(v->comparison);
     g_clear_pointer(&v->token, g_free);
     v->can_refresh = v->can_reuse = FALSE;
     gtk_check_button_set_active(GTK_CHECK_BUTTON(v->incremental), FALSE);
@@ -324,6 +332,8 @@ static void show_summary(struct catalog_view *v, char **lines)
         } else
             property(box, entry[0], entry[1]);
     }
+    if (v->token && !v->ledger)
+        cc_win_compare_offer(v->comparison, box, v->file, v->token, title, v->project);
     if (v->project && draft && unbound) {
         GtkWidget *use = action(box, "Continue open draft", "border", G_CALLBACK(draft_continue), v);
         g_object_set_data_full(G_OBJECT(use), "title", g_steal_pointer(&title), g_free);
@@ -1443,6 +1453,8 @@ static void reader_complete(GObject *source, GAsyncResult *result, gpointer data
     gtk_widget_set_sensitive(v->body, TRUE);
     gtk_widget_set_sensitive(v->cancel, FALSE);
     if (!ok || v->stopped || !g_subprocess_get_successful(child)) {
+        if (v->op == reader_compare)
+            cc_win_compare_result(v->comparison, NULL);
         if (v->op == reader_scan && !v->stopped && !error) {
             return;
         }
@@ -1493,6 +1505,10 @@ static void reader_complete(GObject *source, GAsyncResult *result, gpointer data
         size_t n = strlen(lines[i]);
         if (n && lines[i][n - 1] == '\r')
             lines[i][n - 1] = 0;
+    }
+    if (v->op == reader_compare) {
+        cc_win_compare_result(v->comparison, lines);
+        return;
     }
     if (v->op == reader_reconcile || v->op == reader_reverify) {
         comparison_page(v, lines);
@@ -2026,8 +2042,9 @@ void win_catalog_home(struct desk *d)
     g_object_set_data(G_OBJECT(open_ledger), "ledger", GINT_TO_POINTER(1));
     scan_form(v);
     draft_form(v);
-    v->controls = row(v->body, 6);
-    GtkWidget *columns = row(v->body, 12);
+    GtkWidget *browser = column(NULL, 8);
+    v->controls = row(browser, 6);
+    GtkWidget *columns = row(browser, 12);
     gtk_widget_set_vexpand(columns, TRUE);
     v->summary = column(NULL, 8);
     v->table = column(NULL, 5);
@@ -2042,6 +2059,7 @@ void win_catalog_home(struct desk *d)
     v->cancel = action(bar, "Cancel", "border", G_CALLBACK(cancel_reader), v);
     gtk_widget_set_sensitive(v->cancel, FALSE);
     gtk_widget_set_sensitive(v->controls, FALSE);
+    v->comparison = cc_win_compare_new(v->body, browser, v->status, v->reader, launch_compare, v);
     g_signal_connect(v->entry, "changed", G_CALLBACK(reset_catalog), v);
     if (d->project && *d->project && strcmp(d->project, "--smoke")) {
         gtk_editable_set_text(GTK_EDITABLE(v->entry), d->project);

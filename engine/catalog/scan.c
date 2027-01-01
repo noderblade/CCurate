@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "ccurate/root.h"
+#include "ccurate/report_text.h"
 #include "private.h"
 #include "fields.h"
 
@@ -44,7 +45,7 @@ struct scan {
     uint64_t retained, previous, end;
     uint32_t reuse_row;
     uint64_t prior_files, kept_files, kept_bytes, kept_unverified, kept_rows;
-    int64_t started, last_progress;
+    int64_t started, last_progress, last_listing;
     uint64_t hashed, reused, metadata_partial, retries;
     bool unstable;
 };
@@ -158,6 +159,36 @@ done:
 #endif
 }
 
+/* One transient display path per progress message. The catalog retains
+ * every original byte even if the bounded status line needs an ellipsis. */
+static const char *progress_path(const char *path)
+{
+    static _Thread_local char preview[720];
+    static const char digits[] = "0123456789ABCDEF";
+    bool utf8 = cc_utf8(path);
+    const unsigned char *p = (const unsigned char *)path;
+    size_t n = 0;
+    while (*p && n + 4 < sizeof(preview) - 3) {
+        unsigned char c = *p++;
+        if (c < 32 || c == 127 || c == '\\' || (c >= 128 && !utf8)) {
+            preview[n++] = '\\';
+            preview[n++] = 'x';
+            preview[n++] = digits[c >> 4];
+            preview[n++] = digits[c & 15];
+        } else {
+            preview[n++] = (char)c;
+            while ((*p & 0xc0) == 0x80 && utf8)
+                preview[n++] = (char)*p++;
+        }
+    }
+    if (*p) {
+        memcpy(preview + n, "...", 3);
+        n += 3;
+    }
+    preview[n] = 0;
+    return preview;
+}
+
 static void capture_attributes(const struct cc_builder *b, int fd, struct cc_entry *e)
 {
     /* Optional fields cannot consume space reserved for the remaining
@@ -170,7 +201,7 @@ static void capture_attributes(const struct cc_builder *b, int fd, struct cc_ent
     if (e->attribute_issue) {
         e->meta_flags |= CC_META_PARTIAL;
         cc_progress("Incomplete extended metadata for %s. File bytes are checked separately.\n",
-                    e->path ? e->path : "source entry");
+                    e->path ? progress_path(e->path) : "source entry");
     }
 }
 
@@ -213,7 +244,7 @@ static void reading(void *data, uint64_t bytes)
     }
     cc_progress("Reading %llu / %llu bytes   %.1f MiB/s   %.1fs%s   %s\n",
                 (unsigned long long)bytes, (unsigned long long)e->key.size, rate / 1048576, seconds,
-                eta, e->path ? e->path : "selected file");
+                eta, e->path ? progress_path(e->path) : "selected file");
 }
 
 /* The live names and the prior direct children have the same byte order.
@@ -260,7 +291,8 @@ static int file_read(struct scan *s, int parent, const char *name, const struct 
         e->attribute_issue = CC_ATTR_UNOBSERVED;
         e->meta_flags |= CC_META_PARTIAL;
         if (e->path) {
-            cc_progress("Unverified file %s. Open failed. %s\n", e->path, strerror(errno));
+            cc_progress("Unverified file %s. Open failed. %s\n", progress_path(e->path),
+                        strerror(errno));
         }
         return 0;
     }
@@ -278,7 +310,8 @@ static int file_read(struct scan *s, int parent, const char *name, const struct 
         e->read_issue = errno == EAGAIN || errno == EWOULDBLOCK ? CC_READ_BUSY : CC_READ_LOCK;
         e->attribute_issue = CC_ATTR_UNOBSERVED;
         if (e->path) {
-            cc_progress("Unverified file %s. Shared lock failed. %s\n", e->path, strerror(errno));
+            cc_progress("Unverified file %s. Shared lock failed. %s\n", progress_path(e->path),
+                        strerror(errno));
         }
         e->meta_flags |= CC_META_PARTIAL;
         goto done;
@@ -335,7 +368,7 @@ static int file_read(struct scan *s, int parent, const char *name, const struct 
     if (unreadable || key.size != e->key.size) {
         e->read_issue = unreadable ? CC_READ_DATA : CC_READ_LENGTH;
         if (e->path && !cc_cancelled) {
-            cc_progress("Unverified file %s. %s\n", e->path,
+            cc_progress("Unverified file %s. %s\n", progress_path(e->path),
                         *read_error.message ? read_error.message : "Unexpected file length");
         }
         goto done;
@@ -505,7 +538,7 @@ static void report_scan(struct scan *s, bool final, const char *path)
                 (unsigned long long)s->reused, (unsigned long long)s->metadata_partial,
                 (unsigned long long)s->retries, elapsed,
                 elapsed > 0 ? s->hashed / elapsed / 1048576 : 0,
-                final ? "Traversal complete. Checking inventory" : path);
+                final ? "Traversal complete. Checking inventory" : progress_path(path));
 }
 
 static void record_stat(int fd, const char *name, struct stat st, struct cc_entry *e)
@@ -570,7 +603,7 @@ static int observe(struct scan *s, int fd, const char *name, struct cc_error *er
             S_ISREG(st.st_mode) && st.st_size >= 0) {
             /* Discard the first observation completely. A retry may never
              * inherit a hash, format or attributes from the previous read. */
-            cc_progress("Changed while reading. Retrying %s\n", e.path);
+            cc_progress("Changed while reading. Retrying %s\n", progress_path(e.path));
             ++s->retries;
             char *path = e.path;
             e.path = NULL;
@@ -588,7 +621,7 @@ static int observe(struct scan *s, int fd, const char *name, struct cc_error *er
             }
         }
         if (s->unstable) {
-            cc_progress("Still changing. Pending verification for %s\n", e.path);
+            cc_progress("Still changing. Pending verification for %s\n", progress_path(e.path));
         }
         if (s->reuse_row != CC_ROW_NONE) {
             ++s->previous;
@@ -700,6 +733,26 @@ static int check_child(struct scan *s, int fd, const char *name, struct cc_error
     return 0;
 }
 
+/* A high-fanout directory can take seconds just to enumerate. Sample an
+ * included name before the sort, without making it a usable observation. */
+static void listing_progress(struct scan *s, const char *name, size_t count)
+{
+    if (!s->builder || s->check || (count > 1 && count % 256))
+        return;
+    int64_t now = monotonic();
+    if (!now || (s->last_listing && now - s->last_listing < 250000000))
+        return;
+    char *path = cc_join(s->head->rel, name);
+    if (!path)
+        return;
+    if (!cc_omitted(&s->builder->info, path)) {
+        s->last_listing = now;
+        cc_progress("Listing folder    /    %zu names seen    /    Pending    /    %s\n", count,
+                    progress_path(path));
+    }
+    free(path);
+}
+
 static int list_directory(struct scan *s, struct cc_error *err)
 {
     int fd = open_directory(s->root, s->head->rel, &s->head->expected);
@@ -742,6 +795,7 @@ static int list_directory(struct scan *s, struct cc_error *err)
             goto done;
         }
         n++;
+        listing_progress(s, d->d_name, n);
     }
     if (n > 1) {
         qsort(names, n, sizeof(*names), compare_names);

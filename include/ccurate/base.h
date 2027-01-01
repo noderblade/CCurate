@@ -146,6 +146,7 @@ struct cc_job {
     const char *review_token; /* CLI cross-process review, empty until supplied */
     FILE *output;
     FILE *exposure; /* optional private stream of every affected content key */
+    FILE *links; /* optional private stream of reviewed archive mappings */
     const char *expected;
     atomic_int *cancel;
     cc_progress_fn progress;
