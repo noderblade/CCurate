@@ -191,6 +191,7 @@ static int component(HANDLE parent, const wchar_t *name, bool folder, enum actio
                                    options, NULL, 0);
     if (status < 0) {
         ULONG code = RtlNtStatusToDosError(status);
+        SetLastError(code);
         return action == inspect && (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND)
                    ? 1 : -1;
     }
@@ -200,6 +201,7 @@ static int component(HANDLE parent, const wchar_t *name, bool folder, enum actio
             SetFileInformationByHandle(file, FileDispositionInfo, &remove, sizeof(remove));
         }
         CloseHandle(file);
+        SetLastError(ERROR_INVALID_NAME);
         return -1;
     }
     *out = file;
@@ -314,30 +316,37 @@ HANDLE cc_win_open_file(HANDLE root, const char *relative, struct cc_error *err)
     return file;
 }
 
-static int read_verified(HANDLE input, HANDLE output, const struct cc_key *expected,
+/* Only the private delete-pending handle can bypass the ordinary named
+ * file check. Its identity and link count are checked before and after. */
+static int verify_stream(HANDLE input, HANDLE output, const struct cc_key *expected,
                          struct cc_error *err)
 {
-    if (input == INVALID_HANDLE_VALUE)
-        return expected->size ? cc_fail(err, "Missing input") : 0;
     LARGE_INTEGER zero = {0}, size;
     FILE_BASIC_INFO before, after;
-    if (!suitable(input, false) || !GetFileSizeEx(input, &size) ||
-        (uint64_t)size.QuadPart != expected->size || !SetFilePointerEx(input, zero, NULL, FILE_BEGIN) ||
+    if (!GetFileSizeEx(input, &size) || !SetFilePointerEx(input, zero, NULL, FILE_BEGIN) ||
         !GetFileInformationByHandleEx(input, FileBasicInfo, &before, sizeof(before)))
-        return cc_fail(err, "File size or identity changed");
+        return cc_fail(err, "Cannot start the file read (Windows error %lu)", GetLastError());
+    if ((uint64_t)size.QuadPart != expected->size)
+        return cc_fail(err, "File length differs from the recorded size");
     EVP_MD_CTX *ctx = EVP_MD_CTX_new();
     DWORD chunk = 256 * 1024;
     unsigned char *data = malloc(chunk);
     uint64_t count = 0;
     bool ok = ctx && data && EVP_DigestInit_ex(ctx, EVP_sha512(), NULL) == 1;
+    DWORD failure = 0;
     while (ok && !cc_cancelled) {
         DWORD got = 0, sent = 0;
         ok = ReadFile(input, data, chunk, &got, NULL) != FALSE;
+        if (!ok)
+            failure = GetLastError();
         if (!ok || !got)
             break;
         ok = got <= expected->size - count && EVP_DigestUpdate(ctx, data, got) == 1;
-        if (ok && output != INVALID_HANDLE_VALUE)
+        if (ok && output != INVALID_HANDLE_VALUE) {
             ok = WriteFile(output, data, got, &sent, NULL) && got == sent;
+            if (!ok)
+                failure = GetLastError();
+        }
         count += got;
     }
     unsigned char hash[64];
@@ -350,7 +359,20 @@ static int read_verified(HANDLE input, HANDLE output, const struct cc_key *expec
          after.LastWriteTime.QuadPart == before.LastWriteTime.QuadPart;
     EVP_MD_CTX_free(ctx);
     free(data);
+    if (failure)
+        return cc_fail(err, "File I/O failed at byte %llu (Windows error %lu)",
+                       (unsigned long long)count, failure);
     return ok ? 0 : cc_fail(err, "File changed, interrupted or failed SHA-512 verification");
+}
+
+static int read_verified(HANDLE input, HANDLE output, const struct cc_key *expected,
+                         struct cc_error *err)
+{
+    if (input == INVALID_HANDLE_VALUE)
+        return expected->size ? cc_fail(err, "Missing input") : 0;
+    if (!suitable(input, false))
+        return cc_fail(err, "Expected a regular file with exactly one link");
+    return verify_stream(input, output, expected, err);
 }
 
 bool cc_win_vacant(HANDLE root, const char *path, bool folder)
@@ -414,6 +436,26 @@ static HANDLE existing_parent(HANDLE root, const char *path, wchar_t **name)
     return rc ? INVALID_HANDLE_VALUE : parent;
 }
 
+static int rename_new(HANDLE file, HANDLE parent, const wchar_t *leaf, struct cc_error *err)
+{
+    if (cc_cancelled)
+        return cc_fail(err, "Cancelled before publication");
+    DWORD n = (DWORD)(wcslen(leaf) * sizeof(*leaf));
+    DWORD bytes = sizeof(FILE_RENAME_INFORMATION) + n;
+    FILE_RENAME_INFORMATION *move = calloc(1, bytes);
+    if (!move)
+        return cc_fail(err, "Cannot allocate a rename request");
+    IO_STATUS_BLOCK result;
+    move->ReplaceIfExists = FALSE;
+    move->RootDirectory = parent;
+    move->FileNameLength = n;
+    memcpy(move->FileName, leaf, n);
+    NTSTATUS status = NtSetInformationFile(file, &result, move, bytes, FileRenameInformation);
+    free(move);
+    return status < 0 ? cc_fail(err, "Cannot publish without replacement (Windows error %lu)",
+                                RtlNtStatusToDosError(status)) : 0;
+}
+
 int cc_win_rename(HANDLE root, const char *from, const char *to,
                   const struct cc_entry *expected, bool review, struct cc_error *err)
 {
@@ -429,26 +471,7 @@ int cc_win_rename(HANDLE root, const char *from, const char *to,
     }
     if (read_verified(file, INVALID_HANDLE_VALUE, &expected->key, err))
         goto done;
-    if (review) {
-        rc = 0;
-        goto done;
-    }
-    DWORD n = (DWORD)(wcslen(next) * sizeof(wchar_t));
-    DWORD bytes = sizeof(FILE_RENAME_INFORMATION) + n;
-    FILE_RENAME_INFORMATION *move = calloc(1, bytes);
-    if (!move) {
-        cc_fail(err, "Cannot allocate a rename request");
-        goto done;
-    }
-    IO_STATUS_BLOCK result;
-    move->RootDirectory = b;
-    move->FileNameLength = n;
-    memcpy(move->FileName, next, n);
-    if (cc_cancelled || NtSetInformationFile(file, &result, move, bytes, FileRenameInformation) < 0)
-        cc_fail(err, "Cannot move this file without replacing an existing name");
-    else
-        rc = 0;
-    free(move);
+    rc = review ? 0 : rename_new(file, b, next, err);
 done:
     if (file != INVALID_HANDLE_VALUE)
         CloseHandle(file);
@@ -491,6 +514,53 @@ static BOOL disposition(HANDLE file, BOOL remove)
     return SetFileInformationByHandle(file, FileDispositionInfo, &info, sizeof(info));
 }
 
+static int apply_times(HANDLE output, const struct cc_entry *expected, struct cc_error *err)
+{
+    FILETIME created = timestamp(expected->btime_ns), modified = timestamp(expected->mtime_ns);
+    FILETIME accessed = timestamp(expected->atime_ns);
+    if (!SetFileTime(output, expected->btime_ns ? &created : NULL,
+                     expected->atime_ns ? &accessed : NULL, &modified))
+        return cc_fail(err, "Cannot apply recorded times (Windows error %lu)", GetLastError());
+    return cc_win_check_times(output, expected, err);
+}
+
+static int stage_and_publish(HANDLE output, const wchar_t *temp, HANDLE parent, const wchar_t *leaf,
+                             HANDLE input, const struct cc_entry *expected, struct cc_error *err)
+{
+    BY_HANDLE_FILE_INFORMATION opened, current;
+    if (!GetFileInformationByHandle(output, &opened))
+        return cc_fail(err, "Cannot identify temporary file (Windows error %lu)", GetLastError());
+    if ((!opened.nFileIndexLow && !opened.nFileIndexHigh) || opened.nNumberOfLinks != 1)
+        return cc_fail(err, "Temporary file requires a stable identity and exactly one link");
+    if (!disposition(output, TRUE))
+        return cc_fail(err, "Cannot protect temporary file (Windows error %lu)", GetLastError());
+    if (read_verified(input, output, &expected->key, err))
+        return -1;
+    if (!FlushFileBuffers(output))
+        return cc_fail(err, "Cannot flush temporary file (Windows error %lu)", GetLastError());
+
+    /* A pending deletion can temporarily lower the visible link count to
+     * zero. Read the same exclusive handle and leave its cleanup armed. */
+    struct cc_error reason = {0};
+    if (verify_stream(output, INVALID_HANDLE_VALUE, &expected->key, &reason))
+        return cc_fail(err, "Temporary file readback failed. %s", reason.message);
+    if (apply_times(output, expected, err))
+        return -1;
+    if (!disposition(output, FALSE))
+        return cc_fail(err, "Cannot release temporary file (Windows error %lu)", GetLastError());
+    FILE_STANDARD_INFO info;
+    if (!GetFileInformationByHandle(output, &current) ||
+        !GetFileInformationByHandleEx(output, FileStandardInfo, &info, sizeof(info)))
+        return cc_fail(err, "Cannot recheck temporary file (Windows error %lu)", GetLastError());
+    if (info.DeletePending || info.Directory || info.NumberOfLinks != 1 ||
+        (uint64_t)info.EndOfFile.QuadPart != expected->key.size ||
+        current.dwVolumeSerialNumber != opened.dwVolumeSerialNumber ||
+        current.nFileIndexLow != opened.nFileIndexLow || current.nFileIndexHigh != opened.nFileIndexHigh ||
+        !suitable(output, false) || !exact_name(output, temp))
+        return cc_fail(err, "Temporary file identity, name, size or link state changed");
+    return rename_new(output, parent, leaf, err);
+}
+
 static int publish(HANDLE parent, const wchar_t *leaf, HANDLE input,
                    const struct cc_entry *expected, struct cc_error *err)
 {
@@ -498,50 +568,27 @@ static int publish(HANDLE parent, const wchar_t *leaf, HANDLE input,
     if (cc_uuid(uuid, err))
         return -1;
     wchar_t *temp = cc_windows_path(uuid);
+    if (!temp)
+        return cc_fail(err, "Cannot allocate a temporary name");
     HANDLE output;
-    int rc = temp ? component(parent, temp, false, stage, &output) : -1;
-    free(temp);
-    if (rc)
-        return cc_fail(err, "Cannot stage a new file beside its destination");
-    DWORD n = (DWORD)(wcslen(leaf) * sizeof(wchar_t));
-    DWORD bytes = sizeof(FILE_RENAME_INFORMATION) + n;
-    FILE_RENAME_INFORMATION *rename = calloc(1, bytes);
-    IO_STATUS_BLOCK result;
-    FILETIME created = timestamp(expected->btime_ns), modified = timestamp(expected->mtime_ns);
-    FILETIME accessed = timestamp(expected->atime_ns);
-    rc = -1;
-    if (!rename || !disposition(output, TRUE))
-        cc_fail(err, "Cannot reserve a temporary output");
-    else if (read_verified(input, output, &expected->key, err) || !FlushFileBuffers(output) ||
-             read_verified(output, INVALID_HANDLE_VALUE, &expected->key, err))
-        cc_fail(err, "Temporary copy failed the independent read check");
-    else if (!SetFileTime(output, expected->btime_ns ? &created : NULL,
-                          expected->atime_ns ? &accessed : NULL, &modified))
-        cc_fail(err, "Cannot apply the recorded file times");
-    else if (cc_win_check_times(output, expected, err))
-        cc_fail(err, "Choose a volume that preserves the recorded file times at 100 ns precision");
-    else {
-        rename->ReplaceIfExists = FALSE;
-        rename->RootDirectory = parent;
-        rename->FileNameLength = n;
-        memcpy(rename->FileName, leaf, n);
-        if (cc_cancelled || !disposition(output, FALSE) ||
-            NtSetInformationFile(output, &result, rename, bytes, FileRenameInformation) < 0)
-            cc_fail(err, "Cannot publish the file. Check for an existing name");
-        else
-            rc = 0;
+    if (component(parent, temp, false, stage, &output)) {
+        DWORD code = GetLastError();
+        free(temp);
+        return cc_fail(err, "Cannot create a temporary file (Windows error %lu)", code);
     }
-    if (rc)
+    int rc = stage_and_publish(output, temp, parent, leaf, input, expected, err);
+    free(temp);
+    if (rc) {
         disposition(output, TRUE);
-    /* NTFS may restore a previous occupant's creation time on rename.
-     * Reapply the recorded times while the output is still exclusive. */
-    else if (!SetFileTime(output, expected->btime_ns ? &created : NULL,
-                          expected->atime_ns ? &accessed : NULL, &modified) ||
-             cc_win_check_times(output, expected, err))
-        rc = cc_fail(err, "File published. Verify its creation and modification times");
-    else if (!FlushFileBuffers(output))
-        rc = cc_fail(err, "File published. Synchronization needs verification");
-    free(rename);
+    } else {
+        /* NTFS may restore a previous occupant's creation time on rename.
+         * Reapply the recorded times while the output is still exclusive. */
+        struct cc_error reason = {0};
+        if (apply_times(output, expected, &reason))
+            rc = cc_fail(err, "File published. %s", reason.message);
+        else if (!FlushFileBuffers(output))
+            rc = cc_fail(err, "File published. Flush failed (Windows error %lu)", GetLastError());
+    }
     CloseHandle(output);
     return rc;
 }

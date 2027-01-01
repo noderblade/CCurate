@@ -604,7 +604,10 @@ def exercise_commands(root, bin_dir):
         key("Return")
         key("Escape")
         assert save()["ui"].getint("font") == 0
-        key("ctrl+alt+f")
+        # Open the actual top bar menu with the pointer. The filter
+        # shortcut must work immediately, before browsing installed fonts.
+        click(215, 26)
+        key("ctrl+u")
         command("xdotool", "type", "--delay", "45", "Monospace")
         key("Return")
         assert save()["ui"].getint("font") == 1

@@ -14,6 +14,26 @@ GtkWidget *put(GtkWidget *parent, GtkWidget *widget, const char *style)
     return widget;
 }
 
+/* A split can submit a fresh request in the same event that closes the
+ * last window. Keep the application and its engine alive until even those
+ * workers have returned and their main-context callbacks have finished. */
+static void background_finished(GObject *task, GParamSpec *property, gpointer data)
+{
+    (void)task;
+    (void)property;
+    g_application_release(data);
+}
+
+void cc_background(GTask *task, GTaskThreadFunc run)
+{
+    GApplication *app = g_application_get_default();
+    if (app) {
+        g_application_hold(app);
+        g_signal_connect(task, "notify::completed", G_CALLBACK(background_finished), app);
+    }
+    g_task_run_in_thread(task, run);
+}
+
 GtkWidget *row(GtkWidget *parent, int spacing)
 {
     return put(parent, gtk_box_new(GTK_ORIENTATION_HORIZONTAL, spacing), NULL);

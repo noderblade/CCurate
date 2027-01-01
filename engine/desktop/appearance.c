@@ -171,7 +171,7 @@ static void refresh_fonts(GtkWidget *button, gpointer data)
     g_weak_ref_init(ref, obj);
     gtk_label_set_text(g_object_get_data(obj, "status"), "Loading…");
     g_autoptr(GTask) task = g_task_new(NULL, cancel, fonts_done, ref);
-    g_task_run_in_thread(task, discover_fonts);
+    cc_background(task, discover_fonts);
 }
 
 static void font_filter(GtkEditable *entry, gpointer data)
@@ -193,6 +193,8 @@ static void turn_page(GtkWidget *button, gpointer data)
     else
         start += page_size;
     g_object_set_data(obj, "start", GUINT_TO_POINTER(start));
+    GtkScrolledWindow *frame = g_object_get_data(obj, "frame");
+    gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(frame), 0);
     show_fonts(GTK_LIST_BOX(data));
 }
 
@@ -276,11 +278,14 @@ static GtkWidget *font_menu(GtkWidget *box, struct desk *d)
     GtkWidget *bar = row(section, 4);
     GtkWidget *entry = input(bar, "Filter families and styles", "");
     GtkWidget *list = gtk_list_box_new();
+    gtk_widget_add_css_class(list, "typefaces");
+    gtk_accessible_update_property(GTK_ACCESSIBLE(list), GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   "Monospace families and styles", -1);
     gtk_list_box_set_activate_on_single_click(GTK_LIST_BOX(list), FALSE);
     gtk_list_box_set_placeholder(GTK_LIST_BOX(list),
                                  gtk_label_new("No matching fonts. Ctrl+U clears the filter."));
     GtkWidget *frame = scroll(section, list);
-    gtk_widget_set_size_request(frame, 260, 104);
+    gtk_widget_set_size_request(frame, 260, 135);
     g_object_set_data(G_OBJECT(list), "frame", frame);
     g_object_set_data(G_OBJECT(list), "entry", entry);
     g_object_set_data(G_OBJECT(list), "desk", d);
@@ -384,6 +389,13 @@ char *appearance_css(struct desk *d)
             ".cc .welcome button {font-size:%dpx;}",
             px(d, 14), px(d, 12), px(d, 13), px(d, 26), px(d, 48), px(d, 20), px(d, 16), px(d, 18));
     }
+    g_string_append(css, ".cc .typefaces {background:@tab;color:@fg;}"
+                         ".cc .typefaces row {padding:3px 8px;}"
+                         ".cc .typefaces row:hover {background:@hover;color:@fg;}"
+                         ".cc .typefaces row:selected {background:@hover;color:@fg;"
+                         "box-shadow:inset 4px 0 @rose;}"
+                         ".cc .typefaces row:focus-visible {outline:2px solid @blue;"
+                         "outline-offset:-2px;}");
     if (d->scale >= 250)
         g_string_append(css, ".cc .pad,.cc .card,.cc .band,.cc .side {padding:2px 3px;}"
                              ".cc button,.cc button.primary,.cc entry {padding:1px 5px;}"

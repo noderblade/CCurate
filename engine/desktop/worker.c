@@ -29,6 +29,7 @@ struct operation {
     gboolean mutation, hint, advance;
     GSubprocess *helper;
 #ifdef G_OS_UNIX
+    struct aggregate_cache *aggregate;
     int manual_fd;
     struct cc_manual_progress item;
 #endif
@@ -55,27 +56,29 @@ struct operation {
 
 #ifdef G_OS_UNIX
 static struct cc_project_cache project_cache;
+
+/* Only the UI thread takes and releases references. Each queued job holds
+ * its project cache until completion. Switching projects therefore neither
+ * waits for a merge nor reuses its temporary files in another project. */
+struct aggregate_cache {
+    GMutex lock;
+    struct cc_compare_cache results;
+};
+static struct aggregate_cache *aggregates;
+
+static void clear_aggregate(gpointer data)
+{
+    struct aggregate_cache *cache = data;
+    cc_compare_clear(&cache->results);
+    g_mutex_clear(&cache->lock);
+}
+
+static void release_aggregate(struct aggregate_cache *cache)
+{
+    if (cache)
+        g_rc_box_release_full(cache, clear_aggregate);
+}
 #endif
-
-/* A split can submit a fresh request in the same event that closes the
- * last window. Keep the application and its engine alive until even those
- * workers have returned and their main-context callbacks have finished. */
-static void background_finished(GObject *task, GParamSpec *property, gpointer data)
-{
-    (void)task;
-    (void)property;
-    g_application_release(data);
-}
-
-void cc_background(GTask *task, GTaskThreadFunc run)
-{
-    GApplication *app = g_application_get_default();
-    if (app) {
-        g_application_hold(app);
-        g_signal_connect(task, "notify::completed", G_CALLBACK(background_finished), app);
-    }
-    g_task_run_in_thread(task, run);
-}
 
 void cc_window_removed(GtkApplication *app, GtkWindow *window, gpointer data)
 {
@@ -95,6 +98,7 @@ void cc_window_removed(GtkApplication *app, GtkWindow *window, gpointer data)
 void release_project_cache(void)
 {
 #ifdef G_OS_UNIX
+    release_aggregate(g_steal_pointer(&aggregates));
     cc_project_cache_clear(&project_cache);
 #endif
 }
@@ -609,6 +613,7 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
     }
 cleanup:
 #ifdef G_OS_UNIX
+    release_aggregate(op->aggregate);
     cc_coverage_clear(op->coverage);
     cc_status_clear(&op->status_reply);
     cc_listing_clear(&op->listing);
@@ -747,18 +752,16 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
             }
             /* A restored workspace can open three views of the same data.
              * Serialize only aggregate work, never GUI or file navigation. */
-            static GMutex compare_lock;
-            static struct cc_compare_cache last;
-            if (!strcmp(op->args[1], "compare") || !strcmp(op->args[1], "capacity")) {
-                g_mutex_lock(&compare_lock);
-                job.comparisons = &last;
+            if (op->aggregate) {
+                g_mutex_lock(&op->aggregate->lock);
+                job.comparisons = &op->aggregate->results;
                 if (!strcmp(op->args[1], "capacity") ||
                     (op->args[2] && op->args[3] && !strcmp(op->args[3], "--explorer")))
                     job.overview = &op->overview;
             }
             int rc = cc_run(&job, g_strv_length(op->args), op->args, &err);
             if (job.comparisons)
-                g_mutex_unlock(&compare_lock);
+                g_mutex_unlock(&op->aggregate->lock);
             if (saved)
                 op->mask = g_bytes_new_take(saved, sizeof(*saved) + saved->rows / 8 + 1);
             if (op->exposure && !rc && (fflush(op->exposure) || fseeko(op->exposure, 0, SEEK_SET))) {
@@ -938,6 +941,15 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
             op->coverage->prior = g_bytes_get_data(saved, NULL);
         }
     }
+#ifdef G_OS_UNIX
+    if (!strcmp(argv[1], "compare") || !strcmp(argv[1], "capacity")) {
+        if (!aggregates) {
+            aggregates = g_rc_box_new0(struct aggregate_cache);
+            g_mutex_init(&aggregates->lock);
+        }
+        op->aggregate = g_rc_box_acquire(aggregates);
+    }
+#endif
     gboolean stats = !strcmp(argv[1], "scope") || op->coverage;
     gboolean folder_probe = p && !strcmp(argv[1], "list");
     gboolean report_preview = p && !strcmp(argv[1], "report") &&

@@ -658,7 +658,8 @@ emit:
         *overview = (struct cc_overview){.sources = rows, .count = count,
                                         .requested = filter ? p->count : count,
                                         .groups = all.groups, .bytes = all.bytes,
-                                        .outside = outside.bytes, .single = only.bytes,
+                                        .outside = outside.bytes,
+                                        .single = filter && count < p->count ? 0 : only.bytes,
                                         .unresolved = unresolved, .pending = pending};
         rc = 0;
         goto done;

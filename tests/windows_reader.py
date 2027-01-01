@@ -16,13 +16,15 @@ raw_path = b"Linux-\xff-\t-\n-%"
 digest = hashlib.sha512(payload).hexdigest()
 
 
-def run(binary, *args, fail=False):
+def run(binary, *args, fail=False, reason=None):
     result = subprocess.run([binary, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             check=False, timeout=30)
     assert result.returncode == int(fail), (args, result.returncode, result.stderr[-500:])
     assert b"runtime error:" not in result.stderr, result.stderr
     if fail:
         assert result.stderr
+    if reason is not None:
+        assert fail and reason in result.stderr, (args, result.stderr[-500:], result.stdout[-500:])
     return [s.split("\t") for s in result.stdout.decode("ascii").splitlines()]
 
 
@@ -536,10 +538,25 @@ def check_native_copy(reader):
         ticket = dict(run(reader, "review-copy", *first, *live))["review"]
         assert not list(target.iterdir()) and not bound.exists()
         run(reader, "execute-copy", *first[:2], other, bound, ticket, *live, fail=True)
+        # Keep the original creation time but change the path on the same
+        # volume. A sibling substituted at the old name must also invalidate
+        # the previous review even if the two creation times are identical.
+        parked = base / "Parked"
+        source.rename(parked)
+        run(reader, "review-copy", *first, *live[:-1], parked, fail=True)
+        run(reader, "--publication", pub, "review-refresh", catalog, parked, base / "changed.cci",
+            "--rehash", fail=True)
+        other.rename(source)
+        run(reader, "execute-copy", *first, ticket, *live, fail=True)
+        source.rename(other)
+        parked.rename(source)
+        assert not list(target.iterdir()) and not bound.exists()
         run(reader, "execute-copy", *first, "wrong", *live, fail=True)
         assert not bound.exists() and not list(other.iterdir()) and not list(target.iterdir())
         ticket = dict(run(reader, "review-copy", *first, *offline))["review"]
-        run(reader, "execute-copy", *first, ticket, *offline, fail=True)
+        waiting = dict(run(reader, "execute-copy", *first, ticket, *offline, fail=True,
+                           reason=b"Reconnect a verified supplier"))
+        assert waiting["waiting"] == "1" and waiting["completed"] == "1", waiting
         assert bound.is_file() and (target / "zero").read_bytes() == b""
         assert not (target / "Photos/file").exists()
         link_info = dict(run(reader, "project-info", bound))

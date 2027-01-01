@@ -133,6 +133,22 @@ static void test_cache(char *uuid)
         job.comparisons = NULL;
         job.overview = NULL;
     }
+    /* Missing indexes are distinct from unplugged drives. Never report
+     * an exclusive contribution or a complete upper bound from a subset. */
+    struct cc_overview partial = {0};
+    job.overview = &partial;
+    check(!rename("second.cci", "detached.cci"));
+    check(!run("compare", "project", "--explorer") && !*output);
+    check(partial.count == 1 && partial.requested == 2 && partial.bytes == 14);
+    check(!partial.single && !strcmp(partial.sources[0].uuid, uuid));
+    free(partial.sources);
+    partial = (struct cc_overview){0};
+    check(run("capacity", "project") < 0 && !partial.sources);
+    check(!rename("index.cci", "missing.cci"));
+    check(!run("compare", "project", "--explorer") && !*output);
+    check(!partial.count && partial.requested == 2 && !partial.sources);
+    check(!rename("missing.cci", "index.cci") && !rename("detached.cci", "second.cci"));
+    job.overview = NULL;
     check_compare(alternate, false);
     check(!run("add", "project", uuid, "input", "same"));
     check_compare(alternate, true);

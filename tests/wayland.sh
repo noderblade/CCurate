@@ -53,6 +53,12 @@ if [[ ${2:-} == --docking ]]; then
     printf 'sample\n' >"$runtime/source/original"
     "$bin/ccurate" init "$runtime/project.ccp" "Wayland project"
     "$bin/ccurate" scan "$runtime/project.ccp" "$runtime/volume.cci" "$runtime/source" "Volume" ""
+    # Exercise the menu on the native Wayland backend with a real
+    # compositor. No physical display or global keyboard injection.
+    CC_TEST_APPEARANCE=1 CC_DESKTOP_TIMEOUT=15 G_DEBUG=fatal-criticals \
+        timeout --kill-after=3s 18s "$bin/desktop-jobs" "$runtime/project.ccp" \
+        >"$runtime/appearance.log" 2>&1
+    grep -F 'Appearance opened' "$runtime/appearance.log"
     CC_TEST_DOCKS=1 CC_DESKTOP_TIMEOUT=45 G_DEBUG=fatal-criticals \
         timeout --kill-after=3s 55s "$bin/desktop-jobs" "$runtime/project.ccp" \
         >"$runtime/docking.log" 2>&1
