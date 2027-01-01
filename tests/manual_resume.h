@@ -81,7 +81,7 @@ static void check_manual_resume(struct desk *d)
     g_assert_true(cc_pause_record(args, d->snapshot, stream, TRUE, FALSE));
     g_assert_false(g_file_test(file, G_FILE_TEST_EXISTS));
     g_assert_true(cc_pause_record(args, d->snapshot, stream, FALSE, FALSE));
-    g_autofree char *updated = g_strdup_printf("project\tTest\t0\t0\t0\t%064d\n", 1);
+    g_autofree char *updated = g_strdup_printf("%064d", 1);
     cc_pause_expire(d->project, updated);
     g_assert_false(g_file_test(file, G_FILE_TEST_EXISTS));
     fclose(stream);

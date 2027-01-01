@@ -802,7 +802,7 @@ void cc_compare_rows(struct desk *d, struct page *p, char **lines)
         g_autofree char *when =
             scanned ? g_date_time_format(scanned, "%Y-%m-%d %H:%M") : g_strdup("Unknown");
         caption(legend, strcmp(s[pending], "0") ? "gold" : "sub",
-                "Full scan  %s   ·   %s   ·   %s unverified", when, *s[root] ? "online" : "offline",
+                "Full scan  %s   ·   %s   ·   %s unverified", when, connection_label(s),
                 s[pending]);
         if (n >= left && n - left < matrix_side)
             gtk_grid_attach(GTK_GRID(grid), caption(NULL, "strong", "%s", letter), n - left + 1, 0,
@@ -1222,7 +1222,7 @@ static void usage_rows(struct page *p, char **lines)
 }
 
 struct capacity_inputs {
-    GtkWidget *drive, *reserve, *records, *overhead, *binary, *result;
+    GtkWidget *drive, *reserve, *records, *overhead, *unit, *result;
     guint64 low, extra, plan;
     gboolean known;
 };
@@ -1242,6 +1242,7 @@ static GtkWidget *amount_entry(GtkWidget *line, const char *label_text, const ch
     gtk_label_set_mnemonic_widget(GTK_LABEL(title), entry);
     gtk_entry_set_input_purpose(GTK_ENTRY(entry), GTK_INPUT_PURPOSE_NUMBER);
     gtk_editable_set_width_chars(GTK_EDITABLE(entry), 10);
+    cc_field_hint(cell, entry);
     return entry;
 }
 
@@ -1284,17 +1285,22 @@ static void estimate(GtkWidget *widget, gpointer data)
     (void)widget;
     clear_box(box);
     long double drive, reserve, records, overhead;
-    if (!amount(inputs->drive, &drive) || !amount(inputs->reserve, &reserve) ||
-        !amount(inputs->records, &records) || !amount(inputs->overhead, &overhead) ||
-        reserve >= 100 || drive <= 0) {
-        caption(box, "gold",
-                "Enter a positive capacity, nonnegative allowances and a reserve below 100%%.");
+    gboolean valid_drive = amount(inputs->drive, &drive) && drive > 0;
+    gboolean valid_reserve = amount(inputs->reserve, &reserve) && reserve < 100;
+    gboolean valid_records = amount(inputs->records, &records);
+    gboolean valid_overhead = amount(inputs->overhead, &overhead);
+    cc_field_problem(inputs->drive, valid_drive ? NULL : "Enter a capacity above zero.");
+    cc_field_problem(inputs->reserve, valid_reserve ? NULL : "Use 0 to less than 100 percent.");
+    cc_field_problem(inputs->records, valid_records ? NULL : "Enter zero or more.");
+    cc_field_problem(inputs->overhead, valid_overhead ? NULL : "Enter zero or more.");
+    if (!valid_drive || !valid_reserve || !valid_records || !valid_overhead)
         return;
-    }
-    gboolean binary = gtk_check_button_get_active(GTK_CHECK_BUTTON(inputs->binary));
-    long double scale = binary ? 1073741824.L : 1e9L;
-    drive = roundl(drive * scale);
-    long double allowance = roundl(records * scale) + roundl(overhead * scale);
+    static const long double scales[] = {1e9L, 1073741824.L, 1e12L, 1099511627776.L};
+    guint unit = gtk_drop_down_get_selected(GTK_DROP_DOWN(inputs->unit));
+    if (unit >= G_N_ELEMENTS(scales))
+        return;
+    drive = roundl(drive * scales[unit]);
+    long double allowance = roundl(records * scales[unit % 2]) + roundl(overhead * scales[unit % 2]);
     long double fraction = (100.L - reserve) / 100.L;
     g_autofree char *drive_text = units(drive);
     g_autofree char *space = units(allowance);
@@ -1312,6 +1318,12 @@ static void estimate(GtkWidget *widget, gpointer data)
     caption(
         box, "sub",
         "Headroom compares drive capacity with the required capacity after reserving free space.");
+}
+
+static void change_unit(GtkDropDown *unit, GParamSpec *spec, gpointer data)
+{
+    (void)spec;
+    estimate(GTK_WIDGET(unit), data);
 }
 
 static void capacity_form(struct page *p, guint64 verified, char **lines)
@@ -1362,18 +1374,20 @@ static void capacity_form(struct page *p, guint64 verified, char **lines)
     }
     GtkWidget *line = row(form, 12);
     inputs->drive = amount_entry(line, "DRIVE CAPACITY", "500");
+    const char *sizes[] = {"GB", "GiB", "TB", "TiB", NULL};
+    inputs->unit = put(line, gtk_drop_down_new_from_strings(sizes), NULL);
+    gtk_widget_set_tooltip_text(inputs->unit, "Drive capacity unit");
+    gtk_accessible_update_property(GTK_ACCESSIBLE(inputs->unit), GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   "Drive capacity unit", -1);
     inputs->reserve = amount_entry(line, "KEEP FREE (%)", "20");
     inputs->records = amount_entry(line, "ARCHIVE RECORDS", "2");
     inputs->overhead = amount_entry(line, "OTHER OVERHEAD", "10");
-    inputs->binary = put(form,
-                         gtk_check_button_new_with_label(
-                             "Interpret drive and allowance inputs in GiB instead of GB"),
-                         NULL);
+    caption(form, "sub", "Allowances use GB for GB or TB drives and GiB for GiB or TiB drives.");
     inputs->result = column(form, 14);
     GtkWidget *entries[] = {inputs->drive, inputs->reserve, inputs->records, inputs->overhead};
     for (guint i = 0; i < G_N_ELEMENTS(entries); i++)
         g_signal_connect(entries[i], "changed", G_CALLBACK(estimate), inputs);
-    g_signal_connect(inputs->binary, "toggled", G_CALLBACK(estimate), inputs);
+    g_signal_connect(inputs->unit, "notify::selected", G_CALLBACK(change_unit), inputs);
     estimate(NULL, inputs);
     GtkWidget *notes = card(p->content, "How the estimate works");
     caption(notes, "sub",

@@ -127,10 +127,11 @@ static void release_summary(struct cc_summary *s)
 
 void cc_compare_clear(struct cc_compare_cache *cache)
 {
-    if (cache->last)
-        release_summary(cache->last->older);
-    release_summary(cache->last);
-    cache->last = NULL;
+    while (cache->last) {
+        struct cc_summary *next = cache->last->older;
+        release_summary(cache->last);
+        cache->last = next;
+    }
 }
 
 static bool same_scope(const struct cc_summary *s, struct cursor *c, size_t count)
@@ -142,6 +143,48 @@ static bool same_scope(const struct cc_summary *s, struct cursor *c, size_t coun
             strcmp(s->sources[i].token, c[i].s->info->token))
             return false;
     return true;
+}
+
+/* Keep frequently revisited small scopes without multiplying the temporary
+ * file budget for wide comparisons. The newest answer becomes the head.
+ * A caller may replace a hit after a plan change needs a fresh merge. */
+static struct cc_summary *recent(struct cc_compare_cache *cache, struct cursor *c, size_t count)
+{
+    if (!cache)
+        return NULL;
+    for (struct cc_summary **at = &cache->last; *at; at = &(*at)->older) {
+        struct cc_summary *s = *at;
+        if (same_scope(s, c, count)) {
+            *at = s->older;
+            s->older = cache->last;
+            cache->last = s;
+            return s;
+        }
+    }
+    return NULL;
+}
+
+static void remember(struct cc_compare_cache *cache, struct cc_summary *s,
+                     struct cc_summary *replaced)
+{
+    if (replaced) {
+        cache->last = replaced->older;
+        release_summary(replaced);
+    }
+    s->older = cache->last;
+    cache->last = s;
+    size_t kept = 0, wide = 0;
+    for (struct cc_summary **at = &cache->last; *at;) {
+        struct cc_summary *candidate = *at;
+        if (kept == 8 || (candidate->wide && wide == 2)) {
+            *at = candidate->older;
+            release_summary(candidate);
+        } else {
+            wide += candidate->wide != NULL;
+            ++kept;
+            at = &candidate->older;
+        }
+    }
 }
 
 /* A changed plan can reuse catalog totals. Resolve its distinct, nonempty
@@ -323,7 +366,6 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
     struct cursor *c = calloc(count + 1, sizeof(*c));
     struct cc_compare_cache *cache =
         cc_active_job && !listing && !totals ? cc_active_job->comparisons : NULL;
-    struct cc_summary *prior = cache ? cache->last : NULL;
     bool reused = false;
     struct total *pairs = NULL, *buckets = NULL, *sets = NULL;
     struct cc_sets *wide = NULL;
@@ -354,15 +396,8 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
         cc_fail(err, "Cancelled");
         goto done;
     }
-    /* Keep one alternate scope. Opening a checked pair need not evict
-     * the project overview. Both entries require current publication tokens. */
-    if (prior && !same_scope(prior, c, count) && same_scope(prior->older, c, count)) {
-        cache->last = prior->older;
-        prior->older = NULL;
-        cache->last->older = prior;
-        prior = cache->last;
-    }
-    if (same_scope(prior, c, count) && (!limit || prior->sets || prior->wide)) {
+    struct cc_summary *prior = recent(cache, c, count);
+    if (prior && (!limit || prior->sets || prior->wide)) {
         int result = coverage(p, prior, c, err);
         if (result < 0)
             goto done;
@@ -597,15 +632,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
                     snprintf(next->sources[i].uuid, 37, "%s", c[i].s->uuid);
                     memcpy(next->sources[i].token, c[i].s->info->token, 37);
                 }
-                if (same_scope(prior, c, count)) {
-                    next->older = prior->older;
-                    release_summary(prior);
-                } else if (prior) {
-                    release_summary(prior->older);
-                    prior->older = NULL;
-                    next->older = prior;
-                }
-                cache->last = next;
+                remember(cache, next, prior);
                 reused = true;
             }
         }

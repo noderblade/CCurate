@@ -18,6 +18,7 @@ trap 'rm -rf -- "$stage"' EXIT
 mkdir -p "$stage/bin" "$stage/share/glib-2.0/schemas" "$stage/share/icons"
 cp "$out/ccurate-reader.exe" "$out/ccurate-gui.exe" "$stage/bin/"
 cp engine/windows/README.md THIRD_PARTY.md "$stage/"
+cp vendor/Raven/third_party/roboto-mono/{RobotoMono-Regular-subset.ttf,LICENSE} "$stage/bin/"
 
 # Only import libraries resolved from this UCRT64 installation. The
 # Windows loader supplies system components. Read each import table once.

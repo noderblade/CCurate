@@ -501,7 +501,7 @@ struct cc_win_compare *cc_win_compare_new(GtkWidget *parent, GtkWidget *browser,
     g_object_set_data(G_OBJECT(find), "expression", c->expression);
     g_object_set_data(G_OBJECT(find), "mode", c->mode);
     g_signal_connect(c->expression, "activate", G_CALLBACK(search_clicked), c);
-    caption(controls, "sub", "With a plan, check all linked catalogs.");
+    caption(controls, "sub", "Search counts include only the checked catalogs.");
     caption(controls, "sub", "Offline only. Unsaved edits are excluded.");
     c->page.content = column(NULL, 9);
     c->scroller = scroll(c->page.box, c->page.content);
@@ -697,13 +697,17 @@ void cc_win_compare_result(struct cc_win_compare *c, char **lines)
                                                                : "Disk Usage · No plan selected");
             else if (c->step == search_rows)
                 caption(box, "strong", "Search · %s %s   /   %s", f[1], selected,
-                        c->actions.plan ? "All linked catalogs" : "Checked catalogs only");
+                        c->actions.plan && !strcmp(f[1], f[2]) ? "All linked catalogs"
+                                                                : "Checked catalogs only");
             else if (c->actions.plan)
                 caption(box, "strong", "Compare · %s %s    /    Saved %s project · %s %s",
                         f[1], selected, f[3], f[2], expected);
             else
                 caption(box, "strong", "Compare · %s %s    /    No plan selected", f[1], selected);
-            if (!strcmp(f[4], "partial"))
+            if (c->actions.plan && (c->step == search_rows || c->step == member_rows) &&
+                strcmp(f[1], f[2]))
+                caption(box, "gold", "Partial project. Counts and matches cover %s of %s sources.", f[1], f[2]);
+            else if (!strcmp(f[4], "partial"))
                 caption(box, "gold", "Partial coverage. Pending files or a required scan can change the results.");
         } else if (!strcmp(f[0], "total") && f[2]) {
             g_autofree char *amount = size_text(f[2]);
@@ -722,6 +726,6 @@ void cc_win_compare_result(struct cc_win_compare *c, char **lines)
     else
         result_rows(c, lines);
     gtk_label_set_text(GTK_LABEL(c->status), c->step == search_rows
-                       ? "Offline search. Select a verified nonempty match for all locations."
+                       ? "Offline search. Select a verified nonempty match for locations in scope."
                        : "Offline comparison. Originals and archive files were not checked.");
 }

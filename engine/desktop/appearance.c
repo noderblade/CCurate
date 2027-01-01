@@ -255,7 +255,7 @@ char *appearance_css(struct desk *d)
     if (d->family)
         g_string_append_printf(css,
                                "window.cc, .cc notebook, .cc stack, .cc *, .cc .mono, .cc .small "
-                               "{font-family:\"%s\",monospace;}",
+                               "{font-family:\"%s\",\"Roboto Mono\",monospace;}",
                                d->custom_font ? d->custom_font : families[d->family]);
     if (d->font_weight) {
         const char *style = d->font_style == PANGO_STYLE_ITALIC    ? "italic"

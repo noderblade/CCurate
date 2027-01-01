@@ -59,13 +59,37 @@ enum field {
     bound_path,
     publication_token,
     original_root,
-    partial_metadata
+    partial_metadata,
+    saved_birth,
+    observed_birth
 };
 
 static inline gboolean binding_conflict(char **source)
 {
     return source && g_strv_length(source) > bound_path &&
            !strcmp(source[binding_state], "conflict");
+}
+
+static inline const char *connection_label(char **s)
+{
+    if (!s || g_strv_length(s) <= binding_state)
+        return s && *s[root] ? "Online" : "Offline";
+    const char *state = s[binding_state];
+    if (!strcmp(state, "conflict"))
+        return "Check mount";
+    if (!strcmp(state, "ambiguous"))
+        return "Ambiguous";
+    if (!strcmp(state, "uncertain"))
+        return "Uncertain";
+    if (!strcmp(state, "missing"))
+        return "Root missing";
+    if (!strcmp(state, "inaccessible"))
+        return "Inaccessible";
+    if (!strcmp(state, "disconnected"))
+        return "Disconnected";
+    if (!strcmp(state, "reconnected"))
+        return "Reconnected";
+    return *s[root] ? "Online" : "Offline";
 }
 
 static inline const char *review_root(char **source)
@@ -88,6 +112,11 @@ struct desk {
     GtkCssProvider *style;
     char *cli, *project, *name, *dest, *selected, *selected_id, *recent, *target;
     GPtrArray *sources;
+    char source_revision[37];
+    const char *verified_revision;
+    const struct cc_status *status_reply;
+    const struct cc_binding_report *binding_reply;
+    guint mount_timer;
     GHashTable *stats, *expanded, *layouts, *searches;
     char *pending_name, *pending_layout;
     struct operation *writer;
@@ -202,6 +231,8 @@ GtkWidget *action(GtkWidget *parent, const char *title, const char *style, GCall
 void cc_initial_tooltip(GtkWidget *widget, const char *text);
 void cc_control_name(GtkWidget *control, const char *name);
 GtkWidget *input(GtkWidget *parent, const char *placeholder, const char *value);
+void cc_field_hint(GtkWidget *box, GtkWidget *entry);
+void cc_field_problem(GtkWidget *entry, const char *hint);
 GtkWidget *stretch(GtkWidget *widget);
 GtkWidget *scroll(GtkWidget *parent, GtkWidget *content);
 void cc_menu_content(GtkWidget *popover, GtkWidget *content);
@@ -263,6 +294,7 @@ void add_selected(struct page *page);
 void browse(struct page *page);
 void history(struct page *page, gboolean forward);
 void dashboard(struct page *page);
+void cc_source_mount_changed(struct page *p);
 void edit_source(struct page *page);
 void refresh_folder_controls(struct page *p, GtkWidget *parent);
 void transfer(struct page *page);

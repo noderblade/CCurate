@@ -417,7 +417,8 @@ static int payload(struct stream *s, struct cc_project *p)
     for (size_t i = 0; i < count; i++) {
         struct cc_source *a = &p->sources[i];
         if (field(s, &a->uuid) || field(s, &a->token) || field(s, &a->file) ||
-            field(s, &a->binding) || field(s, &a->label) || hints(s, a) || strlen(a->uuid) != 36 ||
+            field(s, a->saved_binding ? &a->saved_binding : &a->binding) ||
+            field(s, &a->label) || hints(s, a) || strlen(a->uuid) != 36 ||
             strlen(a->token) != 36 || *a->file != '/' || (*a->binding && *a->binding != '/'))
             return -1;
         for (size_t j = 0; j < i; ++j)

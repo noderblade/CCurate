@@ -58,6 +58,11 @@ static void claim_binding(struct cc_project *p, const struct cc_source *owner)
     for (size_t i = 0; i < p->count; i++) {
         struct cc_source *s = p->sources + i;
         if (s != owner && !strcmp(owner->binding, s->binding)) {
+            /* Distinct known volumes can take turns in one slot. */
+            if (*owner->volume && *s->volume && strcmp(owner->volume, s->volume))
+                continue;
+            free(s->saved_binding);
+            s->saved_binding = NULL;
             s->binding[0] = 0;
             s->online = false;
         }
@@ -114,6 +119,7 @@ static int detach(struct cc_project *p, size_t id, struct cc_error *err)
     free(s->token);
     free(s->file);
     free(s->uuid);
+    free(s->saved_binding);
     free(s->binding);
     if (s->catalog)
         cc_catalog_close(s->catalog);
@@ -122,6 +128,18 @@ static int detach(struct cc_project *p, size_t id, struct cc_error *err)
     memmove(s, s + 1, (p->count - id) * sizeof(*s));
     return cc_decision_prune(p, err);
 }
+static void verified_database(const char *revision, bool project)
+{
+    if (cc_active_job && cc_active_job->verification) {
+        struct cc_verification *out = cc_active_job->verification;
+        out->project = project;
+        memcpy(out->revision, revision, sizeof(out->revision));
+    } else {
+        fprintf(cc_output(), "Database verified    /    Full %s    /    Revision %s\n",
+                project ? "project" : "catalog", revision);
+    }
+}
+
 static int check_file(const char *file, struct cc_error *err)
 {
     struct cc_catalog *c = NULL;
@@ -132,13 +150,15 @@ static int check_file(const char *file, struct cc_error *err)
     int rc;
     if (!cc_catalog_open(file, &c, NULL)) {
         rc = cc_catalog_verify(c, err);
+        if (!rc)
+            verified_database(cc_catalog_info(c)->token, false);
         cc_catalog_close(c);
     } else {
         rc = cc_project_read(file, &p, err);
+        if (!rc)
+            verified_database(p.revision, true);
         cc_project_close(&p);
     }
-    if (!rc)
-        fputs("Database verified\n", cc_output());
     return rc;
 }
 static bool intersects(const char *root, const char *path)
@@ -449,17 +469,29 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
     /* Navigation and inspectors need a few pages even when the project
      * has millions of siblings. Bulk reads promote each index separately.
      * Writers and explicit validation keep their eager checks. */
-    bool browse = view && (is("status") || is("exclusions") || is("directory") ||
+    bool browse = view && (is("status") || is("check-binding") || is("exclusions") || is("directory") ||
                            is("locations") || is("plan-tree") || is("folder-nodes") ||
                            is("list") || is("live-path") || is("hex") || is("unverified") ||
                            is("originals") || is("plan") || is("plan-details") ||
                            is("usage") || is("usage-groups") || is("decisions") || is("labels"));
     if (browse ? cc_browse_sources(p, err) : cc_open_sources(p, err))
         return -1;
+    bool initial = is("scan") || is("scan-resume");
     if (cc_active_job->expected && *cc_active_job->expected &&
         strcmp(p->snapshot, cc_active_job->expected) &&
-        !(is("scan") && cc_scan_matches(cc_active_job->scan_batch, p, cc_active_job->expected)))
+        !(initial && cc_scan_matches(cc_active_job->scan_batch, p, cc_active_job->expected)))
         return cc_fail(err, "Project or catalog changed. Refresh and review the current selection");
+    if (is("check-binding") && n == 2) {
+        int id = cc_source_id(p, v[0]);
+        if (id < 0 || !p->sources[id].catalog)
+            return cc_fail(err, "Locate the catalog before checking a source");
+        char *root = realpath(v[1], NULL);
+        int rc = check_root(p, file, root, err);
+        if (!rc)
+            rc = cc_binding_review(p->sources + id, root, NULL, err);
+        free(root);
+        return rc;
+    }
     if ((is("archive-manage") && n >= 3) || (is("archive-folder") && (n == 2 || n == 3))) {
         char *target = realpath(v[0], NULL);
         int rc = check_root(p, file, target, err);
@@ -526,7 +558,7 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
             return -1;
         return cc_move_catalog(p, file, s, v[1], err);
     }
-    bool scan = is("scan") || is("refresh") || is("refresh-confirmed") || is("incremental") ||
+    bool scan = initial || is("refresh") || is("refresh-confirmed") || is("incremental") ||
                 is("execute") || is("retry");
     /* Descriptors intentionally live until the job ends, covering the
      * final atomic publication and all cleanup paths. */
@@ -552,7 +584,7 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         rc = cc_prefer_many(p, n / 3, v, err);
     else if (is("set-goal") || is("review") || is("reject") || is("tag") || is("collection"))
         rc = cc_decide(p, op, n, v, err);
-    else if ((is("scan") && n >= 4) || (is("attach") && n == 1)) {
+    else if ((initial && n >= 4) || (is("attach") && n == 1)) {
         char *path = cc_canonical(v[0]);
         if (!path)
             return cc_fail(err, "Unknown catalog directory");
@@ -576,7 +608,7 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
             if (!rc && !access(path, F_OK))
                 rc = cc_fail(err, "Catalog already exists. Attach it first");
             if (!rc)
-                rc = cc_new_source(p, path, root, n, v, &observed, err);
+                rc = cc_new_source(p, path, root, n, v, is("scan-resume"), &observed, err);
             free(root);
         }
         if (!rc)
@@ -696,7 +728,8 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         if (cc_catalog_verify(s->catalog, err) || publication(s, before_edit, err) ||
             replace(&s->label, s->info->label, err))
             return -1;
-    } else if ((is("detach") && n == 1) || (is("unbind") && n == 1) || (is("bind") && n == 2) ||
+    } else if ((is("detach") && n == 1) || (is("unbind") && n == 1) ||
+               (is("bind") && (n == 2 || n == 3)) ||
                (is("describe") && n == 3) || (is("exclude") && n == 2) ||
                (is("refresh-confirmed") && n == 1) || (is("retry") && n >= 2) ||
                (is("include") && n == 2) ||
@@ -708,15 +741,19 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         struct cc_source *s = p->sources + id;
         if (is("detach"))
             rc = detach(p, id, err);
-        else if (is("unbind"))
-            rc = replace(&s->binding, "", err);
-        else if (is("bind")) {
-            char *root = realpath(v[1], NULL);
-            rc = check_root(p, file, root, err);
+        else if (is("unbind") || is("bind")) {
+            bool bind = is("bind");
+            char *root = bind ? realpath(v[1], NULL) : NULL;
+            rc = bind ? check_root(p, file, root, err) : 0;
+            if (!rc && n == 3)
+                rc = cc_binding_review(s, root, v[2], err);
             if (!rc)
-                rc = replace(&s->binding, root, err);
-            if (!rc)
+                rc = replace(&s->binding, bind ? root : "", err);
+            if (!rc) {
+                free(s->saved_binding);
+                s->saved_binding = NULL;
                 claim_binding(p, s);
+            }
             free(root);
         } else if (!s->catalog)
             return cc_fail(err, "Locate missing catalog first");
@@ -879,7 +916,7 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
     struct cc_project p = {0};
     const char *reads[] = {
         "goal",         "coverage",        "decisions",    "members",      "labels",
-        "status",       "capacity",        "list",         "directory",    "compare",
+        "check-binding", "status",       "capacity",        "list",         "directory",    "compare",
         "plan",         "compare-archive", "plan-tree",    "plan-details", "usage",
         "usage-groups", "search",          "locations",    "scope",        "impact",
         "donors",       "exposure",        "layout-load",  "exclusions",   "content",
@@ -898,7 +935,8 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
             writer = false;
     bool view = !writer && !preview && strcmp(op, "impact") && strcmp(op, "validate");
     bool verify = !strcmp(op, "verify-migration") || !strcmp(op, "job-status");
-    struct cc_scan_batch *batch = !strcmp(op, "scan") ? cc_active_job->scan_batch : NULL;
+    bool initial = !strcmp(op, "scan") || !strcmp(op, "scan-resume");
+    struct cc_scan_batch *batch = initial ? cc_active_job->scan_batch : NULL;
     int rc = batch ? cc_scan_enter(batch, file, err)
                    : writer && hold(file, !verify, err) < 0 ? -1 : 0;
     if (!rc) {

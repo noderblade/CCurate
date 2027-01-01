@@ -1,4 +1,5 @@
 """Stop a disposable Linux copy at deterministic publication boundaries."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -72,6 +73,10 @@ ssize_t __wrap_flistxattr(int fd, char *keys, size_t length)
     struct stat s;
     const char *fault = getenv("CC_TEST_SCAN_ATTR");
     if (fault && !fstat(fd, &s) && S_ISREG(s.st_mode) && s.st_size == 17) {
+        if (!strcmp(fault, "stop-scan") || !strcmp(fault, "kill-scan")) {
+            raise(!strcmp(fault, "stop-scan") ? SIGINT : SIGKILL);
+            return 0;
+        }
         if (!strcmp(fault, "partial") || !strcmp(fault, "limit")) {
             const char names[] = "user.unavailable\0user.available";
             if (length >= sizeof(names)) {
@@ -177,6 +182,97 @@ def wrapped_cli():
                                 '-lm', '-pthread', '-o', 'interrupt']
     subprocess.run(cmd, check=True, input=wrappers.encode(), timeout=60)
     return Path('interrupt').resolve()
+
+
+def initial_resume(tool):
+    """Stop after several reads and prove the cursor follows raw names after edits."""
+    Path('resume').mkdir()
+    os.chdir('resume')
+    try:
+        root = Path('source')
+        (root / 'x').mkdir(parents=True)
+        (root / 'x!').mkdir()
+        for name in ('a', 'b', 'c', 'd', 'x/raw', 'x!/raw', 'skip'):
+            (root / name).write_bytes(name.encode())
+        (root / 'x!/stop').write_bytes(b'z' * 17)
+        run('init', 'session', 'Resume checks')
+        args = ['session', 'scan.cci', 'source', 'Library', 'Fresh', 'skip']
+        project = Path('session').read_bytes()
+
+        def stopped(verb, abrupt=False):
+            fault = 'kill-scan' if abrupt else 'stop-scan'
+            proc = subprocess.run([tool, verb, *args], env={**os.environ, 'CC_TEST_SCAN_ATTR': fault},
+                                  capture_output=True, timeout=60)
+            assert proc.returncode == (-signal.SIGKILL if abrupt else 1), proc
+            assert b'runtime error:' not in proc.stderr, proc
+            assert not Path(args[1]).exists() and project == Path('session').read_bytes()
+            return proc
+
+        first = stopped('scan')
+        if b'lacks stable root evidence' in first.stderr:
+            run('scan-resume', *args, expected=1)
+            print('Source lacks stable birth time. Unsafe checkpoint reuse rejected')
+            return
+        checkpoint, = Path().glob('.ccurate-scan-*')
+        before = checkpoint.read_bytes()
+        assert checkpoint.stat().st_mode & 0o777 == 0o600
+        run('scan-resume', *args[:-1], expected=1)
+        root.rename('original')
+        root.mkdir()
+        run('scan-resume', *args, expected=1)
+        root.rmdir()
+        Path('original').rename(root)
+        assert before == checkpoint.read_bytes()
+        corrupt = bytearray(before)
+        corrupt[-1] ^= 0x40
+        checkpoint.write_bytes(corrupt)
+        run('scan-resume', *args, expected=1)
+        assert not Path('scan.cci').exists()
+        checkpoint.write_bytes(before + b'\x02\x00')
+        (root / 'a').unlink()
+        (root / 'aa').write_bytes(b'added')
+        (root / 'x!/second').write_bytes(b'continued')
+        original = (root / 'c').stat()
+        (root / 'c').write_bytes(b'C')
+        os.utime(root / 'c', ns=(original.st_atime_ns, original.st_mtime_ns))
+        stopped('scan-resume')
+        extended = checkpoint.read_bytes()
+        assert extended.startswith(before) and len(extended) > len(before)
+        resumed = subprocess.run([binary, 'scan-resume', *args], capture_output=True, timeout=60)
+        assert resumed.returncode == 0 and b'reused=5 ' in resumed.stderr, resumed
+        assert not checkpoint.exists()
+        source = resumed.stdout.decode().strip()
+        names = {r[2]: r[-1] for r in rows('list', 'session', source, '', '0', '50')
+                 if r[1] == 'file'}
+        assert set(names) == {'aa', 'b', 'c', 'd'} and names['c'] == hashlib.sha512(b'C').hexdigest()
+        run('verify', 'scan.cci')
+        run('verify', 'session')
+        project = Path('session').read_bytes()
+        args[1] = 'second.cci'
+        stopped('scan', abrupt=True)
+        recovered = subprocess.run([binary, 'scan-resume', *args], capture_output=True, timeout=60)
+        assert recovered.returncode == 0 and b'reused=0 ' not in recovered.stderr, recovered
+        assert not list(Path().glob('.ccurate-scan-*'))
+        run('verify', 'second.cci')
+        source = recovered.stdout.decode().strip()
+        # A stable folder refresh need not replace the publication. Allow one
+        # traversal for directory atime to settle before comparing the bytes.
+        run('incremental', 'session', source, 'x')
+        before = Path('second.cci').read_bytes()
+        same = subprocess.run([binary, 'incremental', 'session', source, 'x'],
+                              capture_output=True, timeout=60, check=True)
+        assert b'Folder unchanged' in same.stderr and before == Path('second.cci').read_bytes()
+        run('incremental', 'session', source)
+        before = Path('second.cci').read_bytes()
+        full = subprocess.run([binary, 'incremental', 'session', source],
+                              capture_output=True, timeout=60, check=True)
+        after = Path('second.cci').read_bytes()
+        assert b'Retained all checked' in full.stderr and before[4096:] == after[4096:]
+        assert before[101:138] != after[101:138]
+        run('verify', 'second.cci')
+    finally:
+        os.chdir('..')
+    print('Initial scan resumed after cancellation and crash. Altered inputs rechecked')
 
 
 def interrupted_scan(tool):
@@ -407,6 +503,7 @@ if sys.platform == 'linux':
             os.chdir(work)
             os.environ['XDG_STATE_HOME'] = str(Path(work, 'state'))
             wrapped = wrapped_cli()
+            initial_resume(wrapped)
             interrupted_scan(wrapped)
             limited_refresh()
             for fault in ('linked', 'limited', 'metadata', 'permissions', 'bytes'):

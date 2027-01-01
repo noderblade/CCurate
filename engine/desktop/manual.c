@@ -6,12 +6,21 @@
 #include <unistd.h>
 #endif
 
+static const char *selected_checks(GPtrArray *pairs)
+{
+    guint first = pairs->len && !strcmp(g_ptr_array_index(pairs, 0), "--kind") ? 2 : 0;
+    if (pairs->len >= first + 2 && !strcmp(g_ptr_array_index(pairs, first), "--checks"))
+        return g_ptr_array_index(pairs, first + 1);
+    return NULL;
+}
+
 /* The tab retains the precise review request. A result stream is private to
  * one run. Neither paging nor dismissal can submit a new analysis job. */
 struct manual {
     struct page *p;
     GtkWidget *checks, *summary, *results, *controls, *pending, *marked;
     GtkWidget *filter, *paused, *back, *live, *input, *inspect;
+    GtkWidget *options, *quality[4];
     gboolean restored;
     GCancellable *reading;
     GPtrArray *pairs;
@@ -231,8 +240,10 @@ static void show_saved_scope(GtkWidget *button, gpointer data)
     guint first = button ? GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "offset")) : 0;
     clear_box(m->results);
     guint start = !strcmp(g_ptr_array_index(m->pairs, 0), "--kind") ? 2 : 0;
-    guint total = (m->pairs->len - start) / 2;
     const char *filter = start ? g_ptr_array_index(m->pairs, 1) : "all";
+    if (selected_checks(m->pairs))
+        start += 2;
+    guint total = (m->pairs->len - start) / 2;
     caption(m->results, "strong", "Paused scope    %u paths    /    type filter    %s", total,
             filter);
     GtkWidget *nav = row(m->results, 6);
@@ -496,6 +507,24 @@ static GPtrArray *selection(struct manual *m)
         g_ptr_array_add(pairs, g_strdup("--kind"));
         g_ptr_array_add(pairs, g_strdup(kinds[index]));
     }
+    if (!g_strcmp0(m->tool, "quality")) {
+        const char *const keys[] = {"dates", "fields", "embedded", "type"};
+        g_autoptr(GString) chosen = g_string_new(NULL);
+        guint count = 0;
+        for (guint i = 0; i < G_N_ELEMENTS(keys); ++i) {
+            if (gtk_check_button_get_active(GTK_CHECK_BUTTON(m->quality[i]))) {
+                if (count++)
+                    g_string_append_c(chosen, ',');
+                g_string_append(chosen, keys[i]);
+            }
+        }
+        if (!count)
+            return pairs;
+        if (count != G_N_ELEMENTS(keys)) {
+            g_ptr_array_add(pairs, g_strdup("--checks"));
+            g_ptr_array_add(pairs, g_strdup(chosen->str));
+        }
+    }
     if (gtk_check_button_get_active(GTK_CHECK_BUTTON(m->marked))) {
         if (!open_marks(m->p->desk, pairs)) {
             g_ptr_array_set_size(pairs, 0);
@@ -589,15 +618,19 @@ static void reviewed(struct desk *d, struct page *p, char **lines, const char *e
     g_autofree char *amount = size_text(result[2]);
     caption(m->summary, "strong", "%s files   ·   %s   ·   %s unverified   ·   %s offline",
             result[1], amount, result[3], result[4]);
+    const char *checks = selected_checks(m->pairs);
+    gboolean live = !quality || !checks || strstr(checks, "embedded") || strstr(checks, "type");
+    if (quality)
+        caption(m->summary, "sub", "Checks    %s", checks ? checks : "dates,fields,embedded,type");
     caption(m->summary, "sub", "%s",
-            quality ? "Uses catalog dates and up to 256 KiB of each accessible file for types and "
-                      "embedded dates."
-                    : "Reads live images, up to three video frames or PDF pages. Unsupported "
+            !live ? "Only catalog facts are needed. No file contents will be opened." :
+            quality ? "Reads up to 256 KiB from each accessible file for the selected checks." :
+                      "Reads live images, up to three video frames or PDF pages. Unsupported "
                       "inputs are reported.");
-    caption(
-        m->summary, "sub",
-        "%s nonempty verified files on connected sources. Live access is checked during the run.",
-        result[5]);
+    if (live)
+        caption(m->summary, "sub",
+                "%s nonempty verified files on connected sources. Live access is checked during the run.",
+                result[5]);
     if (strcmp(result[1], "0") && (quality || strcmp(result[5], "0"))) {
         GtkWidget *buttons = row(m->summary, 8);
         action(buttons, quality ? "Run metadata quality" : "Run similarity", "primary",
@@ -626,15 +659,19 @@ static void review(GtkWidget *button, gpointer data)
         return;
     }
     g_clear_pointer(&m->pairs, g_ptr_array_unref);
+    replace(&m->tool, g_object_get_data(G_OBJECT(button), "tool"));
     m->pairs = selection(m);
     clear_box(m->summary);
     clear_box(m->results);
-    if (!m->pairs->len ||
-        (m->pairs->len == 2 && !strcmp(g_ptr_array_index(m->pairs, 0), "--kind"))) {
-        caption(m->summary, "gold", "Select one or more sources, files or folders.");
+    guint options = (m->pairs->len && !strcmp(g_ptr_array_index(m->pairs, 0), "--kind")) ? 2 : 0;
+    if (selected_checks(m->pairs))
+        options += 2;
+    if (m->pairs->len <= options) {
+        caption(m->summary, "gold", "%s", !strcmp(m->tool, "quality") ?
+                "Select at least one check and one source, file or folder." :
+                "Select one or more sources, files or folders.");
         return;
     }
-    replace(&m->tool, g_object_get_data(G_OBJECT(button), "tool"));
     review_scope(m);
 }
 
@@ -675,7 +712,7 @@ static void scope_row(struct manual *m, char **s, gboolean active)
     GtkWidget *check = put(line, gtk_check_button_new_with_label(valid), NULL);
     gtk_check_button_set_active(GTK_CHECK_BUTTON(check), active);
     stretch(input(line, "Relative file or folder, blank for entire source", ""));
-    caption(line, *s[root] ? "sub" : "gold", "%s", *s[root] ? "Online" : "Offline");
+    caption(line, *s[root] ? "sub" : "gold", "%s", connection_label(s));
     GtkWidget *add = action(line, "Add path", "link", G_CALLBACK(add_path), m);
     g_object_set_data_full(G_OBJECT(line), "source", g_strdup(s[uuid]), g_free);
     g_object_set_data_full(G_OBJECT(add), "source", g_strdup(s[uuid]), g_free);
@@ -735,6 +772,7 @@ void cc_manual_busy(struct page *p, gboolean busy)
         gtk_widget_set_sensitive(m->controls, editable);
         gtk_widget_set_sensitive(m->paused, editable);
         gtk_widget_set_sensitive(m->filter, editable);
+        gtk_widget_set_sensitive(m->options, editable);
         gtk_widget_set_sensitive(m->marked, editable);
         gtk_widget_set_visible(m->back, m->reading || m->restored);
         gtk_widget_set_sensitive(m->back, !busy);
@@ -785,6 +823,14 @@ void cc_manual_review(struct page *p, GtkWidget *box)
     const char *kinds[] = {"All selected files", "Images", "Video containers", "PDF", NULL};
     m->filter = put(filter, gtk_drop_down_new_from_strings(kinds), NULL);
     caption(filter, "sub", "Filtered scopes omit unknown formats.");
+    m->options = row(box, 8);
+    caption(m->options, "small", "METADATA QUALITY");
+    const char *options[] = {"Modified date", "Missing fields", "Embedded dates", "File type"};
+    for (guint i = 0; i < G_N_ELEMENTS(options); ++i) {
+        GtkWidget *toggle = gtk_check_button_new_with_label(options[i]);
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(toggle), TRUE);
+        m->quality[i] = put(m->options, toggle, NULL);
+    }
     m->marked =
         put(box, gtk_check_button_new_with_label("Use marks from all open Files and Search tabs"),
             NULL);

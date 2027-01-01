@@ -59,3 +59,7 @@ Run `CC_BENCH_MANUAL=1 make check-media` to append an isolated timing trial. The
 | Metadata quality | 128.62 ms | Eight findings and zero skipped inputs |
 
 These are five-run medians from a shared Linux development host with temporary storage in memory. The images are small, closely related gradients. Natural photos, video decoding, document rendering and storage latency produce different costs. Findings cannot grant approval or change a placement.
+
+## Choosing metadata checks
+
+Select **Modified date** or **Missing fields** to check recorded timestamps or field availability offline. **Embedded dates** and **File type** require live reads. The CLI accepts `--checks dates,fields,embedded,type` or any nonempty subset after the optional `--kind` filter, before the first source/path pair. Omit the option for all checks. The review token covers this choice, so changing checks requires reviewing the scope again. Similarity rejects this option.

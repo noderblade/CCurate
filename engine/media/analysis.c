@@ -25,6 +25,7 @@ struct run {
     struct cc_source *source;
     const char *path;
     bool details, checking, rebuilding, progress;
+    unsigned checks;
     gint64 last_report;
     uint64_t resume, complete, saved_findings, saved_skipped;
     off_t committed;
@@ -108,15 +109,17 @@ static const char *extension_type(const char *path)
 
 static void quality(struct run *r, struct cc_entry *e, const char *file)
 {
-    if (e->mtime_ns <= 0 || e->mtime_ns / 1000000000 > (int64_t)time(NULL) + 86400) {
+    if ((r->checks & CC_CHECK_DATES) &&
+        (e->mtime_ns <= 0 || e->mtime_ns / 1000000000 > (int64_t)time(NULL) + 86400)) {
         g_autofree char *reason = g_strdup_printf("Modification time %" PRId64
                                                   " ns is missing, before 1970 or in the future",
                                                   e->mtime_ns);
         issue(r, e->path, reason);
     }
-    if (e->meta_flags & CC_META_PARTIAL) {
+    if ((r->checks & CC_CHECK_FIELDS) && (e->meta_flags & CC_META_PARTIAL))
         issue(r, e->path, "Some source metadata was unavailable during indexing");
-    }
+    if (!(r->checks & CC_CHECK_LIVE))
+        return;
     if (!file) {
         issue(r, e->path,
               "Content type and embedded fields unavailable. Reconnect or refresh this file");
@@ -142,7 +145,10 @@ static void quality(struct run *r, struct cc_entry *e, const char *file)
         issue(r, e->path, "No readable signature");
         return;
     }
-    cc_capture_fields(bytes, (size_t)n, (uint64_t)n == e->key.size, field_issue, r);
+    if (r->checks & CC_CHECK_EMBEDDED)
+        cc_capture_fields(bytes, (size_t)n, (uint64_t)n == e->key.size, field_issue, r);
+    if (!(r->checks & CC_CHECK_TYPE))
+        return;
     const char *actual = signature(bytes, (size_t)n);
     const char *expected = extension_type(e->path);
     g_autofree char *type = NULL, *name = NULL, *type_mime = NULL, *name_mime = NULL;
@@ -342,7 +348,8 @@ static int examine(void *context, struct cc_source *s, struct cc_entry *e, struc
         return -1;
     }
     report_item(r);
-    g_autofree char *path = s->online ? cc_join(s->binding, e->path) : NULL;
+    bool live = !r->checking || (r->checks & CC_CHECK_LIVE);
+    g_autofree char *path = live && s->online ? cc_join(s->binding, e->path) : NULL;
     g_autofree char *resolved = path ? realpath(path, NULL) : NULL;
     struct stat st;
     bool available = resolved && !strcmp(path, resolved) && !lstat(path, &st) &&
@@ -428,6 +435,9 @@ int analysis(const char *op, const char *project, int n, char **args, struct cc_
     if (cc_manual_priority(err) || cc_project_read(project, &p, err) || cc_open_sources(&p, err)) {
         goto done;
     }
+    int first = n >= 2 && !strcmp(args[0], "--kind") ? 2 : 0;
+    r.checks = n >= first + 2 && !strcmp(args[first], "--checks")
+                   ? cc_quality_checks(args[first + 1]) : CC_CHECK_ALL;
     rc = cc_manual_walk(&p, op, n, args, review, examine, &r, err);
     if (!rc) {
         rc = cc_manual_priority(err);

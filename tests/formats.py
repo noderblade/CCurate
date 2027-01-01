@@ -129,7 +129,20 @@ with tempfile.TemporaryDirectory() as temp:
     (source / 'tiff').write_bytes(exif)
     (source / 'note').write_bytes(encoded)
     (source / 'bad').write_bytes(jpeg[:-9])
-    (source / 'oversize').write_bytes(tagged_png(b'Description', b'x' * 17000))
+    (source / 'oversize').write_bytes(tagged_png(b'Description', b'x' * 65536))
+    (source / 'long').write_bytes(tagged_png(b'Description', b'x' * 17000))
+    (source / 'late').write_bytes(b'\xff\xd8' + jpeg_segment(224, bytes(60000)) * 6
+                                  + jpeg_segment(254, b'Late comment') + b'\xff\xd9')
+    (source / 'picture').write_bytes(b'GIF89a\x03\x00\x02\x00\x00\x00\x00!\xfe\x05Hello\0;')
+    (source / 'song').write_bytes(b'FORM' + struct.pack('>I', 18) + b'AIFFNAME'
+                                  + struct.pack('>I', 5) + b'Hello\0')
+
+    def atom(key, data):
+        return struct.pack('>I', len(data) + 8) + key + data
+
+    title = atom(b'\xa9nam', atom(b'data', struct.pack('>II', 1, 0) + b'Trip'))
+    (source / 'movie').write_bytes(atom(b'ftyp', b'isom' + bytes(8)) +
+                                   atom(b'moov', atom(b'meta', bytes(4) + atom(b'ilst', title))))
     tags = struct.pack('<I', 4) + b'Test' + struct.pack('<II', 1, 12) + b'ARTIST=Alice'
     (source / 'sound').write_bytes(b'fLaC\x84' + len(tags).to_bytes(3, 'big') + tags)
     os.symlink('img', source / 'shortcut')
@@ -169,6 +182,11 @@ with tempfile.TemporaryDirectory() as temp:
     assert metadata('sound')['ARTIST'][1] == 'Alice'
     assert metadata('bad')['Coverage'][0] == 'partial'
     assert 'limit' in metadata('oversize')['Coverage'][1]
+    assert metadata('long')['Coverage'][0] == 'scope' and 'Description' in metadata('long')
+    assert metadata('picture')['Comment'][1] == 'Hello'
+    assert metadata('song')['NAME'][1] == 'Hello'
+    assert metadata('movie')['Title'][1] == 'Trip'
+    assert any(v[1] == 'Late comment' for v in metadata('late').values())
     pending = run('unverified', 'p', uid, '0', '--details')
     assert {row[2] for row in pending} == {'bad', 'oversize'}, pending
     assert all(row[0] == 'metadata' for row in pending)

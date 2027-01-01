@@ -18,6 +18,19 @@ Use **Add another source** while a new catalog is being built. Each Scan tab own
 
 A failed desktop request can leave a local notice under the project's activity log directory. The private file records the requested operation, subject, start time, any sampled progress and the terminal error when available. It cannot certify completion or identify why an unobserved interruption occurred. Review **Past attempts** in Activity before retrying. An interrupted initial scan can reopen its original settings as a separate draft. Check the exclusions again. If a checked catalog already exists, use **Open catalog without scanning**. Dismissing a notice removes only that local notice.
 
+### Resume an interrupted first scan
+
+In **Activity → Past attempts**, choose **Review scan setup**. Recheck the original root, catalog file, name, comment and exclusions. Select **Resume interrupted scan**. The regular scan button explicitly starts fresh and replaces that catalog's checkpoint. Opening a notice, launching the program and attaching a drive never start work.
+
+```sh
+ccurate scan PROJECT CATALOG ROOT LABEL NOTE [EXCLUSION ...]
+ccurate scan-resume PROJECT CATALOG ROOT LABEL NOTE [EXCLUSION ...]
+```
+
+On Linux and macOS, initial scans create a private `.ccurate-scan-…` journal beside the chosen catalog when storage supports private permissions, locking and stable root evidence. Its name is derived from the canonical catalog location. The catalog file itself stays unpublished until the traversal and independent verification succeed. The journal stores completed nonempty reads in scan order, using 133 bytes plus the raw relative path per file. It flushes the first record, then every 4,096 new records or 64 MiB of newly read data, and on an orderly stop. It is removed after successful catalog publication. An abrupt shutdown can leave a separate unfinished `.new.*` staging file. Never attach that file.
+
+Resume verifies the scope, mounted root and chained record checksums, then lists the live tree again in order. Only a locked, readable, stable file with the same path, size, modification, change and birth times can reuse SHA-512. Metadata is collected again. New, changed and previously unreadable files require fresh observations. Missing names are never supplied by the journal. An incomplete final record can be retried. Corruption of a complete record stops reuse. The in-memory cursor keeps only one path and digest. An interruption within one file requires reading that file from the beginning. On a source without sufficient root evidence the scanner explains why a fresh read is necessary.
+
 ## Catalog links and relocation
 
 Use **Review other linked projects** for the last known local project paths sharing the exact UUID and catalog file. The desktop stores path hints in its private state directory. A worker reopens each project file to count dependent placements, including recorded aliases. Detached links and independent copies of the same UUID are skipped. Unavailable projects show unknown impact. There may be other projects on another computer or outside the local history.
@@ -32,7 +45,7 @@ ccurate exclusion-impact PROJECT SOURCE_UUID 'Photos/private' --projects OTHER_P
 
 ## Embedded fields and retry
 
-File Details and Preview display bounded header observations offline. During hashing the scanner samples up to 256 KiB for JPEG, TIFF, CR2, PNG, WebP, WAV and FLAC signatures. It reads supported EXIF fields, JPEG APP13 payloads, XMP packets, PNG text, RIFF information and FLAC comments when present. Header inspection does not run either manual analysis. The indexed fields are a subset of the original file. Unsupported containers, larger headers, compressed fields and malformed metadata may require separate inspection.
+File Details and Preview display bounded header observations offline. During hashing the scanner samples up to 1 MiB for JPEG, TIFF, CR2, PNG, WebP, WAV, FLAC, GIF, AVI, AIFF, MP4, MOV and M4A signatures. It reads supported EXIF fields, JPEG APP13 payloads, XMP packets, PNG text, RIFF information, FLAC comments, GIF dimensions and comments, AIFF attributes and selected QuickTime movie and iTunes text fields when present. Header inspection does not run either manual analysis. The indexed fields are a subset of the original file. Unsupported containers, larger headers, compressed fields and malformed metadata may require separate inspection.
 
 ```sh
 ccurate locations PROJECT SOURCE_UUID photos/one.jpg 0 100 --embedded
@@ -65,7 +78,7 @@ The check prints a tab-separated row containing `children`, binding evidence (`m
 
 ## Cost and verification
 
-The selected tree bounds live source access. The catalog is still an immutable publication, so the operation verifies the prior catalog and builds and checks a complete replacement alongside it. Plan for space for both files and temporary sort data. Progress counts describe the selected tree.
+The selected tree bounds live source access. An incremental folder update that retains every encoded observation and digest mapping keeps the verified catalog file in place. A repeated whole-source update still advances the scan date and publication token. It can clone an identical checked body on Linux filesystems with reflink support, otherwise it copies that body without rebuilding the indexes. Changed publications retain byte-identical compressed frame runs where possible and rebuild the affected inventory into a verified sibling. Plan for space for both files and temporary sort data. Progress counts describe the selected tree.
 
 A transient four-byte map per old row translates retained parent references and occurrence IDs. Its size at 17 million rows is about 65 MiB, in addition to the normal builder, verification and directory buffers. The old sorted SHA-512 index is merged sequentially with the new digest runs. Unchanged paths outside the selection require neither random digest lookups nor individual sort records. No older file observations are appended to the new catalog.
 

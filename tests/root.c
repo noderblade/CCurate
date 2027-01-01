@@ -1,4 +1,6 @@
 #include "ccurate/root.h"
+#include "ccurate/binding.h"
+#include "../engine/project/mounts.h"
 #include "ccurate/catalog.h"
 #include <assert.h>
 #include <fcntl.h>
@@ -87,6 +89,71 @@ static void folder_guards(void)
     puts("Scoped digest evidence, cancellation and parent swap passed");
 }
 
+static ino_t one, two;
+
+static int observe_fake(int fd, struct cc_root_hint *hint)
+{
+    struct stat st;
+    assert(!fstat(fd, &st));
+    *hint = (struct cc_root_hint){.volume = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                                  .birth_ns = st.st_ino == one || st.st_ino == two ? 123 : 456};
+    return 0;
+}
+
+static void mount_discovery(void)
+{
+    assert(!mkdir("new mount", 0700) && !mkdir("new mount/sub", 0700));
+    assert(!mkdir("clone", 0700) && !mkdir("clone/sub", 0700));
+    struct stat st;
+    assert(!stat("new mount/sub", &st));
+    one = st.st_ino;
+    assert(!stat("clone/sub", &st));
+    two = st.st_ino;
+    char *dir = realpath(".", NULL);
+    char *expected = realpath("new mount/sub", NULL);
+    assert(dir && expected);
+    struct cc_info info = {.token = "first"};
+    struct cc_source source = {.binding = "/old/mount/sub", .file = "/backup/catalog",
+                               .volume = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                               .root_birth_ns = 123, .token = "first", .info = &info};
+    struct cc_project p = {.location = "/backup/project", .sources = &source, .count = 1};
+    FILE *table = tmpfile();
+    assert(table);
+    fprintf(table, "/dev/a %s/new\\040mount ext4 rw 0 0\n", dir);
+    fprintf(table, "host:/share %s/clone nfs rw 0 0\n", dir);
+    rewind(table);
+    cc_resolve_mounts(&p, table, observe_fake);
+    assert(source.online && source.connection == CC_RECONNECTED);
+    assert(!strcmp(source.binding, expected) && !strcmp(source.saved_binding, "/old/mount/sub"));
+    free(source.binding);
+    source.binding = source.saved_binding;
+    source.saved_binding = NULL;
+    source.online = false;
+    source.connection = CC_MISSING_ROOT;
+    source.root_birth_ns = 1000000000;
+    rewind(table);
+    cc_resolve_mounts(&p, table, observe_fake);
+    assert(!source.online && !source.saved_binding);
+    source.root_birth_ns = 123;
+    p.location = expected;
+    rewind(table);
+    cc_resolve_mounts(&p, table, observe_fake);
+    assert(!source.online && source.connection == CC_AMBIGUOUS);
+    p.location = "/backup/project";
+    source.connection = CC_MISSING_ROOT;
+    assert(!fseek(table, 0, SEEK_END));
+    fprintf(table, "/dev/b %s/clone ext4 rw 0 0\n", dir);
+    rewind(table);
+    cc_resolve_mounts(&p, table, observe_fake);
+    assert(!source.online && !source.saved_binding && source.connection == CC_AMBIGUOUS);
+    fclose(table);
+    free(dir);
+    free(expected);
+    assert(!rmdir("new mount/sub") && !rmdir("new mount"));
+    assert(!rmdir("clone/sub") && !rmdir("clone"));
+    puts("Mount relocation, coarse timestamps, project overlap and clone ambiguity passed");
+}
+
 int main(void)
 {
     struct cc_root_hint empty = {0}, a = {.volume = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"};
@@ -104,6 +171,7 @@ int main(void)
 
     char temp[] = "/tmp/cc-root-XXXXXX";
     assert(mkdtemp(temp) && !chdir(temp) && !mkdir("disk", 0700));
+    mount_discovery();
     folder_guards();
     struct cc_error err = {0};
     struct cc_root_hint observed;

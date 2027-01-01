@@ -4,6 +4,7 @@
 #include "ccurate/root.h"
 #include "ccurate/report_text.h"
 #include "private.h"
+#include "checkpoint.h"
 #include "fields.h"
 
 #include <dirent.h>
@@ -321,7 +322,20 @@ static int file_read(struct scan *s, int parent, const char *name, const struct 
     uint32_t retained = CC_ROW_NONE;
     uint8_t hint = 0;
     struct cc_key key = {0};
-    if (s->old && !s->force) {
+    if (s->builder && s->builder->checkpoint) {
+        struct cc_entry prior = {0};
+        int match = cc_checkpoint_match(s->builder->checkpoint, e, &prior, err);
+        if (match < 0) {
+            rc = -1;
+            goto done;
+        }
+        if (match) {
+            key = prior.key;
+            hint = prior.format_hint;
+            cc_reuse_fields(&prior, e, fd);
+            reuse = true;
+        }
+    } else if (s->old && !s->force) {
         struct cc_entry prior = {0};
         bool mapped = s->trusted_root && !s->builder->confirmed && s->builder->sort.retained;
         int found = mapped ? prior_file(s, name, &prior, err)
@@ -646,6 +660,8 @@ static int observe(struct scan *s, int fd, const char *name, struct cc_error *er
     } else {
         rc = cc_builder_push(s->builder, &e, s->head->row, name, err);
     }
+    if (!rc && s->builder->checkpoint && e.kind == CC_FILE)
+        rc = cc_checkpoint_save(s->builder->checkpoint, &e, err);
     if (!rc) {
         s->metadata_partial += !!(e.meta_flags & CC_META_INCOMPLETE);
         report_scan(s, false, e.path);
@@ -1011,6 +1027,10 @@ int cc_scan_inventory(struct cc_builder *b, struct cc_catalog *old, bool force,
         /* Never use a cached hash to establish continuity at an uncertain root. */
         s.force |= !s.trusted_root;
     }
+    if (b->initial_file &&
+        cc_checkpoint_open(&b->checkpoint, b->initial_dir, b->initial_file, b->manifest,
+                           b->observed_root, b->resume, err))
+        return -1;
     if (old && !s.force && s.trusted_root && !b->folder && !b->confirmed) {
         cc_progress("Verifying the source catalog before reusing digests\n");
         if (cc_retain_begin(b, old, err)) {

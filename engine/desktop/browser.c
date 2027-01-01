@@ -2162,7 +2162,7 @@ static void source_labels(struct page *p, GtkWidget *cell, guint index, const ch
             g_string_append_printf(text, "%s%s", i ? " " : "   ", code);
         }
         g_autofree char *name = display_path(s[label]);
-        const char *status = binding_conflict(s) ? "Check mount" : *s[root] ? "Online" : "Offline";
+        const char *status = connection_label(s);
         g_string_append_printf(tip, "\n%s    %s    /    %s", code, name, status);
     }
     if (expected > limit) {

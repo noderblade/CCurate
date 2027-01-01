@@ -3,6 +3,7 @@
 #endif
 #include "ccurate/root.h"
 #include "private.h"
+#include "checkpoint.h"
 #include "ccurate/embedded.h"
 
 #include <errno.h>
@@ -12,6 +13,10 @@
 #include <time.h>
 #include <unistd.h>
 #include <zstd.h>
+#ifdef __linux__
+#include <linux/fs.h>
+#include <sys/ioctl.h>
+#endif
 #ifdef _WIN32
 #include <io.h>
 #endif
@@ -28,11 +33,8 @@ bool cc_omitted(const struct cc_info *info, const char *rel)
     return false;
 }
 
-static int flush_frame(struct cc_builder *b, struct cc_error *err)
+static int compress_frame(struct cc_builder *b, struct cc_error *err)
 {
-    if (!b->frame_rows) {
-        return 0;
-    }
     uint8_t d[CC_DESC], *out = malloc(b->length);
     if (!out) {
         return cc_fail(err, "Cannot allocate frame buffer");
@@ -54,6 +56,84 @@ static int flush_frame(struct cc_builder *b, struct cc_error *err)
     if (failed) {
         return cc_fail(err, "Cannot write directory frame: %s", strerror(errno));
     }
+    return 0;
+}
+
+#ifndef _WIN32
+static int copy_range(struct cc_builder *b, struct cc_catalog *old, uint64_t pos,
+                      uint64_t left, struct cc_error *err)
+{
+    uint8_t block[65536];
+    while (left) {
+        size_t n = left < sizeof(block) ? (size_t)left : sizeof(block);
+        if (cc_cancelled || cc_read_at(old->fd, block, n, pos, err) ||
+            fwrite(block, 1, n, b->dest) != n)
+            return cc_fail(err, "Cannot copy catalog frames");
+        pos += n;
+        left -= n;
+    }
+    return 0;
+}
+
+static int flush_pending(struct cc_builder *b, struct cc_error *err)
+{
+    if (b->pending_length && copy_range(b, b->sort.retained, b->pending_offset,
+                                        b->pending_length, err))
+        return -1;
+    b->pending_length = 0;
+    return 0;
+}
+
+/* Compare every encoded byte, including names, parent row IDs and optional
+ * fields. A matching compressed frame says nothing about digest identity.
+ * The separate posting map still determines which old keys can survive. */
+static int retain_frame(struct cc_builder *b, struct cc_error *err)
+{
+    struct cc_catalog *old = b->sort.retained;
+    uint64_t n = b->disk.section[CC_DATA].count;
+    if (!b->compare_frames || !old || n >= old->disk.section[CC_DATA].count)
+        return 0;
+    if (cc_frame_read(old, (uint32_t)(n * CC_FRAME), err))
+        return -1;
+    if (old->frame_size != b->length || memcmp(old->frame, b->frame, b->length))
+        return 0;
+    const uint8_t *prior = cc_page_read(old, CC_DATA, n, err);
+    if (!prior)
+        return -1;
+    off_t pos = ftello(b->dest);
+    if (pos < 0)
+        return cc_fail(err, "Cannot locate retained catalog frame");
+    uint8_t desc[CC_DESC];
+    memcpy(desc, prior, sizeof(desc));
+    cc_put64(desc, (uint64_t)pos + b->pending_length);
+    if (fwrite(desc, 1, sizeof(desc), b->desc) != sizeof(desc))
+        return cc_fail(err, "Cannot retain catalog descriptor");
+    if (!b->pending_length)
+        b->pending_offset = cc_get64(prior);
+    b->pending_length += cc_get32(prior + 12);
+    return 1;
+}
+#endif
+
+static int flush_frame(struct cc_builder *b, struct cc_error *err)
+{
+    if (!b->frame_rows)
+        return 0;
+#ifndef _WIN32
+    int retained = retain_frame(b, err);
+    if (retained < 0)
+        return -1;
+    if (!retained) {
+        b->same_body = false;
+        if (flush_pending(b, err))
+            return -1;
+    }
+    if (!retained && compress_frame(b, err))
+        return -1;
+#else
+    if (compress_frame(b, err))
+        return -1;
+#endif
     b->disk.section[CC_DATA].count++;
     b->frame_rows = 0;
     b->length = 4 * CC_FRAME;
@@ -171,6 +251,8 @@ int cc_retain_begin(struct cc_builder *b, struct cc_catalog *old, struct cc_erro
 int cc_retain_row(struct cc_builder *b, const struct cc_entry *e, uint32_t parent,
                   struct cc_error *err)
 {
+    if (e->row != b->info.rows && e->verified && e->key.size)
+        b->same_body = false;
     b->sort.positions[e->row] = (uint32_t)b->info.rows;
     return push_row(b, e, parent, e->path, false, err);
 }
@@ -238,22 +320,32 @@ int cc_catalog_start(struct cc_builder *b, uint8_t *header, struct cc_error *err
 }
 
 #ifndef _WIN32
-/* Description edits keep compressed rows and logical index addresses
- * intact. Only absolute frame offsets, publication tags and checksums move.
- * No source access, random digest gather or sort pass is necessary. */
-static int copy_frames(struct cc_builder *b, struct cc_catalog *old, struct cc_error *err)
+/* A repeated full scan still advances the date and token. Preserve the
+ * page generation tag only when every row and digest reference is identical.
+ * Linux can clone the already verified file before replacing its manifest. */
+static int repeat_inventory(struct cc_builder *b, struct cc_catalog *old, struct cc_error *err)
 {
-    uint8_t block[65536];
-    uint64_t pos = CC_PAGE + old->disk.strings;
-    while (pos < old->disk.end_frames) {
-        uint64_t left = old->disk.end_frames - pos;
-        size_t n = left < sizeof(block) ? (size_t)left : sizeof(block);
-        if (cc_cancelled || cc_read_at(old->fd, block, n, pos, err) ||
-            fwrite(block, 1, n, b->dest) != n) {
-            return cc_fail(err, "Cannot copy catalog frames");
-        }
-        pos += n;
-    }
+    struct stat st;
+    uint8_t header[CC_PAGE];
+    if (fstat(old->fd, &st) || cc_read_at(old->fd, header, sizeof(header), 0, err) ||
+        fflush(b->dest))
+        return cc_fail(err, "Cannot read the unchanged inventory");
+    bool cloned = false;
+#if defined(__linux__) && defined(FICLONE)
+    cloned = ioctl(fileno(b->dest), FICLONE, old->fd) == 0;
+#endif
+    if (!cloned && (fseeko(b->dest, 0, SEEK_SET) ||
+                    copy_range(b, old, 0, (uint64_t)st.st_size, err)))
+        return cc_fail(err, "Cannot retain the previous inventory");
+    memcpy(header + 101, b->info.token, 37);
+    cc_put64(header + 208, (uint64_t)b->info.scanned);
+    memset(header + CC_WIN_BINDING, 0, CC_WIN_BINDING_BYTES);
+    if (cc_cancelled || fseeko(b->dest, 0, SEEK_SET) ||
+        cc_page_write(b->dest, header, 0, 0, old->disk.tag, err) ||
+        fflush(b->dest) || fsync(fileno(b->dest)))
+        return cc_fail(err, "Cannot publish the updated scan date");
+    cc_progress("Retained all checked catalog rows and indexes%s\n",
+                cloned ? " using a filesystem clone" : "");
     return 0;
 }
 
@@ -443,8 +535,14 @@ static int publish(const char *file, struct cc_builder *b, struct cc_catalog *ol
     if (cc_catalog_start(b, header, err)) {
         goto done;
     }
+    if (b->initial_file) {
+        b->initial_dir = dir;
+        b->manifest = header + 288;
+    }
     if (mode == build_description) {
-        if (copy_frames(b, old, err) || cc_catalog_finish(b, header, old, err)) {
+        uint64_t start = CC_PAGE + old->disk.strings;
+        if (copy_range(b, old, start, old->disk.end_frames - start, err) ||
+            cc_catalog_finish(b, header, old, err)) {
             goto done;
         }
     } else {
@@ -455,9 +553,33 @@ static int publish(const char *file, struct cc_builder *b, struct cc_catalog *ol
             cc_fail(err, "Cannot allocate catalog scratch");
             goto done;
         }
+        if (old && mode == build_scan && !force && !b->confirmed) {
+            uint8_t text[32];
+            b->compare_frames = true;
+            b->same_body = old->disk.strings == b->disk.strings &&
+                           !cc_sha256(old->strings, old->disk.strings, text) &&
+                           !memcmp(text, header + 288, sizeof(text));
+        }
         if ((mode == build_filter ? filter_rows(b, old, omit, err)
                                   : cc_enumerate(b, old, force, err)) ||
-            cc_catalog_finish(b, header, NULL, err)) {
+            flush_frame(b, err))
+            goto done;
+        if (b->same_body && b->sort.retained && !b->sort.total && b->info.rows == old->info.rows) {
+            if (b->folder) {
+                struct stat prior, live;
+                if (cc_cancelled || fstat(old->fd, &prior) || lstat(file, &live) ||
+                    !cc_stat_unchanged(&prior, &live)) {
+                    cc_fail(err, "Folder update cancelled or catalog replaced");
+                    goto done;
+                }
+                rc = cc_check_source(b, err);
+                if (!rc)
+                    cc_progress("Folder unchanged. Retained the checked catalog publication\n");
+                goto done;
+            }
+            if (repeat_inventory(b, old, err))
+                goto done;
+        } else if (flush_pending(b, err) || cc_catalog_finish(b, header, NULL, err)) {
             goto done;
         }
     }
@@ -509,6 +631,7 @@ static int publish(const char *file, struct cc_builder *b, struct cc_catalog *ol
     }
     rc = 0;
 done:
+    cc_checkpoint_close(b->checkpoint, !rc);
     if (b->guarded && mode == build_scan) {
         close(b->source_fd);
     }
@@ -553,6 +676,25 @@ static bool uuid_filename(const char *file, char id[37])
     memcpy(id, base, 36);
     id[36] = 0;
     return true;
+}
+
+int cc_scan_initial(const char *file, const char *root, const char *label, const char *note,
+                    const char *const *exclude, size_t n, bool resume,
+                    struct cc_root_hint *observed, struct cc_error *err)
+{
+    struct cc_builder b = {.initial_file = file, .observed_root = observed, .resume = resume};
+    struct stat st;
+    if (!lstat(file, &st) || errno != ENOENT)
+        return cc_fail(err, "Choose an unused catalog location");
+    if (!uuid_filename(file, b.info.uuid) && cc_uuid(b.info.uuid, err))
+        return -1;
+    b.info.root = root;
+    b.info.label = label;
+    b.info.note = note;
+    b.info.exclude = exclude;
+    b.info.n_exclude = n;
+    b.info.scanned = time(NULL);
+    return publish(file, &b, NULL, build_scan, NULL, true, err);
 }
 
 int cc_scan_guarded(const char *file, const char *root, const char *label, const char *note,

@@ -4,10 +4,12 @@
 
 static void verify_result(struct desk *d, struct page *p, char **lines, const char *error)
 {
-    (void)lines;
     GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
     clear_box(box);
     caption(box, error ? "gold" : "mint", "%s", error ? error : "Project database verified");
+    (void)lines;
+    if (!error && d->verified_revision)
+        caption(box, "mono", "Full project    /    Revision %s", d->verified_revision);
     caption(box, "mono", "%s", d->project);
     caption(box, "sub",
             "Checks project integrity only. Verify each catalog and the migration separately.");
@@ -683,18 +685,33 @@ static void restore_check(GtkWidget *button, gpointer data)
     const char *from = gtk_editable_get_text(GTK_EDITABLE(p->entry));
     const char *id = gtk_editable_get_text(g_object_get_data(G_OBJECT(p->box), "source"));
     const char *to = gtk_editable_get_text(g_object_get_data(G_OBJECT(p->box), "to"));
-    if (!g_path_is_absolute(from) || !g_path_is_absolute(to) || !g_uuid_string_is_valid(id)) {
-        message(p->desk, "Select both locations and enter a valid source UUID");
+    GtkWidget *source = g_object_get_data(G_OBJECT(p->box), "source");
+    GtkWidget *folder = g_object_get_data(G_OBJECT(p->box), "to");
+    GtkWidget *branch = g_object_get_data(G_OBJECT(p->box), "subtree");
+    const char *subtree = restore_path(p);
+    g_auto(GStrv) parts = g_strsplit(subtree, "/", -1);
+    gboolean invalid = FALSE;
+    for (guint i = 0; parts[i]; i++)
+        invalid |= !*parts[i] || !strcmp(parts[i], ".") || !strcmp(parts[i], "..");
+    cc_field_problem(p->entry, g_path_is_absolute(from) ? NULL : "Choose an absolute archive path.");
+    cc_field_problem(source, g_uuid_string_is_valid(id) ? NULL :
+                             "Select an original above or enter its full source UUID.");
+    cc_field_problem(branch, invalid ? "Use a relative path without empty, . or .. components." : NULL);
+    cc_field_problem(folder, g_path_is_absolute(to) ? NULL : "Choose an absolute restore path.");
+    GtkWidget *first = !g_path_is_absolute(from) ? p->entry : !g_uuid_string_is_valid(id) ?
+                        source : invalid ? branch : !g_path_is_absolute(to) ? folder : NULL;
+    if (first) {
+        gtk_widget_grab_focus(first);
         return;
     }
     g_object_set_data_full(G_OBJECT(p->box), "archive-checked", g_strdup(from), g_free);
     g_object_set_data_full(G_OBJECT(p->box), "source-checked", g_strdup(id), g_free);
     g_object_set_data_full(G_OBJECT(p->box), "to-checked", g_strdup(to), g_free);
     if (!cc_separate_destination(p->desk, to, TRUE)) {
-        message(p->desk, "Choose a restore folder separate from every project source.");
+        cc_field_problem(folder, "Choose a restore folder separate from every project source.");
+        gtk_widget_grab_focus(folder);
         return;
     }
-    const char *subtree = restore_path(p);
     g_object_set_data_full(G_OBJECT(p->box), "subtree-checked", g_strdup(subtree), g_free);
     clear_box(g_object_get_data(G_OBJECT(p->box), "report"));
     request(p->desk, p, restore_ready, "restore-check", from, id, to, *subtree ? subtree : NULL,
@@ -1082,6 +1099,7 @@ void transfer(struct page *p)
         GtkWidget *line = row(box, 6);
         p->entry = input(line, "Archive root", d->target);
         choose(line, p->entry, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
+        cc_field_hint(box, p->entry);
         inventory_button(box, p);
         cc_index_controls(box, p);
         if (d->project && *d->project) {
@@ -1117,16 +1135,19 @@ void transfer(struct page *p)
 #endif
         caption(box, "small", "RESTORE ONE SOURCE    /    SEPARATE WORKING FOLDER");
         GtkWidget *source = input(box, "Source UUID or select an original above", NULL);
+        cc_field_hint(box, source);
         GtkWidget *raw = row(box, 6);
         caption(raw, "gold", "Escaped name. Original bytes will be restored.");
         action(raw, "Clear selection", "link", G_CALLBACK(clear_restore_selection), p);
         gtk_widget_set_visible(raw, FALSE);
         g_object_set_data(G_OBJECT(p->box), "raw-notice", raw);
         GtkWidget *subtree = input(box, "Optional original path or subtree to restore", NULL);
+        cc_field_hint(box, subtree);
         g_object_set_data(G_OBJECT(p->box), "subtree", subtree);
         line = row(box, 6);
         GtkWidget *to = input(line, "Restore folder", NULL);
         choose(line, to, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
+        cc_field_hint(box, to);
         g_object_set_data(G_OBJECT(p->box), "source", source);
         g_object_set_data(G_OBJECT(p->box), "to", to);
         g_signal_connect(source, "changed", G_CALLBACK(restore_edited), p);

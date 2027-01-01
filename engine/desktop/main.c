@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "ccurate/status.h"
 #include "folder_picker.h"
 #include "file_legend.h"
 #include "attempts.h"
@@ -1162,8 +1163,7 @@ static void explorer(struct desk *d)
                 missing    ? "Missing"
                 : conflict ? "Check mount"
                 : stale    ? "Changed"
-                : *s[root] ? "Online"
-                           : "Offline");
+                : connection_label(s));
         GtkWidget *details = column(NULL, 1);
         gtk_expander_set_child(GTK_EXPANDER(expander), details);
         gtk_expander_set_expanded(GTK_EXPANDER(expander),
@@ -1226,8 +1226,11 @@ static void source_attention(struct desk *d)
         const char *reason = NULL;
         if (s[field_count] && !strcmp(s[field_count], "missing")) {
             reason = "Locate catalog";
-        } else if (binding_conflict(s)) {
-            reason = "Check mount";
+        } else if (n > binding_state &&
+                   (binding_conflict(s) || !strcmp(s[binding_state], "ambiguous") ||
+                    !strcmp(s[binding_state], "inaccessible") ||
+                    !strcmp(s[binding_state], "missing"))) {
+            reason = connection_label(s);
         } else if (s[field_count] && !strcmp(s[field_count], "changed")) {
             reason = "Catalog changed";
         } else if (n > scan_timestamp && !strcmp(s[scan_timestamp], "0")) {
@@ -1334,6 +1337,53 @@ static void storage_totals(struct desk *d)
     }
 }
 
+/* Older widgets still use display strings. Only the desktop performs this
+ * conversion. Raw paths never pass through an escaped text protocol. */
+static void apply_sources(struct desk *d, const struct cc_status *state)
+{
+    g_ptr_array_set_size(d->sources, 0);
+    d->unavailable = FALSE;
+    for (size_t i = 0; i < state->count; i++) {
+        const struct cc_source_status *src = &state->sources[i];
+        char **s = g_new0(char *, observed_birth + 2);
+        s[kind] = g_strdup("source");
+        s[uuid] = g_strdup(src->uuid);
+        s[label] = g_strdup(src->label);
+        s[root] = g_strdup(src->live);
+        s[catalog] = g_strdup(src->file);
+        s[n_files] = g_strdup_printf("%" G_GUINT64_FORMAT, (guint64)src->files);
+        s[groups] = g_strdup_printf("%" G_GUINT64_FORMAT, (guint64)src->groups);
+        s[logical] = g_strdup_printf("%" G_GUINT64_FORMAT, (guint64)src->logical);
+        s[distinct] = g_strdup_printf("%" G_GUINT64_FORMAT, (guint64)src->distinct);
+        s[pending] = g_strdup_printf("%" G_GUINT64_FORMAT, (guint64)src->pending);
+        s[catalog_size] = g_strdup_printf("%" G_GUINT64_FORMAT, (guint64)src->bytes);
+        s[note] = g_strdup(src->note);
+        s[n_dirs] = g_strdup_printf("%" G_GUINT64_FORMAT, (guint64)src->dirs);
+        s[field_count] = g_strdup(src->missing ? "missing" : src->changed ? "changed" : "current");
+        if (src->missing) {
+            d->unavailable = TRUE;
+            g_ptr_array_add(d->sources, s);
+            continue;
+        }
+        s[scan_timestamp] = g_strdup_printf("%" G_GINT64_FORMAT, (gint64)src->scanned);
+        s[empty_files] = g_strdup_printf("%" G_GUINT64_FORMAT, (guint64)src->empty);
+#ifdef G_OS_UNIX
+        s[binding_state] = g_strdup(cc_connection_name(src->connection));
+#else
+        s[binding_state] = g_strdup("offline");
+#endif
+        s[expected_volume] = g_strdup(src->expected.volume);
+        s[observed_volume] = g_strdup(src->observed.volume);
+        s[bound_path] = g_strdup(src->saved);
+        s[publication_token] = g_strdup(src->token);
+        s[original_root] = g_strdup(src->original);
+        s[partial_metadata] = g_strdup_printf("%" G_GUINT64_FORMAT, (guint64)src->incomplete);
+        s[saved_birth] = g_strdup_printf("%" G_GINT64_FORMAT, (gint64)src->expected.birth_ns);
+        s[observed_birth] = g_strdup_printf("%" G_GINT64_FORMAT, (gint64)src->observed.birth_ns);
+        g_ptr_array_add(d->sources, s);
+    }
+}
+
 static void status_done(struct desk *d, struct page *p, char **lines, const char *error)
 {
     (void)p;
@@ -1343,34 +1393,22 @@ static void status_done(struct desk *d, struct page *p, char **lines, const char
         update_project(d);
         return;
     }
-    if (error || !lines[0]) {
-        if (d->restoring) {
-            opening_failed(d, error);
-        }
-        return;
-    }
-    g_auto(GStrv) head = fields(lines[0], 5);
-    if (!head || strcmp(head[0], "project")) {
-        message(d, "Could not read project status");
+    (void)lines;
+    const struct cc_status *state = d->status_reply;
+    if (error || !state) {
+        if (d->restoring)
+            opening_failed(d, error ? error : "Could not read project status");
         return;
     }
     /* A closed view retained for undo belongs to its original revision. */
     forget_layout(d);
-    replace(&d->name, head[1]);
-    g_strlcpy(d->snapshot, head[5] ? head[5] : "", sizeof(d->snapshot));
-    d->approved = atoi(head[2]);
-    d->placements = g_ascii_strtoull(head[3], NULL, 10);
-    d->planned = g_ascii_strtoull(head[4], NULL, 10);
-    g_ptr_array_set_size(d->sources, 0);
-    d->unavailable = FALSE;
-    for (int i = 1; lines[i]; i++) {
-        g_auto(GStrv) s = fields(lines[i], field_count);
-        if (s && !strcmp(s[0], "source")) {
-            if (s[field_count] && !strcmp(s[field_count], "missing"))
-                d->unavailable = TRUE;
-            g_ptr_array_add(d->sources, g_steal_pointer(&s));
-        }
-    }
+    replace(&d->name, state->name);
+    memcpy(d->source_revision, state->revision, sizeof(d->source_revision));
+    g_strlcpy(d->snapshot, state->snapshot, sizeof(d->snapshot));
+    d->approved = state->approved;
+    d->placements = state->placements;
+    d->planned = state->planned;
+    apply_sources(d, state);
     storage_totals(d);
     cc_review_synced(d);
     cc_remember_catalog_links(d);
@@ -3915,10 +3953,92 @@ static gboolean smoke_done(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
+/* Mount notifications can arrive in bursts. Refresh only source indicators
+ * when a binding changed. Leave pending edits, analysis and copy controls
+ * untouched. The engine rejects older reviews against the new snapshot. */
+static void mounts_observed(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    (void)p;
+    (void)lines;
+    const struct cc_status *state = d->status_reply;
+    if (error || !state || d->busy || d->loading || d->closing || d->restoring ||
+        strcmp(d->source_revision, state->revision) || state->count != d->sources->len ||
+        !strcmp(state->snapshot, d->snapshot))
+        return;
+    gboolean changed_mount = FALSE;
+    for (size_t i = 0; i < state->count; ++i) {
+        const struct cc_source_status *src = &state->sources[i];
+        char **s = g_ptr_array_index(d->sources, i);
+        if (g_strcmp0(s[uuid], src->uuid))
+            return;
+        if (src->missing && !g_strcmp0(s[field_count], "missing"))
+            continue;
+        if (src->missing || g_strv_length(s) <= publication_token ||
+            g_strcmp0(s[publication_token], src->token))
+            return;
+        changed_mount |= g_strcmp0(s[root], src->live) ||
+                         g_strcmp0(s[observed_volume], src->observed.volume);
+#ifdef G_OS_UNIX
+        changed_mount |= g_strcmp0(s[binding_state], cc_connection_name(src->connection));
+#endif
+    }
+    if (!changed_mount)
+        return;
+    /* Do not replace the reviewed snapshot from an external project writer. */
+    if (strcmp(d->name, state->name) || d->placements != state->placements ||
+        d->approved != state->approved || d->planned != state->planned)
+        return;
+    g_strlcpy(d->snapshot, state->snapshot, sizeof(d->snapshot));
+    apply_sources(d, state);
+    source_attention(d);
+    explorer(d);
+    for (int i = 0; i < d->n_groups; ++i) {
+        GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
+        for (int j = 0; j < gtk_notebook_get_n_pages(book); ++j) {
+            GtkWidget *w = gtk_notebook_get_nth_page(book, j);
+            struct page *tab = g_object_get_data(G_OBJECT(w), "page");
+            g_object_set_data(G_OBJECT(w), "checked-target", NULL);
+            if (tab && tab->type == source_details)
+                render(tab);
+            if (tab && tab->type == scan && lookup(d, tab->id))
+                cc_source_mount_changed(tab);
+        }
+    }
+    message(d, "Source connection changed. Review the current roots before continuing.");
+}
+
+static gboolean observe_mounts(gpointer data)
+{
+    struct desk *d = data;
+    if (d->stopped || d->closing || !d->project || !*d->project) {
+        d->mount_timer = 0;
+        return G_SOURCE_REMOVE;
+    }
+    if (d->loading || d->busy || d->restoring)
+        return G_SOURCE_CONTINUE;
+    d->mount_timer = 0;
+    request(d, NULL, mounts_observed, "status", d->project, NULL);
+    return G_SOURCE_REMOVE;
+}
+
+static void mount_changed(GVolumeMonitor *monitor, GMount *mount, gpointer data)
+{
+    (void)monitor;
+    (void)mount;
+    struct desk *d = g_object_get_data(G_OBJECT(data), "mount-desk");
+    if (d && !d->stopped && d->project && *d->project && !d->mount_timer)
+        d->mount_timer = g_timeout_add(400, observe_mounts, d);
+}
+
 static void activate(GtkApplication *app, gpointer data)
 {
     struct desk *d = data;
     GtkWidget *win = d->window = gtk_application_window_new(app);
+    GVolumeMonitor *mounts = g_volume_monitor_get();
+    g_object_set_data_full(G_OBJECT(win), "source-mounts", mounts, g_object_unref);
+    g_object_set_data(G_OBJECT(win), "mount-desk", d);
+    g_signal_connect_object(mounts, "mount-added", G_CALLBACK(mount_changed), win, 0);
+    g_signal_connect_object(mounts, "mount-removed", G_CALLBACK(mount_changed), win, 0);
     GListModel *monitors = gdk_display_get_monitors(gtk_widget_get_display(win));
     g_signal_connect(monitors, "items-changed", G_CALLBACK(monitors_changed), d);
     gtk_window_set_title(GTK_WINDOW(win), "CCurate");
@@ -4043,6 +4163,27 @@ static void activate(GtkApplication *app, gpointer data)
     gtk_window_present(GTK_WINDOW(win));
 }
 
+#ifdef __linux__
+#include <fontconfig/fontconfig.h>
+#endif
+
+static void register_font(const char *folder)
+{
+    const char *name = "RobotoMono-Regular-subset.ttf";
+    g_autofree char *file = g_build_filename(folder, name, NULL);
+    if (!g_file_test(file, G_FILE_TEST_IS_REGULAR)) {
+        g_free(file);
+        file = g_build_filename(folder, "..", "share", "ccurate", name, NULL);
+        if (!g_file_test(file, G_FILE_TEST_IS_REGULAR))
+            return;
+    }
+#ifdef __linux__
+    FcConfigAppFontAddFile(NULL, (const FcChar8 *)file);
+#elif PANGO_VERSION_CHECK(1, 56, 0)
+    pango_font_map_add_font_file(pango_cairo_font_map_get_default(), file, NULL);
+#endif
+}
+
 int main(int argc, char **argv)
 {
 #ifdef G_OS_WIN32
@@ -4060,6 +4201,7 @@ int main(int argc, char **argv)
     if (!path)
         path = g_find_program_in_path(argv[0]);
     g_autofree char *folder = g_path_get_dirname(path ? path : argv[0]);
+    register_font(folder);
     g_autofree char *settings = g_build_filename(g_get_user_config_dir(), "ccurate", NULL);
     g_mkdir_with_parents(settings, 0700);
     desk.recent = g_build_filename(settings, "last-project", NULL);

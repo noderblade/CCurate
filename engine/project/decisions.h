@@ -10,5 +10,6 @@ bool cc_has_decision(const struct cc_project *p, const struct cc_decision *key);
 int cc_current_decision(struct cc_project *p, const struct cc_decision *d, struct cc_error *err);
 int cc_set_decision(struct cc_project *p, const char *op, size_t source, struct cc_entry *e,
                     int n, char **args, struct cc_error *err);
+int cc_coverage(struct cc_project *p, const char *goal, int n, char **args, struct cc_error *err);
 int cc_set_goal(struct cc_project *p, const char *goal, struct cc_error *err);
 #endif

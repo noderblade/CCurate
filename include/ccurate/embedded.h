@@ -18,7 +18,7 @@ enum cc_header_issue {
     CC_HEADER_READ, CC_HEADER_UNSUPPORTED
 };
 
-enum { CC_TAG_BYTES = 16384, CC_TAG_COUNT = 64 };
+enum { CC_TAG_BYTES = 65535, CC_TAG_COUNT = 256 };
 struct cc_field {
     const uint8_t *name, *data;
     enum cc_field_type type;

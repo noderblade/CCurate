@@ -91,6 +91,15 @@ struct cc_builder {
     uint32_t length, frame_rows;
     uint8_t first_name[CC_PREFIX];
     bool confirmed;
+    /* Consecutive exact repeats can retain the original compressed range. */
+    bool compare_frames, same_body;
+    uint64_t pending_offset, pending_length;
+    /* Borrowed only for the lifetime of an initial source publication. */
+    const char *initial_file;
+    int initial_dir;
+    const uint8_t *manifest;
+    bool resume;
+    struct cc_checkpoint *checkpoint;
     const struct cc_root_hint *expected_root;
     struct cc_root_hint *observed_root;
     struct cc_update *updates;

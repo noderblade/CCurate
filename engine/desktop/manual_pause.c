@@ -76,14 +76,9 @@ static FILE *read_header(const char *path, struct header *h, const char *snapsho
 
 /* A successful new project observation invalidates earlier work. Never
  * show a historical prefix under a replacement binding or catalog. */
-void cc_pause_expire(const char *project, const char *status)
+void cc_pause_expire(const char *project, const char *snapshot)
 {
-    const char *end = strchr(status, '\n');
-    if (!end)
-        return;
-    g_autofree char *line = g_strndup(status, end - status);
-    g_auto(GStrv) row = g_strsplit(line, "\t", -1);
-    if (g_strv_length(row) != 6 || strcmp(row[0], "project") || strlen(row[5]) != 64)
+    if (strlen(snapshot) != 64)
         return;
     const char *tools[] = {"similarity", "quality"};
     for (guint i = 0; i < G_N_ELEMENTS(tools); ++i) {
@@ -93,7 +88,7 @@ void cc_pause_expire(const char *project, const char *status)
         if (!in)
             continue;
         struct stat opened, current;
-        if (strcmp(h.snapshot, row[5]) && !fstat(fileno(in), &opened) && !g_lstat(path, &current) &&
+        if (strcmp(h.snapshot, snapshot) && !fstat(fileno(in), &opened) && !g_lstat(path, &current) &&
             current.st_ino == opened.st_ino && current.st_dev == opened.st_dev) {
             g_unlink(path);
         }
@@ -275,7 +270,8 @@ struct cc_paused_review *cc_pause_open(const char *path, const char *snapshot, G
     for (gsize i = 0; i < length;) {
         const char *text = (const char *)args + i;
         if (!(saved->pairs->len % 2) && !g_uuid_string_is_valid(text) &&
-            (i || strcmp(text, "--kind"))) {
+            (i || strcmp(text, "--kind")) &&
+            (saved->pairs->len > 2 || strcmp(text, "--checks"))) {
             cc_pause_free(saved);
             return NULL;
         }

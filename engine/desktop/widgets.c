@@ -90,6 +90,34 @@ static void field_name(GtkEntry *entry, GParamSpec *property, gpointer data)
         gtk_accessible_reset_property(GTK_ACCESSIBLE(entry), GTK_ACCESSIBLE_PROPERTY_LABEL);
 }
 
+void cc_field_problem(GtkWidget *entry, const char *hint)
+{
+    GtkWidget *hint_label = g_object_get_data(G_OBJECT(entry), "field-hint");
+    gtk_label_set_text(GTK_LABEL(hint_label), hint ? hint : "");
+    gtk_widget_set_visible(hint_label, hint != NULL);
+    gtk_accessible_update_state(GTK_ACCESSIBLE(entry), GTK_ACCESSIBLE_STATE_INVALID,
+                                hint ? GTK_ACCESSIBLE_INVALID_TRUE : GTK_ACCESSIBLE_INVALID_FALSE,
+                                -1);
+}
+
+static void field_edited(GtkEditable *entry, gpointer data)
+{
+    (void)data;
+    cc_field_problem(GTK_WIDGET(entry), NULL);
+}
+
+void cc_field_hint(GtkWidget *box, GtkWidget *entry)
+{
+    GtkWidget *hint_label = caption(box, "gold", "%s", "");
+    gtk_label_set_wrap(GTK_LABEL(hint_label), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(hint_label), 36);
+    gtk_widget_set_visible(hint_label, FALSE);
+    gtk_accessible_update_relation(GTK_ACCESSIBLE(entry), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
+                                   hint_label, NULL, -1);
+    g_object_set_data(G_OBJECT(entry), "field-hint", hint_label);
+    g_signal_connect_object(entry, "changed", G_CALLBACK(field_edited), hint_label, 0);
+}
+
 GtkWidget *input(GtkWidget *parent, const char *placeholder, const char *value)
 {
     GtkWidget *w = put(parent, gtk_entry_new(), NULL);

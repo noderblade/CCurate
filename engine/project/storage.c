@@ -110,9 +110,13 @@ int cc_private_selections(struct cc_project *p, struct cc_error *err)
 void cc_project_close(struct cc_project *p)
 {
     if (p->image) {
-        for (size_t i = 0; i < p->count; i++)
+        free(p->location);
+        for (size_t i = 0; i < p->count; i++) {
+            if (p->sources[i].saved_binding)
+                free(p->sources[i].binding);
             if (p->sources[i].catalog)
                 cc_catalog_close(p->sources[i].catalog);
+        }
         free(p->sources);
         if (p->items != p->image->project.items) {
             free(p->items);
@@ -152,7 +156,10 @@ int cc_project_read(const char *file, struct cc_project *p, struct cc_error *err
 {
     struct stat st;
     int fd = open_project(file, &st, err);
-    return fd < 0 ? -1 : decode_project(fd, &st, p, err);
+    if (fd < 0 || decode_project(fd, &st, p, err))
+        return -1;
+    p->location = realpath(file, NULL);
+    return 0;
 }
 
 /* File identity is transient evidence against in-place edits or a path
@@ -175,7 +182,8 @@ static bool same_image(const struct cc_project_image *image, const struct stat *
            !memcmp(digest, image->project.prior, 32);
 }
 
-static int borrow_image(struct cc_project_image *image, struct cc_project *p, struct cc_error *err)
+static int borrow_image(const char *file, struct cc_project_image *image, struct cc_project *p,
+                        struct cc_error *err)
 {
     struct cc_project *frozen = &image->project;
     struct cc_source *sources = NULL;
@@ -188,6 +196,7 @@ static int borrow_image(struct cc_project_image *image, struct cc_project *p, st
         memcpy(sources, frozen->sources, frozen->count * sizeof(*sources));
     }
     *p = *frozen;
+    p->location = realpath(file, NULL);
     p->sources = sources;
     p->image = image;
     p->history = (struct cc_history){0};
@@ -219,7 +228,7 @@ int cc_project_view(const char *file, struct cc_project *p, struct cc_error *err
             atomic_fetch_add(&hit->references, 1);
             pthread_mutex_unlock(&image_lock);
             close(fd);
-            return borrow_image(hit, p, err);
+            return borrow_image(file, hit, p, err);
         }
         if (!cache->loading)
             break;
@@ -261,7 +270,7 @@ int cc_project_view(const char *file, struct cc_project *p, struct cc_error *err
         release_image(image);
         return rc;
     }
-    return borrow_image(image, p, err);
+    return borrow_image(file, image, p, err);
 }
 
 /* A cooperating writer holds the path lock. Also reject an unexpected

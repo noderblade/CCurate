@@ -6,6 +6,7 @@ int cc_listing_add(struct cc_listing *list, struct cc_project *p, size_t id,
                    const struct cc_entry *entry, uint64_t paths, uint64_t sources, bool decisions,
                    struct cc_error *err);
 int print_row(struct cc_project *p, int id, struct cc_entry *e, struct cc_error *err);
+int cc_query_status(const struct cc_project *p, struct cc_error *err);
 int cc_decimal(const char *s, uint64_t *v);
 int cc_validate_plan(struct cc_project *p, struct cc_error *err);
 int cc_review_originals(struct cc_project *p, char **args, struct cc_error *err);

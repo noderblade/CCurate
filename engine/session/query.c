@@ -14,49 +14,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static int status(struct cc_project *p, struct cc_error *err)
-{
-    (void)err;
-    uint64_t size = p->planned_bytes;
-    fprintf(cc_output(), "project\t");
-    escaped(p->name);
-    fprintf(cc_output(), "\t%d\t%zu\t%" PRIu64 "\t%s\n", p->approved, p->n, size, p->snapshot);
-    for (size_t i = 0; i < p->count; i++) {
-        struct cc_source *s = p->sources + i;
-        const struct cc_info *info = s->info;
-        struct stat st = {0};
-        fprintf(cc_output(), "source\t%s\t", s->uuid);
-        escaped(info ? info->label : s->label);
-        fputc('\t', cc_output());
-        if (s->online)
-            escaped(s->binding);
-        fputc('\t', cc_output());
-        escaped(s->file);
-        if (!info) {
-            fprintf(cc_output(), "\t0\t0\t0\t0\t0\t0\tMissing catalog\t0\tmissing\n");
-            continue;
-        }
-        stat(s->file, &st);
-        fprintf(cc_output(),
-                "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%jd\t",
-                info->files, info->groups, info->logical_bytes, info->unique_bytes,
-                info->unverified, (intmax_t)st.st_size);
-        escaped(info->note);
-        fprintf(cc_output(), "\t%" PRIu64 "\t%s\t%" PRId64 "\t%" PRIu64, info->dirs,
-                strcmp(s->token, info->token) ? "changed" : "current", info->scanned, info->empty);
-        fprintf(cc_output(), "\t%s\t%s\t%s\t",
-                s->volume_conflict ? "conflict"
-                : s->online        ? "available"
-                                   : "offline",
-                s->volume, s->observed.volume);
-        escaped(s->binding);
-        fprintf(cc_output(), "\t%s\t", info->token);
-        escaped(info->root);
-        fprintf(cc_output(), "\t%" PRIu64 "\n", info->metadata_partial);
-    }
-    return 0;
-}
-
 /* Resolve only visible placements. Availability here is advisory. The
  * transfer still opens, hashes and verifies the actual supplier. */
 static int plan_details(struct cc_project *p, const struct cc_selection *a, struct cc_error *err)
@@ -435,7 +392,7 @@ static void embedded_details(const struct cc_entry *e)
                         : !e->key.size ? "Empty file."
                         : !(e->meta_flags & CC_META_EMBEDDED)
                             ? "No embedded field reader for this header."
-                            : "Indexed header fields from the first 256 KiB.";
+                            : "Indexed header fields from the first 1 MiB.";
     fprintf(cc_output(), "embedded\t%s\tCoverage\t%s\t\n", *reason ? "partial" : "scope", scope);
     size_t at = cc_attribute_size(e);
     struct cc_field field;
@@ -589,7 +546,7 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
         return cc_manual_walk(p, args[1], n - 2, args + 2, NULL, NULL, NULL, err);
     }
     if (!strcmp(op, "status") && !n)
-        return status(p, err);
+        return cc_query_status(p, err);
     if (!strcmp(op, "exposure") && n > 0)
         return cc_exposure(p, n, args, err);
     if (!strcmp(op, "donors") && n == 0)

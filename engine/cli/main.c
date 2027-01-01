@@ -17,13 +17,19 @@ static const char *const help[] = {
     "ccurate [gui [PROJECT]]\n",
     "ccurate init PROJECT NAME [--catalog CATALOG | --source MOUNTED_ROOT]\n"
     "  --source checks the project location. Start scanning separately.\n",
-    "ccurate scan PROJECT CATALOG ROOT LABEL NOTE [EXCLUSION ...]\n",
+    "ccurate scan PROJECT CATALOG ROOT LABEL NOTE [EXCLUSION ...]\n"
+    "  Start fresh. Replaces an earlier checkpoint for this catalog.\n",
+    "ccurate scan-resume PROJECT CATALOG ROOT LABEL NOTE [EXCLUSION ...]\n"
+    "  Recheck the same source and scope, reusing stable completed file reads.\n",
     "ccurate attach PROJECT CATALOG\n",
     "ccurate status|validate|approve|layout-load PROJECT\n",
     "ccurate layout-save PROJECT STATE\n",
     "ccurate notes PROJECT\n",
     "ccurate set-notes PROJECT TEXT [EXPECTED_PREVIOUS_TEXT]\n",
-    "ccurate goal|coverage|labels PROJECT\n",
+    "ccurate goal|labels PROJECT\n",
+    "ccurate coverage PROJECT [--source UUID [--folder PATH]] [--archive ROOT]\n",
+    "  [--list CATEGORY OFFSET]   Show up to 100 items from a named total.\n",
+    "  --archive reads matching outputs and checks their content and metadata.\n",
     "ccurate set-goal PROJECT all|subset|decide\n",
     "ccurate decisions PROJECT UUID RELATIVE_PATH\n",
     "ccurate review PROJECT UUID RELATIVE_PATH on|off|toggle\n",
@@ -33,7 +39,9 @@ static const char *const help[] = {
     "ccurate members PROJECT tag|collection NAME OFFSET LIMIT\n",
     "ccurate describe PROJECT UUID LABEL NOTE\n",
     "ccurate move-catalog PROJECT UUID NEW_CATALOG_FILE\n",
-    "ccurate bind|locate PROJECT UUID ROOT_OR_CATALOG\n",
+    "ccurate check-binding PROJECT UUID ROOT\n",
+    "ccurate bind PROJECT UUID ROOT [REVIEW_TOKEN]\n",
+    "ccurate locate PROJECT UUID CATALOG\n",
     "ccurate refresh-confirmed PROJECT UUID (allow verified mass removal)\n",
     "ccurate unbind|detach|exclusions PROJECT UUID\n",
     "ccurate exclusion-impact PROJECT UUID RELATIVE_PATH [--projects PROJECT ...]\n",
@@ -48,10 +56,11 @@ static const char *const help[] = {
     "ccurate scope PROJECT --statistics verify UUID PATH\n",
     "ccurate scope PROJECT --statistics ledger|audit-file UUID PATH TARGET [--bound]\n",
     "ccurate scope PROJECT --statistics archive TARGET OFFSET\n",
-    "ccurate scope PROJECT --analysis similarity|quality [--kind image|video|pdf] UUID PATH "
+    "ccurate scope PROJECT --analysis similarity|quality [--kind image|video|pdf] [--checks LIST] UUID PATH "
     "[UUID PATH ...]\n",
     "ccurate quality|similarity PROJECT [--review TOKEN [--resume CHECKPOINT]] "
-    "[--kind image|video|pdf] UUID PATH [UUID PATH ...]\n",
+    "[--kind image|video|pdf] [--checks LIST] UUID PATH [UUID PATH ...]\n"
+    "  quality checks: dates,fields,embedded,type (comma-separated subset, default all)\n",
     "ccurate hex PROJECT UUID RELATIVE_PATH BYTE_OFFSET\n",
     "ccurate locations PROJECT UUID RELATIVE_PATH [OFFSET LIMIT [--details|--embedded|--inspect]]\n",
     "ccurate list PROJECT UUID DIRECTORY [OFFSET LIMIT]\n",

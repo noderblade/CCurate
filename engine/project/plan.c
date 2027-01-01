@@ -5,6 +5,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <fcntl.h>
+#include <sys/mman.h>
+#endif
 
 static int open_sources(struct cc_project *p, bool browse, struct cc_error *err)
 {
@@ -23,14 +27,8 @@ static int open_sources(struct cc_project *p, bool browse, struct cc_error *err)
         if (strcmp(s->token, s->info->token))
             p->stale = true;
         cc_check_binding(s);
-        /* Ambiguous saved bindings need a fresh explicit selection. */
-        if (s->online)
-            for (size_t j = 0; j < i; j++)
-                if (!strcmp(p->sources[j].binding, s->binding)) {
-                    p->sources[j].online = false;
-                    s->online = false;
-                }
     }
+    cc_discover_roots(p);
     if (p->missing)
         p->approved = false;
     if (cc_reconcile_approval(p, err))
@@ -53,7 +51,7 @@ int cc_project_snapshot(const struct cc_project *p, const char revision[37], siz
 {
     /* Bind review to this revision, publication set and observed mounts.
      * Layout edits alone keep the revision. Hints stay local to this job. */
-    const size_t stride = 37 + sizeof(struct cc_root_hint);
+    const size_t stride = 38 + sizeof(struct cc_root_hint);
     if (count > p->count || count > (SIZE_MAX - 37) / stride)
         return cc_fail(err, "Too many sources");
     size_t length = 37 + count * stride;
@@ -68,6 +66,7 @@ int cc_project_snapshot(const struct cc_project *p, const char revision[37], siz
         char *slot = tokens + 37 + i * stride;
         memcpy(slot, s->info->token, 37);
         memcpy(slot + 37, &s->observed, sizeof(s->observed));
+        slot[stride - 1] = (char)s->connection;
     }
     uint8_t digest[32];
     int rc = cc_sha256(tokens, length, digest);
@@ -195,7 +194,55 @@ done:
 
 /* One origin span for the complete batch. A plan with millions of placements
  * should not need millions of individual allocations just to stage inputs. */
-static struct cc_placement *placements(struct cc_project *p, bool live, struct cc_error *err)
+/* Origins are a temporary expanded view of compact approved facts. Keep
+ * very large views reclaimable through an unlinked file, without changing
+ * the addresses borrowed by ledger operations. Reserve disk space before
+ * mapping it. Sparse mappings could SIGBUS on a full scratch volume. */
+struct origin_store {
+    struct cc_origin *data;
+    size_t mapped;
+};
+
+static void release_origins(struct origin_store *store)
+{
+#ifdef __linux__
+    if (store->mapped) {
+        munmap(store->data, store->mapped);
+        return;
+    }
+#endif
+    free(store->data);
+}
+
+static struct cc_origin *reserve_origins(struct origin_store *store, size_t count)
+{
+    if (count > SIZE_MAX / sizeof(*store->data))
+        return NULL;
+#ifdef __linux__
+    size_t bytes = count * sizeof(*store->data);
+    if (bytes >= 128u * 1024u * 1024u && bytes <= INT64_MAX) {
+        FILE *scratch = tmpfile();
+        if (scratch) {
+            int fd = fileno(scratch);
+            if (!posix_fallocate(fd, 0, (off_t)bytes)) {
+                void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+                if (p != MAP_FAILED) {
+                    store->mapped = bytes;
+                    store->data = p;
+                }
+            }
+            fclose(scratch);
+            if (store->mapped)
+                return store->data;
+        }
+    }
+#endif
+    store->data = calloc(count, sizeof(*store->data));
+    return store->data;
+}
+
+static struct cc_placement *placements(struct cc_project *p, bool live, struct origin_store *store,
+                                       struct cc_error *err)
 {
     size_t count = 0;
     for (size_t i = 0; i < p->n; i++) {
@@ -207,10 +254,10 @@ static struct cc_placement *placements(struct cc_project *p, bool live, struct c
         count += slots;
     }
     struct cc_placement *items = calloc(p->n, sizeof(*items));
-    struct cc_origin *origins = calloc(count, sizeof(*origins));
+    struct cc_origin *origins = reserve_origins(store, count);
     if (!items || !origins) {
         free(items);
-        free(origins);
+        release_origins(store);
         cc_fail(err, "Cannot allocate approved placements");
         return NULL;
     }
@@ -218,7 +265,7 @@ static struct cc_placement *placements(struct cc_project *p, bool live, struct c
     for (size_t i = 0; i < p->n; i++) {
         items[i].origins = origins + first;
         if (cc_materialize(p, &p->items[i], items + i, live, err)) {
-            free(origins);
+            release_origins(store);
             free(items);
             return NULL;
         }
@@ -232,12 +279,13 @@ int cc_plan_status(struct cc_project *p, const char *target, int fd, uint64_t of
 {
     if (!p->n || !p->approved || !*p->archive)
         return cc_fail(err, "Select a bound archive and a saved, approved plan");
-    struct cc_placement *items = placements(p, false, err);
+    struct origin_store store = {0};
+    struct cc_placement *items = placements(p, false, &store, err);
     if (!items)
         return -1;
     int rc = cc_migration_status(target, items, p->n, p->archive, fd, offset, limit,
                                  cc_output(), err);
-    free(items[0].origins);
+    release_origins(&store);
     free(items);
     return rc;
 }
@@ -249,11 +297,12 @@ int cc_plan_verify(struct cc_project *p, const char *target, int fd, struct cc_m
         return cc_fail(err, "Select a bound archive and a saved, approved plan");
     /* Compare the exact frozen decision. Source catalogs and donor mounts
      * may have moved or changed since the copy. Neither is required here. */
-    struct cc_placement *items = placements(p, false, err);
+    struct origin_store store = {0};
+    struct cc_placement *items = placements(p, false, &store, err);
     if (!items)
         return -1;
     int rc = cc_verify_migration(target, items, p->n, p->archive, fd, report, err);
-    free(items[0].origins);
+    release_origins(&store);
     free(items);
     return rc;
 }
@@ -270,7 +319,8 @@ int cc_plan_run(struct cc_project *p, const struct cc_target *target, struct cc_
         return cc_fail(err, "Review and approve the current plan first");
     if (!target)
         return cc_approve_selections(p, err);
-    struct cc_placement *items = placements(p, true, err);
+    struct origin_store store = {0};
+    struct cc_placement *items = placements(p, true, &store, err);
     if (!items)
         return -1;
     int rc = 0;
@@ -317,7 +367,7 @@ int cc_plan_run(struct cc_project *p, const struct cc_target *target, struct cc_
         }
     } else
         rc = cc_preflight_bound(target->root, items, p->n, target->expected, target->fd, err);
-    free(items[0].origins);
+    release_origins(&store);
     free(items);
     return rc;
 }

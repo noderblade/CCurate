@@ -184,3 +184,24 @@ if sys.platform == 'linux':
     with tempfile.TemporaryDirectory() as work:
         os.chdir(work)
         acl_roundtrip()
+
+with tempfile.TemporaryDirectory() as work:
+    os.chdir(work)
+    a, b = setup()
+    before = Path('p').read_bytes()
+    Path('A').rename('moved')
+    assert rows('status', 'p')[1][16] == 'missing'
+    evidence = rows('check-binding', 'p', a, 'moved')[0]
+    assert evidence[0] == 'binding' and evidence[2] in ('matched', 'uncertain')
+    assert len(evidence[1]) == 64 and len(evidence) == 7
+    Path('moved').rename('away')
+    Path('moved').mkdir()
+    run('bind', 'p', a, 'moved', evidence[1], expected=1)
+    assert Path('p').read_bytes() == before
+    Path('moved').rmdir()
+    Path('away').rename('moved')
+    run('bind', 'p', a, 'moved', evidence[1])
+    assert rows('status', 'p')[1][3].endswith('/moved')
+    run('unbind', 'p', a)
+    assert rows('status', 'p')[1][16] == 'disconnected'
+    print('Binding evidence, stale confirmation, relocation and explicit disconnect passed')

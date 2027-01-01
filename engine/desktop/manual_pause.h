@@ -15,7 +15,7 @@ struct cc_paused_review {
 /* A pause file can restore a proposed scope for review. It cannot launch
  * a check. Only the explicit Run action may pass a token to the decoder. */
 char *cc_pause_path(const char *project, const char *tool);
-void cc_pause_expire(const char *project, const char *status);
+void cc_pause_expire(const char *project, const char *snapshot);
 gboolean cc_pause_current(const char *path, const char *snapshot);
 gboolean cc_pause_record(char **args, const char *snapshot, FILE *file, gboolean cancelled,
                          gboolean success);

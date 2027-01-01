@@ -1,4 +1,5 @@
 #include "marks.h"
+#include "coverage.h"
 
 static const char *selected_source(struct page *p)
 {
@@ -94,7 +95,8 @@ static void item_result(struct desk *d, struct page *p, char **lines, const char
     gboolean reviewed = atoi(state[1]), rejected = atoi(state[2]);
     char **source = lookup(d, p->id);
     caption(box, "small", "CURRENT PATH    /    %s", source ? source[label] : p->id);
-    caption(box, "title", "%s", p->path);
+    g_autofree char *display = cc_display_path(p->path);
+    caption(box, "title", "%s", display);
     caption(box, rejected ? "gold" : "mint", "%s    ·    %s",
             reviewed ? "Reviewed" : "Awaiting review",
             rejected ? "Rejected" : "Eligible for review");
@@ -141,41 +143,6 @@ static void set_goal(GtkWidget *button, gpointer data)
     guint goal = gtk_drop_down_get_selected(list);
     if (goal < G_N_ELEMENTS(choices))
         request(p->desk, NULL, changed, "set-goal", p->desk->project, choices[goal], NULL);
-}
-
-static void coverage_result(struct desk *d, struct page *p, char **lines, const char *error)
-{
-    (void)d;
-    GtkWidget *box = g_object_get_data(G_OBJECT(p->header), "stats");
-    if (!box)
-        return;
-    clear_box(box);
-    if (error) {
-        caption(box, "gold", "%s", error);
-        return;
-    }
-    for (char **it = lines; it && *it; ++it) {
-        g_auto(GStrv) v = fields(*it, 3);
-        if (!v)
-            continue;
-        GtkWidget *line = row(box, 10);
-        stretch(caption(line, "strong", "%s", v[0]));
-        caption(line, "mono", "%s", v[1]);
-        g_autofree char *size = size_text(v[2]);
-        gboolean unknown = !strcmp(v[0], "excluded") || !strcmp(v[0], "unavailable");
-        caption(line, unknown ? "gold" : "link", "%s", unknown ? "Size unknown" : size);
-    }
-    caption(box, "sub", "Planning decisions describe intent. Verify the migration separately.");
-}
-
-static void coverage_clicked(GtkWidget *button, gpointer data)
-{
-    (void)button;
-    struct page *p = data;
-    GtkWidget *stats = g_object_get_data(G_OBJECT(p->header), "stats");
-    clear_box(stats);
-    caption(stats, "sub", "Checking distinct content and unresolved items…");
-    request(p->desk, p, coverage_result, "coverage", p->desk->project, NULL);
 }
 
 static void member_clicked(GtkWidget *button, gpointer data)
@@ -255,9 +222,7 @@ static void labels_result(struct desk *d, struct page *p, char **lines, const ch
                                                                                      : 2);
     GtkWidget *save = action(bar, "Set goal", "border", G_CALLBACK(set_goal), p);
     g_object_set_data(G_OBJECT(save), "list", choices);
-    action(bar, "Calculate coverage", "primary", G_CALLBACK(coverage_clicked), p);
-    GtkWidget *stats = column(p->content, 6);
-    g_object_set_data(G_OBJECT(p->header), "stats", stats);
+    cc_coverage_controls(p, member_clicked);
     put(p->content, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
     caption(p->content, "strong", "Tags and collections");
     caption(p->content, "sub",
@@ -286,7 +251,8 @@ static void all_labels(GtkWidget *button, gpointer data)
 void decisions_page(struct page *p)
 {
     struct desk *d = p->desk;
-    g_object_set_data(G_OBJECT(p->header), "stats", NULL);
+    g_object_set_data(G_OBJECT(p->box), "coverage-evidence", NULL);
+    g_object_set_data(G_OBJECT(p->header), "coverage-controls", NULL);
     if (*p->id) {
         action(p->header, "Project decisions", "border", G_CALLBACK(all_labels), d);
         if (*p->path)

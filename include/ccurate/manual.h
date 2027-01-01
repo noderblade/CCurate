@@ -10,6 +10,16 @@ struct cc_manual_progress {
     uint8_t rebuilding;
 };
 
+enum cc_quality_checks {
+    CC_CHECK_DATES = 1,
+    CC_CHECK_FIELDS = 2,
+    CC_CHECK_EMBEDDED = 4,
+    CC_CHECK_TYPE = 8,
+    CC_CHECK_LIVE = CC_CHECK_EMBEDDED | CC_CHECK_TYPE,
+    CC_CHECK_ALL = CC_CHECK_DATES | CC_CHECK_FIELDS | CC_CHECK_LIVE
+};
+unsigned cc_quality_checks(const char *list);
+
 /* A null visitor counts the reviewed scope without opening any live files. */
 typedef int (*cc_manual_fn)(void *ctx, struct cc_source *s, struct cc_entry *entry,
                             struct cc_error *err);

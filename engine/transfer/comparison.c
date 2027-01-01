@@ -1,5 +1,7 @@
 #include "ccurate/project.h"
 #include "internal.h"
+#include "coverage.h"
+#include "ccurate/embedded.h"
 
 #ifndef _WIN32
 
@@ -293,6 +295,146 @@ static bool metadata_equal(const struct cc_entry *a, const struct cc_entry *b)
            a->mtime_ns == b->mtime_ns && a->ctime_ns == b->ctime_ns && a->btime_ns == b->btime_ns &&
            a->metadata_size == b->metadata_size &&
            (!a->metadata_size || !memcmp(a->metadata, b->metadata, a->metadata_size));
+}
+
+/* Coverage reuses the archive comparison indexes but verifies only the
+ * outputs that could satisfy this scope. Remember one result per output,
+ * even when a thousand original names share its bytes. */
+struct cc_coverage_proof {
+    struct comparison index;
+    struct cc_coverage_page *page;
+    size_t reads;
+};
+
+int cc_proof_open(struct cc_coverage_proof **out, const char *target,
+                  struct cc_coverage_page *page, struct cc_error *err)
+{
+    struct cc_coverage_proof *proof = calloc(1, sizeof(*proof));
+    if (!proof)
+        return cc_fail(err, "Cannot allocate archive coverage");
+    *out = proof;
+    proof->page = page;
+    struct cc_book *book = &proof->index.book;
+    if (cc_book_snapshot(book, target, err))
+        return -1;
+    if (book->root < 0)
+        return cc_fail(err, "Select a live archive root to verify coverage");
+    if (index_ledger(&proof->index, err))
+        return -1;
+    memcpy(page->archive_id, book->uuid, sizeof(page->archive_id));
+    page->archive = true;
+    const struct cc_coverage_evidence *prior = page->prior;
+    if (prior) {
+        if (prior->count != book->count || strcmp(prior->uuid, book->uuid) ||
+            memcmp(prior->digest, book->digest, sizeof(book->digest)))
+            return cc_fail(err, "Archive changed. Calculate coverage again");
+        return 0;
+    }
+    if (book->count > SIZE_MAX - sizeof(*page->observed) ||
+        !(page->observed = calloc(1, sizeof(*page->observed) + book->count)))
+        return cc_fail(err, "Cannot allocate coverage observations");
+    page->observed->count = book->count;
+    memcpy(page->observed->uuid, book->uuid, sizeof(book->uuid));
+    memcpy(page->observed->digest, book->digest, sizeof(book->digest));
+    return 0;
+}
+
+static int observe(struct cc_coverage_proof *proof, const struct cc_operation *op,
+                   enum cc_check_reason *result, struct cc_error *err)
+{
+    struct cc_book *book = &proof->index.book;
+    size_t id = op - book->ops;
+    struct cc_coverage_page *page = proof->page;
+    uint8_t saved = page->prior ? page->prior->outcomes[id] : page->observed->outcomes[id];
+    if (saved) {
+        *result = saved - 1;
+        return 0;
+    }
+    if (page->prior)
+        return cc_fail(err, "Archive coverage scope changed. Calculate again");
+    if (!(proof->reads++ % 100) || op->item.origins->entry.key.size >= (1u << 25)) {
+        if (cc_snapshot_check(book, err))
+            return -1;
+        cc_progress("Verifying archive coverage    /    %zu outputs checked", proof->reads - 1);
+    }
+    struct cc_error ignored = {0};
+    cc_verify_observation(book->root, op->item.dest, &op->item.origins->entry, true, result,
+                          &ignored);
+    if (cc_cancelled)
+        return cc_fail(err, "Archive coverage cancelled");
+    page->observed->outcomes[id] = *result + 1;
+    return 0;
+}
+
+int cc_proof_content(struct cc_coverage_proof *proof, const struct cc_key *key, bool *verified,
+                     struct cc_error *err)
+{
+    const struct comparison *c = &proof->index;
+    size_t lo = 0, hi = c->files_count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (cc_key_cmp(content(c->files[mid]), key) < 0)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    *verified = false;
+    for (; lo < c->files_count && !cc_key_cmp(content(c->files[lo]), key); ++lo) {
+        enum cc_check_reason result;
+        if (observe(proof, c->files[lo], &result, err))
+            return -1;
+        if (result == CC_CHECK_OK || result == CC_CHECK_METADATA) {
+            *verified = true;
+            break;
+        }
+    }
+    return 0;
+}
+
+int cc_proof_origin(struct cc_coverage_proof *proof, const char *uuid, const struct cc_entry *row,
+                    bool *name, bool *complete, struct cc_error *err)
+{
+    const struct comparison *c = &proof->index;
+    struct cc_origin original = {.entry.path = row->path};
+    memcpy(original.uuid, uuid, sizeof(original.uuid));
+    struct alias key = {.origin = &original};
+    const struct alias *a = bsearch(&key, c->aliases, c->aliases_count, sizeof(*a), compare_alias);
+    *name = false;
+    *complete = false;
+    if (!a)
+        return 0;
+    while (a > c->aliases && !compare_alias(a - 1, &key))
+        --a;
+    for (; a < c->aliases + c->aliases_count && !compare_alias(a, &key); ++a) {
+        const struct cc_entry *prior = &a->origin->entry;
+        if (prior->kind != row->kind || (row->kind == CC_FILE && cc_key_cmp(&prior->key, &row->key)))
+            continue;
+        enum cc_check_reason result;
+        if (observe(proof, a->op, &result, err))
+            return -1;
+        if (result != CC_CHECK_OK && result != CC_CHECK_METADATA)
+            continue;
+        *name = true;
+        if (result == CC_CHECK_OK && !(prior->meta_flags & CC_META_INCOMPLETE) &&
+            metadata_equal(row, prior)) {
+            *complete = true;
+            break;
+        }
+    }
+    return 0;
+}
+
+int cc_proof_close(struct cc_coverage_proof *proof, struct cc_error *err)
+{
+    if (!proof)
+        return 0;
+    struct comparison *c = &proof->index;
+    int rc = err ? cc_snapshot_check(&c->book, err) : 0;
+    free(c->aliases);
+    free(c->files);
+    cc_book_close(&c->book);
+    free(proof);
+    return rc;
 }
 
 static int compare_row(struct comparison *c, struct cursor *s, uint64_t row,

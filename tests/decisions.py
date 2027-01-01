@@ -15,9 +15,9 @@ def run(*args, expected=0, input_data=None):
     return proc.stdout.rstrip('\n')
 
 
-def coverage():
+def coverage(*args):
     return dict((key, vals) for key, *vals in
-                (line.split('\t') for line in run('coverage', 'p').splitlines()))
+                (line.split('\t') for line in run('coverage', 'p', *args).splitlines()))
 
 
 with tempfile.TemporaryDirectory() as temp:
@@ -58,6 +58,17 @@ with tempfile.TemporaryDirectory() as temp:
     run('reject', 'p', a, 'tree/x', 'on')
     assert run('decisions', 'p', a, 'tree/x') == 'state\t1\t1'
     assert coverage()['omitted'] == ['0', '0']
+    scoped = ['--source', a, '--folder', 'tree']
+    within = coverage(*scoped, '--list', 'omitted', '0')
+    assert within['omitted'] == ['1', '4'] and within['outside'] == ['2', '5']
+    assert within['item'] == [a, 'tree/x', '4']
+    assert within['marker-gaps'] == ['2', '0']
+    assert coverage('--source', b)['unreviewed'] == ['1', '4']
+    run('coverage', 'p', '--folder', 'tree', expected=1)
+    run('coverage', 'p', '--source', a, '--folder', 'tree/x', expected=1)
+    run('coverage', 'p', '--list', 'missing', '0', expected=1)
+    run('coverage', 'p', '--archive', 'out', expected=1)
+    run('coverage', 'p', '--list', 'omitted', '-1', expected=1)
     run('reject', 'p', b, 'alias', 'on')
     assert coverage()['omitted'] == ['1', '4']
     run('reject', 'p', b, 'alias', 'off')
@@ -105,6 +116,25 @@ with tempfile.TemporaryDirectory() as temp:
     rows = [json.loads(row) for row in run('export', 'out').splitlines()]
     assert any(r['path'] == 'alias' and not r['eligible'] and not r['supplier'] for r in rows)
 
+    # No source mounts are needed to verify archive coverage.
+    Path('a').rename('offline')
+    live = ['--archive', 'out']
+    assert 'verified' not in coverage()
+    result = coverage(*live, *scoped, '--list', 'missing', '0')
+    assert result['planned'] == result['verified'] == ['1', '4'], result
+    assert result['pending'] == ['0', '0'] and result['missing'] == ['1', '1']
+    assert result['item'] == [a, 'tree/sub/z', '1']
+    assert coverage(*live, '--source', b)['verified'] == ['1', '4']
+    assert coverage(*live, '--list', 'marker-gaps', '0')['marker-gaps'] == ['2', '0']
+    run('coverage', 'p', '--archive', 'out/.ccurate/archive.ccr', expected=1)
+    os.chmod('out/copied/x', 0o600)
+    result = coverage(*live, *scoped, '--list', 'metadata-gaps', '0')
+    assert result['verified'] == ['1', '4'] and result['item'] == [a, 'tree/x', '4'], result
+    Path('out/copied/x').write_bytes(b'COPY')
+    result = coverage(*live, *scoped, '--list', 'pending', '0')
+    assert result['verified'] == ['0', '0'] and result['pending'] == ['1', '4']
+    assert result['path-gaps'] == ['2', '5'] and result['item'] == [a, 'tree/x', '4']
+    Path('offline').rename('a')
     Path('a/tree/x').write_bytes(b'new bytes')
     run('refresh', 'p', a)
     assert 'tag\tcontent\tBoth' not in run('decisions', 'p', a, 'tree/x')
@@ -118,6 +148,19 @@ with tempfile.TemporaryDirectory() as temp:
     run('verify', 'p')
     Path('b.cci').rename('missing')
     run('coverage', 'p', expected=1)
+    assert coverage('--source', a)['excluded'] == ['1', '0']
+    run('coverage', 'p', '--source', b, expected=1)
     run('members', 'p', 'tag', 'Both', '0', '1', expected=1)
+    Path('many').mkdir()
+    for i in range(125):
+        Path(f'many/{i}').write_text(str(i))
+    run('init', 'pages', 'Paged coverage')
+    run('scan', 'pages', 'many.cci', 'many', 'Many files', '')
+    def page(offset):
+        return {r for r in run('coverage', 'pages', '--list', 'unreviewed',
+                               str(offset)).splitlines() if r.startswith('item\t')}
+    first, second = page(0), page(100)
+    assert len(first) == 100 and len(second) == 25 and not first & second
+    assert not page(125)
     os.chdir('/')
 print('Project goals, review, subtree rejection, donor eligibility and scoped labels passed')

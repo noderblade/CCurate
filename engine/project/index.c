@@ -298,6 +298,7 @@ void cc_project_release(struct cc_project *p)
     for (size_t i = 0; i < p->n_decisions; i++)
         cc_decision_clear(&p->decisions[i]);
     free(p->decisions);
+    free(p->location);
     free(p->name);
     free(p->layout);
     free(p->notes);
@@ -308,6 +309,7 @@ void cc_project_release(struct cc_project *p)
         free(s->uuid);
         free(s->token);
         free(s->file);
+        free(s->saved_binding);
         free(s->binding);
         free(s->label);
     }

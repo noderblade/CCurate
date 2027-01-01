@@ -4,6 +4,8 @@
 #include "ccurate/root.h"
 #include "ccurate/transfer.h"
 
+#include "ccurate/status.h"
+
 struct cc_source {
     char *uuid, *token, *file, *binding, *label;
     struct cc_catalog *catalog;
@@ -11,6 +13,9 @@ struct cc_source {
     char volume[64];
     int64_t root_birth_ns;
     struct cc_root_hint observed;
+    /* Discovery is transient. A view borrows the previous path from its image. */
+    char *saved_binding;
+    enum cc_connection connection;
     int pinned_root_plus_one; /* borrowed descriptor for one execution, zero if absent */
     bool online, volume_conflict;
 };
@@ -61,6 +66,7 @@ struct cc_decision {
 };
 struct cc_project {
     struct cc_project_image *image; /* immutable storage when reading a shared view */
+    char *location; /* current project path for discovery guards, never serialized */
     uint64_t planned_bytes;
     struct cc_history history;
     struct cc_decision *decisions;

@@ -15,6 +15,8 @@ for tool in ccurate ccurate-gui ccurate-media; do
         exit 1
     fi
 done
+test -s "$bin/RobotoMono-Regular-subset.ttf"
+test -s "$bin/LICENSE"
 test -s "$bin/THIRD_PARTY.md"
 test -s "$bin/docs/nextgen/Status.md"
 test -s "$bin/packaging/linux/org.ccurate.desktop.desktop"

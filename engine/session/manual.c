@@ -164,6 +164,26 @@ static int visit_root(struct scope *scope, struct cc_source *s, const char *path
     return rc;
 }
 
+unsigned cc_quality_checks(const char *list)
+{
+    static const char *const names[] = {"dates", "fields", "embedded", "type"};
+    unsigned mask = 0;
+    for (;;) {
+        size_t len = strcspn(list, ",");
+        unsigned bit = 0;
+        for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++) {
+            if (len == strlen(names[i]) && !memcmp(list, names[i], len))
+                bit = 1u << i;
+        }
+        if (!bit || (mask & bit))
+            return 0;
+        mask |= bit;
+        if (!list[len])
+            return mask;
+        list += len + 1;
+    }
+}
+
 int cc_manual_walk(struct cc_project *p, const char *tool, int n, char **args, const char *review,
                    cc_manual_fn visit, void *ctx, struct cc_error *err)
 {
@@ -183,6 +203,12 @@ int cc_manual_walk(struct cc_project *p, const char *tool, int n, char **args, c
         if (n < 4 || (strcmp(kind, "image") && strcmp(kind, "video") && strcmp(kind, "pdf"))) {
             return cc_fail(err, "Choose an indexed image, video or PDF hint and a scope");
         }
+        args += 2;
+        n -= 2;
+    }
+    if (!strcmp(args[0], "--checks")) {
+        if (strcmp(tool, "quality") || n < 4 || !cc_quality_checks(args[1]))
+            return cc_fail(err, "Choose quality checks from dates,fields,embedded,type and a scope");
         args += 2;
         n -= 2;
     }

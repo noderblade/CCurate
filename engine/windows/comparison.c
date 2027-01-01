@@ -147,11 +147,8 @@ static int search_catalogs(struct cc_project *p, bool plan, const char *text, ui
 {
     if (!*text)
         return cc_fail(err, "Enter a path or a search expression");
-    /* A source: filter affects the returned paths. Counts and decisions
-     * still refer to the entire selected project, including other aliases. */
-    for (size_t i = 0; i < p->count; ++i)
-        if (!p->sources[i].catalog)
-            return cc_fail(err, "Select every linked catalog for project search or uncheck the plan");
+    /* Keep project source indices intact so an omitted source cannot shift
+     * per-path decisions or empty-file placements to another source. */
     struct cc_search *query = cc_search_open(p, text, err);
     if (!query)
         return -1;
@@ -226,6 +223,8 @@ static int compare(struct cc_project *p, bool plan, const char *op, int n, char 
             }
         }
     }
+    if (search && plan && (size_t)count < expected)
+        partial = true;
     printf("scope\t%d\t%zu\t%s\t%s\n", count, expected,
            !plan ? "no_plan" : p->approved ? "approved" : "draft", partial ? "partial" : "verified");
     if (search)

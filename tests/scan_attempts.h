@@ -96,6 +96,9 @@ static void check_scan_attempts(struct desk *d)
     GtkWidget *review = await_widget(form, "Review exclusions", TRUE);
     GtkWidget *tree = g_object_get_data(G_OBJECT(review), "tree");
     GtkWidget *start = g_object_get_data(G_OBJECT(tree), "start");
+    GtkWidget *resume = g_object_get_data(G_OBJECT(tree), "resume");
+    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(resume)), ==, "Resume interrupted scan");
+    g_assert_false(gtk_widget_get_sensitive(resume));
     g_assert_false(gtk_widget_get_sensitive(start));
     const char *names[] = {"catalog", "root", "name", "comment"};
     for (guint i = 0; i < G_N_ELEMENTS(names); ++i) {
@@ -105,6 +108,8 @@ static void check_scan_attempts(struct desk *d)
     g_signal_emit_by_name(review, "clicked");
     while (!gtk_widget_get_sensitive(start))
         pump("restored scan review");
+    g_assert_true(gtk_widget_get_sensitive(resume));
+    g_assert_true(g_object_get_data(G_OBJECT(resume), "tree") == tree);
     GtkWidget *rule = exclusion(tree, "skip/nested");
     g_assert_nonnull(rule);
     g_assert_true(gtk_check_button_get_active(GTK_CHECK_BUTTON(rule)));

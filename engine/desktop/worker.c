@@ -1,4 +1,5 @@
 #include "ccurate/project.h"
+#include "ccurate/coverage.h"
 #include "ui.h"
 #include "usage.h"
 #include "order_watch.h"
@@ -40,6 +41,11 @@ struct operation {
     struct cc_review *target;
     struct cc_directory_cache *directory;
     struct cc_listing listing;
+    struct cc_status status_reply;
+    struct cc_verification verification;
+    struct cc_binding_report binding_reply;
+    struct cc_coverage_page *coverage;
+    GBytes *evidence;
     GMutex mutex;
     char *progress;
     guint timer;
@@ -77,6 +83,7 @@ void cc_window_removed(GtkApplication *app, GtkWindow *window, gpointer data)
     if (GTK_WIDGET(window) != d->window)
         return;
     d->stopped = TRUE;
+    g_clear_handle_id(&d->mount_timer, g_source_remove);
     for (GSList *link = d->operations; link; link = link->next) {
         struct operation *op = link->data;
         if (!op->mutation && !op->report)
@@ -569,18 +576,42 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
          * retains the cells it needs and no worker or catalog pointers. */
         if (current && p && op->listing.items && !op->error)
             g_object_set_data(widget, "listing-page", &op->listing);
+        if (current && p && op->coverage && !op->error) {
+            g_object_set_data(widget, "coverage-page", op->coverage);
+            if (op->coverage->observed) {
+                struct cc_coverage_evidence *proof = g_steal_pointer(&op->coverage->observed);
+                GBytes *evidence = g_bytes_new_take(proof, sizeof(*proof) + proof->count);
+                g_object_set_data_full(widget, "coverage-evidence", evidence,
+                                       (GDestroyNotify)g_bytes_unref);
+            }
+        }
+        if (*op->verification.revision && !op->error)
+            d->verified_revision = op->verification.revision;
+        if (op->status_reply.name)
+            d->status_reply = &op->status_reply;
+        if (*op->binding_reply.token)
+            d->binding_reply = &op->binding_reply;
         if (op->tag)
             scan_finished(op, lines);
         else
             op->done(d, current ? p : NULL, lines, op->error);
+        d->verified_revision = NULL;
+        d->status_reply = NULL;
+        d->binding_reply = NULL;
         if (current && p && op->listing.items)
             g_object_set_data(widget, "listing-page", NULL);
+        if (current && p && op->coverage)
+            g_object_set_data(widget, "coverage-page", NULL);
     }
 cleanup:
 #ifdef G_OS_UNIX
+    cc_coverage_clear(op->coverage);
+    cc_status_clear(&op->status_reply);
     cc_listing_clear(&op->listing);
     g_free(op->listing.items);
 #endif
+    g_free(op->coverage);
+    g_clear_pointer(&op->evidence, g_bytes_unref);
     cc_attempt_release(op->attempt);
     g_clear_pointer(&op->source_rows, g_array_unref);
     g_clear_pointer(&op->mask, g_bytes_unref);
@@ -679,6 +710,8 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
         if (out) {
             struct cc_job job = {.exposure = op->exposure,
                                  .links = op->links,
+                                 .coverage = op->coverage,
+                                 .verification = &op->verification,
                                  .target = op->target,
                                  .scan_batch = op->batch,
                                  .project_cache = &project_cache,
@@ -690,6 +723,10 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                                  .progress = record_progress,
                                  .context = op,
                                  .cancel = &op->cancelled};
+            if (!strcmp(op->args[1], "status"))
+                job.status = &op->status_reply;
+            if (!strcmp(op->args[1], "check-binding"))
+                job.binding_report = &op->binding_reply;
             struct cc_directory_mask *saved = NULL;
             if (!strcmp(op->args[1], "directory"))
                 job.save_mask = &saved;
@@ -747,7 +784,7 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                 op->text = g_strndup(buffer, length);
                 free(buffer);
                 if (!rc && !strcmp(op->args[1], "status"))
-                    cc_pause_expire(op->args[2], op->text);
+                    cc_pause_expire(op->args[2], op->status_reply.snapshot);
             }
         } else
             op->error = g_strdup(op->report ? "Cannot stage the report in this folder"
@@ -783,7 +820,7 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
                         !strcmp(argv[1], "layout-save") || !strcmp(argv[1], "verify-migration") ||
                         !strcmp(argv[1], "audit") || !strcmp(argv[1], "archive-inspect") ||
                         !strcmp(argv[1], "compare-archive");
-    gboolean initial = !strcmp(argv[1], "scan");
+    gboolean initial = !strcmp(argv[1], "scan") || !strcmp(argv[1], "scan-resume");
     gboolean overlap = initial && d->writer && (d->writer->tag || d->writer->helper);
     if (mutation && d->busy && !overlap) {
         message(d, "A project change is in progress. Try again when it finishes.");
@@ -885,7 +922,15 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         }
         p = NULL;
     }
-    gboolean stats = !strcmp(argv[1], "scope");
+    if (p && !strcmp(argv[1], "coverage")) {
+        op->coverage = g_new0(struct cc_coverage_page, 1);
+        GBytes *saved = g_object_get_data(G_OBJECT(p->box), "coverage-evidence");
+        if (saved) {
+            op->evidence = g_bytes_ref(saved);
+            op->coverage->prior = g_bytes_get_data(saved, NULL);
+        }
+    }
+    gboolean stats = !strcmp(argv[1], "scope") || op->coverage;
     gboolean folder_probe = p && !strcmp(argv[1], "list");
     gboolean report_preview = p && !strcmp(argv[1], "report") &&
                               argv[2] && argv[3] && !strcmp(argv[3], "preview");
@@ -894,6 +939,7 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
                        !strcmp(argv[1], "pair") || !strcmp(argv[1], "single");
     if ((mutation && strcmp(argv[1], "locate")) || !strcmp(argv[1], "compare") ||
         !strcmp(argv[1], "capacity") || ordered || !strcmp(argv[1], "check-folder") ||
+        !strcmp(argv[1], "check-binding") ||
         !strcmp(argv[1], "unverified") || !strcmp(argv[1], "exclusion-impact") ||
         !strcmp(argv[1], "impact") || !strcmp(argv[1], "preflight") ||
         g_str_has_prefix(argv[1], "impact-") || g_str_has_prefix(argv[1], "preview-") ||
@@ -975,7 +1021,7 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         if (op->args[2])
             cc_order_event(d, op->args[1], op->args[3], TRUE, 0);
         gtk_spinner_start(GTK_SPINNER(d->activity));
-        const char *subject = !strcmp(argv[1], "scan") ? argv[5]
+        const char *subject = initial ? argv[5]
                               : !strcmp(argv[1], "execute") || !strcmp(argv[1], "verify-migration")
                                   ? argv[3]
                                   : NULL;

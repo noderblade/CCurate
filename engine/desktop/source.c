@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "ccurate/status.h"
 #include "folder_picker.h"
 #include "attempts.h"
 #include "links.h"
@@ -624,7 +625,7 @@ static void start_scan(GtkWidget *button, gpointer data)
     }
     g_autoptr(GPtrArray) args = g_ptr_array_new();
     g_ptr_array_add(args, d->cli);
-    g_ptr_array_add(args, "scan");
+    g_ptr_array_add(args, g_object_get_data(G_OBJECT(button), "resume") ? "scan-resume" : "scan");
     g_ptr_array_add(args, d->project);
     g_ptr_array_add(args, (gpointer)value(button, "catalog"));
     g_ptr_array_add(args, (gpointer)folder);
@@ -855,8 +856,11 @@ static void verified(struct desk *d, struct page *p, char **lines, const char *e
 {
     (void)p;
     (void)lines;
-    if (!error)
-        message(d, "Catalog integrity verified");
+    if (!error && d->verified_revision) {
+        g_autofree char *notice = g_strdup_printf("Full catalog verified    /    Revision %s",
+                                                  d->verified_revision);
+        message(d, notice);
+    }
 }
 
 static void source_cmd(GtkWidget *button, gpointer data)
@@ -865,6 +869,13 @@ static void source_cmd(GtkWidget *button, gpointer data)
     struct desk *d = p->desk;
     const char *cmd = g_object_get_data(G_OBJECT(button), "cmd");
     const char *arg = g_object_get_data(G_OBJECT(button), "entry") ? value(button, "entry") : NULL;
+    if (!strcmp(cmd, "refresh") || !strcmp(cmd, "incremental")) {
+        char **s = lookup(d, p->id);
+        if (!s || !*s[root] || g_strcmp0(s[root], value(p->box, "mounted-folder"))) {
+            message(d, "Locate the source and confirm its root before refreshing.");
+            return;
+        }
+    }
     if (!strcmp(cmd, "exclude")) {
         if (!*arg) {
             message(d, "Choose the path to exclude first");
@@ -1003,6 +1014,7 @@ static void replace_catalog(GtkWidget *button, gpointer data)
     const char *bound = g_object_get_data(G_OBJECT(button), "bound");
     if (d->busy || d->loading || d->restoring || !d->snapshot[0] || !s || !*review_root(s) ||
         g_strcmp0(review_root(s), bound) || !gtk_widget_is_sensitive(button) ||
+        g_strcmp0(g_object_get_data(G_OBJECT(button), "root-snapshot"), d->snapshot) ||
         !confirmed_binding(button)) {
         message(d, "Check the bound source and confirm the expected removals again.");
         return;
@@ -1250,6 +1262,7 @@ static void replacement_review(struct page *p, GtkWidget *mount, char **s)
         action(box, "Replace catalog and rescan", "border", G_CALLBACK(replace_catalog), p);
     gtk_widget_set_sensitive(button, FALSE);
     g_object_set_data_full(G_OBJECT(button), "bound", g_strdup(review_root(s)), g_free);
+    g_object_set_data_full(G_OBJECT(button), "root-snapshot", g_strdup(p->desk->snapshot), g_free);
     g_object_set_data(G_OBJECT(button), "mount", mount);
     g_object_set_data(G_OBJECT(button), "confirmation", confirm);
     g_object_set_data(G_OBJECT(button), "accept", accept);
@@ -1297,8 +1310,7 @@ static void source_information(struct page *p, char **s)
             missing    ? "Catalog missing"
             : conflict ? "Check the mounted volume"
             : stale    ? "Catalog changed"
-            : *s[root] ? "Online"
-                       : "Offline");
+            : connection_label(s));
     detail_value(identity, "SOURCE UUID", p->id);
     detail_value(identity, "COMMENT", s[note]);
     detail_value(identity, "CATALOG FILE", s[catalog]);
@@ -1317,6 +1329,12 @@ static void source_information(struct page *p, char **s)
             detail_value(identity, "SAVED BINDING", s[bound_path]);
         }
         detail_value(identity, "SAVED VOLUME", s[expected_volume]);
+        if (fields_count > observed_birth) {
+            detail_value(identity, "SAVED ROOT CREATION TIME (UNIX NS)",
+                         strcmp(s[saved_birth], "0") ? s[saved_birth] : "Unavailable");
+            detail_value(identity, "OBSERVED ROOT CREATION TIME (UNIX NS)",
+                         strcmp(s[observed_birth], "0") ? s[observed_birth] : "Unavailable");
+        }
         if (conflict || g_strcmp0(s[observed_volume], s[expected_volume])) {
             detail_value(identity, "MOUNTED VOLUME", s[observed_volume]);
         }
@@ -1354,9 +1372,117 @@ static void source_information(struct page *p, char **s)
                   partial ? "Review scan issues" : "Review unverified paths", "link");
 }
 
+static void clear_binding_review(GtkEditable *entry, gpointer data)
+{
+    (void)entry;
+    GtkWidget *button = data;
+    gtk_button_set_label(GTK_BUTTON(button), "Locate source");
+    g_object_set_data(G_OBJECT(button), "token", NULL);
+    g_object_set_data(G_OBJECT(button), "requested", NULL);
+    clear_box(g_object_get_data(G_OBJECT(button), "evidence"));
+}
+
+static void binding_checked(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    (void)lines;
+    if (!p)
+        return;
+    GtkWidget *button = g_object_get_data(G_OBJECT(p->box), "locate-source");
+    if (!button || g_strcmp0(value(button, "mount"), g_object_get_data(G_OBJECT(button), "requested")))
+        return;
+    GtkWidget *box = g_object_get_data(G_OBJECT(button), "evidence");
+    clear_box(box);
+    const struct cc_binding_report *report = d->binding_reply;
+    if (error || !report) {
+        scan_warning(box, "gold", error ? error : "Check the folder and try again.");
+        return;
+    }
+    const struct cc_root_hint *saved = &report->saved, *live = &report->live;
+    caption(box, "mono", "Expected volume    %s", *saved->volume ? saved->volume : "Unknown");
+    caption(box, "mono", "Selected volume    %s", *live->volume ? live->volume : "Unknown");
+    const char *birth = !saved->birth_ns || !live->birth_ns ? "Unavailable"
+                       : saved->birth_ns != live->birth_ns ? "Different"
+                       : saved->birth_ns % 1000000000      ? "Matches"
+                                                          : "Insufficient precision";
+    caption(box, "sub", "Root creation time    %s", birth);
+    if (report->evidence == CC_ROOT_CONFLICT)
+        scan_warning(box, "gold", "Conflicting evidence. Binding saves this path only. Live reads "
+                                  "remain blocked until you reconnect the original or explicitly "
+                                  "replace the catalog.");
+    else if (report->evidence == CC_ROOT_UNKNOWN)
+        scan_warning(box, "gold", "Identity uncertain. Check the physical source before binding. "
+                                  "Copying and refresh require separate checks.");
+    else
+        scan_warning(box, "mint", "Available evidence matches. An exact clone can look identical.");
+    g_object_set_data_full(G_OBJECT(button), "token", g_strdup(report->token), g_free);
+    gtk_button_set_label(GTK_BUTTON(button), "Confirm binding");
+}
+
+static void locate_source(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    struct desk *d = p->desk;
+    const char *path = value(button, "mount");
+    GtkWidget *box = g_object_get_data(G_OBJECT(button), "evidence");
+    const char *token = g_object_get_data(G_OBJECT(button), "token");
+    if (d->busy || d->loading)
+        return;
+    if (token) {
+        request(d, NULL, changed, "bind", d->project, p->id, path, token, NULL);
+        return;
+    }
+    clear_box(box);
+    if (!g_path_is_absolute(path)) {
+        scan_warning(box, "gold", "Choose an absolute path to the mounted source folder.");
+        return;
+    }
+    g_object_set_data_full(G_OBJECT(button), "requested", g_strdup(path), g_free);
+    scan_warning(box, "sub", "Checking the selected folder…");
+    request(d, p, binding_checked, "check-binding", d->project, p->id, path, NULL);
+}
+
+void cc_source_mount_changed(struct page *p)
+{
+    char **s = lookup(p->desk, p->id);
+    GtkWidget *button = g_object_get_data(G_OBJECT(p->box), "locate-source");
+    if (!button || !s || g_strv_length(s) <= bound_path)
+        return;
+    clear_binding_review(NULL, button);
+    GtkWidget *notice = g_object_get_data(G_OBJECT(button), "connection");
+    clear_box(notice);
+    caption(notice, "strong", "Source    /    %s", connection_label(s));
+    if (binding_conflict(s))
+        scan_warning(notice, "gold", "Different volume or root at the saved path. Live reads and "
+                                     "automatic updates are paused for this source. Reconnect the "
+                                     "original or review an exceptional catalog replacement below.");
+    else if (!strcmp(s[binding_state], "uncertain"))
+        scan_warning(notice, "gold", "Identity uncertain. Check the mounted folder. Content "
+                                     "evidence is required before replacing previous records.");
+    else if (!strcmp(s[binding_state], "ambiguous"))
+        scan_warning(notice, "gold", "No unique safe match. Locate the intended source explicitly.");
+    else if (!strcmp(s[binding_state], "inaccessible"))
+        scan_warning(notice, "gold", "Check read and directory access, then locate the source.");
+    else if (!strcmp(s[binding_state], "missing"))
+        scan_warning(notice, "gold", "The saved path is missing. Mount the disk or choose a root.");
+    else if (!strcmp(s[binding_state], "reconnected"))
+        scan_warning(notice, "mint", "A unique mounted folder matches both the saved volume UUID "
+                                     "and root creation time. Confirm binding to save its new path.");
+    caption(notice, "mono", "Saved volume    %s",
+            *s[expected_volume] ? s[expected_volume] : "UUID unavailable");
+    if (binding_conflict(s) || strcmp(s[expected_volume], s[observed_volume]))
+        caption(notice, "sub", "Mounted volume    %s",
+                *s[observed_volume] ? s[observed_volume] : "UUID unavailable");
+    const char *prior = g_object_get_data(G_OBJECT(button), "initial");
+    const char *now = *s[root] ? s[root] : s[bound_path];
+    if (!prior || !g_strcmp0(prior, value(button, "mount")))
+        gtk_editable_set_text(g_object_get_data(G_OBJECT(button), "mount"), now);
+    g_object_set_data_full(G_OBJECT(button), "initial", g_strdup(now), g_free);
+}
+
 void edit_source(struct page *p)
 {
     g_object_set_data(G_OBJECT(p->box), "mounted-folder", NULL);
+    g_object_set_data(G_OBJECT(p->box), "locate-source", NULL);
     if (p->type == source_details) {
         source_information(p, lookup(p->desk, p->id));
         return;
@@ -1444,24 +1570,19 @@ void edit_source(struct page *p)
                     "Metadata coverage    /    %s incomplete records", s[partial_metadata]);
         }
         p->table = column(box, 4);
-        gboolean conflict = binding_conflict(s);
-        if (conflict)
-            scan_warning(box, "gold",
-                         "Different volume or root at the saved path. Live reads and automatic "
-                         "updates are paused for this source. Reconnect the original or review "
-                         "an exceptional catalog replacement below.");
-        if (g_strv_length(s) > bound_path) {
-            caption(box, "mono", "Saved volume    %s",
-                    *s[expected_volume] ? s[expected_volume] : "UUID unavailable");
-            if (conflict || strcmp(s[expected_volume], s[observed_volume]))
-                caption(box, conflict ? "gold" : "sub", "Mounted volume    %s",
-                        *s[observed_volume] ? s[observed_volume] : "UUID unavailable");
-        }
+        GtkWidget *notice = column(box, 4);
         GtkWidget *mount =
             location(box, "MOUNTED ROOT", review_root(s), GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
         g_object_set_data(G_OBJECT(p->box), "mounted-folder", mount);
+        GtkWidget *evidence = column(box, 4);
         GtkWidget *line = row(box, 5);
-        command(line, p, "Bind root", "bind", mount);
+        GtkWidget *locate = action(line, "Locate source", "border", G_CALLBACK(locate_source), p);
+        g_object_set_data(G_OBJECT(locate), "mount", mount);
+        g_object_set_data(G_OBJECT(locate), "connection", notice);
+        g_object_set_data(G_OBJECT(locate), "evidence", evidence);
+        g_object_set_data(G_OBJECT(p->box), "locate-source", locate);
+        g_signal_connect_object(mount, "changed", G_CALLBACK(clear_binding_review), locate, 0);
+        cc_source_mount_changed(p);
         command(line, p, "Disconnect", "unbind", NULL);
         command(line, p, "Refresh", "refresh", NULL);
         command(line, p, "Incremental", "incremental", NULL);
@@ -1501,15 +1622,26 @@ void edit_source(struct page *p)
     GtkWidget *summary = caption(box, "sub", "Review the folder tree before starting a scan.");
     GtkWidget *start = action(box, "Start scan", "primary", G_CALLBACK(start_scan), p);
     gtk_widget_set_sensitive(start, FALSE);
+    GtkWidget *resume =
+        action(box, "Resume interrupted scan", "border", G_CALLBACK(start_scan), p);
+    g_object_set_data(G_OBJECT(resume), "resume", GINT_TO_POINTER(1));
+    g_object_bind_property(start, "sensitive", resume, "sensitive", G_BINDING_SYNC_CREATE);
+    scan_warning(box, "sub",
+                 "Resume checks the same catalog location, source and exclusions, then reuses "
+                 "unchanged files. A new scan reads everything and replaces its checkpoint.");
     GtkWidget *tree = column(box, 0);
     g_object_set_data(G_OBJECT(tree), "scan-summary", summary);
     g_object_set_data(G_OBJECT(tree), "start", start);
     g_signal_connect_object(folder, "changed", G_CALLBACK(source_edited), tree, 0);
-    g_object_set_data(G_OBJECT(start), "root", folder);
-    g_object_set_data(G_OBJECT(start), "catalog", file);
-    g_object_set_data(G_OBJECT(start), "name", name);
-    g_object_set_data(G_OBJECT(start), "comment", comment);
-    g_object_set_data(G_OBJECT(start), "tree", tree);
+    g_object_set_data(G_OBJECT(tree), "resume", resume);
+    GtkWidget *buttons[] = {start, resume};
+    for (guint i = 0; i < G_N_ELEMENTS(buttons); ++i) {
+        g_object_set_data(G_OBJECT(buttons[i]), "root", folder);
+        g_object_set_data(G_OBJECT(buttons[i]), "catalog", file);
+        g_object_set_data(G_OBJECT(buttons[i]), "name", name);
+        g_object_set_data(G_OBJECT(buttons[i]), "comment", comment);
+        g_object_set_data(G_OBJECT(buttons[i]), "tree", tree);
+    }
     g_object_set_data(G_OBJECT(review), "tree", tree);
     g_object_set_data(G_OBJECT(review), "root", folder);
     GKeyFile *record = g_object_get_data(G_OBJECT(p->box), "attempt");
@@ -1522,7 +1654,8 @@ void edit_source(struct page *p)
                 gtk_editable_set_text(GTK_EDITABLE(entries[i]), text);
         }
         scan_warning(box, "gold", "Earlier setup. Check the source, catalog and exclusions. "
-                                  "If the catalog was already created, open it below.");
+                                  "Resume the interrupted scan or open the catalog below if it "
+                                  "was already created.");
     }
     put(box, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
     GtkWidget *saved =

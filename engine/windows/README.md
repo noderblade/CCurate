@@ -244,7 +244,7 @@ Offsets start at zero. The summary pages exact combinations in catalog argument 
 
 ## Search original paths and distinct files
 
-Use **Find across sources** under **Compare catalogs**. Check any set of catalogs for a standalone search. With a saved project selected, supply every linked catalog at its saved publication. The project supplies placement coverage and review decisions. The **source** filter narrows the returned paths while preserving counts across all supplied catalogs. Uncheck the project to search a smaller set with an empty plan and no saved decisions.
+Use **Find across sources** under **Compare catalogs**. Check any set of catalogs for a standalone search. With a saved project selected, supply any linked catalogs at their saved publications. The project supplies placement coverage and review decisions even when a catalog is missing. A partial project shows the selected and expected source counts. Distinct content, multiplicities and locations apply only to checked catalogs. The **source** filter narrows the returned paths while preserving counts across all supplied catalogs.
 
 Enter a path fragment or a [combined expression](../../docs/nextgen/Search.md). **Matching paths** includes aliases. **Distinct nonempty files** applies the path filters before choosing one matching representative, so searching for a secondary name still finds it. **Unverified files** shows recorded read problems. The latter two modes add a filter automatically. Use **Matching paths** for an expression that already contains that filter. Blank input lists all regular files in the chosen mode.
 

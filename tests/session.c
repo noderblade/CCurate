@@ -121,9 +121,11 @@ static void test_cache(char *uuid)
     check_compare(NULL, true);
     check_compare(alternate, true);
     check_compare(NULL, true);
-    check_compare(uuid, false);
-    check_compare(alternate, false);
-    check_compare(NULL, false);
+    /* Rotating three scopes retains the original one-source answer,
+     * including the plan change since the first catalog was opened. */
+    check_compare(uuid, true);
+    check_compare(alternate, true);
+    check_compare(NULL, true);
     f = fopen("second/copy", "wb");
     check(f && fputs("different data", f) >= 0 && !fclose(f));
     check(!run("refresh", "project", alternate));

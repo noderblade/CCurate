@@ -33,6 +33,11 @@ lib := $(OUT)/libccurate.a
 ifneq ($(OS),Windows_NT)
 $(core) $(cli) $(desktop) $(media): private warnings += -Wpedantic -Wmissing-prototypes
 endif
+gtk_pkgs := gtk4
+ifeq ($(shell uname -s),Linux)
+gtk_pkgs += fontconfig
+endif
+fonts := vendor/Raven/third_party/roboto-mono
 media_pkgs := gio-2.0 gdk-pixbuf-2.0 poppler-glib libarchive libavcodec libavformat libavutil libswscale
 programs := $(addprefix $(OUT)/,ccurate ccurate-gui ccurate-media)
 .PHONY: all gui cli media clean check check-gui check-fault bench install package
@@ -49,9 +54,9 @@ media: $(OUT)/ccurate-media
 # or flags invalidate the affected objects without rebuilding the CLI.
 $(desktop): $(OUT)/gtk-configuration
 $(media): $(OUT)/media-configuration
-$(OUT)/engine/desktop/%.o: private CPPFLAGS += $(shell $(PKG_CONFIG) --cflags gtk4)
+$(OUT)/engine/desktop/%.o: private CPPFLAGS += $(shell $(PKG_CONFIG) --cflags $(gtk_pkgs))
 $(OUT)/engine/media/%.o: private CPPFLAGS += $(shell $(PKG_CONFIG) --cflags $(media_pkgs))
-$(OUT)/gtk-configuration: private packages := gtk4
+$(OUT)/gtk-configuration: private packages := $(gtk_pkgs)
 $(OUT)/media-configuration: private packages := $(media_pkgs)
 $(OUT)/gtk-configuration $(OUT)/media-configuration: force
 	@mkdir -p $(@D)
@@ -88,7 +93,7 @@ gui_core := $(lib)
 gui_link := -lcrypto -lzstd
 endif
 $(OUT)/ccurate-gui: $(desktop) $(gui_core)
-	$(CC) $(LDFLAGS) -o $@ $^ $(shell $(PKG_CONFIG) --libs gtk4) -lm $(gui_link) $(LDLIBS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(shell $(PKG_CONFIG) --libs $(gtk_pkgs)) -lm $(gui_link) $(LDLIBS)
 $(OUT)/ccurate-media: $(media) $(lib)
 	$(CC) $(LDFLAGS) -o $@ $^ $(shell $(PKG_CONFIG) --libs $(media_pkgs)) -lm -lcrypto -lzstd $(LDLIBS)
 $(OUT)/catalog-test: tests/catalog.c $(lib)
@@ -155,6 +160,8 @@ ifeq ($(shell uname -s),Linux)
 install: install-desktop
 .PHONY: install-desktop
 install-desktop:
+	install -Dm644 $(fonts)/RobotoMono-Regular-subset.ttf "$(DESTDIR)$(PREFIX)/share/ccurate/RobotoMono-Regular-subset.ttf"
+	install -Dm644 $(fonts)/LICENSE "$(DESTDIR)$(PREFIX)/share/ccurate/LICENSE"
 	install -Dm644 packaging/linux/org.ccurate.desktop.desktop "$(DESTDIR)$(PREFIX)/share/applications/org.ccurate.desktop.desktop"
 	install -Dm644 packaging/linux/org.ccurate.desktop.svg "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/org.ccurate.desktop.svg"
 	install -Dm644 packaging/linux/org.ccurate.desktop.xml "$(DESTDIR)$(PREFIX)/share/mime/packages/org.ccurate.desktop.xml"
@@ -171,7 +178,7 @@ package: all
 else
 package: all
 	mkdir -p dist
-	tar -czf dist/ccurate-$(shell uname -s)-$(shell uname -m).tar.gz README.md THIRD_PARTY.md packaging/linux docs/nextgen engine/catalog/FORMAT.md engine/project/FORMAT.md engine/windows/README.md -C $(OUT) $(notdir $(programs))
+	tar -czf dist/ccurate-$(shell uname -s)-$(shell uname -m).tar.gz README.md THIRD_PARTY.md packaging/linux docs/nextgen engine/catalog/FORMAT.md engine/project/FORMAT.md engine/windows/README.md -C $(OUT) $(notdir $(programs)) -C $(abspath $(fonts)) RobotoMono-Regular-subset.ttf LICENSE
 endif
 clean:
 	$(RM) -r -- "$(OUT)"
@@ -188,7 +195,7 @@ check-desktop: all
 
 desktop_test_objects := $(filter-out $(OUT)/engine/desktop/main.o,$(desktop))
 $(OUT)/desktop-jobs: tests/desktop_jobs.c $(desktop_test_objects) $(lib)
-	$(compile) $(shell $(PKG_CONFIG) --cflags gtk4) $< $(desktop_test_objects) $(lib) $(LDFLAGS) -o $@ $(shell $(PKG_CONFIG) --libs gtk4) -lm -lcrypto -lzstd $(LDLIBS)
+	$(compile) $(shell $(PKG_CONFIG) --cflags $(gtk_pkgs)) $< $(desktop_test_objects) $(lib) $(LDFLAGS) -o $@ $(shell $(PKG_CONFIG) --libs $(gtk_pkgs)) -lm -lcrypto -lzstd $(LDLIBS)
 check-desktop-jobs: all $(OUT)/desktop-jobs
 	python3 tests/desktop_jobs.py $(OUT)
 	python3 tests/wide_comparison.py $(OUT)
@@ -208,7 +215,7 @@ endif
 check-headers: $(OUT)/gtk-configuration
 	@set -e; for header in $(headers); do \
 	    case "$$header" in \
-	        engine/desktop/*) flags="$$($(PKG_CONFIG) --cflags gtk4)" ;; \
+	        engine/desktop/*) flags="$$($(PKG_CONFIG) --cflags $(gtk_pkgs))" ;; \
 	        engine/media/*) flags="$$($(PKG_CONFIG) --cflags $(media_pkgs))" ;; \
 	        *) flags="" ;; \
 	    esac; \
@@ -217,6 +224,6 @@ check-headers: $(OUT)/gtk-configuration
 	done
 .PHONY: check-contrast
 $(OUT)/contrast: tests/contrast.c $(OUT)/engine/desktop/widgets.o $(OUT)/engine/desktop/appearance.o
-	$(compile) $(shell $(PKG_CONFIG) --cflags gtk4) $^ $(LDFLAGS) -o $@ $(shell $(PKG_CONFIG) --libs gtk4) -lm
+	$(compile) $(shell $(PKG_CONFIG) --cflags $(gtk_pkgs)) $^ $(LDFLAGS) -o $@ $(shell $(PKG_CONFIG) --libs $(gtk_pkgs)) -lm
 check-contrast: $(OUT)/contrast
 	GSK_RENDERER=cairo GTK_A11Y=none G_DEBUG=fatal-criticals $(OUT)/contrast

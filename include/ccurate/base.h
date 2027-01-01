@@ -167,7 +167,13 @@ struct cc_listing {
 /* Release all paths and reset the header. The caller owns the item array. */
 void cc_listing_clear(struct cc_listing *list);
 
+struct cc_verification {
+    char revision[37];
+    bool project;
+};
+
 struct cc_job {
+    struct cc_verification *verification; /* Filled only on a complete check. */
     const char *focus; /* optional catalog path to retain when reordering a directory */
     const char *focus_source; /* exact source UUID for an explicit result reorder */
     const struct cc_directory_mask *mask;
@@ -177,6 +183,9 @@ struct cc_job {
     struct cc_directory_cache *directory;
     struct cc_compare_cache *comparisons;
     struct cc_listing *listing; /* optional output for directory and ordered views */
+    struct cc_coverage_page *coverage; /* optional output for scoped coverage */
+    struct cc_status *status; /* optional caller-owned status response */
+    struct cc_binding_report *binding_report; /* optional root review */
     struct cc_review *target;
     const char *review_token; /* CLI cross-process review, empty until supplied */
     FILE *output;

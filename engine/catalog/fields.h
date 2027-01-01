@@ -2,10 +2,10 @@
 #define CC_CATALOG_FIELDS_H
 #include "ccurate/embedded.h"
 
-enum { CC_HEADER_BYTES = 256 * 1024 };
+enum { CC_HEADER_BYTES = 1024 * 1024 };
 struct cc_sample {
     uint8_t prefix[32], *bytes;
-    size_t kept;
+    size_t kept, capacity;
     bool skipped, failed;
 };
 

@@ -21,7 +21,7 @@ enum { CC_ATTEMPT_PAGE_SIZE = 12, CC_ATTEMPT_RECORD_LIMIT = 1024 * 1024 };
 
 static enum view route(const char *verb)
 {
-    if (!g_strcmp0(verb, "scan")) {
+    if (!g_strcmp0(verb, "scan") || !g_strcmp0(verb, "scan-resume")) {
         return add_source;
     }
     if (!g_strcmp0(verb, "move-catalog") || !g_strcmp0(verb, "refresh") ||

@@ -904,7 +904,18 @@ def check_comparison(reader, directory):
     assert rows[-2:] == [["results", "300", "100", "100", "0", "0"], ["more", "1"]]
     rows = run(reader, op, "? distinct:yes", "0", "1", *links)
     assert rows[-2] == ["results", "303", "0", "1", "0", "0"]
-    run(reader, op, *plan, "? kind:file", "0", "1", *link_b, fail=True)
+    rows = run(reader, op, *plan, "? kind:file", "0", "10", *link_b)
+    assert ["scope", "1", "2", "approved", "partial"] in rows
+    matching = [r for r in rows if r[0] == "match"]
+    assert {r[1] for r in matching} == {b["source"]}
+    assert next(r for r in matching if r[2] == "other")[5:8] == ["1", "1", "planned"]
+    assert next(r for r in matching if r[10] == "empty")[7] == "outside"
+    rows = run(reader, op, *plan, "? source:Shared distinct:yes plan:in", "0", "10", *link_b)
+    assert rows[-3][1:3] == [b["source"], "other"]
+    assert rows[-3][5:7] == ["1", "1"] and rows[-2][1] == "1"
+    rows = run(reader, op, *plan, "? status:reviewed", "0", "10", *link_b)
+    assert rows[-2][1] == "0"
+    run(reader, op, *plan, "? source:" + a["source"], "0", "10", *link_b, fail=True)
     run(reader, op, "? size:bad", "0", "1", *links, fail=True)
     run(reader, op, "photo-", "0", "0", *links, fail=True)
     run(reader, op, "photo-", "0", "1", "--catalog", first, b["publication"], fail=True)

@@ -333,6 +333,144 @@ static bool riff(struct tags *t, const uint8_t *p, size_t n)
     return i == n && t->complete;
 }
 
+/* Skip raster data without decoding it. Comment extensions consist of
+ * length-prefixed sub-blocks with one terminating zero per extension. */
+static bool gif(struct tags *t, const uint8_t *p, size_t n)
+{
+    if (n < 13)
+        return false;
+    number(t, "Width", word(p + 6, true));
+    number(t, "Height", word(p + 8, true));
+    size_t at = 13 + ((p[10] & 128) ? 6u << (p[10] & 7) : 0);
+    while (at < n) {
+        uint8_t code = p[at++];
+        if (code == 0x3b)
+            return true;
+        bool comment = false;
+        if (code == 0x2c) {
+            if (n - at < 9)
+                return false;
+            uint8_t flags = p[at + 8];
+            at += 10 + ((flags & 128) ? 6u << (flags & 7) : 0);
+        } else if (code == 0x21 && at < n) {
+            comment = p[at++] == 0xfe;
+        } else {
+            return false;
+        }
+        for (;;) {
+            if (at >= n)
+                return false;
+            size_t length = p[at++];
+            if (!length)
+                break;
+            if (length > n - at)
+                return false;
+            if (comment)
+                record(t, "Comment", CC_TEXT, p + at, length);
+            at += length;
+        }
+    }
+    return false;
+}
+
+static bool aiff(struct tags *t, const uint8_t *p, size_t n)
+{
+    size_t off = 12;
+    while (off <= n && n - off >= 8) {
+        const uint8_t *kind = p + off, *data = kind + 8;
+        size_t len = integer(kind + 4, false);
+        if (len > n - off - 8)
+            return false;
+        if (!memcmp(kind, "COMM", 4) && len >= 18) {
+            number(t, "Channels", word(data, false));
+            number(t, "Sample frames", integer(data + 2, false));
+            number(t, "Bits per sample", word(data + 6, false));
+        } else if (!memcmp(kind, "NAME", 4) || !memcmp(kind, "AUTH", 4) ||
+                   !memcmp(kind, "ANNO", 4) || !memcmp(kind, "(c) ", 4)) {
+            char key[5] = {0};
+            memcpy(key, kind, 4);
+            record(t, key, CC_TEXT, data, len);
+        }
+        off += len + 8 + (len & 1);
+    }
+    return off == n && t->complete;
+}
+
+/* Follow only known QuickTime containers. Preserve uninterpreted binary
+ * values and reject truncated extended lengths before narrowing to size_t. */
+static bool movie_boxes(struct tags *t, const uint8_t *p, size_t n, unsigned depth,
+                        const char *tag, bool whole, bool *found)
+{
+    if (depth > 6)
+        return false;
+    while (n) {
+        if (n < 8)
+            return false;
+        const uint8_t *kind = p + 4;
+        uint64_t size = integer(p, false);
+        size_t head = 8;
+        if (size == 1) {
+            if (n < 16)
+                return false;
+            size = ((uint64_t)integer(p + 8, false) << 32) | integer(p + 12, false);
+            head = 16;
+        } else if (!size) {
+            if (!whole)
+                return false;
+            size = n;
+        }
+        if (size < head || size > n)
+            return false;
+        const uint8_t *data = p + head;
+        size_t len = (size_t)size - head;
+        if (!memcmp(kind, "ftyp", 4) && len >= 4) {
+            record(t, "Brand", CC_TEXT, data, 4);
+        } else if (!memcmp(kind, "mvhd", 4)) {
+            if (!len || data[0] > 1 || len < (data[0] ? 32u : 20u))
+                return false;
+            size_t offset = data[0] ? 20 : 12;
+            number(t, "Time scale", integer(data + offset, false));
+            record(t, "Creation time (1904)", CC_BINARY, data + 4, data[0] ? 8 : 4);
+            record(t, "Duration (ticks)", CC_BINARY, data + offset + 4, data[0] ? 8 : 4);
+        } else if (tag && !memcmp(kind, "data", 4)) {
+            if (len < 8)
+                return false;
+            record(t, tag, integer(data, false) == 1 ? CC_TEXT : CC_BINARY, data + 8, len - 8);
+        } else {
+            static const struct { const char *id, *key; } names[] = {
+                {"\251nam", "Title"}, {"\251ART", "Artist"}, {"\251alb", "Album"},
+                {"\251day", "Date"}, {"\251cmt", "Comment"}, {"\251gen", "Genre"},
+                {"\251too", "Encoder"}, {"aART", "Album artist"}, {"cprt", "Copyright"}
+            };
+            const char *name = NULL;
+            for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i) {
+                if (!memcmp(kind, names[i].id, 4))
+                    name = names[i].key;
+            }
+            bool meta = !memcmp(kind, "meta", 4);
+            if (name || meta || !memcmp(kind, "moov", 4) || !memcmp(kind, "udta", 4) ||
+                !memcmp(kind, "ilst", 4)) {
+                size_t skip = meta ? 4 : 0;
+                if (len < skip || !movie_boxes(t, data + skip, len - skip, depth + 1, name,
+                                               true, found))
+                    return false;
+                if (!depth && !memcmp(kind, "moov", 4))
+                    *found = true;
+            }
+        }
+        p += (size_t)size;
+        n -= (size_t)size;
+    }
+    return whole;
+}
+
+static bool movie(struct tags *t, const uint8_t *p, size_t n)
+{
+    bool found = false;
+    bool ok = movie_boxes(t, p, n, 0, NULL, t->complete, &found);
+    return ok && found;
+}
+
 typedef bool (*parser)(struct tags *, const uint8_t *, size_t);
 static parser extractor(uint8_t hint)
 {
@@ -347,7 +485,13 @@ static parser extractor(uint8_t hint)
         return exif;
     if (!strcmp(name, "flac"))
         return flac;
-    if (!strcmp(name, "webp") || !strcmp(name, "wav"))
+    if (!strcmp(name, "gif"))
+        return gif;
+    if (!strcmp(name, "aiff"))
+        return aiff;
+    if (!strcmp(name, "mp4") || !strcmp(name, "mov") || !strcmp(name, "m4a"))
+        return movie;
+    if (!strcmp(name, "webp") || !strcmp(name, "wav") || !strcmp(name, "avi"))
         return riff;
     return NULL;
 }
@@ -370,7 +514,8 @@ void cc_sample_input(struct cc_sample *s, const uint8_t *bytes, size_t count)
             s->skipped = true;
             return;
         }
-        s->bytes = malloc(CC_HEADER_BYTES);
+        s->capacity = 8192;
+        s->bytes = malloc(s->capacity);
         if (!s->bytes) {
             s->failed = true;
             return;
@@ -379,6 +524,18 @@ void cc_sample_input(struct cc_sample *s, const uint8_t *bytes, size_t count)
     }
     if (count > CC_HEADER_BYTES - s->kept)
         count = CC_HEADER_BYTES - s->kept;
+    if (s->kept + count > s->capacity) {
+        size_t capacity = s->capacity;
+        while (capacity < s->kept + count)
+            capacity *= 2;
+        uint8_t *next = realloc(s->bytes, capacity);
+        if (!next) {
+            s->failed = true;
+            return;
+        }
+        s->capacity = capacity;
+        s->bytes = next;
+    }
     memcpy(s->bytes + s->kept, bytes, count);
     s->kept += count;
 }

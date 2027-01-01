@@ -18,6 +18,10 @@ int cc_root_observe(int fd, struct cc_root_hint *out);
 enum cc_root_state cc_root_compare(const struct cc_root_hint *saved,
                                    const struct cc_root_hint *observed);
 
+/* Only initial source registration can create or consume an interruption checkpoint. */
+int cc_scan_initial(const char *file, const char *root, const char *label, const char *note,
+                    const char *const *exclude, size_t n, bool resume,
+                    struct cc_root_hint *observed, struct cc_error *err);
 int cc_scan_guarded(const char *file, const char *root, const char *label, const char *note,
                     const char *const *exclude, size_t n, bool force, bool confirmed,
                     const struct cc_root_hint *expected, struct cc_root_hint *observed,

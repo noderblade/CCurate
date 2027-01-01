@@ -18,9 +18,11 @@ are little endian. Digest bytes are in standard lexical order.
    order, each containing a whole number of 4096-byte pages.
 
 Each page starts with its SHA-256 over bytes 32 through 4095, followed by
-`CCC2`, a 32-bit type, a 64-bit section-local page ordinal and the first 16
-bytes of the publication token. Readers check the type, ordinal, token and
-checksum before following page references. Checksums detect corruption.
+`CCC2`, a 32-bit type, a 64-bit section-local page ordinal and a 16-byte
+generation tag. A new body uses the first 16 bytes of its initial publication
+token. A repeated full scan that preserves the verified body byte-for-byte can
+reuse this tag while advancing the manifest token and scan date. Readers check
+the type, ordinal, generation tag and checksum before following page references. Checksums detect corruption.
 They do not authenticate the publisher.
 
 Manifest offsets are 64 and 101 for the two 37-byte UUID strings. Nine
@@ -74,7 +76,7 @@ that the source does not support listing extended attributes. This is
 distinct from a denial or an empty list. Higher bits are zero.
 
 The first 32 bytes identify candidate signatures. For supported headers the
-scanner observes up to 256 KiB of the same SHA-512 input stream. Reused
+scanner observes up to 1 MiB of the same SHA-512 input stream. Reused
 observations retain their existing fields. Retrying incomplete metadata can
 read the prefix again. Names, file extensions, quality assessments and
 similarity scores do not participate. Format hints and embedded values cannot
@@ -84,7 +86,7 @@ The remaining bytes contain the basename followed by attributes, each
 with 32-bit key and value lengths and then the raw key and value. Symbolic
 link text uses an empty key. Symbolic links are never traversed.
 
-A flagged regular file can append up to 64 embedded fields in 16 KiB, included
+A flagged regular file can append up to 256 embedded fields in 65,535 bytes, included
 in the metadata length. Each field starts with a one-byte key length, one-byte
 type and two-byte value length, followed by key and value bytes. The five-byte
 footer stores the coverage code followed by the 32-bit trailer length including

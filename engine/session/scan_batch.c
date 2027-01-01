@@ -117,7 +117,7 @@ static bool same_id(const char *a, const char *b)
 }
 
 int cc_new_source(struct cc_project *p, const char *path, const char *root, int n, char **args,
-                  struct cc_root_hint *observed, struct cc_error *err)
+                  bool resume, struct cc_root_hint *observed, struct cc_error *err)
 {
     struct cc_scan_batch *batch = cc_active_job->scan_batch;
     struct scan_path own = {.path = path, .root = root};
@@ -133,8 +133,8 @@ int cc_new_source(struct cc_project *p, const char *path, const char *root, int 
         cc_project_close(p);
         pthread_mutex_unlock(&batch->gate);
     }
-    int rc = cc_scan_guarded(path, root, args[2], args[3], (const char *const *)(args + 4),
-                             n - 4, true, false, NULL, observed, err);
+    int rc = cc_scan_initial(path, root, args[2], args[3], (const char *const *)(args + 4),
+                             n - 4, resume, observed, err);
     if (!batch)
         return rc;
     pthread_mutex_lock(&batch->gate);

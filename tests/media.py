@@ -164,11 +164,21 @@ with tempfile.TemporaryDirectory() as work:
     assert 'review\tfuture.jpg\tImplausible DateTimeOriginal' in findings
     assert 'review\ttruncated.jpg\tEmbedded dates unavailable' in findings
     assert 'truncated.jpg\tMissing' not in findings
+    args = ['--kind', 'image', '--checks', 'embedded', a, 'missing.jpg']
+    reviewed = run('scope', 'session', '--analysis', 'quality', *args).split('\t')[-1]
+    assert 'Missing capture date' in run('quality', 'session', '--review', reviewed, *args)
+    args[3] = 'dates,fields'
+    run('quality', 'session', '--review', reviewed, *args, expected=1)
+    assert 'Missing capture date' not in run('quality', 'session', *args)
+    for invalid in ('unknown', 'dates,dates', 'type,', ''):
+        run('quality', 'session', '--checks', invalid, *pair, expected=1)
+    run('similarity', 'session', '--checks', 'type', *pair, expected=1)
     assert before == [Path(name).read_bytes() for name in ('session', 'A.ccs', 'B.ccs')]
     Path('B').rename('B-offline')
     run('similarity', 'session', '--review', scope[-1], *pair, expected=1)
     assert 'skipped\tresized.png\tSource offline' in run('similarity', 'session', *pair)
     assert 'unavailable' in run('quality', 'session', b, 'exact.png')
+    assert 'skipped\t0' in run('quality', 'session', '--checks', 'dates,fields', b, 'exact.png')
     print('Manual scopes, review tokens, evidence boundaries and 1081 image pairs passed')
 
 

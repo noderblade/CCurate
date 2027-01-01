@@ -185,13 +185,13 @@ static int parse(struct cc_search *q, char *field, struct cc_error *err)
         q->source = cc_source_id(q->p, v);
         if (q->source < 0)
             for (size_t i = 0; i < q->p->count; i++)
-                if (!strcmp(q->p->sources[i].info->label, v)) {
+                if (q->p->sources[i].catalog && !strcmp(q->p->sources[i].info->label, v)) {
                     if (q->source >= 0)
                         return cc_fail(err, "Source label is ambiguous. Use its UUID");
                     q->source = (int)i;
                 }
-        if (q->source < 0)
-            return cc_fail(err, "Unknown source label or UUID");
+        if (q->source < 0 || !q->p->sources[q->source].catalog)
+            return cc_fail(err, "Choose a source label or UUID in the selected catalogs");
         return 0;
     }
     if (!strcmp(field, "name") && !q->name)
@@ -269,7 +269,7 @@ fail:
 
 bool cc_search_source(const struct cc_search *q, size_t id)
 {
-    return q->source < 0 || id == (size_t)q->source;
+    return q->p->sources[id].catalog && (q->source < 0 || id == (size_t)q->source);
 }
 
 void cc_search_close(struct cc_search *q)
@@ -403,8 +403,37 @@ static int index_counts(struct cc_search *q, struct cc_error *err)
             (!m->paths && (q->paths.active || q->need_paths)) || (!m->covered && q->need_plan))
             return cc_fail(err, "Cannot allocate project multiplicity table");
     }
-    if (cc_group_maps(q->p, q->maps, NULL, err))
-        return -1;
+    /* A reader can borrow an explicit subset of a saved project. A source
+     * filter narrows returned rows only. Multiplicity still spans all
+     * checked catalogs, with map slots in the exact order of this merge. */
+    size_t available = 0;
+    for (size_t i = 0; i < q->p->count; ++i)
+        available += q->p->sources[i].catalog != NULL;
+    if (available == q->p->count) {
+        if (cc_group_maps(q->p, q->maps, NULL, err))
+            return -1;
+    } else {
+        struct cc_group_map *maps = calloc(available, sizeof(*maps));
+        char **ids = calloc(available, sizeof(*ids));
+        if (!available || !maps || !ids) {
+            free(ids);
+            free(maps);
+            return cc_fail(err, "Cannot collect selected search catalogs");
+        }
+        size_t used = 0;
+        for (size_t i = 0; i < q->p->count; ++i) {
+            if (q->p->sources[i].catalog) {
+                maps[used] = q->maps[i];
+                ids[used++] = q->p->sources[i].uuid;
+            }
+        }
+        struct cc_totals unused;
+        int rc = cc_scope_maps(q->p, (int)available, ids, maps, &unused, err);
+        free(ids);
+        free(maps);
+        if (rc)
+            return -1;
+    }
     q->indexed = true;
     return 0;
 }
