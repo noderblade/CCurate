@@ -3,6 +3,16 @@
 #include "ui.h"
 
 enum { ORDER_MASK = 7, REVERSE_ORDER = 8, ELIGIBLE = 16 };
+
+/* Optional actions for a self-contained tree without a project workspace. */
+struct cc_usage_actions {
+    void (*open)(gpointer owner, char **fields);
+    void (*up)(gpointer owner);
+    void (*page)(gpointer owner, const char *cursor);
+    void (*order)(gpointer owner, guint order);
+    gpointer owner;
+    gboolean plan;
+};
 void cc_copy_filter(struct page *dst, const struct page *src);
 void cc_filtered_report(struct desk *d, const char *path, const char **argv, GBytes *mask);
 double cc_usage_scroll(struct page *p);

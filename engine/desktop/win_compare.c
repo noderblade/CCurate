@@ -2,19 +2,24 @@
  * browser file, draft choices and any live archive checks. */
 #include "win_compare.h"
 #include "compare_chart.h"
+#include "usage.h"
 
-enum comparison_step { matrix, group_rows, member_rows };
+enum comparison_step { matrix, group_rows, member_rows, search_rows, disk_tree };
 
 struct cc_win_compare {
     struct desk desk;
-    struct page page;
+    struct page page, usage;
+    struct cc_usage_actions tree;
+    gboolean output_tree, from_tree, from_search;
+    GtkWidget *expression, *mode;
+    char *applied;
     struct cc_compare_actions actions;
     GtkWidget *stack, *sources, *plan, *status, *scroller;
     const char *reader;
     cc_compare_launch launch;
     gpointer data;
     enum comparison_step step;
-    guint64 first[3];
+    guint64 first[disk_tree];
     char *dimension, *value, *source, *path;
 };
 
@@ -22,7 +27,12 @@ static void release_comparison(gpointer data)
 {
     struct cc_win_compare *c = data;
     g_hash_table_unref(c->page.omit);
+    g_string_free(c->desk.log, TRUE);
+    g_ptr_array_unref(c->usage.back);
+    g_free(c->usage.id);
+    g_free(c->usage.path);
     g_ptr_array_unref(c->desk.sources);
+    g_free(c->applied);
     g_free(c->dimension);
     g_free(c->value);
     g_free(c->source);
@@ -49,6 +59,10 @@ static void choices_changed(GtkWidget *widget, gpointer data)
     struct cc_win_compare *c = data;
     clear_results(c);
     c->page.offset = 0;
+    c->step = matrix;
+    c->from_tree = c->from_search = FALSE;
+    g_ptr_array_set_size(c->usage.back, 0);
+    g_object_set_data(G_OBJECT(c->page.box), "expanded", NULL);
     g_object_set_data(G_OBJECT(c->page.box), "comparison-pair", NULL);
     g_object_set_data(G_OBJECT(c->page.box), "rows", NULL);
     g_object_set_data(G_OBJECT(c->page.box), "columns", NULL);
@@ -128,12 +142,32 @@ static gboolean append_pin(GPtrArray *args, GtkWidget *line, const char *flag)
     return TRUE;
 }
 
+static gboolean checked_catalogs(struct cc_win_compare *c, GPtrArray *args)
+{
+    guint count = 0;
+    for (GtkWidget *line = gtk_widget_get_first_child(c->sources); line;
+         line = gtk_widget_get_next_sibling(line))
+        count += append_pin(args, line, "--catalog");
+    if (!count)
+        gtk_label_set_text(GTK_LABEL(c->status), "Add and check at least one catalog in Compare.");
+    return count > 0;
+}
+
 static void query(struct cc_win_compare *c, enum comparison_step step)
 {
-    c->step = step;
+    if (step == member_rows && c->from_tree && c->output_tree) {
+        GtkWidget *line = gtk_widget_get_first_child(c->plan);
+        g_autofree char *position = g_strdup_printf("%" G_GUINT64_FORMAT, c->first[member_rows]);
+        const char *request[] = {c->reader, "--publication", g_object_get_data(G_OBJECT(line), "token"),
+                                 "project-origins", g_object_get_data(G_OBJECT(line), "file"),
+                                 c->path, position, "100", NULL};
+        c->step = step;
+        c->launch(c->data, request);
+        return;
+    }
     g_autoptr(GPtrArray) args = g_ptr_array_new();
     g_ptr_array_add(args, (gpointer)c->reader);
-    g_ptr_array_add(args, "compare-catalogs");
+    g_ptr_array_add(args, step == search_rows ? "search-catalogs" : "compare-catalogs");
     c->actions.plan = append_pin(args, gtk_widget_get_first_child(c->plan), "--plan");
     char top[16], left[16], side[16], offset[32], limit[16];
     if (step == matrix) {
@@ -146,6 +180,8 @@ static void query(struct cc_win_compare *c, enum comparison_step step)
         g_ptr_array_add(args, left);
         g_ptr_array_add(args, side);
         c->first[matrix] = c->page.offset;
+    } else if (step == search_rows) {
+        g_ptr_array_add(args, c->applied);
     } else {
         g_ptr_array_add(args, step == group_rows ? "--groups" : "--locations");
         g_ptr_array_add(args, step == group_rows ? c->dimension : c->source);
@@ -155,16 +191,179 @@ static void query(struct cc_win_compare *c, enum comparison_step step)
     g_snprintf(limit, sizeof(limit), "%d", step == matrix ? combination_page : 100);
     g_ptr_array_add(args, offset);
     g_ptr_array_add(args, limit);
-    guint count = 0;
-    for (GtkWidget *line = gtk_widget_get_first_child(c->sources); line;
-         line = gtk_widget_get_next_sibling(line))
-        count += append_pin(args, line, "--catalog");
-    if (!count) {
-        gtk_label_set_text(GTK_LABEL(c->status), "Add and check at least one catalog in Compare.");
+    if (!checked_catalogs(c, args))
         return;
+    c->step = step;
+    if (step != member_rows) {
+        c->from_tree = FALSE;
+        c->from_search = step == search_rows;
     }
     g_ptr_array_add(args, NULL);
     c->launch(c->data, (const char *const *)args->pdata);
+}
+
+static void load_tree(struct cc_win_compare *c)
+{
+    static const char *const orders[] = {"bytes", "files", "name", "distinct", "repeats", "unverified"};
+    struct page *p = &c->usage;
+    g_autoptr(GPtrArray) args = g_ptr_array_new();
+    g_ptr_array_add(args, (gpointer)c->reader);
+    g_ptr_array_add(args, "disk-usage");
+    c->tree.plan = append_pin(args, gtk_widget_get_first_child(c->plan), "--plan");
+    char depth[8];
+    g_snprintf(depth, sizeof(depth), "%u", p->usage_depth);
+    const char *position = p->back->len ? p->back->pdata[p->back->len - 1] : "-";
+    g_autofree char *cursor = g_uri_escape_string(position, ":/", FALSE);
+    g_autofree char *path = g_uri_escape_string(*p->path ? p->path : ".", "/", FALSE);
+    g_autofree char *order = g_strconcat(p->sort_key & REVERSE_ORDER ? "reverse-" : "",
+                                        orders[p->sort_key & ORDER_MASK], NULL);
+    g_ptr_array_add(args, depth);
+    g_ptr_array_add(args, order);
+    g_ptr_array_add(args, cursor);
+    g_ptr_array_add(args, c->output_tree ? "plan" : *p->id ? p->id : "-");
+    g_ptr_array_add(args, path);
+    if (c->output_tree) {
+        if (!c->tree.plan) {
+            gtk_label_set_text(GTK_LABEL(c->status), "Choose a saved plan to measure.");
+            return;
+        }
+    } else if (!checked_catalogs(c, args)) {
+        return;
+    }
+    c->step = disk_tree;
+    c->from_search = FALSE;
+    g_ptr_array_add(args, NULL);
+    c->launch(c->data, (const char *const *)args->pdata);
+}
+
+static void tree_start(GtkWidget *button, gpointer data)
+{
+    struct cc_win_compare *c = data;
+    gboolean virtual_tree = g_object_get_data(G_OBJECT(button), "output") != NULL;
+    if (virtual_tree) {
+        GtkWidget *line = gtk_widget_get_first_child(c->plan);
+        if (!line || !gtk_check_button_get_active(GTK_CHECK_BUTTON(gtk_widget_get_first_child(line)))) {
+            gtk_label_set_text(GTK_LABEL(c->status), "Choose a saved plan to measure.");
+            return;
+        }
+    } else {
+        g_autoptr(GPtrArray) checked = g_ptr_array_new();
+        if (!checked_catalogs(c, checked))
+            return;
+    }
+    c->output_tree = virtual_tree;
+    replace(&c->usage.id, "");
+    replace(&c->usage.path, "");
+    g_ptr_array_set_size(c->usage.back, 0);
+    load_tree(c);
+}
+
+static void tree_open(gpointer data, char **r)
+{
+    struct cc_win_compare *c = data;
+    if (!strcmp(r[2], "dir")) {
+        replace(&c->usage.id, r[3]);
+        replace(&c->usage.path, r[4]);
+        g_ptr_array_set_size(c->usage.back, 0);
+        load_tree(c);
+        return;
+    }
+    if (!c->output_tree && !strcmp(r[7], "0")) {
+        gtk_label_set_text(GTK_LABEL(c->status), !strcmp(r[5], "0")
+                           ? "Empty file. Tracked by its original path."
+                           : "Unverified file. Retry its hash before comparing locations.");
+        return;
+    }
+    replace(&c->source, r[3]);
+    g_free(c->path);
+    c->path = g_uri_escape_string(r[4], "/", FALSE);
+    c->first[member_rows] = 0;
+    c->from_tree = TRUE;
+    query(c, member_rows);
+}
+
+static void tree_up(gpointer data)
+{
+    struct cc_win_compare *c = data;
+    struct page *p = &c->usage;
+    if (*p->path) {
+        char *slash = strrchr(p->path, '/');
+        if (slash)
+            *slash = 0;
+        else
+            *p->path = 0;
+    } else if (*p->id) {
+        *p->id = 0;
+    } else {
+        return;
+    }
+    g_ptr_array_set_size(p->back, 0);
+    load_tree(c);
+}
+
+static void tree_page(gpointer data, const char *cursor)
+{
+    struct cc_win_compare *c = data;
+    GPtrArray *pages = c->usage.back;
+    if (cursor && *cursor)
+        g_ptr_array_add(pages, g_strdup(cursor));
+    else if (pages->len)
+        g_ptr_array_remove_index(pages, pages->len - 1);
+    load_tree(c);
+}
+
+static void tree_order(gpointer data, guint order)
+{
+    struct cc_win_compare *c = data;
+    c->usage.sort_key = order;
+    g_ptr_array_set_size(c->usage.back, 0);
+    load_tree(c);
+}
+
+static void tree_parent(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    tree_up(data);
+}
+
+static void tree_measure(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct cc_win_compare *c = data;
+    c->usage.usage_measure = !c->usage.usage_measure;
+    load_tree(c);
+}
+
+static void tree_depth(GtkSpinButton *spin, gpointer data)
+{
+    struct cc_win_compare *c = data;
+    c->usage.usage_depth = gtk_spin_button_get_value_as_int(spin);
+    load_tree(c);
+}
+
+static gboolean tree_key(GtkEventControllerKey *keys, guint key, guint code,
+                         GdkModifierType state, gpointer data)
+{
+    (void)keys;
+    (void)code;
+    struct cc_win_compare *c = data;
+    if (c->step != disk_tree)
+        return FALSE;
+    if ((state & GDK_ALT_MASK) && key == GDK_KEY_Left) {
+        tree_up(c);
+        return TRUE;
+    }
+    guint lower = gdk_keyval_to_lower(key);
+    if ((state & GDK_CONTROL_MASK) && (state & GDK_SHIFT_MASK) && lower == GDK_KEY_s) {
+        tree_order(c, c->usage.sort_key ^ REVERSE_ORDER);
+        return TRUE;
+    }
+    if ((state & GDK_CONTROL_MASK) && (state & GDK_ALT_MASK) &&
+        (lower == GDK_KEY_w || lower == GDK_KEY_l)) {
+        cc_usage_chart_action(&c->usage, lower);
+        return TRUE;
+    }
+    return cc_usage_tree_key(&c->usage, key, state);
 }
 
 static void refresh(gpointer data)
@@ -202,10 +401,48 @@ static void all_clicked(GtkWidget *button, gpointer data)
     matching(data, "min-sources", "1");
 }
 
+/* Keep the applied expression independent of text being edited. The
+ * shared parser handles literal byte escapes only in compound expressions. */
+static void search_clicked(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct cc_win_compare *c = data;
+    const char *text = gtk_editable_get_text(GTK_EDITABLE(c->expression));
+    guint mode = gtk_drop_down_get_selected(GTK_DROP_DOWN(c->mode));
+    const char *term = mode == 1 ? "distinct:yes" : mode == 2 ? "status:unverified" : NULL;
+    g_autoptr(GString) expression = g_string_new(NULL);
+    if (!term) {
+        g_string_append(expression, *text ? text : "? kind:file");
+    } else if (g_str_has_prefix(text, "? ")) {
+        g_string_append_printf(expression, "%s %s", text, term);
+    } else {
+        g_string_append_printf(expression, "? %s", term);
+        if (*text) {
+            size_t marks = strspn(text, "?");
+            if (marks > 1 && text[marks] == ' ')
+                ++text;
+            g_string_append(expression, " path:\"");
+            for (; *text; ++text) {
+                if (*text == '\\' || *text == '"')
+                    g_string_append_c(expression, '\\');
+                g_string_append_c(expression, *text);
+            }
+            g_string_append_c(expression, '"');
+        }
+    }
+    replace(&c->applied, expression->str);
+    c->first[search_rows] = 0;
+    query(c, search_rows);
+}
+
 static void back_clicked(GtkWidget *button, gpointer data)
 {
     (void)button;
-    query(data, group_rows);
+    struct cc_win_compare *c = data;
+    if (c->from_tree)
+        load_tree(c);
+    else
+        query(c, c->from_search ? search_rows : group_rows);
 }
 
 static void page_clicked(GtkWidget *button, gpointer data)
@@ -227,6 +464,8 @@ struct cc_win_compare *cc_win_compare_new(GtkWidget *parent, GtkWidget *browser,
     c->launch = launch;
     c->data = data;
     c->desk.sources = g_ptr_array_new_with_free_func((GDestroyNotify)g_strfreev);
+    c->desk.log = g_string_new(NULL);
+    c->desk.status = status;
     c->page.omit = g_hash_table_new(g_str_hash, g_str_equal);
     c->actions = (struct cc_compare_actions){matching, refresh, c, FALSE};
     GtkWidget *switcher = put(parent, gtk_stack_switcher_new(), NULL);
@@ -249,9 +488,32 @@ struct cc_win_compare *cc_win_compare_new(GtkWidget *parent, GtkWidget *browser,
     c->plan = column(controls, 5);
     action(controls, "Compare sources", "primary", G_CALLBACK(overview_clicked), c);
     action(controls, "All verified groups", "border", G_CALLBACK(all_clicked), c);
+    action(controls, "Disk Usage", "border", G_CALLBACK(tree_start), c);
+    GtkWidget *plan_button = action(controls, "Saved plan usage", "border", G_CALLBACK(tree_start), c);
+    g_object_set_data(G_OBJECT(plan_button), "output", GINT_TO_POINTER(1));
+    caption(controls, "strong", "Find across sources");
+    c->expression = input(controls, "Path or ? name:trip size:1MiB..", "");
+    cc_control_name(c->expression, "Search expression");
+    const char *modes[] = {"Matching paths", "Distinct nonempty files", "Unverified files", NULL};
+    c->mode = put(controls, gtk_drop_down_new_from_strings(modes), NULL);
+    cc_control_name(c->mode, "Search results");
+    GtkWidget *find = action(controls, "Search catalogs", "border", G_CALLBACK(search_clicked), c);
+    g_object_set_data(G_OBJECT(find), "expression", c->expression);
+    g_object_set_data(G_OBJECT(find), "mode", c->mode);
+    g_signal_connect(c->expression, "activate", G_CALLBACK(search_clicked), c);
+    caption(controls, "sub", "With a plan, check all linked catalogs.");
     caption(controls, "sub", "Offline only. Unsaved edits are excluded.");
     c->page.content = column(NULL, 9);
     c->scroller = scroll(c->page.box, c->page.content);
+    c->tree = (struct cc_usage_actions){tree_open, tree_up, tree_page, tree_order, c, FALSE};
+    c->usage = (struct page){.desk = &c->desk, .box = c->page.box, .header = c->page.content,
+                             .content = c->page.content, .usage_depth = 3,
+                             .back = g_ptr_array_new_with_free_func(g_free)};
+    g_object_set_data(G_OBJECT(c->page.box), "usage-actions", &c->tree);
+    GtkEventController *keys = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(tree_key), c);
+    gtk_widget_add_controller(c->page.content, keys);
     choices_changed(NULL, c);
     return c;
 }
@@ -277,17 +539,32 @@ static void result_item(struct cc_win_compare *c, const char *text, char **f)
     g_autofree char *size = size_text(f[3]);
     char **s = lookup(&c->desk, f[1]);
     GtkWidget *line = row(c->page.content, 8);
-    GtkWidget *button = stretch(action(line, file, "link", G_CALLBACK(inspect), c));
-    g_object_set_data_full(G_OBJECT(button), "source", g_strdup(f[1]), g_free);
-    g_object_set_data_full(G_OBJECT(button), "path", g_strdup(raw[2]), g_free);
-    caption(line, "strong", "%s", size);
-    caption(line, "sub", "%s %s   ·   %s %s", f[5], !strcmp(f[5], "1") ? "path" : "paths",
-            f[6], !strcmp(f[6], "1") ? "source" : "sources");
+    if (*f[4]) {
+        GtkWidget *button = stretch(action(line, file, "link", G_CALLBACK(inspect), c));
+        g_object_set_data_full(G_OBJECT(button), "source", g_strdup(f[1]), g_free);
+        g_object_set_data_full(G_OBJECT(button), "path", g_strdup(raw[2]), g_free);
+        gtk_widget_set_tooltip_text(button, f[4]);
+        caption(line, "strong", "%s", size);
+        caption(line, "sub", "%s %s   ·   %s %s", f[5], !strcmp(f[5], "1") ? "path" : "paths",
+                f[6], !strcmp(f[6], "1") ? "source" : "sources");
+    } else {
+        GtkWidget *name = stretch(caption(line, "strong", "%s", file));
+        gtk_label_set_selectable(GTK_LABEL(name), TRUE);
+        if (!strcmp(f[9], "file"))
+            caption(line, "strong", "%s", size);
+    }
     g_autofree char *dest = cc_display_path(f[8]);
     caption(c->page.content, "sub", "%s   ·   %s   %s", s ? s[label] : f[1],
             !strcmp(f[7], "no_plan") ? "No plan selected" :
             !strcmp(f[7], "planned") ? "Planned at" : "Outside saved plan", dest);
-    gtk_widget_set_tooltip_text(button, f[4]);
+    if (c->step == search_rows) {
+        caption(c->page.content, "small", "%s   ·   %s   %s   ·   Modified %s ns",
+                f[9], f[10], f[12], f[13]);
+        const int issues[] = {11, 14, 15};
+        for (guint i = 0; i < G_N_ELEMENTS(issues); ++i)
+            if (*f[issues[i]])
+                caption(c->page.content, "gold", "%s", f[issues[i]]);
+    }
 }
 
 static void result_rows(struct cc_win_compare *c, char **lines)
@@ -296,8 +573,16 @@ static void result_rows(struct cc_win_compare *c, char **lines)
     GtkWidget *nav = row(box, 6);
     action(nav, "Back to overlap", "border", G_CALLBACK(overview_clicked), c);
     if (c->step == member_rows) {
-        action(nav, "Back to groups", "border", G_CALLBACK(back_clicked), c);
-        caption(box, "strong", "Recorded locations");
+        action(nav, c->from_tree ? "Back to Disk Usage" :
+                    c->from_search ? "Back to search" : "Back to groups",
+               "border", G_CALLBACK(back_clicked), c);
+        caption(box, "strong", c->from_tree && c->output_tree
+                               ? "Saved project origins" : "Recorded locations");
+        if (c->from_tree && c->output_tree)
+            caption(box, "mono", "%s", c->path);
+    } else if (c->step == search_rows) {
+        caption(box, "strong", "Search results");
+        gtk_label_set_selectable(GTK_LABEL(caption(box, "mono", "%s", c->applied)), TRUE);
     } else {
         caption(box, "strong", "Matching files");
         caption(box, "sub", "Select a file to see all its paths in the checked sources.");
@@ -310,11 +595,15 @@ static void result_rows(struct cc_win_compare *c, char **lines)
         if (!f)
             continue;
         guint n = g_strv_length(f);
-        if (!strcmp(f[0], "group") && n >= 9) {
+        if ((!strcmp(f[0], "group") && n >= 9 && *f[4]) ||
+            (!strcmp(f[0], "match") && n >= 16)) {
             result_item(c, lines[i], f);
             ++shown;
         } else if (!strcmp(f[0], "more")) {
             more = !strcmp(f[1], "1");
+        } else if (!strcmp(f[0], "results") && n >= 6) {
+            caption(nav, "strong", "%s %s", f[1], !strcmp(f[1], "1") ? "result" : "results");
+            caption(box, "sub", "All results   ·   %s unverified   ·   %s empty files", f[4], f[5]);
         } else if (!strcmp(f[0], "key") && n >= 3) {
             g_autofree char *bytes = size_text(f[2]);
             caption(box, "sub", "%s   ·   Verified SHA-512", bytes);
@@ -323,6 +612,16 @@ static void result_rows(struct cc_win_compare *c, char **lines)
             caption(box, "strong", "%s %s   ·   %s %s", f[1], !strcmp(f[1], "1") ? "path" : "paths",
                     f[3], !strcmp(f[3], "1") ? "source" : "sources");
             more = start + 100 < g_ascii_strtoull(f[1], NULL, 10);
+        } else if (!strcmp(f[0], "page") && n == 3) {
+            caption(box, "strong", "%s recorded origins", f[1]);
+            more = start + 100 < g_ascii_strtoull(f[1], NULL, 10);
+        } else if ((!strcmp(f[0], "alias") || !strcmp(f[0], "preferred")) && n >= 9) {
+            g_autofree char *path = cc_display_path(f[3]);
+            caption(box, "strong", "%s   ·   %s   ·   %s", f[2], f[1], f[0]);
+            gtk_label_set_selectable(GTK_LABEL(caption(box, NULL, "%s", path)), TRUE);
+            caption(box, "sub", "Mode %s   ·   UID %s   ·   GID %s   ·   Modified %s ns",
+                    f[5], f[6], f[7], f[8]);
+            ++shown;
         } else if (!strcmp(f[0], "location") && n >= 10) {
             g_autofree char *path = cc_display_path(f[3]);
             caption(box, "strong", "%s   ·   %s", f[2], f[1]);
@@ -335,13 +634,35 @@ static void result_rows(struct cc_win_compare *c, char **lines)
     if (shown)
         caption(nav, "sub", "%" G_GUINT64_FORMAT "–%" G_GUINT64_FORMAT, start + 1, start + shown);
     else
-        caption(box, "sub", "No matching files.");
+        caption(box, "sub", c->from_tree && c->output_tree
+                            ? "No recorded origins in this saved project." : "No matching files.");
     if (start)
         action(nav, "Previous matches", "border", G_CALLBACK(page_clicked), c);
     if (more) {
         GtkWidget *next = action(nav, "Next matches", "border", G_CALLBACK(page_clicked), c);
         g_object_set_data(G_OBJECT(next), "next", GINT_TO_POINTER(1));
     }
+}
+
+static void tree_result(struct cc_win_compare *c, char **lines)
+{
+    struct page *p = &c->usage;
+    GtkWidget *nav = row(p->content, 8);
+    if (*p->id || *p->path)
+        action(nav, "Up one level", "border", G_CALLBACK(tree_parent), c);
+    char **s = lookup(&c->desk, p->id);
+    g_autofree char *path = cc_display_path(p->path);
+    stretch(caption(nav, "strong", "%s    /    %s",
+                    c->output_tree ? "Saved virtual output" : s ? s[label] : "Checked sources", path));
+    action(nav, p->usage_measure ? "Size by bytes" : "Size by files", "border",
+           G_CALLBACK(tree_measure), c);
+    caption(nav, "sub", "Levels");
+    GtkWidget *depth = put(nav, gtk_spin_button_new_with_range(1, 5, 1), NULL);
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(depth), p->usage_depth);
+    cc_control_name(depth, "Displayed levels");
+    g_signal_connect(depth, "value-changed", G_CALLBACK(tree_depth), c);
+    cc_usage_render_tree(p, lines);
+    gtk_label_set_text(GTK_LABEL(c->status), "Offline Disk Usage. Logical file lengths only.");
 }
 
 void cc_win_compare_result(struct cc_win_compare *c, char **lines)
@@ -354,6 +675,10 @@ void cc_win_compare_result(struct cc_win_compare *c, char **lines)
         g_auto(GStrv) f = fields(lines[i], 2);
         if (!f)
             continue;
+        if (!strcmp(f[0], "balance") && c->step == disk_tree) {
+            tree_result(c, lines + i);
+            return;
+        }
         if (!strcmp(f[0], "source") && g_strv_length(f) >= 8) {
             add_source_row(c, f);
             if (strcmp(f[7], "0"))
@@ -366,7 +691,14 @@ void cc_win_compare_result(struct cc_win_compare *c, char **lines)
         } else if (!strcmp(f[0], "scope") && g_strv_length(f) >= 5) {
             const char *selected = !strcmp(f[1], "1") ? "source" : "sources";
             const char *expected = !strcmp(f[2], "1") ? "source" : "sources";
-            if (c->actions.plan)
+            if (c->step == disk_tree)
+                caption(box, "strong", "%s", c->output_tree ? "Saved plan usage"
+                                                : c->tree.plan ? "Disk Usage · Saved plan coverage"
+                                                               : "Disk Usage · No plan selected");
+            else if (c->step == search_rows)
+                caption(box, "strong", "Search · %s %s   /   %s", f[1], selected,
+                        c->actions.plan ? "All linked catalogs" : "Checked catalogs only");
+            else if (c->actions.plan)
                 caption(box, "strong", "Compare · %s %s    /    Saved %s project · %s %s",
                         f[1], selected, f[3], f[2], expected);
             else
@@ -381,9 +713,15 @@ void cc_win_compare_result(struct cc_win_compare *c, char **lines)
             caption(box, "sub", "Outside saved plan   ·   %s groups   ·   %s", f[1], amount);
         }
     }
+    if (c->step == disk_tree) {
+        gtk_label_set_text(GTK_LABEL(c->status), "The reader did not return Disk Usage totals.");
+        return;
+    }
     if (c->step == matrix)
         cc_compare_rows(&c->desk, &c->page, lines);
     else
         result_rows(c, lines);
-    gtk_label_set_text(GTK_LABEL(c->status), "Offline comparison. Originals and archive files were not checked.");
+    gtk_label_set_text(GTK_LABEL(c->status), c->step == search_rows
+                       ? "Offline search. Select a verified nonempty match for all locations."
+                       : "Offline comparison. Originals and archive files were not checked.");
 }

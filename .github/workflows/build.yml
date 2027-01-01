@@ -69,12 +69,12 @@ jobs:
           xvfb-run -a -s '-screen 0 1280x800x24' python3 tests/next_gui_e2e.py out --scale
           xvfb-run -a -s '-screen 0 1920x1200x24' python3 tests/next_gui_e2e.py out --scale
           CC_BENCH_PLAN=50000 out/session-test
-      - name: Smoke test native Wayland with headless Weston
+      - name: Check floating groups and redocking on native Wayland
         if: matrix.cc == 'gcc'
         timeout-minutes: 3
         run: |
           sudo apt-get install -y --no-install-recommends weston
-          bash tests/wayland.sh out/ccurate-gui
+          bash tests/wayland.sh out/ccurate-gui --docking
       - uses: actions/upload-artifact@v4
         with:
           name: linux-${{ matrix.cc }}

@@ -157,12 +157,14 @@ static int enter(struct tree *t, const char *id, const char *path, size_t n)
 {
     struct node *v = &t->line[++t->level];
     v->id = id;
-    v->path = strndup(path, n);
+    v->path = malloc(n + 1);
     v->directory = true;
     v->first = t->sequence;
     if (!v->path) {
         return cc_fail(t->err, "Cannot retain a folder path");
     }
+    memcpy(v->path, path, n);
+    v->path[n] = 0;
     return 0;
 }
 
@@ -451,7 +453,8 @@ static int scan_plan(struct tree *t)
             return cc_fail(t->err, "Disk usage cancelled");
         }
         if (!(i & 65535)) {
-            cc_progress("Measuring virtual output    /    %zu of %zu", i, t->p->n);
+            cc_progress("Measuring virtual output    /    %" PRIu64 " of %" PRIu64,
+                        (uint64_t)i, (uint64_t)t->p->n);
         }
         const struct cc_selection *a = t->p->by_destination[i];
         if (skip && !cc_under(t->dir, a->dest)) {

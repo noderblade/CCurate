@@ -14,24 +14,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-void escaped(const char *s)
-{
-    while (*s) {
-        unsigned char ch = *s++;
-        if (ch < 32 || ch >= 127 || ch == '%')
-            fprintf(cc_output(), "%%%02X", ch);
-        else
-            fputc(ch, cc_output());
-    }
-}
-int cc_decimal(const char *s, uint64_t *v)
-{
-    char *end;
-    errno = 0;
-    *v = strtoull(s, &end, 10);
-    return !*s || *s == '-' || *end || errno;
-}
-
 static int status(struct cc_project *p, struct cc_error *err)
 {
     (void)err;

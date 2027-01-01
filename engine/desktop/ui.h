@@ -195,6 +195,7 @@ GtkWidget *put(GtkWidget *parent, GtkWidget *widget, const char *style);
 GtkWidget *caption(GtkWidget *parent, const char *style, const char *fmt, ...) G_GNUC_PRINTF(3, 4);
 GtkWidget *action(GtkWidget *parent, const char *title, const char *style, GCallback fn,
                   gpointer context);
+void cc_initial_tooltip(GtkWidget *widget, const char *text);
 void cc_control_name(GtkWidget *control, const char *name);
 GtkWidget *input(GtkWidget *parent, const char *placeholder, const char *value);
 GtkWidget *stretch(GtkWidget *widget);

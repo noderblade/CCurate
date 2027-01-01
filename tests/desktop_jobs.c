@@ -1210,6 +1210,19 @@ static void check_pinned_previews(struct desk *d)
     close_views(d);
     restore_tree(d, base_groups, NULL);
     show(d, overview, NULL, main_group);
+
+    /* Deliver consecutive splits before GTK gets a chance to allocate
+     * the first child. Each divider needs a usable initial position. */
+    g_assert_true(split_at(d, main_group, split_right, NULL));
+    g_assert_true(split_at(d, base_groups, split_below, NULL));
+    g_assert_true(split_at(d, base_groups + 1, split_left, NULL));
+    g_assert_true(split_at(d, base_groups + 2, split_above, NULL));
+    for (int i = base_groups; i < base_groups + 4; ++i)
+        g_assert_cmpint(gtk_paned_get_position(GTK_PANED(d->panes[i])), >, 10);
+    forget_layout(d);
+    close_views(d);
+    restore_tree(d, base_groups, NULL);
+    show(d, overview, NULL, main_group);
 }
 
 static gint64 started;
@@ -1287,6 +1300,44 @@ static void check_accessible_controls(struct desk *d)
     g_object_unref(form);
 }
 
+static void tooltip_visibility(GtkWidget *widget, GParamSpec *property, gpointer data)
+{
+    (void)widget;
+    (void)property;
+    ++*(unsigned *)data;
+}
+
+static void check_restored_hints(struct desk *d)
+{
+    struct page *p = current(d, main_group);
+    char **source = lookup(d, p->id);
+    g_assert_nonnull(source);
+    g_assert_true(g_uuid_string_is_valid(source[publication_token]));
+    g_assert_cmpstr(p->publication, ==, source[publication_token]);
+    GtkWidget *line = gtk_widget_get_first_child(p->table);
+    GtkWidget *name = g_object_get_data(G_OBJECT(line), "name-button");
+    GtkWidget *mark = g_object_get_data(G_OBJECT(line), "mark-check");
+    g_assert_true(gtk_widget_get_mapped(name));
+    g_assert_true(gtk_widget_get_visible(mark));
+    g_assert_nonnull(strstr(gtk_widget_get_tooltip_text(name), "SHA-512"));
+    g_assert_nonnull(
+        strstr(gtk_widget_get_tooltip_text(mark), gtk_button_get_label(GTK_BUTTON(name))));
+    unsigned changes = 0;
+    gulong signal =
+        g_signal_connect(name, "notify::visible", G_CALLBACK(tooltip_visibility), &changes);
+    g_autofree char *tip = g_strdup(gtk_widget_get_tooltip_text(name));
+    cc_initial_tooltip(name, tip);
+    g_signal_handler_disconnect(name, signal);
+    g_assert_cmpuint(changes, ==, 0);
+    g_autoptr(GtkWidget) hidden = g_object_ref_sink(caption(NULL, NULL, "Detail"));
+    g_assert_true(gtk_widget_get_visible(hidden));
+    gtk_widget_set_visible(hidden, FALSE);
+    cc_initial_tooltip(hidden, "Updated help");
+    g_assert_false(gtk_widget_get_visible(hidden));
+    g_assert_cmpstr(gtk_widget_get_tooltip_text(hidden), ==, "Updated help");
+    g_assert_cmpuint(g_hash_table_size(d->stats), ==, d->sources->len);
+}
+
 static void large_workspace(struct desk *d)
 {
     g_assert_cmpuint(d->sources->len, ==, 10);
@@ -1303,6 +1354,7 @@ static void large_workspace(struct desk *d)
     await_widget(current(d, lower_group), "KNOWN LOCATIONS", FALSE);
     await_widget(current(d, side_group), "›   Selected", TRUE);
     gint64 visible = first_paint(d->window);
+    check_restored_hints(d);
     if (g_getenv("CC_TEST_ACCESSIBILITY"))
         check_accessible_controls(d);
     GtkMenuButton *storage = g_object_get_data(G_OBJECT(d->window), "storage");
@@ -1363,6 +1415,44 @@ static void large_workspace(struct desk *d)
 #include "archive_checks.h"
 #include "../engine/desktop/order_watch.h"
 
+static void check_floating_group(struct desk *d)
+{
+    struct page *side = show(d, output, NULL, side_group);
+    detach(d, side_group);
+    g_assert_nonnull(d->floating[side_group]);
+    g_assert_true(gtk_widget_get_root(side->box) == GTK_ROOT(d->floating[side_group]));
+    first_paint(side->box);
+    reverse_groups(d, TRUE);
+    g_autoptr(GKeyFile) floating_layout = capture_layout(d, TRUE);
+    g_assert_true(g_key_file_get_boolean(floating_layout, "group1", "floating", NULL));
+    gtk_window_close(GTK_WINDOW(d->floating[side_group]));
+    g_assert_null(d->floating[side_group]);
+    g_assert_true(gtk_widget_get_root(side->box) == GTK_ROOT(d->window));
+    close_views(d);
+    apply_snapshot(d, floating_layout, FALSE);
+    g_assert_nonnull(d->floating[side_group]);
+    g_assert_true(gtk_widget_get_root(current(d, side_group)->box) ==
+                  GTK_ROOT(d->floating[side_group]));
+    first_paint(current(d, side_group)->box);
+    GListModel *screens = gdk_display_get_monitors(gtk_widget_get_display(d->window));
+    monitors_changed(screens, 1, 1, 0, d);
+    g_assert_null(d->floating[side_group]);
+    g_autoptr(GKeyFile) recovered = capture_layout(d, TRUE);
+    g_assert_cmpuint(g_key_file_get_integer(recovered, "group1", "displays", NULL),
+                     ==, monitor_count(d) + 1);
+    close_views(d);
+    apply_snapshot(d, recovered, FALSE);
+    g_assert_null(d->floating[side_group]);
+    g_assert_nonnull(current(d, side_group));
+    restore_windows(NULL, d);
+    g_assert_nonnull(d->floating[side_group]);
+    first_paint(current(d, side_group)->box);
+    reattach(d, side_group);
+    g_assert_true(gtk_widget_get_root(current(d, side_group)->box) == GTK_ROOT(d->window));
+    first_paint(current(d, side_group)->box);
+    settle();
+}
+
 static gboolean exercise(gpointer data)
 {
     (void)data;
@@ -1376,6 +1466,12 @@ static gboolean exercise(gpointer data)
     struct page *first = g_object_get_data(G_OBJECT(w), "page");
     struct desk *d = desktop = first->desk;
     settle();
+    if (g_getenv("CC_TEST_DOCKS")) {
+        check_floating_group(d);
+        g_print("Detached, restored and redocked the output group after rendering each window.\n");
+        gtk_window_destroy(GTK_WINDOW(d->window));
+        return G_SOURCE_REMOVE;
+    }
     if (g_getenv("CC_TEST_WIDE")) {
         check_wide_comparison(d);
         gtk_window_destroy(GTK_WINDOW(d->window));
@@ -1667,35 +1763,7 @@ static gboolean exercise(gpointer data)
     gtk_editable_set_text(GTK_EDITABLE(physical->entry), ledger);
     click(physical, "Compare archive");
     await_widget(physical, "New content", FALSE);
-    struct page *side = show(d, output, NULL, side_group);
-    detach(d, side_group);
-    g_assert_nonnull(d->floating[side_group]);
-    g_assert_true(gtk_widget_get_root(side->box) == GTK_ROOT(d->floating[side_group]));
-    reverse_groups(d, TRUE);
-    g_autoptr(GKeyFile) floating_layout = capture_layout(d, TRUE);
-    g_assert_true(g_key_file_get_boolean(floating_layout, "group1", "floating", NULL));
-    gtk_window_close(GTK_WINDOW(d->floating[side_group]));
-    g_assert_null(d->floating[side_group]);
-    g_assert_true(gtk_widget_get_root(side->box) == GTK_ROOT(d->window));
-    close_views(d);
-    apply_snapshot(d, floating_layout, FALSE);
-    g_assert_nonnull(d->floating[side_group]);
-    g_assert_true(gtk_widget_get_root(current(d, side_group)->box) ==
-                  GTK_ROOT(d->floating[side_group]));
-    GListModel *screens = gdk_display_get_monitors(gtk_widget_get_display(d->window));
-    monitors_changed(screens, 1, 1, 0, d);
-    g_assert_null(d->floating[side_group]);
-    g_autoptr(GKeyFile) recovered = capture_layout(d, TRUE);
-    g_assert_cmpuint(g_key_file_get_integer(recovered, "group1", "displays", NULL),
-                     ==, monitor_count(d) + 1);
-    close_views(d);
-    apply_snapshot(d, recovered, FALSE);
-    g_assert_null(d->floating[side_group]);
-    g_assert_nonnull(current(d, side_group));
-    restore_windows(NULL, d);
-    g_assert_nonnull(d->floating[side_group]);
-    reattach(d, side_group);
-    settle();
+    check_floating_group(d);
     check_pinned_previews(d);
     check_preferences(d);
     check_unallocated_dock();

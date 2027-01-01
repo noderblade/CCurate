@@ -228,6 +228,37 @@ $links = @('--catalog', 'first.cci', $firstToken, '--catalog', 'second.cci', $se
 
 Offsets start at zero. The summary pages exact combinations in catalog argument order, with the first source represented by the lowest bit. Without a project the coverage baseline is empty. The **scope** row marks this as **no_plan**. **--groups** accepts **sources**, **paths**, **min-sources** or **min-paths** with a positive count. **contains**, **only** and **extra** take comma-separated UUIDs. **except** takes two UUIDs in order. **unplanned 1** restricts the result to verified content observed on one checked source outside the plan. **more** indicates whether another group page is available. The **--locations** query accepts a group's representative UUID and escaped path. Plan coverage counts saved placements only. No command in this section reads original files or checks archive bytes.
 
+## Search original paths and distinct files
+
+Use **Find across sources** under **Compare catalogs**. Check any set of catalogs for a standalone search. With a saved project selected, supply every linked catalog at its saved publication. The project supplies placement coverage and review decisions. The **source** filter narrows the returned paths while preserving counts across all supplied catalogs. Uncheck the project to search a smaller set with an empty plan and no saved decisions.
+
+Enter a path fragment or a [combined expression](../../docs/nextgen/Search.md). **Matching paths** includes aliases. **Distinct nonempty files** applies the path filters before choosing one matching representative, so searching for a secondary name still finds it. **Unverified files** shows recorded read problems. The latter two modes add a filter automatically. Use **Matching paths** for an expression that already contains that filter. Blank input lists all regular files in the chosen mode.
+
+Choose **Search catalogs** or press Enter. Each page keeps the displayed expression until you apply a new search. Select a verified nonempty match for all recorded locations and choose **Back to search** to restore the page. Unverified entries never receive an inferred hash or copy count. Empty files keep separate path identities.
+
+~~~powershell
+.\out\ccurate-reader.exe search-catalogs 'Summer trip/' 0 100 @links
+.\out\ccurate-reader.exe search-catalogs '? distinct:yes format:jpeg,png size:1MiB..' 0 100 @links
+.\out\ccurate-reader.exe search-catalogs '? status:unverified' 0 100 @links
+.\out\ccurate-reader.exe search-catalogs --plan plan.ccp $projectToken '? sources:2.. plan:out' 0 100 @links
+~~~
+
+**match** rows include source UUID, escaped path, recorded length, verified nonempty SHA-512 when known, path and source counts, plan state, destination, entry kind, verification status, read issue, format hint, modification time in nanoseconds, attribute issue and embedded-header issue. **results** reports total matches, requested offset, returned rows, unverified matches and empty-file matches. **more** indicates whether another page exists. Each query runs offline and leaves the catalogs, plan and archive unchanged.
+
+## Measure offline Disk Usage
+
+Add catalogs to **Compare catalogs**, check the ones to measure and select **Disk Usage**. Each selected source has one root in the combined view. Open a source or folder to zoom in. Use **Rings**, **Treemap**, or the sortable tree. Adjust **Levels** to inspect up to five levels and **Size by files** to change the area measure. **Next** and **Previous** page through wide folders while totals still include every sibling. Select a verified nonempty file to see matching locations across the checked catalogs. **Back to Disk Usage** restores the branch and page.
+
+A checked project adds coverage from its saved plan. **Saved plan usage** measures the virtual output alone, even without any attached catalog files. Selecting a file here shows the origins recorded in that project. The display measures logical lengths. Repeated paths contribute to logical bytes, each verified nonempty group contributes once to distinct bytes per scope, and unresolved bytes are reported separately. A verified group can appear in several children and still count once in their parent.
+
+~~~powershell
+.\out\ccurate-reader.exe disk-usage 3 bytes - - . @links
+.\out\ccurate-reader.exe disk-usage --plan plan.ccp $projectToken 3 name - $sourceUUID Photos @links
+.\out\ccurate-reader.exe disk-usage --plan plan.ccp $projectToken 3 files - plan .
+~~~
+
+Supply depth, order, cursor, source and folder in that order. Choose **bytes**, **files**, **name**, **distinct**, **repeats** or **unverified**. Prefix the order with **reverse-** to invert it. A dash in the cursor position starts at the beginning. Pass the last field of **balance** to fetch the next block if nonempty, keeping all other arguments and publications fixed. A dash in the source position combines the selected catalogs. Use an explicit source UUID for a folder, or **plan** for the saved output without catalog arguments. A dot selects the root.
+
 ## Inspect a project
 
 ~~~powershell

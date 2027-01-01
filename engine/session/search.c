@@ -305,11 +305,30 @@ static bool day_in(const struct range *r, int64_t ns, bool missing)
         return true;
     time_t sec = ns / 1000000000 - (ns % 1000000000 < 0);
     struct tm tm;
+#ifdef _WIN32
+    if (missing || gmtime_s(&tm, &sec))
+#else
     if (missing || !gmtime_r(&sec, &tm))
+#endif
         return r->unknown;
     uint64_t date = (tm.tm_year + 1900) * 10000 + (tm.tm_mon + 1) * 100 + tm.tm_mday;
     return !r->unknown && inside(r, date);
 }
+
+#ifdef _WIN32
+static const char *find_text(const char *text, const char *part)
+{
+    size_t n = strlen(part);
+    if (!n)
+        return text;
+    for (; *text; ++text)
+        if (!strncasecmp(text, part, n))
+            return text;
+    return NULL;
+}
+#else
+#define find_text strcasestr
+#endif
 
 static bool extension(const char *name, const char *list)
 {
@@ -329,18 +348,18 @@ static bool extension(const char *name, const char *list)
 static bool metadata(const struct cc_search *q, size_t id, const struct cc_entry *e)
 {
     if (q->literal)
-        return strcasestr(e->path, q->literal) != NULL;
+        return find_text(e->path, q->literal) != NULL;
     if ((q->kind && q->kind != e->kind) ||
         (q->formats && (!e->verified || !e->key.size ||
                         !(q->formats & (UINT32_C(1) << e->format_hint)))) ||
         (q->size.active && (e->kind != CC_FILE || !inside(&q->size, e->key.size))) ||
         ((q->paths.active || q->sources.active) && !e->verified) ||
-        (q->path && !strcasestr(e->path, q->path)))
+        (q->path && !find_text(e->path, q->path)))
         return false;
     if (q->name || q->ext) {
         const char *name = strrchr(e->path, '/');
         name = name ? name + 1 : e->path;
-        if ((q->name && !strcasestr(name, q->name)) ||
+        if ((q->name && !find_text(name, q->name)) ||
             (q->ext && (e->kind != CC_FILE || !extension(name, q->ext))))
             return false;
     }
@@ -545,8 +564,9 @@ int cc_search_run(struct cc_search *q, uint64_t offset, uint64_t limit, cc_match
             if (cc_cancelled)
                 return cc_fail(err, "Search cancelled");
             if (q->collect && !(row & 65535) && cc_active_job && cc_active_job->progress)
-                cc_progress("Searching %zu of %zu    /    %" PRIu64 " of %" PRIu64 " entries",
-                            id + 1, q->p->count, row, s->info->rows);
+                cc_progress("Searching %" PRIu64 " of %" PRIu64 "    /    %" PRIu64
+                            " of %" PRIu64 " entries",
+                            (uint64_t)id + 1, (uint64_t)q->p->count, row, s->info->rows);
             struct cc_entry e = {0};
             int rc = cc_row_meta(s->catalog, row, &e, err);
             if (!rc)

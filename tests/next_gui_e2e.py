@@ -395,6 +395,118 @@ def exercise_navigation(root, bin_dir):
             proc.wait(timeout=5)
 
 
+def exercise_launch(root, bin_dir):
+    """Use a real GIO association, with only a local argument recorder available."""
+    engine = bin_dir / "ccurate"
+    project = root / "launch.ccp"
+    source = root / "Test volume"
+    source.mkdir()
+    first = source / "A #100% first.txt"
+    second = source / "B second.txt"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+
+    # Hide system and user applications, desktop portals and the host session bus.
+    # Only non-application resources (icons, schemas and MIME types) are shared.
+    env = dict(os.environ, GSETTINGS_BACKEND="memory", GDK_BACKEND="x11",
+               GTK_A11Y="none", GSK_RENDERER="cairo", G_DEBUG="fatal-criticals",
+               GTK_USE_PORTAL="0", GIO_USE_VFS="local", GDK_SCALE="1", GDK_DPI_SCALE="1",
+               DBUS_SESSION_BUS_ADDRESS=f"unix:path={root}/no-session-bus")
+    env.setdefault("XAUTHORITY", str(Path.home() / ".Xauthority"))
+    for name in ("HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS",
+                 "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "XDG_DATA_DIRS"):
+        (root / name).mkdir(mode=0o700)
+        env[name] = str(root / name)
+    for resource in ("icons", "glib-2.0", "mime"):
+        system = Path("/usr/share") / resource
+        if system.is_dir():
+            (root / "XDG_DATA_DIRS" / resource).symlink_to(system, target_is_directory=True)
+    apps = root / "XDG_DATA_HOME" / "applications"
+    apps.mkdir()
+    handler = root / "record.py"
+    calls = root / "record.calls"
+    calls.touch()
+    handler.write_text(
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "with Path(__file__).with_suffix('.calls').open('ab') as out:\n"
+        "    out.write(b'\\0'.join(map(os.fsencode, sys.argv[1:])) + b'\\0')\n",
+        encoding="utf-8")
+    (apps / "ccurate-test.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=CCurate launch test\n"
+        f'Exec="{sys.executable}" -I -B "{handler}" %f\n'
+        "MimeType=text/plain;application/octet-stream;\n", encoding="utf-8")
+    (root / "XDG_CONFIG_HOME" / "mimeapps.list").write_text(
+        "[Default Applications]\ntext/plain=ccurate-test.desktop;\n"
+        "application/octet-stream=ccurate-test.desktop;\n", encoding="utf-8")
+
+    def cli(*args):
+        return subprocess.check_output((engine, *args), cwd=root, env=env,
+                                       text=True, timeout=12).strip()
+
+    def logged(text):
+        return any(text in log.read_text(encoding="utf-8")
+                   for log in (root / "XDG_STATE_HOME" / "ccurate").glob("*.log"))
+
+    def opened(*paths):
+        return calls.read_bytes() == b"".join(os.fsencode(path) + b"\0" for path in paths)
+
+    cli("init", project, "Open original")
+    uid = cli("scan", project, root / "source.cci", source, "Field drive", "")
+    layout = (f"[ui]\ngroups=3\nactive=0\nscale=100\n"
+              f"[group0]\ntabs=1\nactive=0\npos=270\n[tab0.0]\nview=1\nid={uid}\npath=\n")
+    # A saved selection can outlive its catalog entry. Leave a real decoy
+    # at that name so a launch that trusts only the saved path is observable.
+    unknown = source / "Never indexed.txt"
+    unknown.write_bytes(b"decoy")
+    selected = base64.b64encode(unknown.name.encode()).decode()
+    layout += f"selection-id={uid}\nselection={selected}\n"
+    for offline in (False, True):
+        if offline:
+            # The old mounted path still exists but is no longer a trusted binding.
+            cli("unbind", project, uid)
+        cli("layout-save", project, base64.b64encode(layout.encode()).decode())
+        proc = subprocess.Popen([bin_dir / "ccurate-gui", project], cwd=root, env=env)
+        try:
+            focus_app(proc)
+            if not offline:
+                key("ctrl+Return")
+                wait_for(lambda: logged("No such file"))
+                assert opened()
+            key("Home")
+            key("ctrl+Return")
+            if offline:
+                wait_for(lambda: logged("Source unavailable. Connect the original drive"))
+            else:
+                wait_for(lambda: opened(first))
+                assert logged("The external application can edit this file.")
+                key("F3")
+                key("ctrl+Return")
+                wait_for(lambda: opened(first, first))
+                key("Escape")
+                command("xdotool", "mousemove", "440", "270", "sleep", "0.12",
+                        "click", "--repeat", "2", "--delay", "90", "1")
+                wait_for(lambda: opened(first, first, second))
+                # A stale indexed name must never hand off a substituted link.
+                second.rename(root / "held")
+                second.symlink_to(first)
+                key("ctrl+Return")
+                wait_for(lambda: logged("Cannot confirm this regular file"))
+                second.unlink()
+                (root / "held").rename(second)
+            key("F10")
+            assert proc.wait(timeout=12) == 0
+            assert opened(first, first, second), calls.read_bytes()
+            assert not cli("plan", project)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=5)
+    assert first.read_bytes() == b"first" and second.read_bytes() == b"second"
+    assert unknown.read_bytes() == b"decoy"
+    print("Private application handler, selection, preview, double click and offline guards passed.")
+
+
 def exercise_commands(root, bin_dir):
     engine = bin_dir / "ccurate"
     project = root / "commands.ccp"
@@ -578,7 +690,9 @@ def exercise(root, bin_dir):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="ccurate-desktop-") as directory:
         binaries = Path(sys.argv[1] if len(sys.argv) > 1 else "out").resolve()
-        if "--navigation" in sys.argv[2:]:
+        if "--launch" in sys.argv[2:]:
+            exercise_launch(Path(directory), binaries)
+        elif "--navigation" in sys.argv[2:]:
             exercise_navigation(Path(directory), binaries)
         elif "--commands" in sys.argv[2:]:
             exercise_commands(Path(directory), binaries)

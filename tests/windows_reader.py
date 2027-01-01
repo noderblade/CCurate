@@ -367,6 +367,15 @@ def check_native_scan(reader):
         assert ["scope", "2", "0", "no_plan", "partial"] in overlap
         assert ["unverified", "1"] in overlap
         assert ["overlap", second_info["source"], info["source"]] in overlap
+        tree = run(reader, "disk-usage", "3", "bytes", "-", info["source"], ".",
+                   "--catalog", target, info["publication"])
+        assert next(row for row in tree if row[0] == "balance")[6] == "1"
+        unresolved = run(reader, "search-catalogs", "? status:unverified", "0", "10",
+                         "--catalog", target, info["publication"])
+        busy = next(row for row in unresolved if row[0] == "match")
+        assert busy[2] == "busy" and busy[4:7] == ["", "0", "0"], busy
+        assert busy[10] == "unverified" and "Locked" in busy[11], busy
+        assert unresolved[-2] == ["results", "1", "0", "1", "1", "0"]
         assert len(list(Path(work).iterdir())) == 3
         updated = Path(work) / "updated.cci"
         checked = Path(work) / "checked.cci"
@@ -747,8 +756,56 @@ def check_comparison(reader, directory):
     run(reader, *args, "--groups", "contains", pair, "0", "1", *link_a, fail=True)
     run(reader, *args, "--locations", b["source"], "other", "0", "1", *link_a, fail=True)
     run(reader, *args, "--locations", a["source"], "empty", "0", "1", *links, fail=True)
+    op = "search-catalogs"
+    rows = run(reader, op, *plan, "? paths:3 sources:2", "0", "100", *links)
+    matches = [r for r in rows if r[0] == "match"]
+    assert {unquote_to_bytes(r[2]).decode() for r in matches} == {original, alternate, "other"}
+    assert all(r[4:9] == [digest, "3", "2", "planned", "Pictures/100%25.jpg"] for r in matches)
+    assert rows[-2:] == [["results", "3", "0", "3", "0", "0"], ["more", "0"]]
+    rows = run(reader, op, *plan, "? source:Shared distinct:yes plan:in", "0", "10", *links)
+    assert rows[-3][1:3] == [b["source"], "other"]
+    assert rows[-3][5:7] == ["3", "2"] and rows[-2][1] == "1"
+    rows = run(reader, op, *plan, "? status:reviewed", "0", "10", *links)
+    assert unquote_to_bytes(rows[-3][2]).decode() == original and rows[-2][1] == "1"
+    rows = run(reader, op, *plan, "? format:png plan:out", "0", "10", *links)
+    assert rows[-3][2] == "alias.bin" and rows[-3][12] == "png"
+    assert "embedded" in rows[-3][15] and rows[-2][1] == "1"
+    rows = run(reader, op, *plan, "? status:empty", "0", "10", *links)
+    assert rows[-2] == ["results", "2", "0", "2", "0", "2"]
+    assert [r[7] for r in rows if r[0] == "match"] == ["planned", "outside"]
+    rows = run(reader, op, *plan, r"? name:\xFF", "0", "10", *links)
+    assert unquote_to_bytes(rows[-3][2]) == raw_path
+    rows = run(reader, op, "PHOTO-", "100", "100", *link_a)
+    assert rows[2][2] == "dir/photo-100" and rows[-3][2] == "dir/photo-199"
+    assert rows[-2:] == [["results", "300", "100", "100", "0", "0"], ["more", "1"]]
+    rows = run(reader, op, "? distinct:yes", "0", "1", *links)
+    assert rows[-2] == ["results", "303", "0", "1", "0", "0"]
+    run(reader, op, *plan, "? kind:file", "0", "1", *link_b, fail=True)
+    run(reader, op, "? size:bad", "0", "1", *links, fail=True)
+    run(reader, op, "photo-", "0", "0", *links, fail=True)
+    run(reader, op, "photo-", "0", "1", "--catalog", first, b["publication"], fail=True)
+    op = "disk-usage"
+    rows = run(reader, op, *plan, "2", "bytes", "-", "-", ".", *links)
+    balance = next(r for r in rows if r[0] == "balance")
+    assert balance[1:11] == ["394816", "307", "132152", "262664", "0", "0", "2",
+                             "132132", "303", "2"], balance
+    roots = [r for r in rows if r[:3] == ["node", "1", "dir"]]
+    assert [r[3] for r in roots] == [a["source"], b["source"]]
+    rows = run(reader, op, *plan, "3", "name", "-", a["source"], "dir", *link_a)
+    balance = next(r for r in rows if r[0] == "balance")
+    assert balance[1:4] == ["790", "300", "790"] and balance[12].endswith("dir/photo-031")
+    following = run(reader, op, *plan, "3", "name", balance[12], a["source"], "dir", *link_a)
+    assert next(r for r in following if r[0] == "node")[4] == "dir/photo-032"
+    rows = run(reader, op, *plan, "5", "reverse-name", "-", "plan", ".")
+    assert next(r for r in rows if r[0] == "balance")[1:5] == ["132132", "303", "132132", "0"]
+    assert any(r[0] == "node" and r[4] == "Pictures/100%25.jpg" for r in rows)
+    run(reader, op, *plan, "3", "bytes", "-", "plan", ".", *link_a, fail=True)
+    run(reader, op, "3", "bytes", "-", "plan", ".", fail=True)
+    run(reader, op, *plan, "3", "bytes", "-", b["source"], ".", *link_a, fail=True)
+    run(reader, op, "3", "bytes", "-", a["source"], "../dir", *link_a, fail=True)
+    run(reader, op, "3", "bytes", "12::%00", a["source"], "dir", *link_a, fail=True)
     assert pristine == [p.read_bytes() for p in (project, first, second)]
-    print("Offline source scopes, comparison, matching files and checked locations passed.")
+    print("Offline source scopes, Disk Usage, matching files and checked locations passed.")
 
 
 def check(reader, directory):

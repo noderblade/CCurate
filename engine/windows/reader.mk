@@ -5,7 +5,8 @@ reader_sources := engine/base/base.c engine/base/path.c engine/base/embedded.c e
                   engine/project/dependencies.c engine/project/origins.c engine/project/choices.c engine/project/exclusions.c \
                   engine/windows/reader.c engine/windows/new_project.c engine/windows/project.c engine/windows/archive.c \
                   engine/windows/payload.c engine/windows/reconcile.c engine/transfer/ledger.c \
-                  engine/windows/comparison.c engine/compare/merge.c engine/compare/sets.c
+                  engine/windows/comparison.c engine/compare/merge.c engine/compare/sets.c \
+                  engine/session/query_core.c engine/session/search.c engine/session/usage_tree.c
 reader_program := $(OUT)/ccurate-reader
 ifeq ($(OS),Windows_NT)
 reader_sources += engine/windows/input.c engine/windows/scan.c engine/windows/publish.c \

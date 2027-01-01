@@ -22,7 +22,7 @@ trap 'exit 143' TERM
 unset DISPLAY WAYLAND_SOCKET WAYLAND_DISPLAY
 export XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$runtime/config" XDG_CACHE_HOME="$runtime/cache"
 socket=wayland-ccurate
-timeout --kill-after=3s 40s weston --no-config --backend=headless --socket="$socket" \
+timeout --kill-after=3s 100s weston --no-config --backend=headless --socket="$socket" \
     --idle-time=0 >"$runtime/weston.log" 2>&1 &
 server=$!
 for _ in {1..100}; do
@@ -36,6 +36,7 @@ if [[ ! -S $runtime/$socket ]]; then
     exit 1
 fi
 
+export XDG_STATE_HOME="$runtime/state" XDG_DATA_HOME="$runtime/data"
 export WAYLAND_DISPLAY="$socket" GDK_BACKEND=wayland GSK_RENDERER=cairo GTK_A11Y=none
 WAYLAND_DEBUG=client G_DEBUG=fatal-criticals \
     timeout --kill-after=3s 20s "$gui" --smoke 2>"$runtime/client.log"
@@ -45,3 +46,15 @@ if ! grep -Eq 'wl_surface[@#][0-9]+\.attach\(wl_buffer[@#]' "$runtime/client.log
     exit 1
 fi
 echo "Native Wayland smoke test passed"
+
+if [[ ${2:-} == --docking ]]; then
+    bin=$(dirname "$gui")
+    mkdir "$runtime/source"
+    printf 'sample\n' >"$runtime/source/original"
+    "$bin/ccurate" init "$runtime/project.ccp" "Wayland project"
+    "$bin/ccurate" scan "$runtime/project.ccp" "$runtime/volume.cci" "$runtime/source" "Volume" ""
+    CC_TEST_DOCKS=1 CC_DESKTOP_TIMEOUT=45 G_DEBUG=fatal-criticals \
+        timeout --kill-after=3s 55s "$bin/desktop-jobs" "$runtime/project.ccp" \
+        >"$runtime/docking.log" 2>&1
+    grep -F 'Detached, restored and redocked' "$runtime/docking.log"
+fi

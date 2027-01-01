@@ -2086,7 +2086,7 @@ static void source_labels(struct page *p, GtkWidget *cell, guint index, const ch
         g_string_append(tip, "\nMore sources in the paged Details view");
     }
     gtk_label_set_text(GTK_LABEL(cell), text->str);
-    gtk_widget_set_tooltip_text(cell, tip->str);
+    cc_initial_tooltip(cell, tip->str);
 }
 
 /* Keep the applied scope readable even after editing a field without
@@ -2289,8 +2289,8 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
             g_autofree char *stamp = date_text(entry[9], FALSE, TRUE);
             g_autofree char *tip =
                 g_strdup_printf("%s    /    %s\nModified    %s", s[label], name, stamp);
-            gtk_widget_set_tooltip_text(b, tip);
-            gtk_widget_set_tooltip_text(item->cells[7], tip);
+            cc_initial_tooltip(b, tip);
+            cc_initial_tooltip(item->cells[7], tip);
         }
         if (!is_find) {
             item->dates[0] = g_strdup(entry[8]);
@@ -2318,9 +2318,9 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
                 name, entry[5], entry[6], entry[3], modified, created, entry[12], entry[13],
                 entry[14], entry[10], *entry[9] ? entry[9] : "Unavailable",
                 strlen(entry[9]) > 64 ? "\n" : "", strlen(entry[9]) > 64 ? entry[9] + 64 : "");
-            gtk_widget_set_tooltip_text(b, details);
-            gtk_widget_set_tooltip_text(item->cells[1], details);
-            gtk_widget_set_tooltip_text(item->cells[7], details);
+            cc_initial_tooltip(b, details);
+            cc_initial_tooltip(item->cells[1], details);
+            cc_initial_tooltip(item->cells[7], details);
         }
         if (!folder && !empty && g_ascii_strtoull(entry[is_find ? 4 : 5], NULL, 10) > 1)
             g_signal_connect(b, "query-tooltip", G_CALLBACK(request_hint), d);

@@ -181,9 +181,10 @@ clean:
 
 .PHONY: check-desktop check-desktop-jobs
 check-desktop: all
-	python3 tests/next_gui_e2e.py $(OUT)
+	python3 tests/next_gui_e2e.py $(OUT) --layouts
 	python3 tests/next_gui_e2e.py $(OUT) --commands
 	python3 tests/next_gui_e2e.py $(OUT) --navigation
+	python3 tests/next_gui_e2e.py $(OUT) --launch
 
 desktop_test_objects := $(filter-out $(OUT)/engine/desktop/main.o,$(desktop))
 $(OUT)/desktop-jobs: tests/desktop_jobs.c $(desktop_test_objects) $(lib)

@@ -364,13 +364,30 @@ static void watch(GtkWidget *widget, struct chart *view, struct branch *v)
     gtk_widget_add_controller(widget, motion);
 }
 
+static struct cc_usage_actions *tree_actions(struct page *p)
+{
+    return g_object_get_data(G_OBJECT(p->box), "usage-actions");
+}
+
+static gboolean parent_folder(struct page *p)
+{
+    struct cc_usage_actions *actions = tree_actions(p);
+    if (!actions)
+        return cc_usage_key(p, GDK_KEY_BackSpace, 0);
+    actions->up(actions->owner);
+    return TRUE;
+}
+
 static void open_branch(GtkWidget *button, gpointer data)
 {
     (void)button;
     struct branch *v = data;
     char **r = v->fields;
     struct page *p = v->chart->tab;
-    if (!strcmp(r[2], "dir")) {
+    struct cc_usage_actions *actions = tree_actions(p);
+    if (actions) {
+        actions->open(actions->owner, r);
+    } else if (!strcmp(r[2], "dir")) {
         cc_usage_navigate(p, r[3], r[4]);
     } else if (*r[10]) {
         replace(&p->selection, r[4]);
@@ -387,7 +404,7 @@ static void press(GtkGestureClick *gesture, int count, double x, double y, gpoin
     struct chart *view = data;
     if (count == 1 && !view->tab->usage_treemap &&
         hypot(x - view->x, y - view->y) < view->radius * .31) {
-        cc_usage_key(view->tab, GDK_KEY_BackSpace, 0);
+        parent_folder(view->tab);
         return;
     }
     struct branch *v = hit(view, x, y);
@@ -564,7 +581,7 @@ gboolean cc_usage_tree_key(struct page *p, guint key, GdkModifierType state)
             v = visible_cursor(view);
         if (!v)
             return FALSE;
-        if (ctrl)
+        if (ctrl && !tree_actions(p))
             cc_usage_reveal_at(p, v->fields[3], v->fields[4]);
         else
             open_branch(NULL, v);
@@ -591,7 +608,7 @@ gboolean cc_usage_tree_key(struct page *p, guint key, GdkModifierType state)
         else if (v->parent->level)
             return gtk_widget_grab_focus(v->parent->button);
         else
-            return cc_usage_key(p, GDK_KEY_BackSpace, 0);
+            return parent_folder(p);
         return TRUE;
     }
     return FALSE;
@@ -626,7 +643,10 @@ static void menu_action(GtkWidget *button, gpointer data)
 {
     guint key = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "key"));
     gtk_popover_popdown(GTK_POPOVER(gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER)));
-    cc_usage_key(data, key, key == GDK_KEY_F3 ? 0 : GDK_CONTROL_MASK | GDK_ALT_MASK);
+    if (tree_actions(data))
+        cc_usage_chart_action(data, key);
+    else
+        cc_usage_key(data, key, key == GDK_KEY_F3 ? 0 : GDK_CONTROL_MASK | GDK_ALT_MASK);
 }
 
 static void menu_item(GtkWidget *box, const char *title, struct page *p, guint key)
@@ -656,7 +676,8 @@ static void columns(struct chart *view, GtkWidget *box)
     }
     menu_item(body, "Fit visible rows    Ctrl+Alt+W", p, GDK_KEY_w);
     menu_item(body, "Cycle split    Ctrl+Alt+L", p, GDK_KEY_l);
-    menu_item(body, "Reveal in Files or output    F3", p, GDK_KEY_F3);
+    if (!tree_actions(p))
+        menu_item(body, "Reveal in Files or output    F3", p, GDK_KEY_F3);
 }
 
 static void populate(struct branch *parent, GtkWidget *box);
@@ -739,12 +760,22 @@ static void populate(struct branch *parent, GtkWidget *box)
 
 static void page_click(GtkWidget *button, gpointer data)
 {
-    cc_usage_page(data, g_object_get_data(G_OBJECT(button), "cursor"));
+    struct cc_usage_actions *actions = tree_actions(data);
+    const char *cursor = g_object_get_data(G_OBJECT(button), "cursor");
+    if (actions)
+        actions->page(actions->owner, cursor);
+    else
+        cc_usage_page(data, cursor);
 }
 
 static void order_click(GtkWidget *button, gpointer data)
 {
-    cc_usage_order(data, GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "order")));
+    struct cc_usage_actions *actions = tree_actions(data);
+    guint order = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "order"));
+    if (actions)
+        actions->order(actions->owner, order);
+    else
+        cc_usage_order(data, order);
 }
 
 static void controls(struct chart *view, GtkWidget *nav)
@@ -799,6 +830,12 @@ static void summary(struct chart *view)
     caption(box, "mono",
             "%s logical bytes    =    %s distinct    +    %s repeated    +    %s unverified", r[1],
             r[3], r[4], r[5]);
+    struct cc_usage_actions *actions = tree_actions(p);
+    if (actions && !actions->plan) {
+        caption(box, "sub", "%s groups    ·    %s empty files    ·    %s unverified files",
+                r[9], r[7], r[6]);
+        return;
+    }
     caption(box, "sub",
             "%s groups    ·    %s empty files    ·    %s unverified files    ·    %s bytes in plan "
             "   ·    %" G_GUINT64_FORMAT " additional verified bytes",
@@ -862,6 +899,7 @@ void cc_usage_render_tree(struct page *p, char **lines)
     populate(view->root, table);
     caption(container, "sub",
             "Select a folder to zoom or a file for its locations. Gray includes hidden siblings. "
-            "Areas use %s.    Ctrl+D  Details    Ctrl+Enter  Reveal    Alt+Left  Back",
-            p->usage_measure == 1 ? "file counts" : "logical bytes");
+            "Areas use %s.    Ctrl+D  Details    %s    Alt+Left  Back",
+            p->usage_measure == 1 ? "file counts" : "logical bytes",
+            tree_actions(p) ? "Enter  Inspect" : "Ctrl+Enter  Reveal");
 }

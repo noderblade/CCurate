@@ -33,6 +33,10 @@ static const char help[] =
     "ccurate-reader show CATALOG PATH\n"
     "ccurate-reader locations CATALOG PATH [OFFSET LIMIT]\n"
     "ccurate-reader check-file CATALOG PATH LOCAL_FILE\n"
+    "ccurate-reader disk-usage [--plan PROJECT TOKEN] DEPTH ORDER CURSOR -|UUID|plan DIRECTORY "
+    "[--catalog CATALOG TOKEN] ...\n"
+    "ccurate-reader search-catalogs [--plan PROJECT TOKEN] QUERY OFFSET LIMIT "
+    "--catalog CATALOG TOKEN [--catalog CATALOG TOKEN] ...\n"
     "ccurate-reader compare-catalogs [--plan PROJECT TOKEN] "
     "[--panel TOP LEFT SIDE | --groups DIMENSION VALUE | --locations UUID PATH] "
     "OFFSET LIMIT --catalog CATALOG TOKEN [--catalog CATALOG TOKEN] ...\n"
@@ -461,8 +465,10 @@ int main(int argc, char **argv)
 #endif
     if (!publication && (!strcmp(argv[1], "preview-draft") || !strcmp(argv[1], "new-draft"))) {
         rc = cc_new_draft(!strcmp(argv[1], "preview-draft"), argc - 2, argv + 2, &err);
-    } else if (!publication && !strcmp(argv[1], "compare-catalogs")) {
-        rc = cc_reader_compare(argc - 2, argv + 2, &err);
+    } else if (!publication && (!strcmp(argv[1], "compare-catalogs") ||
+                                !strcmp(argv[1], "search-catalogs") ||
+                                !strcmp(argv[1], "disk-usage"))) {
+        rc = cc_reader_compare(argv[1], argc - 2, argv + 2, &err);
     } else if (!publication && !strcmp(argv[1], "draft-origins")) {
         rc = cc_draft_origins(argc - 2, argv + 2, &err);
     } else if (!publication &&

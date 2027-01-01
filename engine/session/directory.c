@@ -267,18 +267,6 @@ static int content_keys(struct cc_project *p, int id, struct cc_directory_index 
     return rc;
 }
 
-int cc_check_directory_mask(const struct cc_project *p, int id, struct cc_error *err)
-{
-    const struct cc_directory_mask *mask = cc_active_job ? cc_active_job->mask : NULL;
-    if (!mask)
-        return 0;
-    const struct cc_source *s = id >= 0 && (size_t)id < p->count ? p->sources + id : NULL;
-    if (!s || !s->info || strcmp(s->uuid, mask->uuid) || strcmp(s->info->token, mask->token) ||
-        strcmp(p->snapshot, mask->snapshot) || s->info->rows != mask->rows)
-        return cc_fail(err, "Unsecured folder changed. Refresh Files and select the scope again.");
-    return 0;
-}
-
 static void hide(struct cc_unsecured *view, uint64_t row)
 {
     if (view && view->mask && row < view->mask->rows)

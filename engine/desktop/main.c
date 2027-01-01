@@ -1376,13 +1376,15 @@ static void status_done(struct desk *d, struct page *p, char **lines, const char
      * a single complete workspace in restored(). */
     gtk_widget_set_visible(d->workspace, !d->restoring);
     source_attention(d);
-    explorer(d);
     if (d->restoring) {
+        /* Source expansion, labels and display units come from the layout.
+         * Build Explorer once when those settings are known. */
         load_diagnostics(d);
         g_file_set_contents(d->recent, d->project, -1, NULL);
         reload_layout(d);
         return;
     }
+    explorer(d);
     for (int i = 0; i < d->n_groups; i++) {
         GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
         for (int j = 0; j < gtk_notebook_get_n_pages(book); j++) {
@@ -2371,6 +2373,7 @@ static void restored(struct desk *d, struct page *unused, char **lines, const ch
     (void)unused;
     g_autoptr(GKeyFile) key = g_key_file_new();
     d->restoring = FALSE;
+    gboolean loaded = FALSE;
     if (!error && lines[0] && lines[0][0]) {
         gsize len;
         g_autofree guchar *raw = g_base64_decode(lines[0], &len);
@@ -2386,8 +2389,11 @@ static void restored(struct desk *d, struct page *unused, char **lines, const ch
                                      g_steal_pointer(&snapshot));
             }
             apply_snapshot(d, key, FALSE);
+            loaded = TRUE;
         }
     }
+    if (!loaded)
+        explorer(d);
     if (!current(d, d->active)) {
         for (int i = 0; i < d->n_groups; ++i)
             if (current(d, i)) {
@@ -2506,6 +2512,30 @@ static struct page *copy_view(struct page *p, int to)
     return copy;
 }
 
+/* A second shortcut can arrive before GTK allocates the new dock. Walk
+ * up to the nearest allocated split, then follow its existing dividers back
+ * down. A zero allocation is not a request for a one-pixel tab group. */
+static int dock_span(GtkWidget *dock, GtkOrientation axis)
+{
+    int span = axis == GTK_ORIENTATION_HORIZONTAL ? gtk_widget_get_width(dock)
+                                                  : gtk_widget_get_height(dock);
+    GtkWidget *parent = gtk_widget_get_parent(dock);
+    if (span > 0 || !GTK_IS_PANED(parent))
+        return span;
+    span = dock_span(parent, axis);
+    if (gtk_orientable_get_orientation(GTK_ORIENTABLE(parent)) != axis)
+        return span;
+    GtkPaned *pane = GTK_PANED(parent);
+    gboolean first = gtk_paned_get_start_child(pane) == dock;
+    GtkWidget *other = first ? gtk_paned_get_end_child(pane) : gtk_paned_get_start_child(pane);
+    if (!other || !gtk_widget_get_visible(other))
+        return span;
+    int pos = gtk_paned_get_position(pane);
+    if (pos <= 0 || pos >= span)
+        return span / 2;
+    return first ? pos : span - pos;
+}
+
 static gboolean split_at(struct desk *d, int anchor, enum split_edge edge, struct page *moving)
 {
     struct page *p = current(d, anchor);
@@ -2521,8 +2551,9 @@ static gboolean split_at(struct desk *d, int anchor, enum split_edge edge, struc
         return FALSE;
     }
     remember_layout(d);
-    int span = edge == split_left || edge == split_right ? gtk_widget_get_width(d->docks[anchor])
-                                                         : gtk_widget_get_height(d->docks[anchor]);
+    GtkOrientation axis = edge == split_left || edge == split_right ? GTK_ORIENTATION_HORIZONTAL
+                                                                    : GTK_ORIENTATION_VERTICAL;
+    int span = dock_span(d->docks[anchor], axis);
     gtk_window_set_focus(GTK_WINDOW(d->window), NULL);
     d->maximized = -1;
     gboolean reuse = slot < d->n_groups;
@@ -2534,7 +2565,7 @@ static gboolean split_at(struct desk *d, int anchor, enum split_edge edge, struc
         create_group(d, slot);
         d->n_groups++;
     }
-    insert_group(d, slot, anchor, edge, MAX(1, span / 2));
+    insert_group(d, slot, anchor, edge, span > 1 ? span / 2 : -1);
     if (reuse)
         g_object_unref(d->docks[slot]);
     index_tree(d);

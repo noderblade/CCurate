@@ -13,7 +13,7 @@ int cc_reviewed_catalog(struct cc_project *p, const char *file, const char *toke
                          char **active, struct cc_error *err);
 int cc_reader_matches(struct cc_project *p, const struct cc_key *key, const struct cc_selection *a,
                       uint64_t offset, uint64_t limit, struct cc_error *err);
-int cc_reader_compare(int n, char **args, struct cc_error *err);
+int cc_reader_compare(const char *op, int n, char **args, struct cc_error *err);
 FILE *cc_open_project_image(const char *file, struct cc_project *p, struct cc_error *err);
 int cc_draft_image(struct cc_project *p, FILE *file, struct cc_error *err);
 int cc_new_draft(bool preview, int n, char **args, struct cc_error *err);

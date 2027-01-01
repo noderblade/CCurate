@@ -30,6 +30,20 @@ GtkWidget *stretch(GtkWidget *widget)
     return widget;
 }
 
+/* GTK can query the pointer on every tooltip update to a visible widget,
+ * even during construction of a detached table. Install the same native
+ * tooltip before showing a new cell. Never hide a rooted control or reveal
+ * a control the caller has already hidden. */
+void cc_initial_tooltip(GtkWidget *widget, const char *text)
+{
+    gboolean building = !gtk_widget_get_root(widget) && gtk_widget_get_visible(widget);
+    if (building)
+        gtk_widget_set_visible(widget, FALSE);
+    gtk_widget_set_tooltip_text(widget, text);
+    if (building)
+        gtk_widget_set_visible(widget, TRUE);
+}
+
 GtkWidget *caption(GtkWidget *parent, const char *style, const char *fmt, ...)
 {
     va_list ap;
@@ -37,31 +51,31 @@ GtkWidget *caption(GtkWidget *parent, const char *style, const char *fmt, ...)
     g_autofree char *text = g_strdup_vprintf(fmt, ap);
     va_end(ap);
     g_autofree char *utf8 = g_utf8_make_valid(text, -1);
-    GtkWidget *widget = put(parent, gtk_label_new(utf8), style);
+    GtkWidget *widget = gtk_label_new(utf8);
     gtk_label_set_xalign(GTK_LABEL(widget), 0);
     gtk_label_set_ellipsize(GTK_LABEL(widget), PANGO_ELLIPSIZE_END);
-    gtk_widget_set_tooltip_text(widget, utf8);
-    return widget;
+    cc_initial_tooltip(widget, utf8);
+    return put(parent, widget, style);
 }
 
 GtkWidget *action(GtkWidget *parent, const char *title, const char *style, GCallback fn,
                   gpointer context)
 {
     g_autofree char *utf8 = g_utf8_make_valid(title, -1);
-    GtkWidget *button = put(parent, gtk_button_new_with_label(utf8), style);
+    GtkWidget *button = gtk_button_new_with_label(utf8);
     GtkWidget *child = gtk_button_get_child(GTK_BUTTON(button));
     gtk_label_set_xalign(GTK_LABEL(child), style && g_str_equal(style, "primary") ? .5 : 0);
     gtk_label_set_ellipsize(GTK_LABEL(child), PANGO_ELLIPSIZE_END);
-    gtk_widget_set_tooltip_text(button, utf8);
+    cc_initial_tooltip(button, utf8);
     if (fn)
         g_signal_connect(button, "clicked", fn, context);
-    return button;
+    return put(parent, button, style);
 }
 
 void cc_control_name(GtkWidget *control, const char *name)
 {
     g_autofree char *text = g_utf8_make_valid(name, -1);
-    gtk_widget_set_tooltip_text(control, text);
+    cc_initial_tooltip(control, text);
     gtk_accessible_update_property(GTK_ACCESSIBLE(control), GTK_ACCESSIBLE_PROPERTY_LABEL, text, -1);
 }
 

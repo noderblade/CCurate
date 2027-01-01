@@ -75,7 +75,7 @@ GtkWidget *cc_file_status(struct page *p, GtkWidget *line, const char *type, gbo
     g_autofree char *tip = g_strdup_printf(
         "%s\n%sClick for the file status legend.", statuses[state].meaning,
         partial ? "*    Some original metadata could not be collected.\n" : "");
-    gtk_widget_set_tooltip_text(cell, tip);
+    cc_initial_tooltip(cell, tip);
     gtk_widget_set_cursor_from_name(cell, "help");
     GtkGesture *click = gtk_gesture_click_new();
     GtkWidget *button = g_object_get_data(G_OBJECT(p->actions), "legend-button");
