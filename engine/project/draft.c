@@ -171,7 +171,7 @@ struct cc_delta *cc_remember_edit(struct cc_project *p, enum cc_edit op, size_t 
     struct cc_delta *d = &history->edits[history->count++];
     history->cursor = history->count;
     *d = (struct cc_delta){.op = op, .n = n, .n_spans = spans};
-    d->spans = calloc(spans, sizeof(*d->spans));
+    d->spans = cc_scratch_table(&d->ranges, spans, sizeof(*d->spans));
     if (!d->spans) {
         cc_fail(err, "Cannot allocate plan edit");
         return NULL;
@@ -275,7 +275,7 @@ static int batch_edit(struct cc_project *p, struct cc_batch *batch, size_t sourc
             return -1;
         }
     }
-    if (cc_check_plan(p, mixed && batch->preview ? batch : NULL, err)) {
+    if (cc_check_destinations(p, mixed && batch->preview ? batch : NULL, err)) {
         return -1;
     }
     size_t added = p->n - batch->before;
@@ -327,7 +327,8 @@ int cc_plan_mkdir(struct cc_project *p, const char *path, struct cc_error *err)
     }
     struct cc_batch batch = {0};
     struct cc_entry folder = {.kind = CC_DIR, .path = ""};
-    if (append_item(p, &batch, CC_NO_SOURCE, &folder, path, err) || cc_plan_check(p, err)) {
+    if (append_item(p, &batch, CC_NO_SOURCE, &folder, path, err) ||
+        cc_check_destinations(p, NULL, err)) {
         return -1;
     }
     struct cc_delta *d = cc_remember_edit(p, CC_EDIT_DROP, 1, 1, err);

@@ -18,7 +18,7 @@ make -j4 all
 ./out/ccurate
 ~~~
 
-Plain `make`, `make all` and `make -j all` build the same three programs. Keep them together. For a CLI-only installation use `make cli`, which needs only libcrypto and libzstd beyond the compiler and system libraries. Media commands need the separate helper. Use `make install DESTDIR=/tmp/stage` for staged installation. `make package` uses Python 3 to assemble and verify the offline manuals, then archives them with the executables. Links to source files open the exact GitHub revision for CI packages and the nextgen branch for local packages. These binaries use the host's shared libraries. The Ubuntu 24.04 CI package expects the FFmpeg 6 libraries, including libavcodec.so.60. On systems with a different FFmpeg ABI, build with `make all` against the local libraries.
+Plain `make`, `make all` and `make -j all` build the same three programs. Keep them together. For a CLI-only installation use `make cli`, which needs pkg-config, GLib 2, libcrypto and libzstd beyond the compiler and system libraries. GLib supplies Unicode case folding and normalization for [portable target checks](docs/nextgen/Planning.md#portable-output-names). Media commands need the separate helper. Use `make install DESTDIR=/tmp/stage` for staged installation. `make package` uses Python 3 to assemble and verify the offline manuals, then archives them with the executables. Links to source files open the exact GitHub revision for CI packages and the nextgen branch for local packages. These binaries use the host's shared libraries. The Ubuntu 24.04 CI package expects the FFmpeg 6 libraries, including libavcodec.so.60. On systems with a different FFmpeg ABI, build with `make all` against the local libraries.
 
 ### Linux desktop integration
 

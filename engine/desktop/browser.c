@@ -1,3 +1,5 @@
+#include "ccurate/inspection.h"
+#include "ccurate/root.h"
 #include "ccurate/base.h"
 #include "context.h"
 #include "file_evidence.h"
@@ -651,17 +653,18 @@ static void open_live(struct desk *d, struct page *p, char **lines, const char *
     (void)p;
     if (error)
         return;
-    g_auto(GStrv) result = lines[0] ? fields(lines[0], 1) : NULL;
-    if (!result || !g_path_is_absolute(result[0])) {
+    (void)lines;
+    const char *path = d->inspection_reply ? d->inspection_reply->live_path : NULL;
+    if (!path || !g_path_is_absolute(path)) {
         message(d, "Choose a regular file on a connected source.");
         return;
     }
-    g_autofree char *uri = g_filename_to_uri(result[0], NULL, NULL);
+    g_autofree char *uri = g_filename_to_uri(path, NULL, NULL);
     if (!uri) {
         message(d, "The desktop cannot represent this path.");
         return;
     }
-    g_autofree char *display = display_path(result[0]);
+    g_autofree char *display = display_path(path);
     g_autofree char *msg = g_strdup_printf(
         "Opening    /    %s    ·    The external application can edit this file.", display);
     message(d, msg);
@@ -1376,27 +1379,24 @@ static gboolean request_hint(GtkWidget *button, int x, int y, gboolean keyboard,
     return FALSE;
 }
 
-void show_locations_hint(struct desk *d, GtkWidget *button, char **lines)
+void show_locations_hint(struct desk *d, GtkWidget *button, const struct cc_inspection *info)
 {
-    g_auto(GStrv) info = lines[0] ? fields(lines[0], 15) : NULL;
-    if (!info || strcmp(info[0], "row") || !lines[1])
+    if (!info->file.path)
         return;
     g_autoptr(GString) text = g_string_new(gtk_widget_get_tooltip_text(button));
-    gboolean partial = info[15] && !strcmp(info[15], "partial-coverage");
-    g_string_append_printf(text, "\n\n%s    ·    %s paths on %s sources",
-                           partial ? "Available catalogs" : "Entire project", info[5], info[6]);
+    g_string_append_printf(text, "\n\n%s    ·    %" G_GUINT64_FORMAT " paths on %" G_GUINT64_FORMAT
+                           " sources", info->partial ? "Available catalogs" : "Entire project",
+                           (guint64)info->paths, (guint64)info->sources);
     guint shown = 0;
-    for (char **line = lines + 2; *line; ++line) {
-        g_auto(GStrv) entry = fields(*line, 4);
-        if (!entry || strcmp(entry[0], "match"))
-            continue;
-        char **s = lookup(d, entry[1]);
+    for (size_t i = 0; i < info->length; ++i) {
+        const struct cc_location *entry = info->items + i;
+        char **s = lookup(d, entry->uuid);
         if (!s)
             continue;
-        g_autofree char *path = display_path(entry[2]);
+        g_autofree char *path = display_path(entry->path);
         g_autofree char *name = display_path(s[label]);
-        gboolean selected = !g_strcmp0(entry[1], g_object_get_data(G_OBJECT(button), "uuid")) &&
-                            !g_strcmp0(entry[2], g_object_get_data(G_OBJECT(button), "path"));
+        gboolean selected = !g_strcmp0(entry->uuid, g_object_get_data(G_OBJECT(button), "uuid")) &&
+                            !g_strcmp0(entry->path, g_object_get_data(G_OBJECT(button), "path"));
         if (!selected && !g_object_get_data(G_OBJECT(button), "other-location"))
             g_object_set_data_full(G_OBJECT(button), "other-location",
                                    g_strdup_printf("%s / %s", name, path), g_free);
@@ -1404,10 +1404,10 @@ void show_locations_hint(struct desk *d, GtkWidget *button, char **lines)
                                selected ? "Indexed original" : "Identical catalog bytes");
         shown++;
     }
-    guint64 total = g_ascii_strtoull(info[5], NULL, 10);
+    guint64 total = info->paths;
     if (total > shown)
         g_string_append_printf(text, "\n+ %" G_GUINT64_FORMAT " more in Preview", total - shown);
-    g_string_append(text, atoi(info[7]) ? "\nIn the plan. Verify the archive in Details."
+    g_string_append(text, info->planned ? "\nIn the plan. Verify the archive in Details."
                                         : "\nOutside the plan. Archive status unchecked.");
     gtk_widget_set_tooltip_text(button, text->str);
     gtk_widget_trigger_tooltip_query(button);
@@ -1649,9 +1649,10 @@ static void unsecured_status(struct page *p, const struct cc_listing *page)
                 "Unsecured only    /    %" G_GUINT64_FORMAT " verified originals hidden    ·    "
                 "%" G_GUINT64_FORMAT " uncertain originals kept    /    %s",
                 (guint64)page->hidden, (guint64)page->uncertain, target);
+        const char *when = g_object_get_data(G_OBJECT(p->box), "unsecured-time");
         caption(p->content, "sub",
-                "Checked during retrieval. Refresh to check again. Folder statistics and usage "
-                "follow this view.");
+                "Checked %s    ·    Scrolling, folder statistics and usage keep this result. "
+                "Refresh to check again.", when ? when : "at load");
     } else if (page->proof == CC_LIST_UNAVAILABLE) {
         caption(p->content, "gold",
                 "Archive unavailable, changed or not bound. Planned entries remain visible.");
@@ -2198,7 +2199,9 @@ gboolean browser_key(struct page *p, guint key, GdkModifierType state)
     } else {
         p->offset = target - target % visible_count;
         replace(&p->selection, NULL);
+        g_object_set_data(G_OBJECT(p->header), "keyboard-scroll", GINT_TO_POINTER(1));
         render(p);
+        g_object_set_data(G_OBJECT(p->header), "keyboard-scroll", NULL);
         g_object_set_data(G_OBJECT(p->header), "keyboard-target",
                           GUINT_TO_POINTER((guint)(target - p->offset) + 1));
     }
@@ -2207,11 +2210,10 @@ gboolean browser_key(struct page *p, guint key, GdkModifierType state)
 
 /* Source ordinals belong only to this page of this catalog snapshot. Never
  * turn a badge into a persistent source identifier or a transfer input. */
-static void source_labels(struct page *p, GtkWidget *cell, guint index, const char *total,
+static void source_labels(struct page *p, GtkWidget *cell, guint index, guint64 expected,
                           gboolean partial)
 {
     GArray *list = g_object_get_data(G_OBJECT(p->box), "source-rows");
-    guint64 expected = g_ascii_strtoull(total, NULL, 10);
     if (!expected || !list || index >= list->len) {
         return;
     }
@@ -2407,7 +2409,7 @@ static GtkWidget *file_lines(struct desk *d, struct page *p, const struct cc_lis
             item->cells[4] =
                 caption(line_box, partial ? "gold" : "link", "%s%s", prefix, valid ? sources : "—");
             if (valid)
-                source_labels(p, item->cells[4], n - 1, sources, partial);
+                source_labels(p, item->cells[4], n - 1, entry->sources, partial);
             gboolean planned = entry->planned;
             item->cells[5] = caption(line_box, planned ? "mint" : "sub", "%s",
                                      planned           ? "Planned"
@@ -2715,8 +2717,9 @@ static void load_preview(struct desk *d, struct page *p, char **lines, const cha
 {
     GtkWidget *panel = g_object_get_data(G_OBJECT(p->box), "preview-panel");
     clear_box(panel);
-    g_auto(GStrv) entry = !error && lines[0] ? fields(lines[0], 1) : NULL;
-    if (!entry || !g_path_is_absolute(entry[0])) {
+    (void)lines;
+    const char *path = d->inspection_reply ? d->inspection_reply->live_path : NULL;
+    if (!path || !g_path_is_absolute(path)) {
         caption(panel, "gold", "%s", error ? error : "Live file unavailable");
         return;
     }
@@ -2730,7 +2733,7 @@ static void load_preview(struct desk *d, struct page *p, char **lines, const cha
     g_object_set_data(G_OBJECT(panel), "owner", p);
     g_autoptr(GSubprocess) child =
         g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL,
-                         media, "inspect", entry[0], position, NULL);
+                         media, "inspect", path, position, NULL);
     if (!child) {
         caption(panel, "gold", "Preview helper unavailable.");
         return;
@@ -2742,12 +2745,12 @@ static void load_preview(struct desk *d, struct page *p, char **lines, const cha
     g_subprocess_communicate_async(child, NULL, NULL, preview_ready, ref);
 }
 
-void cc_decode_file(struct desk *d, struct page *p, char **lines, gboolean open_external)
+void cc_decode_file(struct desk *d, struct page *p, gboolean open_external)
 {
     if (open_external) {
-        open_live(d, p, lines, NULL);
+        open_live(d, p, NULL, NULL);
     } else {
-        load_preview(d, p, lines, NULL);
+        load_preview(d, p, NULL, NULL);
     }
 }
 
@@ -2771,13 +2774,14 @@ static void hex_jump(GtkEditable *entry, gpointer data)
     render(p);
 }
 
-static void read_hex(GtkWidget *marker, gpointer data);
+static void read_hex(struct page *p, GtkWidget *list, guint64 block);
 
 static void hex_ready(struct desk *d, struct page *p, char **lines, const char *error)
 {
-    (void)d;
+    (void)lines;
     GtkWidget *panel = g_object_get_data(G_OBJECT(p->box), "preview-panel");
     GtkWidget *body = g_object_get_data(G_OBJECT(panel), "hex-body");
+    GtkWidget *list = g_object_get_data(G_OBJECT(panel), "hex-list");
     if (!body) {
         clear_box(panel);
         GtkWidget *bar = row(panel, 4);
@@ -2793,25 +2797,39 @@ static void hex_ready(struct desk *d, struct page *p, char **lines, const char *
         gtk_widget_set_vexpand(frame, FALSE);
         g_object_set_data(G_OBJECT(panel), "hex-body", body);
     }
-    g_auto(GStrv) entry = !error && lines[0] ? fields(lines[0], 5) : NULL;
-    if (!entry || strcmp(entry[0], "bytes") || strlen(entry[4]) > 512 || strlen(entry[4]) % 2) {
-        caption(body, "gold", "%s", error ? error : "Cannot read this range.");
+    const struct cc_inspection *reply = d->inspection_reply;
+    if (error || !reply || !reply->range) {
+        const char *why = error ? error : "Cannot read this range.";
+        if (list)
+            cc_rows_problem(list, why);
+        caption(panel, "gold", "%s", why);
         return;
     }
-    guint64 size = g_ascii_strtoull(entry[1], NULL, 10);
-    guint64 start = g_ascii_strtoull(entry[2], NULL, 10);
-    gboolean different = !strcmp(entry[3], "changed");
-    if (!gtk_widget_get_first_child(body)) {
-        caption(body, different ? "gold" : "sub", "Live bytes    /    %s bytes    ·    %s", entry[1],
-                different ? "Attributes differ from catalog" : "Content not reverified");
-        g_object_set_data_full(G_OBJECT(body), "size", g_strdup(entry[1]), g_free);
-        g_object_set_data_full(G_OBJECT(body), "status", g_strdup(entry[3]), g_free);
-    } else if (g_strcmp0(entry[1], g_object_get_data(G_OBJECT(body), "size")) ||
-               g_strcmp0(entry[3], g_object_get_data(G_OBJECT(body), "status"))) {
-        caption(body, "gold", "File changed. Refresh the preview.");
+    guint64 size = reply->size, start = reply->offset;
+    size_t count = reply->count;
+    if (p->byte_offset && p->byte_offset >= size) {
+        const char *why = "Offset outside the current file. Enter another offset.";
+        if (list)
+            cc_rows_problem(list, why);
+        caption(panel, "gold", "%s", why);
         return;
     }
-    size_t count = strlen(entry[4]) / 2;
+    if (!list) {
+        caption(body, reply->changed ? "gold" : "sub",
+                "Live bytes    /    %" G_GUINT64_FORMAT " bytes    ·    %s", size,
+                reply->changed ? "Attributes differ from catalog" : "Content not reverified");
+        struct stat *observed = g_new(struct stat, 1);
+        *observed = reply->observation;
+        g_object_set_data_full(G_OBJECT(body), "observed", observed, g_free);
+#ifdef G_OS_UNIX
+    } else if (!cc_stat_unchanged(g_object_get_data(G_OBJECT(body), "observed"),
+                                  &reply->observation)) {
+        cc_rows_problem(list, "File changed. Refresh the preview.");
+        caption(panel, "gold", "File changed. Refresh the preview.");
+        return;
+#endif
+    }
+    guint highlight = 0;
     g_autoptr(GString) dump = g_string_new(NULL);
     for (size_t i = 0; i < count; i += 16) {
         char ascii[17] = {0};
@@ -2824,28 +2842,39 @@ static void hex_ready(struct desk *d, struct page *p, char **lines, const char *
                 g_string_append(dump, "   ");
                 continue;
             }
-            const char *pair = &entry[4][(i + j) * 2];
-            int byte = 16 * g_ascii_xdigit_value(pair[0]) + g_ascii_xdigit_value(pair[1]);
+            if (p->byte_offset && start + i + j == p->byte_offset)
+                highlight = (guint)dump->len;
+            unsigned byte = reply->bytes[i + j];
             ascii[j] = byte >= 32 && byte < 127 ? (char)byte : '.';
-            g_string_append_printf(dump, "%.2s ", pair);
+            g_string_append_printf(dump, "%02x ", byte);
         }
         g_string_append_printf(dump, " %s", ascii);
     }
-    GtkWidget *bytes = caption(body, "mono", "%s", count ? dump->str : "Empty file");
+    GtkWidget *batch = column(NULL, 0);
+    GtkWidget *bytes = caption(batch, "mono", "%s", count ? dump->str : "Empty file");
     gtk_label_set_selectable(GTK_LABEL(bytes), TRUE);
     gtk_label_set_ellipsize(GTK_LABEL(bytes), PANGO_ELLIPSIZE_NONE);
     gtk_widget_set_tooltip_text(bytes, NULL);
-    if (count && size > start && size - start > count) {
-        g_object_set_data_full(G_OBJECT(body), "offset",
-                               g_strdup_printf("%" G_GUINT64_FORMAT, start + count), g_free);
-        cc_scroll_more(body, G_CALLBACK(read_hex), p);
+    if (highlight) {
+        g_autoptr(PangoAttrList) attrs = pango_attr_list_new();
+        PangoAttribute *mark = pango_attr_weight_new(PANGO_WEIGHT_ULTRABOLD);
+        mark->start_index = highlight;
+        mark->end_index = highlight + 2;
+        pango_attr_list_insert(attrs, mark);
+        gtk_label_set_attributes(GTK_LABEL(bytes), attrs);
+    }
+    if (list) {
+        cc_rows_update(list, batch, start / CC_HEX_BYTES, 1);
+    } else {
+        g_object_set_data(G_OBJECT(panel), "hex-list", batch);
+        cc_rows_hex(p, body, batch, size, read_hex);
     }
 }
 
-static void read_hex(GtkWidget *marker, gpointer data)
+static void read_hex(struct page *p, GtkWidget *list, guint64 block)
 {
-    struct page *p = data;
-    const char *start = g_object_get_data(G_OBJECT(gtk_widget_get_parent(marker)), "offset");
+    (void)list;
+    g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, block * CC_HEX_BYTES);
     request(p->desk, p, hex_ready, "hex", p->desk->project, p->path, p->selection, start, NULL);
 }
 
@@ -2860,46 +2889,53 @@ static void inspect_original(GtkWidget *button, gpointer data)
     render(p);
 }
 
-static void catalog_details(struct page *p, GtkWidget *paths, char **file, char **observed)
+static void catalog_details(struct page *p, GtkWidget *paths, const struct cc_inspection *info)
 {
-    gboolean partial = file[15] && !strcmp(file[15], "partial-coverage");
-    gboolean verified = atoi(file[4]);
-    gboolean planned = atoi(file[7]);
-    gboolean keyed = verified && strcmp(file[3], "0");
-    g_autofree char *size = size_text(file[3]);
-    g_autofree char *modified = date_text(g_ascii_strtoll(file[8], NULL, 10), FALSE, FALSE);
-    if (partial)
+    const struct cc_entry *file = &info->file;
+    g_autofree char *size = g_format_size_full(file->key.size, G_FORMAT_SIZE_IEC_UNITS);
+    g_autofree char *modified = date_text(file->mtime_ns, FALSE, FALSE);
+    if (info->partial)
         caption(paths, "gold", "Missing catalogs. Locations are a lower bound.");
-    if (keyed) {
-        caption(paths, "strong", "%s    ·    %s    ·    %s %s on %s %s    ·    %s", observed[1],
-                size, file[5], !strcmp(file[5], "1") ? "path" : "paths", file[6],
-                !strcmp(file[6], "1") ? "source" : "sources", planned ? "Planned" : "Outside plan");
+    if (file->verified && file->key.size) {
+        caption(paths, "strong", "%s    ·    %s    ·    %" G_GUINT64_FORMAT " %s on %"
+                G_GUINT64_FORMAT " %s    ·    %s", cc_format_name(file->format_hint), size,
+                (guint64)info->paths, info->paths == 1 ? "path" : "paths",
+                (guint64)info->sources, info->sources == 1 ? "source" : "sources",
+                info->planned ? "Planned" : "Outside plan");
         GtkWidget *badges = caption(paths, "link", "Sources");
-        source_labels(p, badges, 0, file[6], partial);
+        source_labels(p, badges, 0, info->sources, info->partial);
     } else {
-        caption(paths, "strong", "%s    ·    %s    ·    %s", file[1], size,
-                verified ? "Empty file" : "No verified content");
+        const char *entry_kind = file->kind == CC_FILE ? "file"
+                                 : file->kind == CC_DIR ? "dir"
+                                 : file->kind == CC_LINK ? "link"
+                                                         : "special";
+        caption(paths, "strong", "%s    ·    %s    ·    %s", entry_kind, size,
+                file->verified ? "Empty file" : "No verified content");
     }
     GtkWidget *details = put(paths, gtk_expander_new(NULL), NULL);
     g_autofree char *summary =
-        g_strdup_printf("Indexed metadata    /    %s    ·    Modified %s", file[10], modified);
+        g_strdup_printf("Indexed metadata    /    %s    ·    Modified %s",
+                        file->meta_flags & CC_META_INCOMPLETE ? "partial" : "complete", modified);
     gtk_expander_set_label(GTK_EXPANDER(details), summary);
     gtk_expander_set_expanded(GTK_EXPANDER(details), p->type == file_details);
     GtkWidget *fields = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
     gtk_expander_set_child(GTK_EXPANDER(details), fields);
     const char *names[] = {"Modified", "Created", "Accessed", "Metadata changed"};
-    const char *times[] = {file[8], file[11], observed[2], observed[3]};
+    const gint64 times[] = {file->mtime_ns, file->btime_ns, file->atime_ns, file->ctime_ns};
     for (guint i = 0; i < G_N_ELEMENTS(times); ++i) {
-        g_autofree char *value = date_text(g_ascii_strtoll(times[i], NULL, 10), i == 1, TRUE);
+        g_autofree char *value = date_text(times[i], i == 1, TRUE);
         GtkWidget *line = caption(fields, "mono", "%s    %s", names[i], value);
         gtk_label_set_selectable(GTK_LABEL(line), TRUE);
     }
-    caption(fields, "mono", "Mode %s    UID %s    GID %s    ·    %s owner", file[12], file[13],
-            file[14], observed[5]);
-    caption(fields, "sub", "%s bytes    ·    Extended metadata    %s bytes", file[3], observed[4]);
-    if (verified) {
+    caption(fields, "mono", "Mode %04o    UID %u    GID %u    ·    %s owner", file->mode & 07777,
+            file->uid, file->gid, file->meta_flags & CC_META_LOCAL_OWNER ? "local" : "numeric");
+    caption(fields, "sub", "%" G_GUINT64_FORMAT " bytes    ·    Extended metadata    %zu bytes",
+            (guint64)file->key.size, info->attribute_bytes);
+    if (file->verified) {
+        char hash[129];
+        cc_hex(file->key.sha512, 64, hash);
         caption(fields, "small", "INDEXED SHA-512");
-        GtkWidget *digest = caption(fields, "mono", "%s", file[9]);
+        GtkWidget *digest = caption(fields, "mono", "%s", hash);
         gtk_label_set_ellipsize(GTK_LABEL(digest), PANGO_ELLIPSIZE_NONE);
         gtk_label_set_wrap(GTK_LABEL(digest), TRUE);
         gtk_label_set_wrap_mode(GTK_LABEL(digest), PANGO_WRAP_CHAR);
@@ -2907,7 +2943,7 @@ static void catalog_details(struct page *p, GtkWidget *paths, char **file, char 
         gtk_label_set_selectable(GTK_LABEL(digest), TRUE);
         gtk_widget_set_tooltip_text(digest, "Indexed SHA-512. Select to copy.");
     }
-    if (verified && !planned && !partial) {
+    if (file->verified && !info->planned && !info->partial) {
         g_autofree char *dest = project_path(p->desk->dest, p->selection);
         p->entry =
             input(p->actions, "Relative output path", g_utf8_validate(dest, -1, NULL) ? dest : "");
@@ -2918,34 +2954,71 @@ static void catalog_details(struct page *p, GtkWidget *paths, char **file, char 
     }
 }
 
-static void observation_details(GtkWidget *paths, char **lines, gboolean expanded,
-                                const char *prefix, const char *title)
+static char *display_field(const uint8_t *bytes, size_t count)
 {
-    GtkWidget *list = NULL;
-    for (char **item = lines; *item; ++item) {
-        if (!g_str_has_prefix(*item, prefix))
-            continue;
-        g_auto(GStrv) field = fields(*item, 5);
-        if (!field)
-            continue;
-        gboolean warning = !strcmp(field[1], "partial") || !strcmp(field[1], "unavailable");
-        if (!list) {
-            GtkWidget *details = put(paths, gtk_expander_new(title), NULL);
-            list = column(NULL, 4);
-            gtk_expander_set_child(GTK_EXPANDER(details), list);
-            gtk_expander_set_expanded(GTK_EXPANDER(details), expanded || warning);
-        }
-        g_autofree char *name = cc_display_path(field[2]);
-        g_autofree char *value = cc_display_path(field[3]);
-        GtkWidget *text = caption(list, warning ? "gold" : "mono", "%s    %s", name, value);
-        gtk_label_set_selectable(GTK_LABEL(text), TRUE);
-        gtk_label_set_ellipsize(GTK_LABEL(text), PANGO_ELLIPSIZE_NONE);
-        gtk_label_set_max_width_chars(GTK_LABEL(text), 76);
-        gtk_label_set_wrap_mode(GTK_LABEL(text), PANGO_WRAP_WORD_CHAR);
-        gtk_label_set_wrap(GTK_LABEL(text), TRUE);
-        if (!strcmp(field[1], "binary") && *field[4]) {
+    /* A field may contain arbitrary bytes, including embedded zeroes. */
+    g_autoptr(GString) result = g_string_new(NULL);
+    for (size_t i = 0; i < count;) {
+        const uint8_t *end = memchr(bytes + i, 0, count - i);
+        size_t next = end ? (size_t)(end - bytes) : count;
+        g_autofree char *part = g_strndup((const char *)bytes + i, next - i);
+        g_autofree char *safe = cc_display_path(part);
+        g_string_append(result, safe);
+        if (end)
+            g_string_append(result, "\x00");
+        i = next + 1;
+    }
+    return g_string_free(g_steal_pointer(&result), FALSE);
+}
+
+static void observation_row(GtkWidget *list, const char *name, const char *value, gboolean warning)
+{
+    GtkWidget *text = caption(list, warning ? "gold" : "mono", "%s    %s", name, value);
+    gtk_label_set_selectable(GTK_LABEL(text), TRUE);
+    gtk_label_set_ellipsize(GTK_LABEL(text), PANGO_ELLIPSIZE_NONE);
+    gtk_label_set_max_width_chars(GTK_LABEL(text), 76);
+    gtk_label_set_wrap_mode(GTK_LABEL(text), PANGO_WRAP_WORD_CHAR);
+    gtk_label_set_wrap(GTK_LABEL(text), TRUE);
+}
+
+static void observation_details(GtkWidget *paths, const struct cc_inspection *info,
+                                gboolean expanded, gboolean embedded)
+{
+    const struct cc_entry *file = &info->file;
+    if (embedded && file->kind != CC_FILE)
+        return;
+    GtkWidget *list = column(NULL, 4);
+    gboolean warning;
+    if (embedded) {
+        warning = (file->meta_flags & CC_META_HEADER_PARTIAL) != 0;
+        observation_row(list, "Coverage", info->header_scope, warning);
+    } else {
+        warning = (file->kind == CC_FILE && !file->verified) || *info->attribute_problem;
+        if (file->kind == CC_FILE && !file->verified)
+            observation_row(list, "File read", info->read_problem, TRUE);
+        if (*info->attribute_problem)
+            observation_row(list, "Attributes", info->attribute_problem, TRUE);
+        if (!file->btime_ns)
+            observation_row(list, "Creation time", "No nonzero value recorded.", FALSE);
+        if (file->kind == CC_SPECIAL || file->kind == CC_LINK)
+            observation_row(list, "Scope", "Descriptive metadata only. Entry not followed.", FALSE);
+    }
+    size_t count = embedded ? info->embedded : info->attributes;
+    for (size_t i = 0; i < count; ++i) {
+        const struct cc_field *field = info->fields + (embedded ? info->attributes : 0) + i;
+        g_autofree char *name = field->name_size ? display_field(field->name, field->name_size)
+                                                 : g_strdup("Link target");
+        gboolean binary = field->type == CC_BINARY;
+        gboolean omitted = !embedded && field->size > (binary ? 256u : 4096u);
+        g_autofree char *value = binary || omitted
+            ? g_strdup_printf("%zu bytes%s", field->size, omitted ? " in catalog" : "")
+            : display_field(field->data, field->size);
+        observation_row(list, name, value, field->type == CC_UNAVAILABLE);
+        if (binary && !omitted && field->size) {
+            g_autofree char *bytes = g_malloc(2 * field->size + 1);
+            cc_hex(field->data, field->size, bytes);
             GtkWidget *toggle = put(list, gtk_expander_new("Show original bytes"), NULL);
-            GtkWidget *hex = caption(NULL, "mono", "%s", field[4]);
+            GtkWidget *hex = caption(NULL, "mono", "%s", bytes);
             gtk_label_set_selectable(GTK_LABEL(hex), TRUE);
             gtk_label_set_ellipsize(GTK_LABEL(hex), PANGO_ELLIPSIZE_NONE);
             gtk_label_set_wrap_mode(GTK_LABEL(hex), PANGO_WRAP_CHAR);
@@ -2954,6 +3027,16 @@ static void observation_details(GtkWidget *paths, char **lines, gboolean expande
             gtk_expander_set_child(GTK_EXPANDER(toggle), hex);
         }
     }
+    if (!embedded && info->more_attributes)
+        observation_row(list, "Display limit", "More attributes in the catalog.", FALSE);
+    if (!gtk_widget_get_first_child(list)) {
+        g_object_unref(g_object_ref_sink(list));
+        return;
+    }
+    const char *title = embedded ? "Embedded metadata" : "File system observations";
+    GtkWidget *details = put(paths, gtk_expander_new(title), NULL);
+    gtk_expander_set_child(GTK_EXPANDER(details), list);
+    gtk_expander_set_expanded(GTK_EXPANDER(details), expanded || warning);
 }
 
 static const char *const location_order[] = {"natural", "name",  "-name", "source",
@@ -2978,73 +3061,77 @@ static void sort_locations(GtkDropDown *choice, GParamSpec *spec, gpointer data)
     render(p);
 }
 
-static void more_locations(GtkWidget *marker, gpointer data);
-
-static void location_rows(struct desk *d, struct page *p, char **lines, const char *error)
+static guint location_rows(struct desk *d, struct page *p, GtkWidget *paths,
+                           const struct cc_inspection *info)
 {
-    GtkWidget *paths = g_object_get_data(G_OBJECT(p->header), "location-rows");
-    if (error) {
-        caption(paths, "gold", "%s", error);
-        return;
-    }
     guint count = 0;
-    for (char **item = lines; *item; item++) {
-        g_auto(GStrv) entry = fields(*item, 4);
-        if (!entry || strcmp(entry[0], "match"))
-            continue;
-        char **s = lookup(d, entry[1]);
+    g_autofree char *bytes = g_format_size_full(info->file.key.size, G_FORMAT_SIZE_IEC_UNITS);
+    for (size_t i = 0; i < info->length; ++i) {
+        const struct cc_location *entry = info->items + i;
+        char **s = lookup(d, entry->uuid);
         if (!s)
             continue;
-        if (++count > visible_count) {
-            cc_scroll_more(paths, G_CALLBACK(more_locations), p);
-            break;
-        }
+        ++count;
         GtkWidget *r = row(paths, 10);
         caption(r, "link", "%s", s[label]);
-        g_autofree char *path = display_path(entry[2]);
-        gboolean current = !strcmp(entry[1], p->path) && !strcmp(entry[2], p->selection);
+        g_autofree char *path = display_path(entry->path);
+        gboolean current = !strcmp(entry->uuid, p->path) && !strcmp(entry->path, p->selection);
         GtkWidget *inspect =
             stretch(action(r, path, current ? "mint" : "mono", G_CALLBACK(inspect_original), p));
-        g_object_set_data_full(G_OBJECT(inspect), "uuid", g_strdup(entry[1]), g_free);
-        g_object_set_data_full(G_OBJECT(inspect), "path", g_strdup(entry[2]), g_free);
+        g_object_set_data_full(G_OBJECT(inspect), "uuid", g_strdup(entry->uuid), g_free);
+        g_object_set_data_full(G_OBJECT(inspect), "path", g_strdup(entry->path), g_free);
         g_autofree char *tip = g_strdup_printf(
             "%s    /    %s\nInspect this location and pin its metadata", s[label], path);
         gtk_widget_set_tooltip_text(inspect, tip);
         caption(r, "sub", "%s", current ? "Indexed original" : "Identical catalog bytes");
         if (current)
             gtk_widget_add_css_class(r, "selected");
-        g_autofree char *bytes = size_text(entry[3]);
         caption(r, "sub", "%s", bytes);
         gboolean online = *s[root] && !binding_conflict(s);
         caption(r, online ? "mint" : "sub", online ? "Online" : "Offline");
     }
+    return count;
 }
 
-static void more_locations(GtkWidget *marker, gpointer data)
+static void locations_ready(struct desk *d, struct page *p, char **lines, const char *error)
 {
-    (void)marker;
-    struct page *p = data;
-    p->offset += visible_count;
-    g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
-    request(p->desk, p, location_rows, "locations", p->desk->project, p->path,
-            p->selection, start, "101", "--inspect", location_order[location_sort(p)], NULL);
+    GtkWidget *list = g_object_get_data(G_OBJECT(p->header), "location-rows");
+    (void)lines;
+    const struct cc_inspection *info = d->inspection_reply;
+    const guint64 *total = g_object_get_data(G_OBJECT(list), "paths");
+    if (error || !info || !info->file.path || !total || info->paths != *total) {
+        cc_rows_problem(list, error ? error : "Locations changed. Refresh the view.");
+        return;
+    }
+    GtkWidget *batch = column(NULL, 6);
+    guint count = location_rows(d, p, batch, info);
+    cc_rows_update(list, batch, info->offset, count);
+}
+
+static void more_locations(struct page *p, GtkWidget *list, guint64 offset)
+{
+    (void)list;
+    g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, offset);
+    request(p->desk, p, locations_ready, "locations", p->desk->project, p->path,
+            p->selection, start, "100", "--details", location_order[location_sort(p)], NULL);
 }
 
 static void locations(struct desk *d, struct page *p, char **lines, const char *error)
 {
     g_autofree char *requested = g_object_steal_data(G_OBJECT(p->box), "location-request");
-    g_auto(GStrv) file = !error && lines[0] ? fields(lines[0], 15) : NULL;
-    g_auto(GStrv) observed = file && lines[1] ? fields(lines[1], 6) : NULL;
-    if (!file || strcmp(file[0], "row") || !observed || strcmp(observed[0], "observed")) {
+    (void)lines;
+    const struct cc_inspection *info = d->inspection_reply;
+    if (error || !info || !info->file.path) {
         caption(p->content, "gold", "%s", error ? error : "Indexed metadata unavailable");
         return;
     }
+    const struct cc_entry *file = &info->file;
     GtkWidget *line = row(p->content, 20);
     char **selected = lookup(d, p->path);
     if (p->type == file_details) {
         caption(p->header, "small", "INDEXED DETAILS");
     } else if (selected && *selected[root] && !binding_conflict(selected)) {
-        if (!strcmp(file[1], "file") && atoi(file[4])) {
+        if (file->kind == CC_FILE && file->verified) {
             GtkWidget *preview_box = column(line, 4);
             gtk_widget_set_hexpand(preview_box, FALSE);
             gtk_widget_set_hexpand_set(preview_box, TRUE);
@@ -3056,21 +3143,18 @@ static void locations(struct desk *d, struct page *p, char **lines, const char *
             g_object_set_data(G_OBJECT(p->box), "preview-panel", panel);
             caption(panel, "sub", "Checking the live file…");
             if (p->hex_view) {
-                g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, p->byte_offset);
-                request(d, p, hex_ready, "hex", d->project, p->path, p->selection, start, NULL);
+                read_hex(p, NULL, p->byte_offset / CC_HEX_BYTES);
             } else
                 request(d, p, load_preview, "live-path", d->project, p->path, p->selection, NULL);
         }
     }
     GtkWidget *paths = stretch(column(line, 6));
-    if (selected && *selected[root] && !binding_conflict(selected) && !strcmp(file[1], "file"))
+    if (selected && *selected[root] && !binding_conflict(selected) && file->kind == CC_FILE)
         caption(paths, "gold", "Opening in another application may change the original file.");
-    catalog_details(p, paths, file, observed);
-    lines += 2;
-    cc_file_evidence(p, paths, file, lines);
-    observation_details(paths, lines, p->type == file_details, "attribute\t",
-                        "File system observations");
-    observation_details(paths, lines, p->type == file_details, "embedded\t", "Embedded metadata");
+    catalog_details(p, paths, info);
+    cc_file_evidence(p, paths, info);
+    observation_details(paths, info, p->type == file_details, FALSE);
+    observation_details(paths, info, p->type == file_details, TRUE);
     GtkWidget *bar = row(paths, 8);
     const char *const labels[] = {"Catalog order", "Path ↑",       "Path ↓",       "Source ↑",
                                   "Source ↓",      "Oldest first", "Newest first", NULL};
@@ -3080,8 +3164,20 @@ static void locations(struct desk *d, struct page *p, char **lines, const char *
     g_signal_connect(choice, "notify::selected", G_CALLBACK(sort_locations), p);
     gtk_box_append(GTK_BOX(bar), choice);
     stretch(caption(bar, "small", "KNOWN LOCATIONS"));
-    g_object_set_data(G_OBJECT(p->header), "location-rows", paths);
-    location_rows(d, p, lines, NULL);
+    GtkWidget *list = column(NULL, 6);
+    g_object_set_data(G_OBJECT(p->header), "location-rows", list);
+    guint64 *paths_count = g_new(guint64, 1);
+    *paths_count = info->paths;
+    g_object_set_data_full(G_OBJECT(list), "paths", paths_count, g_free);
+    guint count = location_rows(d, p, list, info);
+    guint64 total = info->paths;
+    if (count != MIN(visible_count, MAX(total, 1))) {
+        g_object_unref(g_object_ref_sink(list));
+        g_object_set_data(G_OBJECT(p->header), "location-rows", NULL);
+        caption(paths, "gold", "Locations changed. Refresh the view.");
+        return;
+    }
+    cc_rows_aux(p, paths, list, total, 0, count, more_locations);
     if (requested) {
         g_autofree char *identity = g_strconcat(p->path, ":", p->selection, NULL);
         if (!strcmp(identity, requested)) {
@@ -3218,7 +3314,7 @@ void browse(struct page *p)
                G_CALLBACK(toggle_pin), p);
         p->offset = 0;
         const char *start = "0";
-        request(d, p, locations, "locations", d->project, p->path, p->selection, start, "101",
+        request(d, p, locations, "locations", d->project, p->path, p->selection, start, "100",
                 "--inspect", location_order[location_sort(p)], NULL);
         return;
     }

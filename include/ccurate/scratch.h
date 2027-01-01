@@ -3,6 +3,15 @@
 
 #include <stdio.h>
 
+#define CC_PRIVATE_DIRECTORY "/tmp/ccurate-%lu"
+
+/* Manual analysis can only create anonymous files under its private root.
+ * The calling worker enters this mode once, before reading any media. */
+#ifdef __linux__
+void cc_scratch_private(void);
+#endif
+FILE *cc_scratch_file(void);
+
 /* Zero-initialize before first use. A grow can move the base pointer.
  * On failure the previous contents and allocation remain valid. */
 struct cc_scratch {

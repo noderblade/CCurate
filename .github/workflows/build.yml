@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential libssl-dev libzstd-dev
+          sudo apt-get install -y build-essential pkg-config libglib2.0-dev libssl-dev libzstd-dev
           make -j4 cli reader
           python3 tests/windows_reader.py create out/ccurate fixture
           python3 tests/windows_reader.py check out/ccurate-reader fixture

@@ -123,7 +123,8 @@ static int update(struct cc_project *p, struct cc_decision key, bool on, struct 
         cc_decision_clear(&copy);
         return cc_fail(err, "Cannot allocate decision");
     }
-    struct cc_decision *list = realloc(p->decisions, (p->n_decisions + 1) * sizeof(*list));
+    struct cc_decision *list =
+        cc_scratch_grow(&p->decision_rows, p->n_decisions + 1, sizeof(*list));
     if (!list) {
         cc_decision_clear(&copy);
         return cc_fail(err, "Cannot grow decision set");

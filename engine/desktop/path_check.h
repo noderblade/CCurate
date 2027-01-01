@@ -29,7 +29,7 @@ void cc_check_paths(struct desk *d, GtkWidget *button, GtkWidget *status,
 /* Copy on the GTK thread. Resolve paths only in a worker. */
 #ifdef G_OS_UNIX
 gboolean cc_export_tsv(FILE *stream, char **roots, const char *destination, const char *header,
-                       guint columns);
+                       gboolean diagnostics);
 #endif
 char **cc_source_paths(const struct desk *d);
 gboolean cc_separate_destination(char **roots, const char *path, gboolean tree);

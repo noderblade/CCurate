@@ -1,3 +1,4 @@
+#include "ccurate/inspection.h"
 #include "ccurate/project.h"
 #include "ccurate/folders.h"
 #include "ccurate/coverage.h"
@@ -43,13 +44,15 @@ struct operation {
     gboolean history_unavailable;
     char *report, *report_root;
     char **roots;
-    gboolean available_only, local_owner, all_originals;
+    gboolean available_only, local_owner, all_originals, portable_names;
     FILE *inventory, *exposure, *links, *issues;
     GArray *source_rows;
     GBytes *mask;
     char snapshot[65];
     struct cc_review *target;
     struct cc_directory_cache *directory;
+    gboolean checked_order, continuation;
+    struct cc_inspection *inspection;
     struct cc_listing listing;
     struct cc_folder_page folders;
     struct cc_status status_reply;
@@ -121,12 +124,19 @@ void release_project_cache(void)
 #endif
 }
 
-static void release_directory(gpointer data)
+static void clear_directory(gpointer data)
 {
 #ifdef G_OS_UNIX
     cc_directory_clear(data);
+#else
+    (void)data;
 #endif
-    g_free(data);
+}
+
+static void release_directory(gpointer data)
+{
+    if (data)
+        g_rc_box_release_full(data, clear_directory);
 }
 
 static void release_review(gpointer data)
@@ -568,9 +578,10 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
         g_object_set_data(widget, "pending-read", NULL);
     if (p && p->directory_request == op) {
         p->directory_request = NULL;
-        if (op->directory && p->serial == op->serial && d->generation == op->generation)
-            g_object_set_data_full(widget, "directory-cache", g_steal_pointer(&op->directory),
-                                   release_directory);
+        if (op->directory && !op->continuation && p->serial == op->serial &&
+            d->generation == op->generation && !(op->checked_order && op->error))
+            g_object_set_data_full(widget, op->checked_order ? "checked-order" : "directory-cache",
+                                   g_steal_pointer(&op->directory), release_directory);
     }
     /* A click after the worker finishes, before this callback, still
      * cancels the review. Never expose a confirmation from such a race. */
@@ -623,9 +634,8 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
         diagnostic(d, "WARN", "Offline progress could not be saved. Recheck the archive ledger.");
     if (op->hint) {
         if (d->generation == op->generation && widget && gtk_widget_get_root(GTK_WIDGET(widget)) &&
-            !op->error && op->text && !d->closing && !strcmp(op->snapshot, d->snapshot)) {
-            lines = g_strsplit(op->text, "\n", -1);
-            show_locations_hint(d, GTK_WIDGET(widget), lines);
+            !op->error && op->inspection && !d->closing && !strcmp(op->snapshot, d->snapshot)) {
+            show_locations_hint(d, GTK_WIDGET(widget), op->inspection);
         }
     } else if (d->generation == op->generation && (current || op->done == changed)) {
         if (!op->error && (!strcmp(op->args[1], "status") ||
@@ -688,10 +698,16 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
         if (p && current && op->inventory)
             g_object_set_data_full(G_OBJECT(p->box), "inventory", g_steal_pointer(&op->inventory),
                                    release_inventory);
-        if (p && current && !strcmp(op->args[1], "directory"))
+        if (p && current && !op->continuation && !strcmp(op->args[1], "directory")) {
+            if (op->mask && !op->error) {
+                g_autoptr(GDateTime) now = g_date_time_new_now_local();
+                g_object_set_data_full(widget, "unsecured-time",
+                                       g_date_time_format(now, "%Y-%m-%d %H:%M:%S"), g_free);
+            }
             g_object_set_data_full(widget, "unsecured-mask",
                                    op->error ? NULL : g_steal_pointer(&op->mask),
                                    (GDestroyNotify)g_bytes_unref);
+        }
         if (p && current && !op->error && op->source_rows) {
             g_object_set_data_full(widget, "source-rows", g_steal_pointer(&op->source_rows),
                                    (GDestroyNotify)g_array_unref);
@@ -717,6 +733,8 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
             d->verified_revision = op->verification.revision;
         if (op->overview.requested)
             d->overview_reply = &op->overview;
+        if (!op->error)
+            d->inspection_reply = op->inspection;
         if (op->status_reply.name)
             d->status_reply = &op->status_reply;
         if (*op->binding_reply.token)
@@ -734,6 +752,7 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
         d->verified_revision = NULL;
         d->overview_reply = NULL;
         d->status_reply = NULL;
+        d->inspection_reply = NULL;
         d->binding_reply = NULL;
         if (current && p && op->folders.ready)
             g_object_set_data(widget, "folder-page", NULL);
@@ -752,6 +771,11 @@ cleanup:
     cc_status_clear(&op->status_reply);
     cc_folder_page_clear(&op->folders);
     g_free(op->folders.rows);
+    if (op->inspection) {
+        cc_inspection_clear(op->inspection);
+        g_free(op->inspection->items);
+        g_free(op->inspection);
+    }
     cc_listing_clear(&op->listing);
     g_free(op->listing.items);
 #endif
@@ -932,6 +956,7 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
         if (out) {
             struct cc_job job = {.exposure = op->exposure,
                                  .available_only = op->available_only,
+                                 .portable_names = op->portable_names,
                                  .all_originals = op->all_originals,
                                  .local_owner = op->local_owner,
                                  .issues = op->issues,
@@ -941,7 +966,8 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                                  .target = op->target,
                                  .scan_batch = op->batch,
                                  .project_cache = &project_cache,
-                                 .directory = op->directory,
+                                 .directory = op->continuation ? NULL : op->directory,
+                                 .checked_directory = op->continuation ? op->directory : NULL,
                                  .focus = op->focus,
                                  .focus_source = op->focus_source,
                                  .output = out,
@@ -958,7 +984,7 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
             if (!strcmp(op->args[1], "check-binding"))
                 job.binding_report = &op->binding_reply;
             struct cc_directory_mask *saved = NULL;
-            if (!strcmp(op->args[1], "directory"))
+            if (!op->continuation && !strcmp(op->args[1], "directory"))
                 job.save_mask = &saved;
             else if (op->mask)
                 job.mask = g_bytes_get_data(op->mask, NULL);
@@ -970,6 +996,14 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                 op->listing.capacity = CC_VISIBLE_ROWS;
                 op->listing.items = g_new0(struct cc_listing_item, CC_VISIBLE_ROWS);
                 job.listing = &op->listing;
+            }
+            if (!strcmp(op->args[1], "locations") || !strcmp(op->args[1], "live-path") ||
+                !strcmp(op->args[1], "archive-file") || !strcmp(op->args[1], "hex")) {
+                job.inspection = op->inspection = g_new0(struct cc_inspection, 1);
+                if (!strcmp(op->args[1], "locations")) {
+                    job.inspection->capacity = CC_VISIBLE_ROWS;
+                    job.inspection->items = g_new0(struct cc_location, CC_VISIBLE_ROWS);
+                }
             }
             if (job.listing || op->origin == preview || op->origin == file_details) {
                 job.visible_sources = record_sources;
@@ -1218,6 +1252,9 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         op->local_owner = owner && gtk_check_button_get_active(owner);
     }
     op->desk = d;
+    if (p && (!strcmp(argv[1], "preflight") || !strcmp(argv[1], "execute"))) {
+        op->portable_names = p->portable_names;
+    }
     if (!strcmp(argv[1], "preflight") || !strcmp(argv[1], "restore-check")) {
         op->target = g_new0(struct cc_review, 1);
         op->target->fd = -1;
@@ -1325,9 +1362,26 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
             op->focus = g_strdup(p->selection);
             op->focus_source = g_strdup(p->selection_id);
         }
-        op->directory = g_object_steal_data(G_OBJECT(p->box), "directory-cache");
+        /* A checked order and its presentation mask belong to this exact
+         * view. Keep the order immutable across overlapping scroll reads,
+         * including a keyboard jump that supersedes a pending prefetch. */
+        op->checked_order = p->type == files && !strcmp(argv[1], "directory") &&
+                            g_strv_length(op->args) == 11 && *argv[10];
+        op->continuation = op->checked_order &&
+                           (g_object_get_data(G_OBJECT(p->header), "fetching-rows") ||
+                            g_object_get_data(G_OBJECT(p->header), "keyboard-scroll"));
+        if (op->continuation) {
+            gpointer order = g_object_get_data(G_OBJECT(p->box), "checked-order");
+            if (order)
+                op->directory = g_rc_box_acquire(order);
+        } else {
+            g_object_set_data(G_OBJECT(p->box), "checked-order", NULL);
+            g_object_set_data(G_OBJECT(p->box), "unsecured-mask", NULL);
+            g_object_set_data(G_OBJECT(p->box), "unsecured-time", NULL);
+            op->directory = g_object_steal_data(G_OBJECT(p->box), "directory-cache");
+        }
         if (!op->directory)
-            op->directory = g_new0(struct cc_directory_cache, 1);
+            op->directory = g_rc_box_new0(struct cc_directory_cache);
     } else if (p && (stats || archive_read || usage_query || merged))
         stop_directory(p);
     if (p && (op->directory || stats || archive_read || !strcmp(argv[1], "impact-results") ||

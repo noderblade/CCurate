@@ -61,9 +61,63 @@ ccurate preflight PROJECT TARGET
 
 Preflight reads the target. It reports file reuse, payload bytes, allocation rounding, estimated ledger growth and available space. Actual filesystem metadata costs can vary. Resolve conflicting names and permissions before continuing. For a single verified match under a different name, **Review planned move** proposes that location in the virtual output. Compare the move preview, explicitly confirm the plan edit, renew approval and check the target again. The existing physical file stays in place. A conflict with different metadata or a duplicate group requires separate resolution or another destination. The CLI preview shows up to 100 conflicts with their available `propose-location` rows and up to 100 `reuse` rows for existing matches at agreed locations. Add `--issues` to see every conflict and verified proposal. A proposal that uses a tab or non-UTF-8 byte has an escaped, read-only display in the desktop. Confirming that proposal uses the original bytes. If a recorded archive output still matches a plan entry, its issue links to that entry and its original for inspection. Recovery of a missing recorded file requires archive review. A new preflight supersedes an earlier check. Only start copying after confirming the intended target. See [Destination archive](Archive.md) for copy and recovery commands.
 
+## Portable output names
+
+In **Jobs**, choose the destination of an approved plan. Enable **Check portable
+names for Windows and case-insensitive volumes** before **Check target** to
+review an archive that may later move to a more restrictive filesystem. The
+setting belongs to this tab. Changing it releases the reviewed target.
+
+Linux normally preserves the exact bytes of POSIX names. The portable check
+also runs automatically on recognized FAT, exFAT, NTFS and SMB filesystem
+types. Each existing directory supplies the rules for names immediately below
+it. This covers nested Linux case-folded directories and mounted volumes.
+New subdirectories inherit the nearest existing parent's rules. On macOS,
+case-insensitive volumes receive folded-name checks. Case-sensitive APFS
+and HFS volumes receive normalization checks that preserve case distinctions.
+A FUSE mount or a server can hide its naming rules. Select the portable option
+explicitly in that case. These checks do not establish support for all file
+metadata or predict every volume's Unicode rules.
+
+The checker compares each output component against the other planned paths,
+recorded outputs and existing names. It includes implicit parent folders.
+For example, `Photos/A` and `photos/B` would merge folders on some volumes.
+Folded comparisons use NFD, Unicode case folding and NFC, in that order.
+Only the comparison key changes. An existing alias for the top-level
+`.ccurate` directory blocks a portable or folded review.
+The portable profile additionally checks Windows device names, forbidden
+characters, trailing dots or spaces and the component length in UTF-16 units.
+The physical target's byte limits still apply.
+
+1. Filter the reported paths or reasons. Review the original and the proposed
+   output. A non-UTF-8 byte is displayed as `\xNN`. A literal backslash is doubled.
+2. Choose **Resolve name**. Edit the relative path if needed. The proposed suffix
+   distinguishes spellings and does not guarantee availability. A conflict
+   between two spellings can often be resolved by moving just one of them.
+3. Review the affected placements before confirming the move. Moving a folder
+   includes its descendants. Recorded archive entries are inspection-only.
+4. Approve the revised plan and check the target again. The copy operation
+   repeats the check. It cannot apply an unconfirmed suggestion. The original
+   names remain in the archive's restore map. Restoring those originals may
+   require a different filesystem.
+
+For the CLI, pass the same option to both commands. Use the existing
+`impact-move` and `move` commands to edit a placement. A `target-name` row
+contains the planned path, original, suggestion and reason, in order. Percent
+escapes preserve raw bytes. The separate `issue` records retain their four
+public columns. Interactive execution repeats preflight before asking for
+confirmation. A cross-process review token also binds the naming option.
+
+~~~sh
+ccurate preflight --portable-names PROJECT TARGET --issues
+ccurate execute --portable-names PROJECT TARGET --interactive
+~~~
+
 ## Temporary space for large plans
 
-Linux places large arrays of selections, content lookup slots and destination ordering pointers in unnamed temporary files once an array reaches 16 MiB. The same mechanism supports large search and comparison tables. Space for each extension is reserved before mapping. A full or unsupported temporary filesystem can prevent opening, editing or validating the plan. No temporary path becomes part of the project format. Strings, edit history and individual approval records still require memory.
+Linux uses unnamed temporary files for arrays of placements, content lookup slots, destination ordering pointers, decisions, saved undo rows and edit ranges once each array reaches 16 MiB. The same mechanism supports large search and comparison tables. Space for each extension is reserved before mapping. A full or unsupported temporary filesystem can prevent opening, editing or validating the plan. Temporary paths stay out of the project format. Strings and approval records still require memory, and mapped pages can contribute to the resident set.
+
+Read-only project views validate saved edits one row at a time. Editing commands load the reversible history. Removing or restoring the whole plan transfers the placement array between the draft and the undo record. Renaming a destination preserves the content index and validates the new destination order. A batch review merges only new decisions into the sorted table. See [the Linux decision and undo measurements](CatalogMeasurements.md#linux-decision-and-undo-measurements).
 
 ## When source bytes change
 

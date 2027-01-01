@@ -2,6 +2,7 @@
 #define CC_BASE_H
 #include <signal.h>
 #include <stdatomic.h>
+#include "ccurate/diagnostics.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -73,10 +74,6 @@ int cc_uuid(char out[37], struct cc_error *err);
 /* A successful lock is held for the lifetime of the open file description. */
 bool cc_read_guard(int fd);
 #endif
-void cc_plan_issue(const char *scope, const char *path, const char *reason, const char *source,
-                   const char *original, const char *kind, const char *proposal);
-bool cc_issue_preview(size_t number);
-void cc_issue(const char *scope, const char *path, const char *reason);
 int cc_hash_fd(int fd, struct cc_key *out, struct cc_error *err); /* reads from current position */
 int cc_hash_observed(int fd, struct cc_key *out, uint8_t *hint, struct cc_error *err);
 /* Optional progress receives bytes processed at MiB boundaries during a read. */
@@ -101,6 +98,7 @@ void cc_progress(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 FILE *cc_output(void);
 struct cc_review {
     int fd;
+    bool portable_names;
     char uuid[37];
     char snapshot[65];
 };
@@ -216,6 +214,12 @@ struct cc_scan_progress {
     uint64_t discovered, completed, size, bytes_read;
     uint64_t unverified, reused, retries, metadata_partial;
     double seconds, bytes_per_second, file_eta;
+    /* Logical bytes per regular path, including reused and pending entries.
+     * The current read contributes once, even on a retry. The traversal ETA
+     * excludes discovery and publication. A negative ETA means unknown. */
+    bool bytes_known;
+    uint64_t processed_bytes, total_bytes;
+    double scan_eta;
 };
 
 /* An opt-in, immutable Disk Usage snapshot. Positions are zero based. Each
@@ -236,12 +240,16 @@ struct cc_job {
     struct cc_scan_batch *scan_batch;
     struct cc_project_cache *project_cache;
     struct cc_directory_cache *directory;
+    /* Read-only order from one explicit Files check, for scrolling only.
+     * The owner retains it until this job finishes. Never a live check. */
+    const struct cc_directory_cache *checked_directory;
     struct cc_compare_cache *comparisons;
     bool matrix_counts; /* Include exact two-source counts in every positive link. */
     bool index_usage; /* index siblings, buckets, members or archive differences */
     struct cc_usage_index *usage_index; /* initialize to NULL, caller frees after use */
     struct cc_overview *overview; /* Explorer and capacity, without CLI rows */
     struct cc_folder_page *folders; /* optional folder ranking or difference page */
+    struct cc_inspection *inspection; /* optional catalog detail, checked path or live bytes */
     struct cc_listing *listing; /* optional output for directory and ordered views */
     struct cc_coverage_page *coverage; /* optional output for scoped coverage */
     struct cc_status *status; /* optional caller-owned status response */
@@ -249,7 +257,7 @@ struct cc_job {
     struct cc_review *target;
     const char *review_token; /* CLI cross-process review, empty until supplied */
     FILE *output;
-    bool available_only, local_owner, all_originals;
+    bool available_only, local_owner, all_originals, portable_names;
     FILE *issues; /* optional complete diagnostic stream, including rows beyond previews */
     FILE *exposure; /* optional private stream of every affected content key */
     FILE *links; /* optional private stream of reviewed archive mappings */

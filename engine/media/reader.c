@@ -1,4 +1,5 @@
 #include "reader.h"
+#include "sandbox.h"
 #include <archive.h>
 #include <archive_entry.h>
 #include <fcntl.h>
@@ -374,6 +375,10 @@ static void cancel(int sig)
 
 int main(int argc, char **argv)
 {
+#ifdef __linux__
+    if (cc_media_descriptors(argc >= 5 && !strcmp(argv[3], "--progress-pipe")))
+        return 1;
+#endif
 #ifdef __APPLE__
     cc_macos_resources();
 #endif
@@ -388,6 +393,13 @@ int main(int argc, char **argv)
         if (inspect && (!g_ascii_string_to_unsigned(argv[3], 10, 0, INT_MAX, &position, NULL))) {
             return 1;
         }
+#ifdef __linux__
+        struct cc_error err = {0};
+        if (cc_media_sandbox(path, NULL, &err) < 0) {
+            fprintf(stderr, "%s\n", err.message);
+            return 1;
+        }
+#endif
         struct media_info info = {.kind = "file", .count = 1, .position = (int)position};
         g_autoptr(GdkPixbuf) pix = sample(path, 1024, true, &info);
         if (pix && inspect) {

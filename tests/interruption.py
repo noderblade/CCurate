@@ -237,13 +237,14 @@ def wrapped_cli():
     options = sorted({f for f in flags if f.startswith('-fsanitize=')})
     root = Path(__file__).resolve().parents[1]
     options.extend(['-I', str(root), '-I', str(root / 'include'), '-D_FILE_OFFSET_BITS=64'])
+    glib = shlex.split(subprocess.check_output(['pkg-config', '--libs', 'glib-2.0'], text=True))
     cmd = compiler + options + ['-std=c11', '-Wall', '-Wextra', '-Werror', '-x', 'c', '-', '-x',
                                 'none', str(out / 'engine/cli/main.o'), str(out / 'libccurate.a'),
                                 '-Wl,--wrap=cc_verify_observation', '-Wl,--wrap=cc_verify_fd',
                                 '-Wl,--wrap=cc_discard', '-Wl,--wrap=cc_sync', '-Wl,--wrap=cc_stream',
                                 '-Wl,--wrap=cc_root_observe', '-Wl,--wrap=__read_chk',
                                 '-Wl,--wrap=fgetxattr', '-Wl,--wrap=flistxattr', '-Wl,--wrap=readdir64',
-                                '-Wl,--wrap=linkat', '-Wl,--wrap=read', '-Wl,--wrap=fchmod', '-lcrypto', '-lzstd',
+                                '-Wl,--wrap=linkat', '-Wl,--wrap=read', '-Wl,--wrap=fchmod', '-lcrypto', '-lzstd', *glib,
                                 '-lm', '-pthread', '-o', 'interrupt']
     subprocess.run(cmd, check=True, input=wrappers.encode(), timeout=60)
     return Path('interrupt').resolve()

@@ -131,15 +131,18 @@ static int destination_order(const void *x, const void *y)
     return cc_path_order(a->dest, b->dest);
 }
 
-int cc_check_plan(struct cc_project *p, struct cc_batch *batch, struct cc_error *err)
+/* Build only the destination order when the content/path index already
+ * tracks every placement. Appends update it as they go. A rename keeps
+ * the source, path and digest keys at exactly the same ordinals. */
+int cc_check_destinations(struct cc_project *p, struct cc_batch *batch, struct cc_error *err)
 {
-    p->planned_bytes = 0;
     if (p->image)
         return cc_fail(err, "Cannot rebuild a shared query view");
-    cc_scratch_clear(&p->destination_order);
+    p->planned_bytes = 0;
     p->by_destination = NULL;
-    if (cc_reindex(p, err))
-        return -1;
+    /* Same-sized edits can repopulate the existing table in place. */
+    if (p->destination_order.bytes / sizeof(*p->by_destination) != p->n)
+        cc_scratch_clear(&p->destination_order);
     if (!p->n)
         return 0;
     struct cc_selection **order = cc_scratch_grow(&p->destination_order, p->n, sizeof(*order));
@@ -200,7 +203,11 @@ int cc_check_plan(struct cc_project *p, struct cc_batch *batch, struct cc_error 
 
 int cc_plan_check(struct cc_project *p, struct cc_error *err)
 {
-    return cc_check_plan(p, NULL, err);
+    if (p->image)
+        return cc_fail(err, "Cannot rebuild a shared query view");
+    if (cc_reindex(p, err))
+        return -1;
+    return cc_check_destinations(p, NULL, err);
 }
 
 int cc_subject_order(const struct cc_decision *a, const struct cc_decision *b)
@@ -284,8 +291,8 @@ void cc_release_delta(struct cc_delta *d)
         }
     free(d->from);
     free(d->to);
-    free(d->spans);
-    free(d->saved);
+    cc_scratch_clear(&d->ranges);
+    cc_scratch_clear(&d->saved_rows);
     *d = (struct cc_delta){0};
 }
 
@@ -302,7 +309,7 @@ void cc_project_release(struct cc_project *p)
     cc_forget(p);
     for (size_t i = 0; i < p->n_decisions; i++)
         cc_decision_clear(&p->decisions[i]);
-    free(p->decisions);
+    cc_scratch_clear(&p->decision_rows);
     free(p->location);
     free(p->name);
     free(p->layout);

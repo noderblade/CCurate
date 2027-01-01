@@ -38,11 +38,11 @@ flowchart TD
 
 ## Build targets and processes
 
-This table describes the Linux and macOS application boundaries. Windows uses a [separate native build](../../../engine/windows/reader.mk). The media helper is a separate process with resource limits. A full OS sandbox and a uniformly typed request protocol remain engineering goals.
+This table describes the Linux and macOS application boundaries. Windows uses a [separate native build](../../../engine/windows/reader.mk). The media helper is a separate process with resource limits. Linux additionally enforces a [syscall policy and optional filesystem read restrictions](../ManualReview.md#linux-media-isolation). A uniformly typed request protocol remains an engineering goal.
 
 | Target | Responsibility and link boundary |
 |---|---|
-| `ccurate` | Headless CLI and command dispatcher. Runs project commands through the engine. A desktop installation may launch the packaged GUI for a no-argument invocation. No GTK linkage for CLI use. Resolve sibling executables via a trusted installed path. |
+| `ccurate` | Headless CLI and command dispatcher. Runs project commands through the engine. A desktop installation may launch the packaged GUI for a no-argument invocation. Portable target comparison uses GLib 2 for Unicode. The CLI has no GTK linkage. Resolve sibling executables via a trusted installed path. |
 | `ccurate-gui` | GTK 4 application with the same engine, workspace model and view presenters. Application name and visible launcher remain CCurate. No embedded command shell. |
 | `ccurate-media` | Helper for metadata and rendering. Communicate via a bounded, versioned protocol with read-only handles or controlled input. A decoder cannot change catalogs or plans. |
 | `libccurate.a` | Internal archive of core objects, assembled once per target platform and configuration. No installed C ABI promise. Both front ends and tests use the same domain code. |
@@ -70,7 +70,7 @@ These are the current source boundaries. Keep neighboring operations together wh
 | [macOS](../../../engine/macos) | `bundle.c` | Relocated application resource setup. Darwin file semantics also live in the POSIX modules. |
 | [Tests](../../../tests) | `catalog.c`, `session.c`, `interruption.py`, `desktop_jobs.c` | Unit, integration, recovery, GUI and scale checks |
 
-The current C request boundary is [cc_run](../../../include/ccurate/base.h). Directory, ordered result, status, binding, verification and coverage jobs support typed replies. Some presenters still consume private text streams. The following header rules, example declarations and ownership model specify the target interfaces. The exact declarations in this branch are in the linked headers.
+The current C request boundary is [cc_run](../../../include/ccurate/base.h). Directory, ordered result, status, binding, verification and coverage jobs support typed replies. The [inspector](../../../include/ccurate/inspection.h) owns its paths, file facts and live byte range. [Diagnostics](../../../include/ccurate/diagnostics.h) carry typed action and scope values in a private spool. Export formats only the public fields. Some presenters still consume private text streams. The following header rules, example declarations and ownership model specify the target interfaces. The exact declarations in this branch are in the linked headers.
 
 ### Which headers may be included
 

@@ -409,8 +409,9 @@ static void check_contributor_pages(struct desk *d)
         d->active = side_group;
         click(summary, metrics[i]);
         struct page *list = current(d, main_group);
-        g_autofree char *later = g_strdup_printf("%s    1–130 of 130", metrics[i]);
-        scroll_to_widget(list, later, FALSE);
+        g_autofree char *title = g_strdup_printf("%s    130", metrics[i]);
+        await_widget(list, title, FALSE);
+        scroll_to_widget(list, "A    /    name-129", TRUE);
         g_assert_null(find_widget(list->content, "Next", TRUE));
         export_contributors(list, keys[i], "jsonl");
         GtkWidget *open = find_widget(list->actions, "Usage", TRUE);
@@ -432,7 +433,8 @@ static void check_contributor_pages(struct desk *d)
             d->active = main_group;
             click(list, "A    /    name-000");
             struct page *file = current(d, side_group);
-            scroll_to_widget(file, "Catalog locations    1–133 of 133", FALSE);
+            await_widget(file, "Catalog locations    133", FALSE);
+            scroll_to_widget(file, "A    /    name-129", TRUE);
             g_assert_nonnull(find_widget(file->content, "A    /    name-000", TRUE));
             g_assert_nonnull(find_widget(file->content, "A    /    name-129", TRUE));
             close_tab(NULL, file);

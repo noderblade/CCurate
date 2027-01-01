@@ -1815,6 +1815,7 @@ static void check_utility_undo(struct desk *d)
 #include "appearance_ui.h"
 #include "shortcuts_ui.h"
 #include "folder_scroll.h"
+#include "inspector_scroll.h"
 #include "usage_scroll.h"
 
 static void check_appearance_open(struct desk *d)
@@ -1963,6 +1964,11 @@ static gboolean exercise(gpointer data)
     if (g_getenv("CC_TEST_FOLDER_ROWS")) {
         check_large_folder(d, (guint)g_ascii_strtoull(g_getenv("CC_TEST_FOLDER_ROWS"), NULL, 10),
                            (guint)g_ascii_strtoull(g_getenv("CC_TEST_FOLDER_SCALE"), NULL, 10));
+        gtk_window_destroy(GTK_WINDOW(d->window));
+        return G_SOURCE_REMOVE;
+    }
+    if (g_getenv("CC_TEST_INSPECTOR")) {
+        check_inspector_scroll(d);
         gtk_window_destroy(GTK_WINDOW(d->window));
         return G_SOURCE_REMOVE;
     }

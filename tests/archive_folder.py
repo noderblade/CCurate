@@ -38,9 +38,10 @@ int __wrap_fremovexattr(int fd, const char *name) {
     compiler = shlex.split(os.environ.get('CC', 'cc'))
     flags = (out / 'configuration').read_text().split()
     flags = sorted({flag for flag in flags if flag.startswith('-fsanitize=')})
+    glib = shlex.split(subprocess.check_output(['pkg-config', '--libs', 'glib-2.0'], text=True))
     cmd = compiler + flags + ['-x', 'c', '-', '-x', 'none', str(out / 'engine/cli/main.o'),
                               str(out / 'libccurate.a'), '-Wl,--wrap=fremovexattr', '-lcrypto',
-                              '-lzstd', '-lm', '-pthread', '-o', 'interrupt']
+                              '-lzstd', *glib, '-lm', '-pthread', '-o', 'interrupt']
     subprocess.run(cmd, check=True, input=wrapper.encode(), timeout=60)
     old = preview('pending')
     proc = subprocess.run(['./interrupt', 'archive-folder', 'project', 'archive', 'pending', old],

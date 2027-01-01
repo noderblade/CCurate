@@ -21,7 +21,8 @@ enum column {
 };
 
 /* Row offsets are valid only for this UUID/publication and sibling range.
- * The view owns no catalog, file path or digest from a previous job. */
+ * A checked order retains the scope and summary, never a catalog or an
+ * archive descriptor. It can only be reused by an explicit continuation. */
 struct cc_directory_index {
     char uuid[37], token[37], snapshot[65];
     uint64_t first;
@@ -30,6 +31,9 @@ struct cc_directory_index {
     struct cc_folder_order *order;
     enum column column;
     bool reverse, eligible, unsecured;
+    char *target, *folder;
+    uint64_t hidden, uncertain;
+    char proof[65];
     char filter[];
 };
 
@@ -56,6 +60,8 @@ static void release_index(struct cc_directory_index *index)
     if (index) {
         free(index->rows);
         free(index->order);
+        free(index->target);
+        free(index->folder);
     }
     free(index);
 }
@@ -533,19 +539,31 @@ int cc_directory_scope(struct cc_project *p, int id, bool eligible, const char *
         return rc < 0 ? rc : cc_fail(err, "Cannot read directory");
     if (total > UINT32_MAX || total > SIZE_MAX / sizeof(uint64_t))
         return cc_fail(err, "Directory exceeds addressable row count");
-    /* Refuse to reuse a live destination observation, even for the next page. */
     bool live = target && *target;
     struct cc_unsecured check = {.state = "not-checked"};
     if (target)
         eligible = true;
-    struct cc_directory_cache *cache = !live && cc_active_job ? cc_active_job->directory : NULL;
-    struct cc_directory_index *index = cache ? cache->last : NULL;
-    bool numeric_reverse = column != by_name && reverse;
-    if (index && index->first == first && index->total == total && index->column == column &&
-        index->eligible == eligible && index->unsecured == (target != NULL) &&
-        index->reverse == numeric_reverse && !strcmp(index->filter, filter) &&
-        !strcmp(index->uuid, source->uuid) && !strcmp(index->token, source->info->token) &&
-        ((!eligible && column < by_paths) || !strcmp(index->snapshot, p->snapshot))) {
+    struct cc_directory_cache *cache = cc_active_job ? cc_active_job->directory : NULL;
+    const struct cc_directory_cache *checked = cc_active_job ? cc_active_job->checked_directory : NULL;
+    struct cc_directory_index *index = checked ? checked->last : cache ? cache->last : NULL;
+    bool ordered_reverse = (live || column != by_name) && reverse;
+    /* Scrolling a checked view must never mix observations even when two
+     * independent destination checks would return the same row count. */
+    bool match = index && index->first == first && index->total == total &&
+                 index->column == column && index->eligible == eligible &&
+                 index->unsecured == (target != NULL) && index->reverse == ordered_reverse &&
+                 !strcmp(index->filter, filter) && !strcmp(index->uuid, source->uuid) &&
+                 !strcmp(index->token, source->info->token) &&
+                 ((!eligible && column < by_paths) || !strcmp(index->snapshot, p->snapshot));
+    if (checked) {
+        if (!live || !match || !index->target || strcmp(index->target, target) ||
+            strcmp(index->folder, path) || !cc_active_job->listing)
+            return cc_fail(err, "Checked folder changed. Refresh Files to check again.");
+        check.state = *index->proof ? "checked" : "unavailable";
+        check.verified = index->hidden;
+        check.uncertain = index->uncertain;
+        memcpy(check.token, index->proof, sizeof(check.token));
+    } else if (match && !live && !index->target) {
         cache->hits++;
     } else {
         index = calloc(1, sizeof(*index) + strlen(filter) + 1);
@@ -558,11 +576,20 @@ int cc_directory_scope(struct cc_project *p, int id, bool eligible, const char *
         index->first = first;
         index->total = total;
         index->column = column;
-        index->reverse = numeric_reverse;
+        index->reverse = ordered_reverse;
         index->eligible = eligible;
         index->unsecured = target != NULL;
-        if (live)
+        if (live) {
+            if (cache) {
+                index->target = strdup(target);
+                index->folder = strdup(path);
+                if (!index->target || !index->folder) {
+                    release_index(index);
+                    return cc_fail(err, "Cannot retain checked folder");
+                }
+            }
             cc_unsecured_open(&check, p, id, target);
+        }
         int failed = build_index(p, id, index, target ? &check : NULL, err);
         if (!cc_unsecured_close(&check) && !cc_cancelled && !failed) {
             /* The target disappeared or changed. Remove all prior hints. */
@@ -577,6 +604,9 @@ int cc_directory_scope(struct cc_project *p, int id, bool eligible, const char *
             return cc_cancelled ? cancelled(err) : -1;
         }
         if (cache) {
+            index->hidden = check.verified;
+            index->uncertain = check.uncertain;
+            memcpy(index->proof, check.token, sizeof(index->proof));
             cc_directory_clear(cache);
             cache->last = index;
             cache->builds++;
@@ -585,7 +615,7 @@ int cc_directory_scope(struct cc_project *p, int id, bool eligible, const char *
     const char *focus = cc_active_job ? cc_active_job->focus : NULL;
     if (limit && focus && cc_valid_path(focus) && index->count &&
         focus_page(source->catalog, index, focus, reverse, limit, &offset, err)) {
-        if (!cache)
+        if (!cache && !checked)
             release_index(index);
         return -1;
     }
@@ -644,7 +674,7 @@ int cc_directory_scope(struct cc_project *p, int id, bool eligible, const char *
         if (rc)
             break;
     }
-    if (!cache)
+    if (!cache && !checked)
         release_index(index);
     return rc;
 }

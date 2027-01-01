@@ -1,3 +1,4 @@
+#include "ccurate/inspection.h"
 #include "confirmation.h"
 #include "context.h"
 #include "folder_picker.h"
@@ -52,7 +53,8 @@ static void file_ready(struct desk *d, struct page *p, char **lines, const char 
     clear_box(area);
     g_object_set_data(obj, "archive-verified", NULL);
     const char *path = g_object_get_data(obj, "archive-file");
-    if (error || !path || !lines[0] || !*lines[0]) {
+    (void)lines;
+    if (error || !path || !d->inspection_reply || !d->inspection_reply->live_path) {
         caption(area, "gold", "%s", error ? error : "Choose the recorded file again.");
         return;
     }
@@ -66,7 +68,7 @@ static void file_ready(struct desk *d, struct page *p, char **lines, const char 
     g_object_set_data(obj, "archive-verified", open);
     caption(area, "gold", "Opening in another application may change the archived file.");
     g_object_set_data(obj, "preview-panel", column(area, 4));
-    cc_decode_file(d, p, lines, external);
+    cc_decode_file(d, p, external);
 }
 
 void cc_preview_archive(struct page *p, gboolean open_external)

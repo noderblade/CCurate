@@ -51,7 +51,8 @@ struct scan {
     uint64_t hashed, reused, metadata_partial, retries;
     bool unstable;
     struct cc_discovery discovery;
-    int64_t last_sample;
+    int64_t last_sample, traversal;
+    double read_seconds;
     uint64_t read;
     bool watching, counted, reused_file;
 };
@@ -230,6 +231,27 @@ static int64_t progress_interval(void)
     return (int64_t)cc_scan_interval(ms) * 1000000;
 }
 
+/* Estimate the two costs independently. A large file should advance the
+ * estimate while its path count is unchanged. An inventory of only empty
+ * files can still use the observed per-file overhead. Reuse and pending
+ * files advance logical progress without adding fictitious read time. */
+static double traversal_eta(const struct scan *s, const struct cc_scan_progress *p, int64_t now,
+                            double current_seconds)
+{
+    if (!p->bytes_known || p->completed >= p->discovered || !s->traversal ||
+        now - s->traversal < 1000000000)
+        return -1;
+    double elapsed = (now - s->traversal) / 1e9;
+    double reading_time = s->read_seconds + current_seconds;
+    uint64_t remaining = p->total_bytes - p->processed_bytes;
+    if (remaining && !p->processed_bytes)
+        return -1;
+    double eta = remaining ? reading_time * remaining / p->processed_bytes : 0;
+    if (p->completed && elapsed > reading_time)
+        eta += (elapsed - reading_time) * (p->discovered - p->completed) / p->completed;
+    return eta > 0 ? eta : -1;
+}
+
 static void scan_sample(struct scan *s, enum cc_scan_phase phase, const char *path, uint64_t size,
                         int64_t began, bool force)
 {
@@ -240,6 +262,14 @@ static void scan_sample(struct scan *s, enum cc_scan_phase phase, const char *pa
     bool reading_file = phase == CC_SCAN_READ;
     if (s->counted && completed + reading_file > s->discovery.files)
         s->discovery.failed = true; /* Directory changed after discovery. */
+    uint64_t processed = info->logical_bytes - s->kept_bytes;
+    if (s->counted && (processed > s->discovery.bytes ||
+                       (reading_file && (size > s->discovery.bytes - processed || s->read > size)) ||
+                       (completed == s->discovery.files && processed != s->discovery.bytes)))
+        s->discovery.size_failed = true;
+    uint64_t current = s->read < size ? s->read : size;
+    if (reading_file && current <= UINT64_MAX - processed)
+        processed += current;
     int64_t now = monotonic();
     if (!force && s->last_sample && now - s->last_sample < progress_interval())
         return;
@@ -253,6 +283,9 @@ static void scan_sample(struct scan *s, enum cc_scan_phase phase, const char *pa
         .total_known = final || (s->counted && !s->discovery.failed),
         .discovered = final ? completed : s->discovery.files,
         .completed = completed,
+        .bytes_known = final || (s->counted && !s->discovery.failed && !s->discovery.size_failed),
+        .processed_bytes = processed,
+        .total_bytes = final ? processed : s->discovery.bytes,
         .size = size,
         .bytes_read = phase >= CC_SCAN_READ && phase <= CC_SCAN_PENDING ? s->read : 0,
         .unverified = info->unverified - s->kept_unverified,
@@ -264,6 +297,7 @@ static void scan_sample(struct scan *s, enum cc_scan_phase phase, const char *pa
         .file_eta = reading_file && elapsed >= 1 && rate > 0 && s->read < size
                         ? (size - s->read) / rate : -1
     };
+    sample.scan_eta = traversal_eta(s, &sample, now, elapsed);
     cc_active_job->scan_progress(cc_active_job->context, &sample);
 }
 
@@ -424,6 +458,11 @@ static int file_read(struct scan *s, int parent, const char *name, const struct 
                     s->builder->info.files == s->kept_files);
     bool unreadable = !reuse && cc_hash_capture(fd, &key, &hint, monitor ? reading : NULL,
                                                  &progress, observe_header, &read_error);
+    if (s->watching && !reuse && progress.began) {
+        int64_t end = monotonic();
+        if (end > progress.began)
+            s->read_seconds += (end - progress.began) / 1e9;
+    }
     if (!reuse && !unreadable && key.size == e->key.size)
         cc_sample_finish(&progress.sample, e, hint);
     free(progress.sample.bytes);
@@ -686,6 +725,8 @@ static int observe(struct scan *s, int fd, const char *name, struct cc_error *er
              * inherit a hash, format or attributes from the previous read. */
             cc_progress("Changed while reading. Retrying %s\n", progress_path(e.path));
             ++s->retries;
+            if ((uint64_t)st.st_size != e.key.size)
+                s->discovery.size_failed = true;
             char *path = e.path;
             e.path = NULL;
             cc_entry_clear(&e);
@@ -905,6 +946,7 @@ static int list_directory(struct scan *s, struct cc_error *err)
     }
     if (discovering_tree) {
         s->counted = true;
+        s->traversal = monotonic();
         if (fstat(fd, &cur) || !cc_stat_unchanged(&cur, &s->head->expected))
             s->discovery.failed = true;
         scan_sample(s, CC_SCAN_LIST, s->head->rel, 0, 0, true);

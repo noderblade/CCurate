@@ -2,6 +2,7 @@
 #include "portable.h"
 #include "approval.h"
 #include "../session/internal.h"
+#include "../session/selection.h"
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,19 +31,30 @@ static int by_name(const void *x, const void *y)
     return a->kind == b->kind ? strcmp(a->name, b->name) : (a->kind < b->kind ? -1 : 1);
 }
 
+/* Reviews and rejections precede every label in the decision order. */
+static size_t first_label(const struct cc_project *p, enum cc_decision_kind kind)
+{
+    const struct cc_decision start = {.kind = kind, .path = ""};
+    return cc_decision_position(p, &start);
+}
+
 static int labels(struct cc_project *p, struct cc_error *err)
 {
-    size_t n = 0;
-    const struct cc_decision **names = calloc(p->n_decisions + 1, sizeof(*names));
+    size_t first = first_label(p, CC_TAG), n = 0;
+    if (first == p->n_decisions)
+        return 0;
+    struct cc_scratch storage = {0};
+    const struct cc_decision **names =
+        cc_scratch_grow(&storage, p->n_decisions - first, sizeof(*names));
     if (!names)
         return cc_fail(err, "Cannot list labels");
-    for (size_t i = 0; i < p->n_decisions; i++) {
+    for (size_t i = first; i < p->n_decisions; i++) {
         const struct cc_decision *d = p->decisions + i;
         if (!d->name)
             continue;
         int valid = p->stale ? cc_current_decision(p, d, err) : 1;
         if (valid < 0 || cc_cancelled) {
-            free(names);
+            cc_scratch_clear(&storage);
             return cc_fail(err, "Label query incomplete");
         }
         if (valid)
@@ -56,7 +68,7 @@ static int labels(struct cc_project *p, struct cc_error *err)
         escaped(names[i]->name);
         fputc('\n', cc_output());
     }
-    free(names);
+    cc_scratch_clear(&storage);
     return 0;
 }
 
@@ -75,9 +87,12 @@ static int members(struct cc_project *p, char **args, struct cc_error *err)
     if (cc_decimal(args[2], &skip) || cc_decimal(args[3], &limit) ||
         (strcmp(args[0], "tag") && strcmp(args[0], "collection")))
         return cc_fail(err, "Choose tag or collection and a valid page");
-    for (size_t i = 0; i < p->n_decisions && limit; i++) {
+    enum cc_decision_kind kind = !strcmp(args[0], "tag") ? CC_TAG : CC_COLLECTION;
+    for (size_t i = first_label(p, kind); i < p->n_decisions && limit; i++) {
         const struct cc_decision *d = p->decisions + i;
-        if (!d->name || strcmp(kinds[d->kind], args[0]) || strcmp(d->name, args[1]))
+        if (d->kind != kind)
+            break;
+        if (!d->name || strcmp(d->name, args[1]))
             continue;
         if (cc_cancelled)
             return cc_fail(err, "Label search cancelled");
@@ -152,24 +167,8 @@ int cc_decide(struct cc_project *p, const char *op, int n, char **args, struct c
 {
     /* The dispatcher publishes the project exactly once after success. A bad
      * path or cancellation leaves the on-disk decisions unchanged. */
-    if (!strcmp(op, "review") && n >= 1 && !strcmp(args[0], "--batch")) {
-        if (p->image || n < 4 || n % 2 || (strcmp(args[1], "on") && strcmp(args[1], "off"))) {
-            return cc_fail(err, "Choose on or off followed by source and path pairs");
-        }
-        for (int i = 2; i < n; i += 2) {
-            if (cc_cancelled) {
-                return cc_fail(err, "Batch review cancelled");
-            }
-            if (!strcmp(args[i], "--batch")) {
-                return cc_fail(err, "Invalid source in batch review");
-            }
-            char *entry[] = {args[i], args[i + 1], args[1]};
-            if (cc_decide(p, "review", 3, entry, err)) {
-                return -1;
-            }
-        }
-        return 0;
-    }
+    if (!strcmp(op, "review") && n >= 1 && !strcmp(args[0], "--batch"))
+        return cc_review_paths(p, n - 1, args + 1, err);
     if (!n && (!strcmp(op, "goal") || !strcmp(op, "labels"))) {
         fprintf(cc_output(), "goal\t%s\n", goals[p->goal]);
         return !strcmp(op, "labels") ? labels(p, err) : 0;

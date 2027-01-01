@@ -785,13 +785,12 @@ static void watch_edges(struct page *p)
  * its pane. Focus navigation also scrolls the focused control into view. */
 static GtkWidget *command_strip(GtkWidget *parent, int spacing)
 {
-    GtkWidget *frame = stretch(put(parent, gtk_scrolled_window_new(), NULL));
+    GtkWidget *frame = stretch(put(parent, cc_scrolled_window_new(), NULL));
     GtkWidget *viewport = gtk_viewport_new(NULL, NULL);
     GtkWidget *bar = row(NULL, spacing);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(frame), GTK_POLICY_AUTOMATIC,
                                    GTK_POLICY_NEVER);
     gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(frame), TRUE);
-    gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(frame), FALSE);
     gtk_scrollable_set_hscroll_policy(GTK_SCROLLABLE(viewport), GTK_SCROLL_NATURAL);
     gtk_viewport_set_scroll_to_focus(GTK_VIEWPORT(viewport), TRUE);
     gtk_viewport_set_child(GTK_VIEWPORT(viewport), bar);
@@ -4545,7 +4544,7 @@ static void activate(GtkApplication *app, gpointer data)
     d->workspace = row(d->body, 0);
     gtk_widget_set_vexpand(d->workspace, TRUE);
     GtkWidget *rail = column(NULL, 6);
-    GtkWidget *icons = put(d->workspace, gtk_scrolled_window_new(), NULL);
+    GtkWidget *icons = put(d->workspace, cc_scrolled_window_new(), NULL);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(icons), GTK_POLICY_NEVER,
                                    GTK_POLICY_AUTOMATIC);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(icons), rail);

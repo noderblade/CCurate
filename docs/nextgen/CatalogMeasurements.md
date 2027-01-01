@@ -484,3 +484,40 @@ empty. Two matching files were then supplied at the first and last positions.
 Execution and migration verification both returned incomplete as expected.
 Two files were verified and 199,998 were pending. Missing, mismatched and
 unexpected counts were zero. There was no copying of 170 million files.
+
+## Linux decision and undo measurements
+
+The opt-in test uses one synthetic offline catalog containing 600,000 distinct
+files. Each command reopens the project. Run the following from the repository
+root on Linux.
+
+```sh
+make cli out/catalog-scale
+python3 tests/decision_scale.py out
+```
+
+The two local runs used builds made before and after the decision and history
+changes in the same development workspace. The driver reports peak resident
+memory per child via `wait4` and samples open unnamed files every 50 ms.
+The address space limit was 4 GiB per process. Temporary storage can peak
+between samples. Other development work ran concurrently. Multiple runs would be needed to
+quantify variation.
+
+| Operation | Earlier peak KiB | Updated peak KiB | Earlier sampled temporary bytes | Updated sampled temporary bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Mark all reviewed | 72,552 | 44,740 | 0 | 33,554,432 |
+| Clear the reviews | 44,784 | 44,576 | 0 | 19,202,048 |
+| Add all placements | 143,020 | 142,912 | 143,818,752 | 143,818,752 |
+| Rename the folder | 140,560 | 140,352 | 83,980,288 | 83,980,288 |
+| Undo the rename | 140,444 | 140,468 | 83,980,288 | 83,980,288 |
+| Remove all placements | 205,800 | 140,172 | 83,980,288 | 83,980,288 |
+| Read status with all placements in undo | 119,108 | 9,380 | 0 | 0 |
+| Undo the removal | 184,688 | 140,556 | 83,980,288 | 83,980,288 |
+| Redo the removal | 205,940 | 140,168 | 83,980,288 | 83,980,288 |
+
+Both runs used a 55,275,520-byte catalog and a 78,000,383-byte project
+after removal. The project size depends on the fixture location. The test
+checked the last review flag in both states, the placement count, the last
+restored output and the empty plan after redo. The in-process session test
+separately verifies that an invalid reference found only in an undo record
+blocks opening the project.

@@ -52,6 +52,20 @@ with tempfile.TemporaryDirectory() as temp:
             assert run('decisions', 'p', uid, name) == f'state\t{flag}\t0'
         assert run('decisions', 'other', a, 'tree/x') == 'state\t0\t0'
         assert not run('plan', 'p')
+    # Merge an out-of-order batch containing repeats into a nonempty
+    # table. Review changes must preserve adjacent labels and rejections.
+    run('review', 'p', a, 'tree/x', 'on')
+    run('tag', 'p', a, 'tree2', 'path', 'keep', 'on')
+    run('reject', 'p', b, 'alias', 'on')
+    batch = [b, 'alias', a, 'tree2', a, 'tree/x', b, 'alias', a, 'empty', a, 'tree2']
+    for value, flag in [('on', 1), ('off', 0)]:
+        run('review', 'p', '--batch', value, *batch)
+        assert run('decisions', 'p', a, 'tree2') == f'state\t{flag}\t0\ntag\tpath\tkeep'
+        assert run('decisions', 'p', a, 'tree/x') == f'state\t{flag}\t0'
+        assert run('decisions', 'p', a, 'empty') == f'state\t{flag}\t0'
+        assert run('decisions', 'p', b, 'alias') == f'state\t{flag}\t1'
+    run('tag', 'p', a, 'tree2', 'path', 'keep', 'off')
+    run('reject', 'p', b, 'alias', 'off')
     run('review', 'p', a, 'tree/x', 'toggle')
     run('review', 'p', a, 'tree2', 'on')
     assert coverage()['reviewed'] == ['1', '2']

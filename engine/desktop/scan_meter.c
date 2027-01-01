@@ -5,6 +5,7 @@
  * ellipsize inside their own cells without resizing adjacent controls. */
 struct meter {
     GtkWidget *status, *details, *discovered, *completed, *percent, *current, *overall;
+    GtkWidget *processed, *total, *byte_percent, *scan_eta, *bytes;
     GtkWidget *path, *size, *read, *rate, *eta, *file;
     GtkWidget *unverified, *reused, *retries, *partial;
 };
@@ -46,6 +47,16 @@ GtkWidget *cc_scan_meter(GtkWidget *parent)
     m->current = value(line, "Current file");
     m->percent = value(line, "Overall progress");
     m->overall = bar(details, "Files scanned");
+    line = cells(details);
+    m->processed = value(line, "Logical bytes covered");
+    m->total = value(line, "Logical size");
+    m->byte_percent = value(line, "Byte progress");
+    m->scan_eta = value(line, "Scan ETA");
+    gtk_widget_set_tooltip_text(gtk_widget_get_prev_sibling(m->processed),
+                                "Includes reused and unverified paths, plus the current read");
+    gtk_widget_set_tooltip_text(gtk_widget_get_prev_sibling(m->scan_eta),
+                                "Estimated time left to scan files, before inventory checks");
+    m->bytes = bar(details, "Logical bytes covered");
     m->path = caption(details, "mono", "—");
     gtk_label_set_ellipsize(GTK_LABEL(m->path), PANGO_ELLIPSIZE_MIDDLE);
     gtk_label_set_selectable(GTK_LABEL(m->path), TRUE);
@@ -53,6 +64,7 @@ GtkWidget *cc_scan_meter(GtkWidget *parent)
     line = cells(details);
     m->size = value(line, "File size");
     m->read = value(line, "Data read");
+    line = cells(details);
     m->rate = value(line, "Read speed");
     m->eta = value(line, "File ETA");
     m->file = bar(details, "Current file data read");
@@ -86,13 +98,26 @@ static void amount(GtkWidget *text, guint64 bytes)
     gtk_widget_set_tooltip_text(text, exact);
 }
 
+static void duration(GtkWidget *text, double remaining)
+{
+    if (!(remaining > 0)) {
+        set(text, "—");
+        return;
+    }
+    guint64 seconds = (guint64)MIN(ceil(remaining), 1e18);
+    g_autofree char *eta = g_strdup_printf("%02" G_GUINT64_FORMAT ":%02u:%02u",
+                                          seconds / 3600, (guint)(seconds / 60 % 60),
+                                          (guint)(seconds % 60));
+    set(text, eta);
+}
+
 /* Never round an incomplete scan to 100%. The final count comes from the
  * scanner after the authoritative traversal, even if discovery failed. */
-static double percent(const struct cc_scan_progress *s)
+static double percent(const struct cc_scan_progress *s, guint64 completed, guint64 total)
 {
-    if (s->phase == CC_SCAN_VERIFY || (s->discovered && s->completed == s->discovered))
+    if (s->phase == CC_SCAN_VERIFY || (total && completed == total))
         return 100;
-    return s->discovered ? MIN(99.9, 100.0 * s->completed / s->discovered) : 0;
+    return total ? MIN(99.9, 100.0 * completed / total) : 0;
 }
 
 char *cc_scan_status(const struct cc_scan_progress *s)
@@ -107,7 +132,8 @@ char *cc_scan_status(const struct cc_scan_progress *s)
         return g_strdup_printf("Checking inventory  ·  %" G_GUINT64_FORMAT " files",
                                (guint64)s->completed);
     return g_strdup_printf("%.1f%%  ·  %" G_GUINT64_FORMAT " / %" G_GUINT64_FORMAT " files",
-                           percent(s), (guint64)s->completed, (guint64)s->discovered);
+                           percent(s, s->completed, s->discovered), (guint64)s->completed,
+                           (guint64)s->discovered);
 }
 
 void cc_scan_meter_update(GtkWidget *box, const struct cc_scan_progress *s,
@@ -124,10 +150,12 @@ void cc_scan_meter_update(GtkWidget *box, const struct cc_scan_progress *s,
         number(m->discovered, s->discovered);
     else
         set(m->discovered, "—");
+    double file_progress = 0;
     if (s->total_known) {
+        file_progress = percent(s, s->completed, s->discovered);
         g_autofree char *totals = g_strdup_printf("%" G_GUINT64_FORMAT " / %" G_GUINT64_FORMAT,
                                                 (guint64)s->completed, (guint64)s->discovered);
-        g_autofree char *percentage = g_strdup_printf("%.1f%%", percent(s));
+        g_autofree char *percentage = g_strdup_printf("%.1f%%", file_progress);
         set(m->completed, totals);
         set(m->percent, percentage);
     } else {
@@ -135,8 +163,21 @@ void cc_scan_meter_update(GtkWidget *box, const struct cc_scan_progress *s,
         set(m->completed, totals);
         set(m->percent, "—");
     }
-    gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(m->overall),
-                                  s->total_known ? percent(s) / 100 : 0);
+    gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(m->overall), file_progress / 100);
+    amount(m->processed, s->processed_bytes);
+    double bytes = 0;
+    if (s->bytes_known) {
+        amount(m->total, s->total_bytes);
+        bytes = percent(s, s->processed_bytes, s->total_bytes);
+        g_autofree char *percentage = g_strdup_printf("%.1f%%", bytes);
+        set(m->byte_percent, percentage);
+    } else {
+        set(m->total, "—");
+        set(m->byte_percent, "—");
+    }
+    gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(m->bytes), bytes / 100);
+    duration(m->scan_eta, s->bytes_known && !stopping && s->phase != CC_SCAN_VERIFY
+                              ? s->scan_eta : -1);
     g_autofree char *path = s->path && *s->path ? cc_display_path(s->path) : NULL;
     set(m->path, path ? path : "—");
     gboolean file = s->phase >= CC_SCAN_READ && s->phase <= CC_SCAN_PENDING;
@@ -159,15 +200,7 @@ void cc_scan_meter_update(GtkWidget *box, const struct cc_scan_progress *s,
     } else {
         set(m->rate, "—");
     }
-    if (s->phase == CC_SCAN_READ && s->file_eta > 0) {
-        guint64 seconds = (guint64)MIN(ceil(s->file_eta), 1e18);
-        g_autofree char *eta = g_strdup_printf("%02" G_GUINT64_FORMAT ":%02u:%02u",
-                                              seconds / 3600, (guint)(seconds / 60 % 60),
-                                              (guint)(seconds % 60));
-        set(m->eta, eta);
-    } else {
-        set(m->eta, "—");
-    }
+    duration(m->eta, s->phase == CC_SCAN_READ && !stopping ? s->file_eta : -1);
     number(m->unverified, s->unverified);
     number(m->reused, s->reused);
     number(m->retries, s->retries);

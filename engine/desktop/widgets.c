@@ -170,9 +170,19 @@ GtkWidget *input(GtkWidget *parent, const char *placeholder, const char *value)
     return stretch(w);
 }
 
+/* Keep the thumb in its own gutter so it cannot cover row actions.
+ * Let GTK handle the wheel, touchpad, keyboard and focus adjustments. */
+GtkWidget *cc_scrolled_window_new(void)
+{
+    GtkWidget *frame = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(frame), FALSE);
+    gtk_scrolled_window_set_kinetic_scrolling(GTK_SCROLLED_WINDOW(frame), FALSE);
+    return frame;
+}
+
 GtkWidget *scroll(GtkWidget *parent, GtkWidget *content)
 {
-    GtkWidget *w = stretch(put(parent, gtk_scrolled_window_new(), NULL));
+    GtkWidget *w = stretch(put(parent, cc_scrolled_window_new(), NULL));
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(w), content);
     gtk_widget_set_vexpand(w, TRUE);
     return w;
@@ -185,7 +195,7 @@ void cc_menu_content(GtkWidget *popover, GtkWidget *content)
     GtkWidget *parent_window = GTK_WIDGET(gtk_widget_get_root(popover));
     int width = parent_window ? gtk_widget_get_width(parent_window) : 0;
     int height = parent_window ? gtk_widget_get_height(parent_window) : 0;
-    GtkScrolledWindow *frame = GTK_SCROLLED_WINDOW(gtk_scrolled_window_new());
+    GtkScrolledWindow *frame = GTK_SCROLLED_WINDOW(cc_scrolled_window_new());
     gtk_scrolled_window_set_max_content_width(frame, width ? MAX(240, width - 88) : 960);
     gtk_scrolled_window_set_max_content_height(frame, height ? MAX(180, height - 200) : 500);
     gtk_scrolled_window_set_propagate_natural_width(frame, TRUE);
@@ -566,6 +576,10 @@ void theme(struct desk *d)
         "{background:@tab;color:@sub;opacity:1;font-weight:normal;border-style:dashed;}"
         ".cc .brandbar {padding:7px 22px;}"
         ".cc .status {background:@panel;border-top:1px solid @frame;}"
+        /* GTK paints these nodes on smooth input even with kinetic gestures
+         * off. Also cover native scroll frames inside composite controls. */
+        "scrolledwindow > overshoot,scrolledwindow > undershoot {"
+        "background:none;box-shadow:none;border:0;outline:none;}"
         ".cc scrollbar,.cc scrollbar trough {background:@tab;border:0;}"
         ".cc scrollbar slider {background:@sub;border:0;border-radius:0;}"
         ".cc scrollbar slider:hover,.cc scrollbar slider:active {background:@blue;}"

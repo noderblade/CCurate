@@ -30,22 +30,32 @@ static int rename_rows(struct cc_project *p, struct cc_delta *d, struct cc_error
 
 static int drop_rows(struct cc_project *p, struct cc_delta *d, struct cc_error *err)
 {
-    d->saved = calloc(d->n, sizeof(*d->saved));
-    if (!d->saved)
-        return cc_fail(err, "Cannot retain removed placements");
-    size_t first = 0, saved = 0;
-    for (size_t j = 0; j < d->n_spans; j++) {
-        struct cc_span span = d->spans[j];
-        if (saved && first < span.first)
-            memmove(p->items + first - saved, p->items + first,
-                    (span.first - first) * sizeof(*p->items));
-        memcpy(d->saved + saved, p->items + span.first, span.length * sizeof(*p->items));
-        saved += span.length;
-        first = span.first + span.length;
+    /* The whole-plan inverse can take the array itself. Keep exactly
+     * one owner for every path, fact and scratch mapping. */
+    if (d->n == p->n) {
+        d->saved_rows = p->placements;
+        d->saved = p->items;
+        p->items = NULL;
+        p->placements = (struct cc_scratch){0};
+        p->capacity = p->n = 0;
+    } else {
+        d->saved = cc_scratch_table(&d->saved_rows, d->n, sizeof(*d->saved));
+        if (!d->saved)
+            return cc_fail(err, "Cannot retain removed placements");
+        size_t first = 0, saved = 0;
+        for (size_t j = 0; j < d->n_spans; j++) {
+            struct cc_span span = d->spans[j];
+            if (saved && first < span.first)
+                memmove(p->items + first - saved, p->items + first,
+                        (span.first - first) * sizeof(*p->items));
+            memcpy(d->saved + saved, p->items + span.first, span.length * sizeof(*p->items));
+            saved += span.length;
+            first = span.first + span.length;
+        }
+        if (first < p->n)
+            memmove(p->items + first - saved, p->items + first, (p->n - first) * sizeof(*p->items));
+        p->n -= saved;
     }
-    if (first < p->n)
-        memmove(p->items + first - saved, p->items + first, (p->n - first) * sizeof(*p->items));
-    p->n -= saved;
     d->op = CC_EDIT_RESTORE;
     /* A current draft can still flag a lost reference after exclusion.
      * Removing that reference is final. No undo may bring it back. */
@@ -70,6 +80,17 @@ static int drop_rows(struct cc_project *p, struct cc_delta *d, struct cc_error *
 static int restore_rows(struct cc_project *p, struct cc_delta *d, struct cc_error *err)
 {
     size_t n = p->n + d->n;
+    if (!p->n) {
+        cc_scratch_clear(&p->placements);
+        p->placements = d->saved_rows;
+        p->items = d->saved;
+        p->capacity = p->placements.bytes / sizeof(*p->items);
+        p->n = n;
+        d->saved_rows = (struct cc_scratch){0};
+        d->saved = NULL;
+        d->op = CC_EDIT_DROP;
+        return 0;
+    }
     if (n > p->capacity) {
         struct cc_selection *items = cc_scratch_grow(&p->placements, n, sizeof(*items));
         if (!items)
@@ -89,7 +110,7 @@ static int restore_rows(struct cc_project *p, struct cc_delta *d, struct cc_erro
         memcpy(p->items + span.first, d->saved + saved, span.length * sizeof(*p->items));
         last = span.first;
     }
-    free(d->saved);
+    cc_scratch_clear(&d->saved_rows);
     d->saved = NULL;
     d->op = CC_EDIT_DROP;
     p->n = n;
@@ -171,7 +192,8 @@ static int switch_origins(struct cc_project *p, struct cc_delta *d, struct cc_er
 int cc_apply_delta(struct cc_project *p, struct cc_delta *d, struct cc_error *err)
 {
     int rc;
-    switch (d->op) {
+    enum cc_edit op = d->op;
+    switch (op) {
     case CC_EDIT_RENAME:
         rc = rename_rows(p, d, err);
         break;
@@ -201,7 +223,11 @@ int cc_apply_delta(struct cc_project *p, struct cc_delta *d, struct cc_error *er
         return cc_fail(err, "Unknown plan edit");
     }
     p->approved = false;
-    return rc ? rc : cc_plan_check(p, err);
+    /* A preferred original is always a nonempty file with an equal
+     * content key. Neither the order nor coverage changes. */
+    if (rc || op == CC_EDIT_ORIGIN)
+        return rc;
+    return op == CC_EDIT_RENAME ? cc_check_destinations(p, NULL, err) : cc_plan_check(p, err);
 }
 
 int cc_plan_edit(struct cc_project *p, const char *old, const char *new_name, struct cc_error *err)
@@ -271,7 +297,7 @@ static int prefer(struct cc_project *p, size_t n, struct preference *rows, struc
     if (!d) {
         return -1;
     }
-    d->saved = calloc(n, sizeof(*d->saved));
+    d->saved = cc_scratch_table(&d->saved_rows, n, sizeof(*d->saved));
     if (!d->saved) {
         return cc_fail(err, "Cannot allocate preferred originals");
     }
@@ -387,7 +413,7 @@ static int current_file(struct cc_project *p, const struct cc_selection *a, stru
         return -1;
     }
     d->spans[0] = (struct cc_span){a - p->items, 1};
-    d->saved = calloc(1, sizeof(*d->saved));
+    d->saved = cc_scratch_table(&d->saved_rows, 1, sizeof(*d->saved));
     if (!d->saved) {
         return cc_fail(err, "Cannot allocate a replacement");
     }

@@ -532,23 +532,24 @@ static void recorded_issue(struct cc_placement *plan)
 {
     check(!rename("target/photos/selected", "held"));
     for (size_t skip = 0; skip < 2; ++skip) {
-        char *report = NULL;
-        size_t length = 0;
-        struct cc_job job = {.issues = open_memstream(&report, &length), .output = tmpfile()};
+        struct cc_job job = {.issues = tmpfile(), .output = tmpfile()};
         check(job.issues && job.output);
         cc_active_job = &job;
         check(cc_preflight("target", plan + skip, 3 - skip, &error) < 0);
         cc_active_job = NULL;
-        check(!fclose(job.issues) && !fclose(job.output));
-        check(strstr(report, "issue\tpreflight\tphotos/selected\tRecorded output is missing"));
+        check(!fseek(job.issues, 0, SEEK_SET));
+        struct cc_issue_row row;
+        check(cc_issue_read(job.issues, &row) == CC_ISSUE_ROW);
+        check(row.scope == CC_PREFLIGHT && !strcmp(row.path, "photos/selected"));
+        check(strstr(row.reason, "Recorded output is missing"));
         if (!skip) {
-            check(strstr(report, plan->origins[0].uuid));
-            check(strstr(report, "\tpicture\trecorded\t\n"));
+            check(!strcmp(row.source, plan->origins[0].uuid));
+            check(!strcmp(row.original, "picture") && row.action == CC_ISSUE_RECORDED);
         } else {
-            /* The same entry is no longer part of the current plan. */
-            check(!strstr(report, "\trecorded\t"));
+            check(row.action == CC_ISSUE_INSPECT);
         }
-        free(report);
+        cc_issue_clear(&row);
+        check(!fclose(job.issues) && !fclose(job.output));
     }
     check(!rename("held", "target/photos/selected"));
 }

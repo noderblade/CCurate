@@ -1,6 +1,6 @@
 # GUI reports after the Linux scope freeze
 
-Reported 1 January 2027. The eight changes below are implemented in the Linux
+Reported 1 January 2027. The changes below are implemented in the Linux
 GTK workspace. Software checks use disposable data and virtual displays.
 Physical input devices, monitors and other operating systems have their own
 qualification work.
@@ -32,13 +32,14 @@ CC_TEST_RESIZE=1 xvfb-run -a -s '-screen 0 1600x1080x24' make check-desktop-jobs
 **Reported** · The scan displayed a single moving line with a file ETA.
 It did not show how much of the source had been processed.
 
-**Acceptance** · Separate discovery, completed files, total files and overall
-percentage from the current file path, size, bytes read, throughput and ETA.
-Keep the fields in place as their values change. Use an unknown total when
-discovery is incomplete. Distinguish inventory checks from publication.
+**Acceptance** · Show file counts, logical byte totals, both percentages and a
+scan ETA. Under the current file path, show size and read amount, then speed
+and file ETA on a separate row. Keep the fields in place as values change.
+Leave unavailable totals blank. Distinguish inventory checks from publication.
 
-**Checks** · `tests/catalog.c` and `tests/scan_meter.h` cover counting,
-unknown totals and the two progress bars. [Scan details](Refresh.md) explain
+**Checks** · `tests/catalog.c` and `tests/scan_meter.h` cover counting, changed
+sizes, reused and locked files, hard links, retries, unknown totals, ETAs and
+meter layout. [Scan details](Refresh.md) explain the three progress bars and
 the cost of looking ahead through directory entries.
 
 ## GUI-03 · Optional exclusions
@@ -163,3 +164,24 @@ CC_WORKSPACE_ROWS=17000000 python3 tests/desktop_jobs.py out --large-folder-only
 ```
 
 Omit `CC_WORKSPACE_ROWS` for the one-million-entry run.
+
+## GUI-09 · Desktop scrolling and inspector memory
+
+**Reported** · Scrolling past an edge painted a box across the list. Long
+inspection sessions retained the widgets for all the locations and bytes
+visited so far.
+
+**Acceptance** · End scrolling cleanly at each edge. Keep scrollbar thumbs
+in their own gutters. Preserve native keyboard, wheel and touchpad scrolling.
+Recycle offscreen rows and preserve the ability to jump back through the
+same result. Checking the destination once should give a stable order while
+scrolling. Refreshing or acting on that evidence must revalidate it.
+
+**Checks** · The shared GTK scroll frame disables kinetic gestures and
+overlay scrollbars. The application theme clears the GTK overshoot and
+undershoot nodes. The Shortcuts regression checks both settings and both
+CSS selectors. The inspector regression scrolls through 731 locations and
+an 8 MiB file with a three-byte final block in both directions. Statistics,
+placement evidence and diagnostic results also recycle rows. A checked
+Files test changes 101 destination files during navigation and checks the
+difference after refresh. Physical input testing remains separate.

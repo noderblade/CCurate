@@ -27,13 +27,16 @@ char *cc_canonical(const char *path)
     return result;
 }
 /* The lock survives replacement of the actual file. Never unlink a live lock. */
-int cc_guard(const char *key, bool exclusive, struct cc_error *err)
+static _Thread_local bool existing_guards;
+
+static int guard_file(const char *key, struct cc_error *err)
 {
     char dir[96], name[65];
     uint8_t digest[32];
     struct stat st;
-    snprintf(dir, sizeof(dir), "/tmp/ccurate-%lu", (unsigned long)geteuid());
-    if (cc_sha256(key, strlen(key), digest) || (mkdir(dir, 0700) && errno != EEXIST))
+    snprintf(dir, sizeof(dir), CC_PRIVATE_DIRECTORY, (unsigned long)geteuid());
+    if (cc_sha256(key, strlen(key), digest) ||
+        (!existing_guards && mkdir(dir, 0700) && errno != EEXIST))
         return cc_fail(err, "Cannot create lock directory");
     int root = open(dir, O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC);
     if (root < 0 || fstat(root, &st) || st.st_uid != geteuid() || (st.st_mode & 077)) {
@@ -42,8 +45,36 @@ int cc_guard(const char *key, bool exclusive, struct cc_error *err)
         return cc_fail(err, "Unsafe lock directory");
     }
     cc_hex(digest, sizeof(digest), name);
-    int fd = openat(root, name, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    int flags = existing_guards ? O_RDONLY : O_CREAT | O_RDWR;
+    int fd = openat(root, name, flags | O_CLOEXEC | O_NOFOLLOW, 0600);
     close(root);
+    return fd < 0 ? cc_fail(err, "Cannot open lock for %s", key) : fd;
+}
+
+#ifdef __linux__
+/* Prepare the same inodes before the media worker loses the right to create
+ * files. Reopening them read-only preserves the normal lock lifetimes. */
+int cc_prepare_review_guards(const struct cc_project *p, struct cc_error *err)
+{
+    for (size_t i = 0; i < p->count; ++i) {
+        int fd = guard_file(p->sources[i].file, err);
+        if (fd < 0)
+            return -1;
+        close(fd);
+    }
+    int fd = guard_file("scan priority", err);
+    if (fd < 0)
+        return -1;
+    close(fd);
+    existing_guards = true;
+    cc_scratch_private();
+    return 0;
+}
+#endif
+
+int cc_guard(const char *key, bool exclusive, struct cc_error *err)
+{
+    int fd = guard_file(key, err);
     if (fd < 0 || flock(fd, (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB)) {
         if (fd >= 0)
             close(fd);
@@ -127,14 +158,16 @@ void cc_project_close(struct cc_project *p)
     cc_project_release(p);
 }
 
-static int decode_project(int fd, const struct stat *st, struct cc_project *p, struct cc_error *err)
+static int decode_project(int fd, const struct stat *st, struct cc_project *p, bool view,
+                          struct cc_error *err)
 {
     FILE *f = fdopen(fd, "rb");
     if (!f) {
         close(fd);
         return cc_fail(err, "Cannot read project");
     }
-    int bad = cc_project_decode(f, st->st_size, p, err);
+    int bad = view ? cc_project_decode_view(f, st->st_size, p, err)
+                   : cc_project_decode(f, st->st_size, p, err);
     fclose(f);
     return bad;
 }
@@ -154,7 +187,7 @@ int cc_project_read(const char *file, struct cc_project *p, struct cc_error *err
 {
     struct stat st;
     int fd = open_project(file, &st, err);
-    if (fd < 0 || decode_project(fd, &st, p, err))
+    if (fd < 0 || decode_project(fd, &st, p, false, err))
         return -1;
     p->location = realpath(file, NULL);
     return 0;
@@ -197,6 +230,7 @@ static int borrow_image(const char *file, struct cc_project_image *image, struct
     p->placements = (struct cc_scratch){0};
     p->destination_order = (struct cc_scratch){0};
     p->key_table = (struct cc_scratch){0};
+    p->decision_rows = (struct cc_scratch){0};
     p->location = realpath(file, NULL);
     p->sources = sources;
     p->image = image;
@@ -204,11 +238,9 @@ static int borrow_image(const char *file, struct cc_project_image *image, struct
     return 0;
 }
 
-int cc_project_view(const char *file, struct cc_project *p, struct cc_error *err)
+static int view_image(const char *file, struct cc_project *p, struct cc_project_cache *cache,
+                      struct cc_error *err)
 {
-    struct cc_project_cache *cache = cc_active_job ? cc_active_job->project_cache : NULL;
-    if (!cache)
-        return cc_project_read(file, p, err);
     /* Only the first reader decodes a cold project. Never hold the cache
      * mutex during a full decode, a query, or cleanup of a large image. */
     struct stat st;
@@ -252,11 +284,7 @@ int cc_project_view(const char *file, struct cc_project *p, struct cc_error *err
     } else {
         atomic_init(&image->references, 1);
         image->identity = st;
-        rc = decode_project(fd, &st, &image->project, err);
-        /* Readers never apply edits. Keep the current plan in memory
-         * without holding removed placements on behalf of the history. */
-        if (!rc)
-            cc_forget(&image->project);
+        rc = decode_project(fd, &st, &image->project, true, err);
     }
     pthread_mutex_lock(&image_lock);
     if (!rc && generation == cache->generation) {
@@ -272,6 +300,19 @@ int cc_project_view(const char *file, struct cc_project *p, struct cc_error *err
         return rc;
     }
     return borrow_image(file, image, p, err);
+}
+
+int cc_project_view(const char *file, struct cc_project *p, struct cc_error *err)
+{
+    struct cc_project_cache *cache = cc_active_job ? cc_active_job->project_cache : NULL;
+    if (cache)
+        return view_image(file, p, cache, err);
+    /* One-shot CLI queries get the same streaming validation and immutable
+     * ownership rules without leaving a project cached after the command. */
+    struct cc_project_cache local = {0};
+    int rc = view_image(file, p, &local, err);
+    cc_project_cache_clear(&local);
+    return rc;
 }
 
 /* A cooperating writer holds the path lock. Also reject an unexpected

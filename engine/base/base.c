@@ -57,35 +57,102 @@ bool cc_issue_preview(size_t number)
     return issues ? issues == cc_output() : number <= 100;
 }
 
-/* Independent of the bounded preview. Keep all path bytes reversible,
- * including tabs, newlines and names that are not UTF-8. */
-void cc_issue(const char *scope, const char *path, const char *reason)
+void cc_issue(enum cc_issue_scope scope, const char *path, const char *reason)
 {
-    cc_plan_issue(scope, path, reason, NULL, NULL, NULL, NULL);
+    cc_plan_issue(scope, path, reason, NULL, NULL, CC_ISSUE_INSPECT, NULL);
 }
 
-void cc_plan_issue(const char *scope, const char *path, const char *reason, const char *source,
-                   const char *original, const char *kind, const char *proposal)
+static void public_issue(FILE *out, enum cc_issue_scope scope, const char *path, const char *reason)
 {
-    FILE *out = cc_active_job ? cc_active_job->issues : NULL;
-    if (!out)
-        return;
-    fprintf(out, "issue\t%s", scope);
-    const char *fields[] = {path, reason, source ? source : "", original ? original : "",
-                            kind, proposal ? proposal : ""};
-    /* Keep the public TSV contract. Only the private spool includes actions. */
-    unsigned count = kind && out != cc_output() ? 6 : 2;
-    for (unsigned i = 0; i < count; ++i) {
+    static const char *const labels[] = {"validation", "preflight", "migration", "target-name"};
+    fprintf(out, "issue\t%s", labels[scope]);
+    const char *fields[] = {path, reason};
+    for (unsigned i = 0; i < 2; ++i) {
         fputc('\t', out);
         for (const unsigned char *p = (const unsigned char *)fields[i]; *p; ++p) {
-            if (*p < 32 || *p >= 127 || *p == '%')
+            if (*p < 32 || *p >= 127 || *p == '%') {
                 fprintf(out, "%%%02X", *p);
-            else
+            } else {
                 fputc(*p, out);
+            }
         }
     }
     fputc('\n', out);
 }
+
+void cc_plan_issue(enum cc_issue_scope scope, const char *path, const char *reason,
+                   const char *source, const char *original, enum cc_issue_action action,
+                   const char *proposal)
+{
+    FILE *out = cc_active_job ? cc_active_job->issues : NULL;
+    if (!out) {
+        return;
+    }
+    if (out == cc_output()) {
+        public_issue(out, scope, path, reason);
+        return;
+    }
+    /* The worker checks ferror and flushes before handing off the spool.
+     * Raw POSIX paths cannot contain NUL. No quoting or UTF-8 conversion. */
+    fputc(scope, out);
+    fputc(action, out);
+    const char *fields[] = {path, reason, source, original, proposal};
+    for (size_t i = 0; i < sizeof(fields) / sizeof(*fields); ++i) {
+        const char *s = fields[i] ? fields[i] : "";
+        fwrite(s, 1, strlen(s) + 1, out);
+    }
+}
+
+#ifndef _WIN32
+void cc_issue_clear(struct cc_issue_row *row)
+{
+    free(row->path);
+    free(row->reason);
+    free(row->source);
+    free(row->original);
+    free(row->proposal);
+    *row = (struct cc_issue_row){0};
+}
+
+enum cc_issue_result cc_issue_read(FILE *stream, struct cc_issue_row *row)
+{
+    *row = (struct cc_issue_row){0};
+    int scope = fgetc(stream);
+    if (scope == EOF) {
+        return feof(stream) && !ferror(stream) ? CC_ISSUE_END : CC_ISSUE_ERROR;
+    }
+    int action = fgetc(stream);
+    if (scope > CC_TARGET_NAME || action == EOF || action > CC_ISSUE_RENAME) {
+        return CC_ISSUE_ERROR;
+    }
+    row->scope = (enum cc_issue_scope)scope;
+    row->action = (enum cc_issue_action)action;
+    char **fields[] = {&row->path, &row->reason, &row->source, &row->original, &row->proposal};
+    for (size_t i = 0; i < sizeof(fields) / sizeof(*fields); ++i) {
+        size_t cap = 0;
+        ssize_t bytes = getdelim(fields[i], &cap, 0, stream);
+        if (bytes <= 0 || (*fields[i])[bytes - 1] || ferror(stream)) {
+            cc_issue_clear(row);
+            return CC_ISSUE_ERROR;
+        }
+    }
+    return CC_ISSUE_ROW;
+}
+
+bool cc_issue_export(FILE *stream, FILE *out)
+{
+    while (!ferror(out)) {
+        struct cc_issue_row row;
+        enum cc_issue_result result = cc_issue_read(stream, &row);
+        if (result != CC_ISSUE_ROW) {
+            return result == CC_ISSUE_END;
+        }
+        public_issue(out, row.scope, row.path, row.reason);
+        cc_issue_clear(&row);
+    }
+    return false;
+}
+#endif
 
 void cc_progress(const char *fmt, ...)
 {

@@ -1,6 +1,7 @@
 #include "ccurate/manual.h"
 #include "ccurate/root.h"
 #include "reader.h"
+#include "sandbox.h"
 #include "ccurate/scratch.h"
 #include <fcntl.h>
 #include <gio/gio.h>
@@ -477,6 +478,10 @@ int analysis(const char *op, const char *project, int n, char **args, struct cc_
     if (cc_manual_priority(err) || cc_project_read(project, &p, err) || cc_open_sources(&p, err)) {
         goto done;
     }
+#ifdef __linux__
+    if (cc_media_sandbox(NULL, &p, err) < 0)
+        goto done;
+#endif
     int first = n >= 2 && !strcmp(args[0], "--kind") ? 2 : 0;
     r.limit = n >= first + 2 && !strcmp(args[first], "--samples")
                   ? (unsigned)(args[first + 1][0] - '0') : 3;

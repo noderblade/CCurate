@@ -202,6 +202,7 @@ static void check_hidden_marks(struct desk *d)
 }
 
 static void check_unsecured_views(struct page *p);
+static void scroll_edge(struct page *p, gboolean end, const char *leaf);
 
 static void check_unsecured_archive(struct desk *d, const char *target)
 {
@@ -225,6 +226,30 @@ static void check_unsecured_archive(struct desk *d, const char *target)
     await_widget(p, "private-000", TRUE);
     g_assert_null(find_widget(p->content, "private-001", TRUE));
     check_unsecured_views(p);
+
+    /* Make every placement uncertain for a single explicit check. Restore
+     * the bytes before scrolling. Mixing a fresh check into either type
+     * of navigation would collapse 102 results to two. */
+    g_autofree char *sorted = g_build_filename(target, "Sorted", NULL);
+    g_autofree char *aside = g_strconcat(target, ".sorted-aside", NULL);
+    g_assert_cmpint(rename(sorted, aside), ==, 0);
+    const char *report = "Unsecured only    /    0 verified originals hidden    ·    "
+                         "101 uncertain originals kept";
+    render(p);
+    await_widget(p, report, FALSE);
+    await_widget(p, "private-001", TRUE);
+    g_assert_cmpint(rename(aside, sorted), ==, 0);
+    GBytes *mask = g_object_get_data(G_OBJECT(p->box), "unsecured-mask");
+    g_assert_nonnull(mask);
+    g_assert_true(browser_key(p, GDK_KEY_End, 0));
+    await_widget(p, "private-100", TRUE);
+    g_assert_true(mask == g_object_get_data(G_OBJECT(p->box), "unsecured-mask"));
+    scroll_edge(p, FALSE, "private-000");
+    g_assert_true(mask == g_object_get_data(G_OBJECT(p->box), "unsecured-mask"));
+    g_assert_nonnull(find_widget(p->content, report, FALSE));
+    render(p);
+    await_widget(p, "Unsecured only    /    100 verified originals hidden", FALSE);
+    g_assert_null(find_widget(p->content, "private-001", TRUE));
     g_signal_emit_by_name(selection_action(p, "Stop checking destination"), "clicked");
     await_widget(p, "private-001", TRUE);
     g_assert_null(g_object_get_data(G_OBJECT(p->box), "unsecured-target"));

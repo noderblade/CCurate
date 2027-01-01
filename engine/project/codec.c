@@ -14,7 +14,7 @@ struct stream {
     FILE *f;
     EVP_MD_CTX *ctx;
     uint64_t left;
-    bool writing;
+    bool writing, view;
     size_t pos, end;
     unsigned char buffer[32768];
 };
@@ -271,17 +271,18 @@ static int edit(struct stream *s, struct cc_project *p, struct cc_delta *d, uint
         *rows += n;
     } else if (n > *rows)
         return -1;
-    if (!s->writing) {
+    if (!s->writing && !s->view) {
         d->op = op;
         d->n = n;
         d->n_spans = spans;
-        d->spans = calloc(spans, sizeof(*d->spans));
+        d->spans = cc_scratch_table(&d->ranges, spans, sizeof(*d->spans));
         if (!d->spans)
             return -1;
     }
     uint64_t end = 0, remaining = n;
     for (size_t i = 0; i < spans; i++) {
-        struct cc_span *r = d->spans + i;
+        struct cc_span temp = {0};
+        struct cc_span *r = s->view ? &temp : d->spans + i;
         uint64_t first = r->first, len = r->length;
         if (number(s, &first, 8) || number(s, &len, 8) || !len || len > remaining ||
             (i && first <= end) || first >= *rows || len > *rows - first)
@@ -299,34 +300,36 @@ static int edit(struct stream *s, struct cc_project *p, struct cc_delta *d, uint
         if (field(s, &d->from) || !cc_valid_path(d->from) || field(s, &d->to) ||
             !cc_valid_path(d->to))
             return -1;
-    } else if (op == CC_EDIT_ORIGIN) {
-        if (n > s->left / 7 || n > SIZE_MAX / sizeof(*d->saved)) {
-            return -1;
-        }
-        if (!s->writing) {
-            d->saved = calloc(n, sizeof(*d->saved));
-        }
-        if (!d->saved) {
-            return -1;
-        }
-        for (size_t i = 0; i < n; i++) {
-            struct cc_selection *a = d->saved + i;
-            uint64_t id = a->source;
-            if (number(s, &id, 2) || id >= p->count || field(s, &a->path) ||
-                !cc_valid_path(a->path)) {
-                return -1;
-            }
-            a->source = id;
-        }
     } else {
-        if (!s->writing) {
-            d->saved = calloc(n, sizeof(*d->saved));
-            if (!d->saved)
+        bool origin = op == CC_EDIT_ORIGIN;
+        if (origin && (n > s->left / 7 || n > SIZE_MAX / sizeof(*d->saved)))
+            return -1;
+        if (!s->writing && !s->view)
+            d->saved = cc_scratch_table(&d->saved_rows, n, sizeof(*d->saved));
+        if (!s->view && !d->saved)
+            return -1;
+        /* Query images never apply an inverse. Decode and validate the
+         * same fields as a writer, keeping only one removed row alive. */
+        for (size_t i = 0; i < n; i++) {
+            struct cc_selection temp = {0};
+            struct cc_selection *a = s->view ? &temp : d->saved + i;
+            int rc;
+            if (origin) {
+                uint64_t id = a->source;
+                rc = number(s, &id, 2) || id >= p->count || field(s, &a->path) ||
+                     !cc_valid_path(a->path);
+                a->source = id;
+            } else {
+                rc = selection(s, a, p, false);
+            }
+            if (s->view) {
+                cc_drop_facts(&temp);
+                free(temp.path);
+                free(temp.dest);
+            }
+            if (rc)
                 return -1;
         }
-        for (size_t i = 0; i < n; i++)
-            if (selection(s, d->saved + i, p, false))
-                return -1;
     }
     return 0;
 }
@@ -358,7 +361,7 @@ static int decisions(struct stream *s, struct cc_project *p)
         return -1;
     if (!s->writing) {
         p->goal = goal;
-        p->decisions = n ? calloc(n, sizeof(*p->decisions)) : NULL;
+        p->decisions = n ? cc_scratch_table(&p->decision_rows, n, sizeof(*p->decisions)) : NULL;
         if (n && !p->decisions)
             return -1;
         p->n_decisions = n;
@@ -433,12 +436,13 @@ static int payload(struct stream *s, struct cc_project *p)
     return history(s, p);
 }
 
-static int codec(FILE *file, bool write_mode, uint64_t length, struct cc_project *p,
+static int codec(FILE *file, bool write_mode, bool view, uint64_t length, struct cc_project *p,
                  uint8_t digest[32])
 {
     unsigned char checksum[32], expected[32];
     unsigned int n = 0;
-    struct stream s = {.f = file, .ctx = EVP_MD_CTX_new(), .left = length, .writing = write_mode};
+    struct stream s = {.f = file, .ctx = EVP_MD_CTX_new(), .left = length,
+                       .writing = write_mode, .view = view};
     if (write_mode)
         s.end = sizeof(s.buffer);
     int rc = -1;
@@ -457,26 +461,38 @@ static int codec(FILE *file, bool write_mode, uint64_t length, struct cc_project
     return rc;
 }
 
-int cc_project_decode(FILE *file, uint64_t length, struct cc_project *p, struct cc_error *err)
+static int decode(FILE *file, uint64_t length, struct cc_project *p, bool view, struct cc_error *err)
 {
-    if (length < 32 || codec(file, false, length - 32, p, p->prior)) {
+    if (length < 32 || codec(file, false, view, length - 32, p, p->prior)) {
         return cc_fail(err, cc_cancelled ? "Project read cancelled"
                                          : "Invalid project structure or checksum");
     }
     if (cc_cancelled) {
         return cc_fail(err, "Project read cancelled");
     }
+    if (view)
+        cc_forget(p);
     return cc_plan_check(p, err);
+}
+
+int cc_project_decode(FILE *file, uint64_t length, struct cc_project *p, struct cc_error *err)
+{
+    return decode(file, length, p, false, err);
+}
+
+int cc_project_decode_view(FILE *file, uint64_t length, struct cc_project *p, struct cc_error *err)
+{
+    return decode(file, length, p, true, err);
 }
 
 int cc_project_encode(FILE *file, struct cc_project *p, uint8_t digest[32])
 {
-    return codec(file, true, UINT64_MAX, p, digest);
+    return codec(file, true, false, UINT64_MAX, p, digest);
 }
 
 /* A dry run over the exact wire image. Do not write a project into a
  * temporary directory or publish anything while the user is reviewing. */
 int cc_project_digest(struct cc_project *p, uint8_t digest[32])
 {
-    return codec(NULL, true, UINT64_MAX, p, digest);
+    return codec(NULL, true, false, UINT64_MAX, p, digest);
 }

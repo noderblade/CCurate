@@ -47,6 +47,7 @@ struct cc_span {
     size_t first, length;
 };
 struct cc_delta {
+    struct cc_scratch saved_rows, ranges;
     struct cc_selection *saved;
     struct cc_span *spans;
     char *from, *to;
@@ -81,7 +82,7 @@ struct cc_project {
     struct cc_source *sources;
     /* Process-local backing for the dense tables. A view borrows the
      * frozen image and owns only any tables it separately reconciles. */
-    struct cc_scratch placements, destination_order, key_table;
+    struct cc_scratch placements, destination_order, key_table, decision_rows;
     struct cc_selection *items;
     struct cc_selection **by_destination; /* validated order, owned by a project image */
     struct cc_stamp *stamps;
@@ -96,6 +97,10 @@ int cc_project_read(const char *file, struct cc_project *p, struct cc_error *err
 int cc_project_view(const char *file, struct cc_project *p, struct cc_error *err);
 int cc_project_store(const char *file, struct cc_project *p, bool create, struct cc_error *err);
 int cc_guard(const char *key, bool exclusive, struct cc_error *err);
+#ifdef __linux__
+/* One-way transition for the calling media worker thread. */
+int cc_prepare_review_guards(const struct cc_project *p, struct cc_error *err);
+#endif
 char *cc_canonical(const char *path);
 bool cc_under(const char *root, const char *path);
 int cc_source_id(struct cc_project *p, const char *uuid);

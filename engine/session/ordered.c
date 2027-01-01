@@ -644,7 +644,7 @@ static int collect(struct build *b, const char *op, char **args, struct cc_error
  * sort compares all occurrences before selecting a page, including paths
  * on the same source. Only row references survive each catalog read. */
 static int origins(struct build *b, const struct cc_entry *file, uint64_t offset, uint64_t limit,
-                   void (*match)(const char *, const struct cc_entry *), struct cc_error *err)
+                   cc_location_fn match, struct cc_error *err)
 {
     struct cc_project *p = b->p;
     for (size_t i = 0; i < p->count && limit; ++i) {
@@ -671,9 +671,9 @@ static int origins(struct build *b, const struct cc_entry *file, uint64_t offset
                 cc_entry_clear(&e);
                 return cc_fail(err, "Inconsistent origin list");
             }
-            if (b->column == natural)
-                match(s->uuid, &e);
-            else if (add_path(b, i, &e, 0, 0, false, err)) {
+            int result = b->column == natural ? match(s->uuid, &e, err)
+                                              : add_path(b, i, &e, 0, 0, false, err);
+            if (result) {
                 cc_entry_clear(&e);
                 return -1;
             }
@@ -686,7 +686,7 @@ static int origins(struct build *b, const struct cc_entry *file, uint64_t offset
 
 int cc_order_locations(struct cc_project *p, int id, const struct cc_entry *file, uint64_t offset,
                        uint64_t limit, const char *order,
-                       void (*match)(const char *, const struct cc_entry *), struct cc_error *err)
+                       cc_location_fn match, struct cc_error *err)
 {
     struct build b = {.p = p, .search = true};
     if (read_order(&b, order, err))
@@ -696,7 +696,7 @@ int cc_order_locations(struct cc_project *p, int id, const struct cc_entry *file
         return cc_fail(err, "Choose natural, name, source or mtime for locations");
     if (!file->verified || !file->key.size || !limit) {
         if (!offset && limit)
-            match(p->sources[id].uuid, file);
+            return match(p->sources[id].uuid, file, err);
         return 0;
     }
     if (b.column == natural)
@@ -720,8 +720,10 @@ int cc_order_locations(struct cc_project *p, int id, const struct cc_entry *file
             cc_fail(err, "Inconsistent origin list");
             goto done;
         }
-        match(s->uuid, &e);
+        int result = match(s->uuid, &e, err);
         cc_entry_clear(&e);
+        if (result)
+            goto done;
     }
     rc = 0;
 done:

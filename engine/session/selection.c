@@ -56,7 +56,7 @@ static int remember(struct selected *s, size_t id, uint64_t row, const char *pat
     if (batch->count == SIZE_MAX)
         return cc_fail(err, "Too many results for this process");
     if (batch->count == 65536) {
-        s->source.spill = tmpfile();
+        s->source.spill = cc_scratch_file();
         if (!s->source.spill || fwrite(batch->results, sizeof(*batch->results), batch->count,
                                        s->source.spill) != batch->count)
             return cc_fail(err, "Cannot stage the matching rows. Check temporary space");
@@ -236,8 +236,10 @@ int cc_result_selection(struct cc_project *p, int n, char **args, struct cc_batc
 struct bulk_review {
     struct cc_project *p;
     struct cc_error *err;
+    struct cc_scratch rows;
     struct cc_decision *added;
     size_t count, capacity;
+    bool unsorted;
     uint8_t *remove;
 };
 
@@ -265,7 +267,7 @@ static int review_row(const char *uuid, struct cc_entry *row, uint64_t paths, si
         if (batch->capacity > SIZE_MAX / 2 / sizeof(key))
             return cc_fail(batch->err, "Too many review decisions");
         size_t cap = batch->capacity ? 2 * batch->capacity : 256;
-        struct cc_decision *list = realloc(batch->added, cap * sizeof(key));
+        struct cc_decision *list = cc_scratch_grow(&batch->rows, cap, sizeof(key));
         if (!list)
             return cc_fail(batch->err, "Cannot allocate review decisions");
         batch->added = list;
@@ -274,6 +276,8 @@ static int review_row(const char *uuid, struct cc_entry *row, uint64_t paths, si
     key.path = strdup(row->path);
     if (!key.path)
         return cc_fail(batch->err, "Cannot store a reviewed path");
+    if (batch->count && cc_decision_order(batch->added + batch->count - 1, &key) > 0)
+        batch->unsorted = true;
     batch->added[batch->count++] = key;
     return 0;
 }
@@ -283,7 +287,53 @@ static int decision_order(const void *a, const void *b)
     return cc_decision_order(a, b);
 }
 
-int cc_review_selected(struct cc_project *p, int n, char **args, struct cc_error *err)
+/* Additions were compared against the immutable old set. Only the new
+ * rows may need sorting or deduplication. Reuse an entire batch in an
+ * empty project, otherwise merge backwards into the resized old table. */
+static int merge_reviews(struct bulk_review *batch)
+{
+    struct cc_project *p = batch->p;
+    struct cc_decision *rows = batch->added;
+    if (batch->unsorted)
+        qsort(rows, batch->count, sizeof(*rows), decision_order);
+    size_t n = 0;
+    for (size_t i = 0; i < batch->count; i++) {
+        if (n && !cc_decision_order(rows + n - 1, rows + i))
+            cc_decision_clear(rows + i);
+        else
+            rows[n++] = rows[i];
+    }
+    batch->count = n;
+    if (cc_cancelled)
+        return cc_fail(batch->err, "Batch review cancelled");
+    if (!p->n_decisions) {
+        cc_scratch_clear(&p->decision_rows);
+        p->decision_rows = batch->rows;
+        p->decisions = rows;
+        batch->rows = (struct cc_scratch){0};
+    } else {
+        size_t old = p->n_decisions;
+        if (n > SIZE_MAX / sizeof(*rows) - old)
+            return cc_fail(batch->err, "Too many review decisions");
+        struct cc_decision *all = cc_scratch_grow(&p->decision_rows, old + n, sizeof(*all));
+        if (!all)
+            return cc_fail(batch->err, "Cannot store the reviewed selection");
+        p->decisions = all;
+        while (n) {
+            size_t out = old + n - 1;
+            if (old && cc_decision_order(all + old - 1, rows + n - 1) > 0)
+                all[out] = all[--old];
+            else
+                all[out] = rows[--n];
+        }
+    }
+    p->n_decisions += batch->count;
+    batch->count = 0;
+    return 0;
+}
+
+static int review(struct cc_project *p, int n, char **args, bool explicit_paths,
+                  struct cc_error *err)
 {
     if (p->image || n < 2 || (strcmp(args[0], "on") && strcmp(args[0], "off")))
         return cc_fail(err, "Specify on or off followed by a result selection");
@@ -293,7 +343,24 @@ int cc_review_selected(struct cc_project *p, int n, char **args, struct cc_error
         if (!batch.remove)
             return cc_fail(err, "Cannot allocate the review decision map");
     }
-    int rc = cc_visit_selected(p, n - 1, args + 1, review_row, &batch, err);
+    int rc = 0;
+    if (!explicit_paths) {
+        rc = cc_visit_selected(p, n - 1, args + 1, review_row, &batch, err);
+    } else {
+        for (int i = 1; !rc && i < n; i += 2) {
+            const char *path = args[i + 1];
+            int id = cc_source_id(p, args[i]);
+            struct cc_entry row = {0};
+            if (cc_cancelled)
+                rc = cc_fail(err, "Batch review cancelled");
+            else if (id < 0 || !p->sources[id].catalog || !cc_valid_path(path) ||
+                     cc_lookup(p->sources[id].catalog, path, &row, err))
+                rc = cc_fail(err, "Cannot locate the selected entry");
+            else
+                rc = review_row(args[i], &row, 1, 1, &batch);
+            cc_entry_clear(&row);
+        }
+    }
     if (!rc && cc_cancelled)
         rc = cc_fail(err, "Batch review cancelled");
     if (!rc && batch.remove) {
@@ -306,22 +373,23 @@ int cc_review_selected(struct cc_project *p, int n, char **args, struct cc_error
         }
         p->n_decisions = keep;
     } else if (!rc && batch.count) {
-        struct cc_decision *all = NULL;
-        if (batch.count <= SIZE_MAX / sizeof(*all) - p->n_decisions)
-            all = realloc(p->decisions, (p->n_decisions + batch.count) * sizeof(*all));
-        if (!all)
-            rc = cc_fail(err, "Cannot store the reviewed selection");
-        else {
-            memcpy(all + p->n_decisions, batch.added, batch.count * sizeof(*all));
-            p->decisions = all;
-            p->n_decisions += batch.count;
-            qsort(all, p->n_decisions, sizeof(*all), decision_order);
-            batch.count = 0;
-        }
+        rc = merge_reviews(&batch);
     }
     for (size_t i = 0; i < batch.count; ++i)
         cc_decision_clear(batch.added + i);
-    free(batch.added);
+    cc_scratch_clear(&batch.rows);
     free(batch.remove);
     return rc;
+}
+
+int cc_review_selected(struct cc_project *p, int n, char **args, struct cc_error *err)
+{
+    return review(p, n, args, false, err);
+}
+
+int cc_review_paths(struct cc_project *p, int n, char **args, struct cc_error *err)
+{
+    if (n < 3 || !(n % 2))
+        return cc_fail(err, "Choose on or off followed by source and path pairs");
+    return review(p, n, args, true, err);
 }

@@ -1,3 +1,4 @@
+#include "ccurate/inspection.h"
 #include "ccurate/folders.h"
 #include "ccurate/binding.h"
 #include "internal.h"
@@ -251,7 +252,9 @@ static int target_token(const struct cc_project *p, const char *path, const char
     if (!*identity && cc_root_compare(&hint, &hint) != CC_ROOT_MATCH)
         return 1;
     char *text = NULL;
-    int n = asprintf(&text, "review1\n%s\n%s\n%s\n%" PRId64 "\n%ju\n%s", p->snapshot, identity,
+    const char *scope = cc_active_job->portable_names ? "portable" : "native";
+    int n = asprintf(&text, "review2\n%s\n%s\n%s\n%s\n%" PRId64 "\n%ju\n%s", scope,
+                     p->snapshot, identity,
                      hint.volume, hint.birth_ns, (uintmax_t)st.st_ino, path);
     uint8_t digest[32];
     if (n < 0)
@@ -666,7 +669,8 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         }
         if (!rc && is("execute") && review) {
             struct stat a, b;
-            if (review->fd < 0 || strcmp(review->uuid, identity) ||
+            if (review->fd < 0 || review->portable_names != cc_active_job->portable_names ||
+                strcmp(review->uuid, identity) ||
                 strcmp(p->snapshot, review->snapshot) || fstat(review->fd, &a) ||
                 fstat(target_fd, &b) || a.st_dev != b.st_dev || a.st_ino != b.st_ino)
                 rc = cc_fail(err, "The checked destination changed. Review the target again");
@@ -689,6 +693,7 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
             if (scope.execute)
                 unpin_sources(p);
             if (!rc && review && !scope.execute) {
+                review->portable_names = cc_active_job->portable_names;
                 review->fd = target_fd;
                 target_fd = -1;
                 memcpy(review->uuid, identity, 37);
@@ -961,12 +966,14 @@ int cc_run(struct cc_job *job, int argc, char **argv, struct cc_error *err)
     if (!job || cc_active_job)
         return cc_fail(err, "Invalid nested job");
     cc_listing_clear(job->listing);
+    cc_inspection_clear(job->inspection);
     cc_folder_page_clear(job->folders);
     cc_active_job = job;
     cc_stop_token = job->cancel;
     int rc = dispatch(argc, argv, err);
     if (rc) {
         cc_listing_clear(job->listing);
+        cc_inspection_clear(job->inspection);
         cc_folder_page_clear(job->folders);
     }
     for (size_t i = 0; i < locks.len; ++i)

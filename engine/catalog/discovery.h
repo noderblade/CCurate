@@ -4,8 +4,8 @@
 #include <dirent.h>
 
 struct cc_discovery {
-    uint64_t files, names;
-    bool failed;
+    uint64_t files, names, bytes;
+    bool failed, size_failed;
 };
 void cc_discover_item(struct cc_discovery *count, const struct cc_info *info, int fd,
                       const char *prefix, const struct dirent *item,

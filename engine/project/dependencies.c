@@ -84,8 +84,9 @@ int cc_check_selections(struct cc_project *p, void (*escaped)(const char *), str
                 cc_fail(err, "Approval review cancelled");
                 goto done;
             }
-            const char *kind = a->kind == CC_FILE && a->key.size ? "file" : "other";
-            cc_plan_issue("validation", a->dest, problem.message, p->sources[a->source].uuid,
+            enum cc_issue_action kind =
+                a->kind == CC_FILE && a->key.size ? CC_ISSUE_FILE : CC_ISSUE_OTHER;
+            cc_plan_issue(CC_VALIDATION, a->dest, problem.message, p->sources[a->source].uuid,
                           a->path, kind, NULL);
             if (cc_issue_preview(++v.bad)) {
                 fputs("invalid\t", cc_output());
@@ -94,7 +95,7 @@ int cc_check_selections(struct cc_project *p, void (*escaped)(const char *), str
                 escaped(a->path);
                 fputc('\t', cc_output());
                 escaped(problem.message);
-                fprintf(cc_output(), "\t%s\n", kind);
+                fprintf(cc_output(), "\t%s\n", kind == CC_ISSUE_FILE ? "file" : "other");
             }
             continue;
         }

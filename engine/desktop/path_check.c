@@ -71,10 +71,9 @@ gboolean cc_separate_destination(char **roots, const char *path, gboolean tree)
 }
 
 #ifdef G_OS_UNIX
-/* Publish only complete, private snapshots. If columns is nonzero strip
- * fields beyond the public schema without decoding any path. */
+/* Publish only complete, private snapshots. */
 gboolean cc_export_tsv(FILE *stream, char **roots, const char *destination, const char *header,
-                       guint columns)
+                       gboolean diagnostics)
 {
     g_autofree char *path = cc_canonical(destination);
     if (!path || !cc_separate_destination(roots, path, FALSE))
@@ -88,17 +87,14 @@ gboolean cc_export_tsv(FILE *stream, char **roots, const char *destination, cons
     gboolean ok = out && !fseeko(stream, 0, SEEK_SET);
     if (ok && header)
         ok = fputs(header, out) >= 0;
-    g_autofree char *line = NULL;
-    size_t cap = 0;
-    while (ok && getline(&line, &cap, stream) >= 0) {
-        char *end = columns ? line : NULL;
-        for (guint i = 0; i < columns && end; ++i)
-            end = strchr(end + 1, '\t');
-        if (end) {
-            *end++ = '\n';
-            *end = 0;
+    if (ok && diagnostics) {
+        ok = cc_issue_export(stream, out);
+    } else {
+        g_autofree char *line = NULL;
+        size_t cap = 0;
+        while (ok && getline(&line, &cap, stream) >= 0) {
+            ok = fputs(line, out) >= 0;
         }
-        ok = fputs(line, out) >= 0;
     }
     ok = ok && feof(stream) && !ferror(stream) && !fflush(out) && !fsync(fd);
     if (out ? fclose(out) : close(fd))

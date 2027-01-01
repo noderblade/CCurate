@@ -2,6 +2,7 @@
 
 #ifndef _WIN32
 #include "ccurate/scratch.h"
+#include "target_names.h"
 #include <dirent.h>
 #include <sys/statvfs.h>
 
@@ -23,6 +24,7 @@ struct existing {
 #endif
 
 struct inventory {
+    struct cc_target_names portable;
     struct cc_scratch rows, names;
     size_t used;
     struct existing *files;
@@ -84,7 +86,7 @@ static int remember(struct inventory *inv, int fd, char *path, const struct stat
 /* Walk every user-visible entry, including ones unknown to provenance.
  * Refuse incomplete coverage, traversal through links, or changing files. */
 static int visit(struct inventory *inv, int fd, const char *prefix, bool control, unsigned depth,
-                 struct cc_error *err)
+                 enum cc_target_policy policy, struct cc_error *err)
 {
     struct stat start, end;
     int copy = openat(fd, ".", CC_DIR_FLAGS);
@@ -128,6 +130,10 @@ static int visit(struct inventory *inv, int fd, const char *prefix, bool control
             free(path);
             break;
         }
+        if (policy != CC_EXACT_NAMES && cc_existing_name(&inv->portable, path, err)) {
+            free(path);
+            break;
+        }
         int child = cc_open_read(fd, name);
         bool is_dir = S_ISDIR(before.st_mode);
         bool known = child >= 0 && !fstat(child, &after) && cc_unchanged(&before, &after);
@@ -137,8 +143,15 @@ static int visit(struct inventory *inv, int fd, const char *prefix, bool control
                 result = inv->observe(inv->context, child, path, &before, err);
             else
                 result = is_dir ? 0 : remember(inv, child, path, &before, err);
-            if (is_dir && !result)
-                result = visit(inv, child, path, control, depth + 1, err);
+            if (is_dir && !result) {
+                enum cc_target_policy nested = policy;
+                if (!inv->observe && !(cc_active_job && cc_active_job->portable_names)) {
+                    nested = cc_restricted_names(child);
+                    if (nested != policy)
+                        cc_name_boundary(&inv->portable, path, nested);
+                }
+                result = visit(inv, child, path, control, depth + 1, nested, err);
+            }
         }
         bool stable = known && !fstat(child, &after) && cc_unchanged(&before, &after) &&
                       !fstatat(fd, name, &after, AT_SYMLINK_NOFOLLOW) &&
@@ -259,13 +272,14 @@ static void blocker(size_t *count, const char *path, const struct cc_error *prob
     if (item) {
         const struct cc_origin *origin = item->count ? item->origins : NULL;
         const struct cc_entry *e = &item->origins->entry;
-        const char *kind = e->kind == CC_FILE && e->key.size ? "file" : "other";
-        cc_plan_issue("preflight", path, problem->message, origin ? origin->uuid : NULL,
-                      origin ? e->path : NULL, recorded ? "recorded" : kind, proposal);
+        enum cc_issue_action kind =
+            e->kind == CC_FILE && e->key.size ? CC_ISSUE_FILE : CC_ISSUE_OTHER;
+        cc_plan_issue(CC_PREFLIGHT, path, problem->message, origin ? origin->uuid : NULL,
+                      origin ? e->path : NULL, recorded ? CC_ISSUE_RECORDED : kind, proposal);
     } else {
         /* Inventory duplicates and old ledger operations need not belong
          * to this plan, even when a new placement has the same name. */
-        cc_issue("preflight", path, problem->message);
+        cc_issue(CC_PREFLIGHT, path, problem->message);
     }
     if (!(*count)++) {
         cc_fail(err, "%s", problem->message);
@@ -507,13 +521,14 @@ static int control_check(const struct cc_book *book, struct cc_error *err)
 int cc_visit_folder(int fd, const char *path, cc_observe_fn observe, void *ctx, struct cc_error *err)
 {
     struct inventory inv = {.observe = observe, .context = ctx};
-    return visit(&inv, fd, path, false, 0, err);
+    return visit(&inv, fd, path, false, 0, CC_EXACT_NAMES, err);
 }
 
 int cc_walk_target(struct cc_book *book, cc_observe_fn observe, void *ctx, struct cc_error *err)
 {
     struct inventory inv = {.observe = observe, .context = ctx};
-    if (!observe || control_check(book, err) || visit(&inv, book->root, "", book->db >= 0, 0, err))
+    if (!observe || control_check(book, err) ||
+        visit(&inv, book->root, "", book->db >= 0, 0, CC_EXACT_NAMES, err))
         return -1;
     return cc_book_check(book, err);
 }
@@ -624,8 +639,17 @@ static int inspect(struct cc_book *book, const struct cc_placement *items, size_
                              *op->stage;
         }
     }
-    if (cc_check_unique(list, total, err) || cc_check_originals(list, total, err) ||
-        control_check(book, err) || visit(inv, book->root, "", book->db >= 0, 0, err)) {
+    inv->portable.policy = cc_active_job && cc_active_job->portable_names
+                               ? CC_PORTABLE_NAMES : cc_restricted_names(book->root);
+    /* Name checks use the plan pointers first and ledger-only rows last.
+     * cc_check_unique subsequently sorts the merged table in place. */
+    if (control_check(book, err) ||
+        visit(inv, book->root, "", book->db >= 0, 0, inv->portable.policy, err) ||
+        cc_check_names(&inv->portable, items, list, n, total, ids, err)) {
+        return -1;
+    }
+    cc_target_names_clear(&inv->portable);
+    if (cc_check_unique(list, total, err) || cc_check_originals(list, total, err)) {
         return -1;
     }
     if (inv->count) {
@@ -705,6 +729,7 @@ int cc_inspect(struct cc_book *book, const struct cc_placement *items, size_t n,
         return cc_fail(err, "Insufficient memory for transfer plan");
     }
     int rc = inspect(book, items, n, ids, &inv, list, err);
+    cc_target_names_clear(&inv.portable);
     cc_scratch_clear(&inv.rows);
     cc_scratch_clear(&inv.names);
     cc_scratch_clear(&order);

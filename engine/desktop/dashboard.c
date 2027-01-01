@@ -1083,7 +1083,7 @@ void cc_compare_rows(struct desk *d, struct page *p, char **lines)
     GtkWidget *plot_row = row(graph, 20);
     GtkWidget *surface = stretch(plot_row);
     if (available > 12) {
-        GtkWidget *frame = stretch(put(plot_row, gtk_scrolled_window_new(), NULL));
+        GtkWidget *frame = stretch(put(plot_row, cc_scrolled_window_new(), NULL));
         gtk_widget_set_size_request(frame, 430, 340);
         surface = column(NULL, 0);
         gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(frame), surface);
@@ -1098,7 +1098,7 @@ void cc_compare_rows(struct desk *d, struct page *p, char **lines)
     gtk_widget_set_cursor_from_name(area, "pointer");
     GtkWidget *legend = column(NULL, 6);
     if (available > 6) {
-        GtkWidget *scroll = stretch(put(plot_row, gtk_scrolled_window_new(), NULL));
+        GtkWidget *scroll = stretch(put(plot_row, cc_scrolled_window_new(), NULL));
         gtk_widget_set_size_request(scroll, 230, 260);
         gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), legend);
     } else {
@@ -1154,7 +1154,7 @@ void cc_compare_rows(struct desk *d, struct page *p, char **lines)
     }
     matrix_controls(p, matrix, plot, top, left);
     if (!wide) {
-        GtkWidget *frame = put(matrix, gtk_scrolled_window_new(), NULL);
+        GtkWidget *frame = put(matrix, cc_scrolled_window_new(), NULL);
         gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(frame), GTK_POLICY_AUTOMATIC,
                                        GTK_POLICY_NEVER);
         gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(frame), grid);

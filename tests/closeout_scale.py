@@ -36,8 +36,13 @@ def scratch(pid):
             if os.readlink(fd).endswith(' (deleted)'):
                 stat = fd.stat()
                 files[stat.st_dev, stat.st_ino] = stat.st_blocks * 512
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             pass
+        except PermissionError:
+            # Exit can revoke readlink access just before the fd disappears.
+            # A persistent denial would invalidate the scratch measurement.
+            if fd.name in os.listdir(fd.parent):
+                raise
     return sum(files.values())
 
 
@@ -155,9 +160,10 @@ def digest():
 def recover(uid):
     # Fail an allocation inside the real project edit, without filling a disk.
     flags = shlex.split(os.environ.get('CC', 'cc'))
+    glib = shlex.split(subprocess.check_output(['pkg-config', '--libs', 'glib-2.0'], text=True))
     subprocess.run([*flags, '-x', 'c', '-', '-x', 'none', out / 'engine/cli/main.o',
                     out / 'libccurate.a', '-Wl,--wrap=posix_fallocate64',
-                    '-Wl,--wrap=posix_fallocate', '-lcrypto', '-lzstd', '-lm', '-pthread',
+                    '-Wl,--wrap=posix_fallocate', '-lcrypto', '-lzstd', *glib, '-lm', '-pthread',
                     '-o', 'limited'], check=True, input=b"""
 #define _GNU_SOURCE
 #include <errno.h>

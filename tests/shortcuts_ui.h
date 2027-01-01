@@ -69,6 +69,12 @@ static void check_shortcuts(struct desk *d)
     GtkEditable *filter = g_object_get_data(form, "shortcuts");
     g_assert_true(gtk_widget_get_mapped(box));
     GtkWidget *list_frame = g_object_get_data(G_OBJECT(box), "shortcut-frame");
+    GtkScrolledWindow *frame = GTK_SCROLLED_WINDOW(list_frame);
+    g_assert_false(gtk_scrolled_window_get_kinetic_scrolling(frame));
+    g_assert_false(gtk_scrolled_window_get_overlay_scrolling(frame));
+    g_autofree char *rules = gtk_css_provider_to_string(d->style);
+    g_assert_nonnull(strstr(rules, "overshoot"));
+    g_assert_nonnull(strstr(rules, "undershoot"));
     GtkWidget *list = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(list_frame));
     if (GTK_IS_VIEWPORT(list))
         list = gtk_viewport_get_child(GTK_VIEWPORT(list));

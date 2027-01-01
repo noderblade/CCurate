@@ -20,7 +20,7 @@ CPPFLAGS += -Iinclude -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE
 CFLAGS ?= -O2 -g
 ifneq ($(OS),Windows_NT)
 CPPFLAGS += -pthread
-LDLIBS += -pthread
+LDLIBS += -pthread $(shell $(PKG_CONFIG) --libs glib-2.0)
 endif
 warnings := -Wall -Wextra -Wshadow -Wformat=2 -Wstrict-prototypes
 compile = $(CC) $(CPPFLAGS) $(CFLAGS) $(warnings) -std=c11 -MMD -MP
@@ -60,11 +60,14 @@ media: $(OUT)/ccurate-media
 # or flags invalidate the affected objects without rebuilding the CLI.
 $(desktop_all): $(OUT)/gtk-configuration
 $(media): $(OUT)/media-configuration
+$(OUT)/engine/transfer/target_names.o: $(OUT)/glib-configuration
+$(OUT)/engine/transfer/target_names.o: private CPPFLAGS += $(shell $(PKG_CONFIG) --cflags glib-2.0)
 $(OUT)/engine/desktop/%.o: private CPPFLAGS += $(shell $(PKG_CONFIG) --cflags $(gtk_pkgs))
 $(OUT)/engine/media/%.o: private CPPFLAGS += $(shell $(PKG_CONFIG) --cflags $(media_pkgs))
 $(OUT)/gtk-configuration: private packages := $(gtk_pkgs)
 $(OUT)/media-configuration: private packages := $(media_pkgs)
-$(OUT)/gtk-configuration $(OUT)/media-configuration: force
+$(OUT)/glib-configuration: private packages := glib-2.0
+$(OUT)/gtk-configuration $(OUT)/media-configuration $(OUT)/glib-configuration: force
 	@mkdir -p $(@D)
 	@$(PKG_CONFIG) --print-errors --exists $(packages) || { \
 	    echo "Install the development packages for $(packages) and check PKG_CONFIG_PATH." >&2; exit 1; }
@@ -153,7 +156,15 @@ ifneq ($(filter check-fault,$(MAKECMDGOALS)),)
 check-media: check-fault
 endif
 .PHONY: check-media
+ifeq ($(shell uname -s),Linux)
+$(OUT)/media-sandbox-test: tests/media_sandbox.c $(OUT)/engine/media/sandbox.o $(lib)
+	$(compile) $< $(OUT)/engine/media/sandbox.o $(lib) $(LDFLAGS) -lcrypto -lzstd -lm $(LDLIBS) -o $@
+check-media: $(OUT)/media-sandbox-test
+endif
 check-media: cli media
+ifeq ($(shell uname -s),Linux)
+	$(OUT)/media-sandbox-test
+endif
 	python3 tests/media.py $(OUT)/ccurate
 check-fault: cli
 	python3 tests/fault.py $(OUT)/ccurate

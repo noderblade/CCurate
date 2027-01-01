@@ -38,9 +38,9 @@ static void check_issue_pages(struct page *queue, const char *target)
     click(queue, "Verify migration");
     settle();
     GtkWidget *panel = gtk_widget_get_parent(await_widget(queue, "Issues from this check", FALSE));
-    await_widget(queue, "50 issues loaded", FALSE);
+    await_widget(queue, "103 issues loaded", FALSE);
     g_assert_null(find_widget(panel, "Next", TRUE));
-    scroll_to_widget(queue, "103 issues loaded", FALSE);
+    scroll_to_widget(queue, "Unexpected-%102", FALSE);
     g_assert_null(find_widget(panel, "Previous", TRUE));
     GtkWidget *filter = issue_entry(panel, "Filter paths or reasons");
     g_assert_nonnull(filter);
@@ -81,9 +81,35 @@ static void check_plan_issues(struct desk *d)
     struct page *p = validation ? show(d, output, NULL, side_group) : show(d, jobs, NULL, main_group);
     if (!validation)
         gtk_editable_set_text(GTK_EDITABLE(p->entry), target);
+    if (!validation && g_getenv("CC_TEST_PORTABLE")) {
+        GtkWidget *label_widget = await_widget(p, "Check portable names", FALSE);
+        GtkWidget *toggle = gtk_widget_get_ancestor(label_widget, GTK_TYPE_CHECK_BUTTON);
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(toggle), TRUE);
+        click(p, "Check target");
+        GtkWidget *notice = await_widget(p, "Edit the proposed path", FALSE);
+        GtkWidget *line = gtk_widget_get_next_sibling(notice);
+        GtkMenuButton *menu = g_object_get_data(G_OBJECT(line), "output-edit");
+        gtk_menu_button_popup(menu);
+        GtkWidget *popover = GTK_WIDGET(gtk_menu_button_get_popover(menu));
+        GtkWidget *move = find_widget(popover, "Move or rename", TRUE);
+        GtkEditable *entry = g_object_get_data(G_OBJECT(move), "entry");
+        g_assert_true(gtk_editable_get_editable(entry));
+        g_assert_true(g_utf8_validate(gtk_editable_get_text(entry), -1, NULL));
+        g_assert_cmpstr(gtk_editable_get_text(entry), !=, "");
+        gtk_editable_set_text(entry, "portable-file");
+        g_signal_emit_by_name(move, "clicked");
+        while (!find_widget(popover, "Confirm move", TRUE)) {
+            pump("portable name preview");
+        }
+        gtk_menu_button_popdown(menu);
+        g_assert_true(d->approved);
+        g_assert_null(find_widget(p->content, "Start or resume copy", TRUE));
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(toggle), FALSE);
+        g_assert_null(find_widget(p->content, "Edit the proposed path", FALSE));
+    }
     click(p, validation ? "Validate plan" : "Check target");
     GtkWidget *panel = gtk_widget_get_parent(await_widget(p, "Issues from this check", FALSE));
-    await_widget(p, "50 issues loaded", FALSE);
+    await_widget(p, "130 issues loaded", FALSE);
     GtkWidget *filter = issue_entry(panel, "Filter paths or reasons");
     gtk_editable_set_text(GTK_EDITABLE(filter), display);
     g_signal_emit_by_name(filter, "activate");

@@ -35,6 +35,16 @@ A competing scan takes priority. The POSIX desktop can retain one paused review 
 
 A changed publication, binding, selection or incompatible checkpoint requires a fresh review. On observing a new project snapshot the desktop expires older pending work. A damaged checkpoint cannot supply results or authorize a run. Cancelling or completing the same review clears its checkpoint. The helper emits a checkpoint on a cooperative interruption for a scan. A crash or forced process termination can lose unfinished work.
 
+## Linux media isolation
+
+The Linux helper closes extra inherited descriptors on startup. It keeps standard streams and the optional progress pipe. Before decoding a preview or inspecting media in a manual review, it enables `no_new_privs` and installs a [seccomp filter](https://docs.kernel.org/userspace-api/seccomp_filter.html) across its threads. If the required filter cannot be installed, the helper stops. Linux builds recognize x86, x86-64, ARM, AArch64, RISC-V 64, PowerPC 64, s390x and LoongArch 64. Support for another syscall ABI requires a matching architecture check.
+
+The filter denies new network connections, process launches, opening named files for writing, renames and deletion. It allows writing to the output streams supplied by the caller. A manual review opens the project and source catalogs and prepares its lock files before entering the filter. It can reopen these locks read-only and use anonymous scratch storage. Preview requests retain their CPU and wall-clock limits.
+
+When the build headers and kernel expose [Landlock](https://docs.kernel.org/userspace-api/landlock.html), the helper also restricts new file reads to system runtime resources and the selected preview file or, for analysis, the project's online source trees and private lock directory. A manual scope limits which files the tool analyzes. Its kernel read boundary covers the online trees, including unselected paths in those trees. A kernel that lacks or hides Landlock still runs the mandatory syscall filter. In that case the helper retains the user's usual read permissions. Neither policy applies to another application launched explicitly to open a file. The Linux policies do not run on macOS or Windows.
+
+`make check-media` runs separate preview and review policy checks on Linux and reports whether Landlock was active. The tests exercise read access, denied writes, socket creation, descriptor cleanup, lock handling and anonymous scratch, followed by the normal format, interruption and resume tests.
+
 ## Command line
 
 For similarity, put `--samples 1`, `--samples 3`, `--samples 5` or `--samples 9` after the optional type filter and before the scope. Repeat the same arguments at review and execution. A different sample count invalidates the review token and any checkpoint.

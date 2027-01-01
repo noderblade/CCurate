@@ -1,5 +1,5 @@
 #include "../project/portable.h"
-#include "ccurate/embedded.h"
+#include "ccurate/inspection.h"
 #include "ccurate/manual.h"
 #include "directory.h"
 #include "internal.h"
@@ -15,10 +15,44 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+void cc_inspection_clear(struct cc_inspection *reply)
+{
+    if (!reply)
+        return;
+    for (size_t i = 0; i < reply->length; ++i) {
+        free(reply->items[i].path);
+        reply->items[i] = (struct cc_location){0};
+    }
+    cc_entry_clear(&reply->file);
+    free(reply->destination);
+    free(reply->original);
+    free(reply->supplier);
+    free(reply->live_path);
+    *reply = (struct cc_inspection){.items = reply->items, .capacity = reply->capacity};
+}
+
+static struct cc_inspection *inspection(void)
+{
+    return cc_active_job ? cc_active_job->inspection : NULL;
+}
+
 /* Resolve only visible placements. Availability here is advisory. The
  * transfer still opens, hashes and verifies the actual supplier. */
 static int plan_details(struct cc_project *p, const struct cc_selection *a, struct cc_error *err)
 {
+    struct cc_inspection *reply = inspection();
+    if (reply) {
+        reply->approved = p->approved;
+        if (a->source == CC_NO_SOURCE)
+            return 0;
+        memcpy(reply->owner, p->sources[a->source].uuid, sizeof(reply->owner));
+        reply->destination = strdup(a->dest);
+        reply->original = strdup(a->path);
+        if (!reply->destination || !reply->original)
+            return cc_fail(err, "Cannot retain the planned placement");
+        if (!a->n_facts)
+            return 0;
+    }
     if (a->source == CC_NO_SOURCE) {
         fputs("\tnew-folder", cc_output());
         return 0;
@@ -52,6 +86,12 @@ static int plan_details(struct cc_project *p, const struct cc_selection *a, stru
             state = j ? "alternate" : "selected";
             break;
         }
+    }
+    if (reply) {
+        reply->supply = state;
+        if (supplier && !(reply->supplier = strdup(supplier->info->label)))
+            return cc_fail(err, "Cannot retain supplier information");
+        return 0;
     }
     fprintf(cc_output(), "\t%s\t", state);
     escaped(original->label);
@@ -120,6 +160,14 @@ static int row_fields(struct cc_project *p, int id, struct cc_entry *e, bool det
     }
     if (labels) {
         cc_active_job->visible_sources(cc_active_job->context, &row);
+    }
+    if (details && inspection()) {
+        struct cc_inspection *reply = inspection();
+        reply->paths = paths;
+        reply->sources = sources;
+        reply->partial = p->missing;
+        reply->planned = cc_covered(p, e, id);
+        return 0;
     }
     if (details && cc_active_job && cc_active_job->listing)
         return cc_listing_add(cc_active_job->listing, p, id, e, paths, sources, true, err);
@@ -381,18 +429,43 @@ static void attribute_details(const struct cc_entry *e)
     }
 }
 
+static const char *header_scope(const struct cc_entry *e, const char *reason)
+{
+    return *reason        ? reason
+           : !e->verified ? "A stable file read is required."
+           : !e->key.size ? "Empty file."
+           : !(e->meta_flags & CC_META_EMBEDDED)
+               ? "No embedded field reader for this header."
+               : "Indexed fields from up to 1 MiB of structural data.";
+}
+
+static void inspection_fields(struct cc_inspection *reply, const struct cc_entry *e)
+{
+    reply->attribute_bytes = cc_attribute_size(e);
+    reply->read_problem = cc_read_problem(e);
+    reply->attribute_problem = cc_attribute_problem(e);
+    reply->header_scope = header_scope(e, cc_header_problem(e));
+    size_t at = 0;
+    struct cc_field field;
+    while (cc_next_attribute(e, &at, &field)) {
+        if (reply->attributes == CC_INSPECT_ATTRIBUTES || field.name_size > 512) {
+            reply->more_attributes = true;
+            break;
+        }
+        reply->fields[reply->attributes++] = field;
+    }
+    at = reply->attribute_bytes;
+    while (reply->embedded < CC_TAG_COUNT && cc_next_field(e, &at, &field))
+        reply->fields[reply->attributes + reply->embedded++] = field;
+}
+
 static void embedded_details(const struct cc_entry *e)
 {
     attribute_details(e);
     if (e->kind != CC_FILE)
         return;
     const char *reason = cc_header_problem(e);
-    const char *scope = *reason        ? reason
-                        : !e->verified ? "A stable file read is required."
-                        : !e->key.size ? "Empty file."
-                        : !(e->meta_flags & CC_META_EMBEDDED)
-                            ? "No embedded field reader for this header."
-                            : "Indexed fields from up to 1 MiB of structural data.";
+    const char *scope = header_scope(e, reason);
     fprintf(cc_output(), "embedded\t%s\tCoverage\t%s\t\n", *reason ? "partial" : "scope", scope);
     size_t at = cc_attribute_size(e);
     struct cc_field field;
@@ -415,14 +488,32 @@ static void embedded_details(const struct cc_entry *e)
     }
 }
 
+static int location_match(const char *uuid, const struct cc_entry *entry, struct cc_error *err)
+{
+    struct cc_inspection *reply = inspection();
+    if (!reply) {
+        match(uuid, entry);
+        return 0;
+    }
+    if (!reply->items || reply->length >= reply->capacity)
+        return cc_fail(err, "The requested locations exceed the supplied page");
+    struct cc_location *item = reply->items + reply->length;
+    item->path = strdup(entry->path);
+    if (!item->path)
+        return cc_fail(err, "Cannot retain the requested location");
+    memcpy(item->uuid, uuid, sizeof(item->uuid));
+    ++reply->length;
+    return 0;
+}
+
 /* Skip entire posting lists before the requested page. Even an unbounded
  * CLI export streams one origin at a time instead of retaining all aliases. */
 int cc_locations(struct cc_project *p, int id, struct cc_entry *file, uint64_t offset,
                  uint64_t limit, bool details, const char *order, struct cc_error *err)
 {
-    if (details) {
-        if (print_row(p, id, file, err))
-            return -1;
+    if ((details || inspection()) && print_row(p, id, file, err))
+        return -1;
+    if (details && !inspection()) {
         const char *hint = !file->verified  ? "unavailable"
                            : file->key.size ? cc_format_name(file->format_hint)
                                             : "empty";
@@ -432,14 +523,14 @@ int cc_locations(struct cc_project *p, int id, struct cc_entry *file, uint64_t o
     }
     if (p->missing && !details && file->verified && file->key.size)
         return cc_fail(err, "Location count unknown. Locate missing catalogs first");
-    return cc_order_locations(p, id, file, offset, limit, order, match, err);
+    return cc_order_locations(p, id, file, offset, limit, order, location_match, err);
 }
 
 /* Read from the same checked descriptor. Never reopen a display path. */
 static int hex_page(int root, int fd, const struct stat *before, const struct cc_source *s,
                     const struct cc_entry *e, uint64_t offset, struct cc_error *err)
 {
-    unsigned char data[256];
+    unsigned char data[CC_HEX_BYTES];
     char encoded[sizeof(data) * 2 + 1];
     if (!e->verified || before->st_size < 0 ||
         (flock(fd, LOCK_SH | LOCK_NB) && errno != ENOTSUP && errno != ENOSYS))
@@ -464,6 +555,17 @@ static int hex_page(int root, int fd, const struct stat *before, const struct cc
         close(check);
     if (!stable)
         return cc_fail(err, "File or mount changed during preview. Refresh and retry");
+    struct cc_inspection *reply = inspection();
+    if (reply) {
+        reply->range = true;
+        reply->observation = *before;
+        reply->changed = !cc_stat_matches(before, e);
+        reply->offset = offset;
+        reply->size = size;
+        reply->count = count;
+        memcpy(reply->bytes, data, count);
+        return 0;
+    }
     cc_hex(data, count, encoded);
     fprintf(cc_output(), "bytes\t%" PRIu64 "\t%" PRIu64 "\t%s\t%s\n", size, offset,
             cc_stat_matches(before, e) ? "same-attributes" : "changed", encoded);
@@ -487,7 +589,10 @@ static int live_path(const struct cc_source *s, const struct cc_entry *e, bool h
     int rc = 0;
     if (ok && hex_view)
         rc = hex_page(root, fd, &st, s, e, offset, err);
-    else if (ok) {
+    else if (ok && inspection()) {
+        inspection()->live_path = full;
+        full = NULL;
+    } else if (ok) {
         escaped(full);
         fputc('\n', cc_output());
     }
@@ -742,9 +847,23 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
         const char *order = n == (details ? 6 : 5) ? args[n - 1] : "natural";
         int rc = (live || hex_view) ? live_path(p->sources + id, &e, hex_view, offset, err)
                                     : cc_locations(p, id, &e, offset, limit, details, order, err);
-        if (!rc && embedded)
+        struct cc_inspection *reply = inspection();
+        if (!rc && reply && !hex_view && !live) {
+            reply->offset = offset;
+            if (embedded)
+                inspection_fields(reply, &e);
+            if (inspect) {
+                reply->bound = *p->archive != 0;
+                const struct cc_selection *item = cc_covering_item(p, &e, id);
+                if (item)
+                    rc = plan_details(p, item, err);
+            }
+            reply->file = e;
+            e = (struct cc_entry){0};
+        } else if (!rc && embedded) {
             embedded_details(&e);
-        if (!rc && inspect) {
+        }
+        if (!rc && inspect && !reply) {
             fprintf(cc_output(), "project-archive\t%s\n", p->archive);
             const struct cc_selection *item = cc_covering_item(p, &e, id);
             if (item) {

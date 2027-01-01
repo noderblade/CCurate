@@ -48,16 +48,44 @@ fail:
     return NULL;
 }
 
-static int classify(int fd, const struct dirent *entry)
+/* Sizes are a progress hint only. On Linux ask for cached metadata when
+ * available, so distant mounts need not refresh each inode for the meter. */
+static int classify(struct cc_discovery *count, int fd, const struct dirent *entry)
 {
+    bool regular = false;
 #ifdef DT_UNKNOWN
-    if (entry->d_type != DT_UNKNOWN)
-        return entry->d_type == DT_REG ? CC_FILE : entry->d_type == DT_DIR ? CC_DIR : CC_SPECIAL;
+    regular = entry->d_type == DT_REG;
+    if (!regular && entry->d_type != DT_UNKNOWN)
+        return entry->d_type == DT_DIR ? CC_DIR : CC_SPECIAL;
+    if (regular && count->size_failed)
+        return CC_FILE;
 #endif
-    struct stat st;
-    if (fstatat(fd, entry->d_name, &st, AT_SYMLINK_NOFOLLOW))
-        return -1;
-    return S_ISREG(st.st_mode) ? CC_FILE : S_ISDIR(st.st_mode) ? CC_DIR : CC_SPECIAL;
+    uint64_t size;
+#if defined(__linux__) && defined(STATX_SIZE) && defined(AT_STATX_DONT_SYNC)
+    struct statx cached;
+    unsigned fields = STATX_TYPE | STATX_SIZE;
+    if (!statx(fd, entry->d_name, AT_SYMLINK_NOFOLLOW | AT_STATX_DONT_SYNC, fields, &cached) &&
+        (cached.stx_mask & fields) == fields) {
+        if (!S_ISREG(cached.stx_mode))
+            return S_ISDIR(cached.stx_mode) ? CC_DIR : CC_SPECIAL;
+        size = cached.stx_size;
+    } else
+#endif
+    {
+        struct stat st;
+        if (fstatat(fd, entry->d_name, &st, AT_SYMLINK_NOFOLLOW) || st.st_size < 0) {
+            count->size_failed = true;
+            return regular ? CC_FILE : -1;
+        }
+        if (!S_ISREG(st.st_mode))
+            return S_ISDIR(st.st_mode) ? CC_DIR : CC_SPECIAL;
+        size = (uint64_t)st.st_size;
+    }
+    if (size > UINT64_MAX - count->bytes)
+        count->size_failed = true;
+    else
+        count->bytes += size;
+    return CC_FILE;
 }
 
 void cc_discover_item(struct cc_discovery *count, const struct cc_info *info, int fd,
@@ -96,7 +124,7 @@ void cc_discover_item(struct cc_discovery *count, const struct cc_info *info, in
                 continue;
             }
         }
-        int kind = classify(fd, item);
+        int kind = classify(count, fd, item);
         if (kind < 0) {
             free(path);
             break;

@@ -1,3 +1,4 @@
+#include "ccurate/inspection.h"
 #include "internal.h"
 #include <stdio.h>
 #include <sys/file.h>
@@ -269,6 +270,9 @@ int cc_archive_file(const char *target, const char *identity, const char *path, 
         cc_verify_path(book.root, path, record, true, err) ||
         cc_cancelled || !cc_bound(book.root, dir) || cc_book_check(&book, err)) {
         rc = cc_fail(err, "Missing, changed or unverified archive file. Inspect its mapping again");
+    } else if (cc_active_job && cc_active_job->inspection) {
+        cc_active_job->inspection->live_path = full;
+        full = NULL;
     } else {
         field(full, strlen(full));
         fputc('\n', cc_output());

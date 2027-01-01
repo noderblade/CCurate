@@ -350,8 +350,8 @@ static void test_listing_progress(void)
 }
 
 struct scan_observations {
-    uint64_t expected;
-    bool started, counted, reading, eta, done, cancel, grow;
+    uint64_t expected, bytes, pending, reused;
+    bool started, counted, reading, eta, done, cancel, grow, resize;
 };
 
 static void observe_scan(void *context, const struct cc_scan_progress *sample)
@@ -359,40 +359,58 @@ static void observe_scan(void *context, const struct cc_scan_progress *sample)
     struct scan_observations *state = context;
     check(!sample->path || !strstr(sample->path, "omitted"));
     check(!sample->total_known || sample->completed <= sample->discovered);
+    check(!sample->bytes_known || (sample->total_known &&
+                                   sample->processed_bytes <= sample->total_bytes));
+    check(sample->bytes_known || sample->scan_eta < 0);
     if (sample->phase == CC_SCAN_DISCOVER) {
-        check(!sample->total_known && !sample->completed);
+        check(!sample->total_known && !sample->completed && !sample->processed_bytes);
         state->started = true;
         if (state->cancel)
             cc_cancelled = 1;
     } else if (sample->phase == CC_SCAN_LIST) {
         if (!state->counted) {
             check(state->started && sample->total_known && sample->discovered == state->expected);
+            check(sample->bytes_known && sample->total_bytes == state->bytes);
             state->counted = true;
             if (state->grow) {
                 write_file("disk/n/late", "late");
                 ++state->expected;
+                state->bytes += 4;
+            } else if (state->resize) {
+                write_file("disk/n/empty", "resize");
+                state->bytes += 6;
             }
         }
     } else if (sample->phase == CC_SCAN_READ) {
         if (state->grow) {
-            check(!sample->total_known && !strcmp(sample->path, "n/late"));
+            check(!sample->total_known && !sample->bytes_known && !strcmp(sample->path, "n/late"));
+            state->reading = true;
+            return;
+        }
+        if (state->resize) {
+            check(sample->total_known && !sample->bytes_known && !strcmp(sample->path, "n/empty"));
             state->reading = true;
             return;
         }
         check(state->counted && sample->total_known && sample->bytes_read <= sample->size);
+        check(sample->bytes_known &&
+              (sample->completed || sample->processed_bytes == sample->bytes_read));
         if (!state->reading) {
             check(!sample->completed && !strcmp(sample->path, "a%\t") && sample->size == 2097152);
             state->reading = true;
             /* Give the first chunk a deterministic, measurable interval. */
             struct timespec delay = {.tv_sec = 1, .tv_nsec = 10000000};
             check(!nanosleep(&delay, NULL));
-        } else if (sample->bytes_read && sample->bytes_read < sample->size) {
-            check(sample->bytes_per_second > 0 && sample->file_eta > 0);
+        } else if (!sample->completed && sample->bytes_read && sample->bytes_read < sample->size) {
+            check(sample->bytes_per_second > 0 && sample->file_eta > 0 && sample->scan_eta > 0);
             state->eta = true;
         }
     } else if (sample->phase == CC_SCAN_VERIFY) {
         check(state->counted && sample->total_known && sample->completed == state->expected &&
-              sample->discovered == sample->completed && sample->unverified == 0);
+              sample->discovered == sample->completed && sample->unverified == state->pending &&
+              sample->reused == state->reused && sample->bytes_known &&
+              sample->processed_bytes == state->bytes && sample->total_bytes == state->bytes &&
+              sample->scan_eta < 0);
         state->done = true;
     }
 }
@@ -412,10 +430,22 @@ static void test_scan_progress(void)
     check(cc_scan("source.ccs", "disk", NULL, NULL, excluded, 1, true, &problem) < 0);
     check(state.started && !state.done && access("source.ccs", F_OK));
     cc_cancelled = 0;
-    state = (struct scan_observations){.expected = 2};
+    check(!link("disk/a%\t", "disk/n/alias"));
+    write_file("disk/n/locked", "busy");
+    fd = open("disk/n/locked", O_RDONLY);
+    check(fd >= 0 && !flock(fd, LOCK_EX));
+    state = (struct scan_observations){.expected = 4, .bytes = 4194308, .pending = 1};
     check(!cc_scan("source.ccs", "disk", NULL, NULL, excluded, 1, true, &problem));
     check(state.eta && state.done);
-    check(!unlink("source.ccs") && !unlink("disk/a%\t") && !unlink("disk/n/empty"));
+    state = (struct scan_observations){.expected = 4, .bytes = 4194308, .pending = 1, .reused = 3};
+    check(!cc_scan("source.ccs", "disk", NULL, NULL, excluded, 1, false, &problem));
+    check(state.done && !state.reading);
+    check(!close(fd) && !unlink("disk/n/locked") && !unlink("disk/n/alias"));
+    check(!unlink("source.ccs") && !unlink("disk/a%\t"));
+    state = (struct scan_observations){.expected = 1, .resize = true};
+    check(!cc_scan("source.ccs", "disk", NULL, NULL, excluded, 1, true, &problem));
+    check(state.done && state.reading);
+    check(!unlink("source.ccs") && !unlink("disk/n/empty"));
     state = (struct scan_observations){0};
     check(!cc_scan("source.ccs", "disk", NULL, NULL, excluded, 1, true, &problem));
     check(state.done && !state.reading);
@@ -430,13 +460,22 @@ static void test_scan_progress(void)
           !rmdir("disk/n") && !rmdir("disk/omitted") && !rmdir("disk") && !unlink("source.ccs"));
 }
 
+static void observe_retry(void *context, const struct cc_scan_progress *sample)
+{
+    (void)context;
+    if (sample->phase == CC_SCAN_VERIFY)
+        check(sample->retries == 1 && sample->completed == 1 && sample->bytes_known &&
+              sample->total_bytes == 7 && sample->processed_bytes == 7);
+}
+
 static void test_unstable_retry(void)
 {
     check(!mkdir("disk", 0700));
     int fd = open("disk/large", O_CREAT | O_WRONLY, 0600);
     check(fd >= 0 && !ftruncate(fd, 2097152) && !close(fd));
     int state = 0;
-    struct cc_job job = {.progress = change_during_read, .context = &state};
+    struct cc_job job = {.progress = change_during_read, .scan_progress = observe_retry,
+                         .context = &state};
     cc_active_job = &job;
     check(!cc_scan("source.ccs", "disk", NULL, NULL, NULL, 0, true, &problem));
     cc_active_job = NULL;

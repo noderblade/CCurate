@@ -1,4 +1,6 @@
+#include "ccurate/inspection.h"
 #include "file_evidence.h"
+#include "row_window.h"
 
 /* One view owns the result and the exact target it was requested for.
  * A new selection invalidates the page serial before replacing the view. */
@@ -29,17 +31,18 @@ static void placement_rows(GtkWidget *proof, char **lines)
         g_auto(GStrv) item = fields(*s, 9);
         if (!item || strcmp(item[0], "placement"))
             continue;
+        GtkWidget *entry = column(proof, 4);
         g_autofree char *path = cc_display_path(item[2]);
-        caption(proof, "strong", "Archive output    /%s    /    %s", path, item[1]);
+        caption(entry, "strong", "Archive output    /%s    /    %s", path, item[1]);
         if (*item[6]) {
             g_autofree char *donor = cc_display_path(item[8]);
             g_autofree char *name = cc_display_path(item[7]);
-            caption(proof, "sub", "Actual byte supplier    %s    /    %s    (%s)", name, donor,
+            caption(entry, "sub", "Actual byte supplier    %s    /    %s    (%s)", name, donor,
                     item[6]);
         } else if (!strcmp(item[1], "recorded")) {
-            caption(proof, "sub", "Reused an existing verified output.");
+            caption(entry, "sub", "Reused an existing verified output.");
         } else {
-            caption(proof, "sub", "No byte supplier recorded.");
+            caption(entry, "sub", "No byte supplier recorded.");
         }
     }
 }
@@ -48,7 +51,7 @@ static void placement_rows(GtkWidget *proof, char **lines)
  * the original archive and match the original totals, even after scrolling. */
 struct placement_stream {
     char *summary, *target;
-    guint64 count, offset;
+    GtkWidget *list;
     void (*display)(GtkWidget *, char **);
 };
 
@@ -60,7 +63,7 @@ static void release_placements(gpointer data)
     g_free(stream);
 }
 
-static void more_placements(GtkWidget *button, gpointer data);
+static void more_placements(struct page *p, GtkWidget *list, guint64 first);
 
 static void append_placements(struct desk *d, struct page *p, char **lines, const char *error)
 {
@@ -76,24 +79,28 @@ static void append_placements(struct desk *d, struct page *p, char **lines, cons
         same |= !strcmp(*line, stream->summary);
         returned += g_str_has_prefix(*line, "placement\t");
     }
-    if (!same || returned != MIN(stream->count - stream->offset, 100)) {
-        caption(proof, "gold", "%s", error ? error : "Archive changed. Read the history again.");
+    if (!same) {
+        const char *why = error ? error : "Archive changed. Read the history again.";
+        cc_rows_problem(stream->list, why);
+        caption(proof, "gold", "%s", why);
         return;
     }
-    stream->display(proof, lines);
-    stream->offset += returned;
-    if (stream->offset < stream->count)
-        cc_scroll_more(proof, G_CALLBACK(more_placements), p);
+    GtkWidget *batch = column(NULL, 4);
+    stream->display(batch, lines);
+    cc_rows_update(stream->list, batch, cc_rows_requested(stream->list), returned);
 }
 
-static void more_placements(GtkWidget *button, gpointer data)
+static void more_placements(struct page *p, GtkWidget *list, guint64 first)
 {
-    struct page *p = data;
-    GtkWidget *proof = gtk_widget_get_parent(button);
+    GtkWidget *proof = g_object_get_data(G_OBJECT(p->header), "archive-proof");
     struct placement_stream *stream = g_object_get_data(G_OBJECT(proof), "placement-stream");
+    if (!stream || list != stream->list) {
+        cc_rows_problem(list, "Archive changed. Read the history again.");
+        return;
+    }
     gboolean stats = p->type == statistics;
     gboolean bound = g_object_get_data(G_OBJECT(proof), "bound") != NULL;
-    g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, stream->offset);
+    g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, first);
     g_object_set_data(G_OBJECT(proof), "running", GINT_TO_POINTER(1));
     if (stats)
         g_object_set_data(G_OBJECT(p->header), "proof", proof);
@@ -106,25 +113,25 @@ void cc_file_placements(struct page *p, GtkWidget *proof, char **lines,
                         void (*display)(GtkWidget *, char **))
 {
     g_object_set_data(G_OBJECT(proof), "placement-stream", NULL);
-    display(proof, lines);
     for (char **line = lines; *line; ++line) {
         if (!g_str_has_prefix(*line, "ledger\t"))
             continue;
         g_auto(GStrv) ledger = fields(*line, 9);
         guint64 count = ledger ? g_ascii_strtoull(ledger[3], NULL, 10) : 0;
         if (count <= 100)
-            return;
+            break;
         gpointer value = g_object_get_data(G_OBJECT(proof), "target");
         struct placement_stream *stream = g_new0(struct placement_stream, 1);
         stream->target = g_strdup(p->type == statistics ? value : gtk_editable_get_text(value));
         stream->summary = g_strdup(*line);
         stream->display = display;
-        stream->offset = 100;
-        stream->count = count;
+        stream->list = column(NULL, 4);
+        display(stream->list, lines);
         g_object_set_data_full(G_OBJECT(proof), "placement-stream", stream, release_placements);
-        cc_scroll_more(proof, G_CALLBACK(more_placements), p);
+        cc_rows_aux(p, proof, stream->list, count, 0, 100, more_placements);
         return;
     }
+    display(proof, lines);
 }
 
 static void checked_copy(struct desk *d, struct page *p, char **lines, const char *error)
@@ -213,33 +220,27 @@ static void copy_controls(struct page *p, GtkWidget *box, gboolean bound)
     g_signal_connect_object(entry, "changed", G_CALLBACK(edited_target), proof, 0);
 }
 
-void cc_file_evidence(struct page *p, GtkWidget *box, char **file, char **lines)
+void cc_file_evidence(struct page *p, GtkWidget *box, const struct cc_inspection *info)
 {
     char **source = lookup(p->desk, p->path);
-    g_autofree char *selected = cc_display_path(file[2]);
+    g_autofree char *selected = cc_display_path(info->file.path);
     caption(box, "small", "ORIGINAL AND PLACEMENT");
     caption(box, "sub", "Indexed original    %s    /    %s", source ? source[label] : p->path,
             selected);
-    gboolean bound = FALSE;
-    for (char **s = lines; *s; ++s) {
-        if (g_str_has_prefix(*s, "project-archive\t"))
-            bound = (*s)[strlen("project-archive\t")] != 0;
-        if (!g_str_has_prefix(*s, "planned\t"))
-            continue;
-        g_auto(GStrv) plan = fields(*s, 6);
-        if (!plan)
-            continue;
-        char **owner = lookup(p->desk, plan[2]);
-        g_autofree char *dest = cc_display_path(plan[1]);
-        g_autofree char *original = cc_display_path(plan[3]);
-        caption(box, "strong", "Planned output    /%s    /    %s", dest, plan[4]);
-        caption(box, "sub", "Chosen original    %s    /    %s", owner ? owner[label] : plan[2],
+    if (info->destination) {
+        char **owner = lookup(p->desk, info->owner);
+        g_autofree char *dest = cc_display_path(info->destination);
+        g_autofree char *original = cc_display_path(info->original);
+        caption(box, "strong", "Planned output    /%s    /    %s", dest,
+                info->approved ? "approved" : "draft");
+        caption(box, "sub", "Chosen original    %s    /    %s", owner ? owner[label] : info->owner,
                 original);
-        if (g_strv_length(plan) >= 10 && *plan[9])
-            caption(box, "sub", "Potential byte supplier    %s    /    %s", plan[9], plan[5]);
+        if (info->supplier)
+            caption(box, "sub", "Potential byte supplier    %s    /    %s", info->supplier,
+                    info->supply);
     }
-    if (!atoi(file[7]))
+    if (!info->planned)
         caption(box, "sub", "No planned placement for this original.");
-    if (!strcmp(file[1], "file") && atoi(file[4]))
-        copy_controls(p, box, bound);
+    if (info->file.kind == CC_FILE && info->file.verified)
+        copy_controls(p, box, info->bound);
 }

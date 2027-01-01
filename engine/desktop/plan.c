@@ -359,6 +359,17 @@ static void root_edited(GtkEditable *entry, gpointer data)
     clear_box(g_object_get_data(G_OBJECT(p->box), "report"));
 }
 
+#ifndef G_OS_WIN32
+static void target_names_toggled(GtkCheckButton *control, gpointer data)
+{
+    struct page *p = data;
+    /* The old review may own focus inside a just-closed move popover. */
+    gtk_widget_grab_focus(GTK_WIDGET(control));
+    p->portable_names = gtk_check_button_get_active(control);
+    root_edited(NULL, p);
+}
+#endif
+
 static void migration_result(struct desk *d, struct page *p, char **lines, const char *error)
 {
     GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
@@ -517,11 +528,6 @@ static void show_validation(struct page *p, GtkWidget *box, char **lines)
             char **s = lookup(d, entry[1]);
             caption(box, "mono", "%s    /    %s    /    %s selected    /    %s eligible payloads",
                     s ? s[label] : entry[1], entry[4], entry[2], entry[3]);
-        } else if (!strcmp(entry[0], "invalid") && n == 6) {
-            caption(box, "gold", "%s", entry[4]);
-            caption(box, "mono", "/%s", entry[1]);
-            char *item[] = {NULL, "validation", entry[1], entry[4], entry[2], entry[3], entry[5], ""};
-            cc_issue_actions(p, box, item);
         } else if (!strcmp(entry[0], "missing")) {
             char **s = lookup(d, entry[1]);
             caption(box, "gold", "Missing catalog    /    %s", s ? s[label] : entry[1]);
@@ -992,10 +998,10 @@ static void propose_location(GtkWidget *box, struct page *p, const char *path, c
 /* The private stream carries the exact destination, source UUID, original
  * bytes, payload kind and optional verified location. Never reconstruct any
  * of them from the reason text or the filtered position. */
-void cc_issue_actions(struct page *p, GtkWidget *box, char **item)
+void cc_issue_actions(struct page *p, GtkWidget *box, const struct cc_issue_row *item)
 {
-    const char *path = item[2], *id = item[4], *original = item[5];
-    gboolean file = !strcmp(item[6], "file");
+    const char *path = item->path, *id = item->source, *original = item->original;
+    gboolean file = item->action == CC_ISSUE_FILE;
     GtkWidget *line = row(box, 6);
     GtkWidget *find = action(line, "Find in plan", "border", G_CALLBACK(cc_show_placement), p);
     g_object_set_data_full(G_OBJECT(find), "output", g_strdup(path), g_free);
@@ -1009,19 +1015,33 @@ void cc_issue_actions(struct page *p, GtkWidget *box, char **item)
         }
         caption(line, s ? "mono" : "gold", "%s    /    %s", s ? s[label] : id, name);
     }
-    if (!strcmp(item[6], "recorded")) {
+    if (item->action == CC_ISSUE_RECORDED) {
         caption(box, "sub", "Recorded archive output. Inspect the archive before retrying. "
                             "This review cannot change its location.");
         return;
     }
-    if (*item[7]) {
-        propose_location(box, p, path, item[7]);
+    if (item->action == CC_ISSUE_RENAME) {
+        g_autofree char *display = cc_display_path(item->proposal);
+        GtkWidget *suggestion = caption(box, "mono", "Suggested output    /%s", display);
+        gtk_label_set_selectable(GTK_LABEL(suggestion), TRUE);
+        caption(box, "sub", "Edit the proposed path, review the impact and approve again. "
+                            "Check this target again before copying.");
+        GtkWidget *actions = row(box, 6);
+        output_actions(actions, p, path, NULL);
+        GtkMenuButton *menu = g_object_get_data(G_OBJECT(actions), "output-edit");
+        gtk_menu_button_set_label(menu, "Resolve name");
+        GtkPopover *popover = gtk_menu_button_get_popover(menu);
+        g_object_set_data_full(G_OBJECT(popover), "proposed-path", g_strdup(item->proposal), g_free);
+        return;
+    }
+    if (*item->proposal) {
+        propose_location(box, p, path, item->proposal);
         return;
     }
     GtkWidget *actions = row(box, 6);
     output_actions(actions, p, path, NULL);
     if (file) {
-        if (!strcmp(item[1], "validation"))
+        if (item->scope == CC_VALIDATION)
             replacement_menu(actions, p, path);
         GtkWidget *b = action(actions, "Review originals", "border", G_CALLBACK(inspect_originals), p);
         g_object_set_data_full(G_OBJECT(b), "dest", g_strdup(path), g_free);
@@ -1042,14 +1062,7 @@ static void checked(struct desk *d, struct page *p, char **lines, const char *er
         action(choices, "Recheck target", "border", G_CALLBACK(preflight), p);
         for (char **line = lines; line && *line; ++line) {
             g_auto(GStrv) entry = fields(*line, 2);
-            if (entry && !strcmp(entry[0], "blocked") && entry[2]) {
-                g_autofree char *display = cc_display_path(entry[1]);
-                g_autofree char *why = cc_display_path(entry[2]);
-                caption(box, "mono", "/%s", display);
-                caption(box, "gold", "%s", why);
-            } else if (entry && !strcmp(entry[0], "propose-location") && entry[2]) {
-                propose_location(box, p, entry[1], entry[2]);
-            } else if (entry && !strcmp(entry[0], "conflicts")) {
+            if (entry && !strcmp(entry[0], "conflicts")) {
                 caption(box, "strong", "%s conflicts", entry[1]);
                 link_view(box, d, output, NULL, "Review planned paths", "link");
                 link_view(box, d, archive, NULL, "Inspect existing archive", "link");
@@ -1254,6 +1267,15 @@ void transfer(struct page *p)
             p->entry = input(line, "Physical destination root", d->target);
             choose(line, p->entry, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
             action(line, "Check target", "primary", G_CALLBACK(preflight), p);
+#ifndef G_OS_WIN32
+            GtkWidget *names = gtk_check_button_new_with_label(
+                "Check portable names for Windows and case-insensitive volumes");
+            gtk_check_button_set_active(GTK_CHECK_BUTTON(names), p->portable_names);
+            gtk_widget_set_tooltip_text(names, "Check for case and Unicode conflicts, reserved "
+                                               "names and invalid bytes. Originals stay intact.");
+            put(box, names, NULL);
+            g_signal_connect(names, "toggled", G_CALLBACK(target_names_toggled), p);
+#endif
             action(box, "Inspect queue    /    Remaining files and eligible sources", "border",
                    G_CALLBACK(check_queue), p);
             source_order_controls(p, box);

@@ -190,6 +190,7 @@ static void scan(char id[37], char *file, char *root)
 }
 
 #include "usage_index.h"
+#include "inspect_reply.h"
 
 /* Reopen the project and source files between pages, as a GTK worker does.
  * The retained order must match a new query, including counts on visible rows. */
@@ -343,6 +344,66 @@ static void check_listing_page(char *source)
     job.listing = NULL;
 }
 
+/* A scroll operation is a read of an existing Files view. Explicit
+ * refresh and selection still observe the destination independently. */
+static void test_checked_directory(char *uuid)
+{
+    struct cc_directory_cache cache = {0};
+    struct cc_listing_item row;
+    struct cc_listing page = {.capacity = 1, .items = &row};
+    struct cc_directory_mask *mask = NULL;
+    job.expected = NULL;
+    job.listing = &page;
+    job.save_mask = &mask;
+    job.directory = &cache;
+    check(!run("directory", "project", uuid, "", "name", "", "0", "1", "--unsecured", "target"));
+    check(cache.builds == 1 && page.proof == CC_LIST_CHECKED && !page.matches &&
+          page.hidden == 1 && *page.token && mask);
+    char token[65];
+    memcpy(token, page.token, sizeof(token));
+    free(mask);
+    job.save_mask = NULL;
+    job.directory = NULL;
+    check(!rename("target/output", "aside"));
+    job.checked_directory = &cache;
+    check(!run("directory", "project", uuid, "", "name", "", "1", "1", "--unsecured", "target"));
+    check(page.proof == CC_LIST_CHECKED && !page.matches && page.hidden == 1 &&
+          !strcmp(page.token, token));
+    check(run("directory", "project", uuid, "", "name", "i", "0", "1", "--unsecured", "target") < 0);
+    check(!page.ready && strstr(error.message, "Checked folder changed"));
+    check(run("directory", "project", uuid, "", "name", "", "0", "1", "--unsecured", "reviewed") < 0);
+    check(run("directory", "project", uuid, "", "size", "", "0", "1", "--unsecured", "target") < 0);
+    check(run("directory", "project", uuid, "", "-name", "", "0", "1", "--unsecured", "target") < 0);
+    check(run("directory", "project", uuid, "", "name", "", "0", "1", "--unsecured") < 0);
+    job.checked_directory = NULL;
+    job.listing = NULL;
+    check(run("scope", "project", "--mark", "directory", uuid, "", "", "unsecured", "target", token) < 0);
+    check(strstr(error.message, "Destination evidence changed"));
+    job.listing = &page;
+    job.directory = &cache;
+    check(!run("directory", "project", uuid, "", "name", "", "0", "1", "--unsecured", "target"));
+    check(cache.builds == 2 && page.matches == 1 && !page.hidden && page.uncertain == 1 &&
+          strcmp(token, page.token) && !strcmp(row.path, "input"));
+    check(!rename("aside", "target/output"));
+    check(!run("directory", "project", uuid, "", "name", "", "0", "1", "--unsecured", "target"));
+    check(cache.builds == 3 && !page.matches && !strcmp(page.token, token));
+    job.listing = NULL;
+    job.directory = NULL;
+    check(!run("review", "project", uuid, "input", "on"));
+    job.listing = &page;
+    job.checked_directory = &cache;
+    check(run("directory", "project", uuid, "", "name", "", "0", "1", "--unsecured", "target") < 0);
+    check(strstr(error.message, "Checked folder changed"));
+    job.checked_directory = NULL;
+    job.directory = &cache;
+    check(!run("directory", "project", uuid, "", "name", "", "0", "1", "--unsecured"));
+    check(page.proof == CC_LIST_UNCHECKED && page.matches == 1 && !*page.token);
+    cc_directory_clear(&cache);
+    cc_listing_clear(&page);
+    job.directory = NULL;
+    job.listing = NULL;
+}
+
 static void test_directory_cache(void)
 {
     struct cc_directory_cache cache = {0};
@@ -476,6 +537,7 @@ static void bad_reference(const char *alias)
     check(f && fwrite(raw, 1, n + 32, f) == n + 32 && !fclose(f));
     free(raw);
     check(run("verify", "invalid") < 0);
+    check(run("status", "invalid") < 0);
 }
 
 static void test_metadata_flags(void)
@@ -606,6 +668,36 @@ static void test_shared_exclusion(void)
     check(!run("execute", "p", "out"));
     check(!run("export", "out"));
     check(!strstr(output, "hide/") && !strstr(output, "hide2/"));
+    check(!chdir(".."));
+}
+
+static void test_inverse_view(void)
+{
+    char id[37];
+    check(!mkdir("inverse", 0700) && !chdir("inverse") && !mkdir("a", 0700));
+    put("a/first", "shared");
+    put("a/undo-only-alias", "shared");
+    check(!run("init", "p", "Removed placements"));
+    scan(id, "a.cci", "a");
+    check(!run("add", "p", id, "first", "copy"));
+    check(!run("approve", "p"));
+    check(!run("remove", "p", "copy"));
+    struct cc_project p = {0};
+    check(!cc_project_view("p", &p, &error));
+    check(!p.n && !p.history.count && p.image);
+    cc_project_close(&p);
+    /* Even an alias present only in an inverse must be validated. */
+    bad_reference("undo-only-alias");
+    check(!cc_project_read("p", &p, &error));
+    check(!p.n && p.history.count == 2);
+    struct cc_delta *restore = &p.history.edits[1];
+    struct cc_selection *saved = restore->saved;
+    check(saved && saved->n_facts == 2 && restore->saved_rows.data == saved);
+    check(!cc_plan_swap(&p, false, &error));
+    check(p.items == saved && p.placements.data == saved && !restore->saved_rows.data);
+    check(!cc_plan_swap(&p, true, &error));
+    check(!p.items && !p.placements.data && restore->saved_rows.data == saved);
+    cc_project_close(&p);
     check(!chdir(".."));
 }
 
@@ -979,6 +1071,7 @@ int main(void)
     test_job_history();
     test_wide_sets();
     test_simultaneous_scans();
+    test_inspection();
     check(!mkdir("source", 0700) && !mkdir("target", 0700));
     FILE *source = fopen("source/input", "wb");
     check(source && fputs("verified bytes", source) >= 0 && !fclose(source));
@@ -1041,11 +1134,13 @@ int main(void)
     char bytes[32] = {0};
     check(result && fread(bytes, 1, sizeof(bytes), result) == 14 && !fclose(result));
     check(!strcmp(bytes, "verified bytes"));
+    test_checked_directory(uuid);
     test_cache(uuid);
     test_directory_cache();
     test_usage_index();
     test_mixed_approval();
     test_shared_exclusion();
+    test_inverse_view();
     test_plan_history();
     test_project_cache();
     if (getenv("CC_BENCH_PLAN"))

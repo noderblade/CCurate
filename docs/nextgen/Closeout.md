@@ -79,7 +79,7 @@ permutation of the broader acceptance scenario.
 | PLN-07..11 | Regression | Approval, changes to frozen choices, matching outputs and destination refusal | `tests/replacements.py`, `tests/destination_names.py`, `tests/migration.py`, `tests/issues_ui.h` |
 | RUN-01..05 | Partial | Interrupted publication, waits, restart and donor changes. Power loss and hot-unplug remain separate. | `tests/interruption.py`, `tests/job_history.h` |
 | RUN-06..09 | Regression | Archive-only restore, reconciliation, controlled physical edits and source changes | `tests/archive_management.py`, `tests/restore_names.py`, `tests/migration.py` |
-| SYS-01..03 | Platform | Native builds and portable fixtures. P1 through P3 remain open for target naming and workflow parity. | `tests/windows_reader.py`, `tests/macos_bundle.sh`, `tests/linux_bundle.sh` |
+| SYS-01..03 | Platform | Native builds and portable fixtures. P1 has a Linux correction workflow. P2 and P3 require native qualification. | `tests/windows_reader.py`, `tests/macos_bundle.sh`, `tests/linux_bundle.sh` |
 | SYS-04..05 | Regression | Native storage, role distinction and nextgen format checks | `tests/formats.py`, `tests/next_catalog_scale.c` |
 | SYS-06 | Partial | Retained behavior is indexed below. Complete physical input and display qualification separately. | `tests/desktop_jobs.c`, `tests/next_gui_e2e.py` |
 | SYS-07 | Regression | Corrupt and incompatible catalog, project and archive records | `tests/formats.py`, `tests/fault.py` |
@@ -124,10 +124,15 @@ permutation of the broader acceptance scenario.
 
 ## Separate decisions and verification
 
-- **P1** covers target-specific resolution for case or normalization collisions,
-  reserved names and unrepresentable bytes. Linux byte-length review does
-  not resolve every portable naming conflict. Preserve originals and choose
-  a representable plan path or compatible target before writing.
+- **P1** adds [portable name review](Planning.md#portable-output-names) to the
+  Linux desktop and POSIX CLI. It includes implicit parent collisions,
+  normalization, reserved names, non-UTF-8 originals, a proposed path and
+  checked manual correction. See `tests/destination_names.py` and
+  `tests/issues_ui.h`. Qualify actual target volumes separately.
+- **T1** covers typed inspector and diagnostic results, the [Linux media
+  sandbox](ManualReview.md#linux-media-isolation) and scratch-backed bulk
+  decisions and edit history. A uniform protocol for all remaining views
+  and OS isolation on other platforms remain separate engineering work.
 - **P2** covers the [Windows application](../../engine/windows/README.md).
   Its native reader and GTK front end have a separate restore workflow for
   historical originals. Rejected aliases can reappear there. Use Linux for

@@ -175,8 +175,8 @@ static const char *const help[] = {
     "ccurate remove|impact-remove PROJECT OUTPUT_PATH\n",
     "ccurate plan-tree PROJECT DIRECTORY OFFSET LIMIT [FOCUS]\n",
     "ccurate plan|plan-details PROJECT [OFFSET LIMIT]\n",
-    "ccurate preflight PROJECT TARGET [--issues]\n",
-    "ccurate execute PROJECT TARGET [--review TOKEN | --interactive]\n"
+    "ccurate preflight [--portable-names] PROJECT TARGET [--issues]\n",
+    "ccurate execute [--portable-names] PROJECT TARGET [--review TOKEN | --interactive]\n"
     "  Use the preflight token or interactive confirmation for the first write.\n"
     "  SIGINT pauses a copy. SIGTERM cancels the run. Verified outputs remain.\n"
     "  Resume an already bound project with execute PROJECT TARGET.\n",
@@ -318,6 +318,12 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
         return cc_fail(err, "Cannot launch media helper");
     }
     struct cc_job job = {.output = stdout, .review_token = ""};
+    if (argc >= 5 && (!strcmp(argv[1], "preflight") || !strcmp(argv[1], "execute")) &&
+        !strcmp(argv[2], "--portable-names")) {
+        job.portable_names = true;
+        memmove(argv + 2, argv + 3, (size_t)(argc - 2) * sizeof(*argv));
+        --argc;
+    }
     const char *interval = getenv("CC_SCAN_PROGRESS_MS");
     if (interval && *interval && strspn(interval, "0123456789") == strlen(interval)) {
         unsigned long ms = strtoul(interval, NULL, 10);
@@ -364,7 +370,8 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
         argc = 4;
     } else if (!strcmp(argv[1], "execute") && argc == 5 && !strcmp(argv[4], "--interactive")) {
         struct cc_review review = {.fd = -1};
-        struct cc_job pinned = {.output = stdout, .target = &review};
+        struct cc_job pinned = {.output = stdout, .target = &review,
+                                .portable_names = job.portable_names};
         char *check[] = {argv[0], "preflight", argv[2], argv[3], NULL};
         int rc = cc_run(&pinned, 4, check, err);
         if (!rc) {

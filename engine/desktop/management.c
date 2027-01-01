@@ -276,7 +276,7 @@ gboolean cc_restore_mappings(struct page *p, GtkWidget *box, guint64 count)
     GtkWidget *expander = put(box, gtk_expander_new("Review restore paths and metadata"), NULL);
     GtkWidget *panel = column(NULL, 6);
     gtk_expander_set_child(GTK_EXPANDER(expander), panel);
-    GtkWidget *frame = put(panel, gtk_scrolled_window_new(), NULL);
+    GtkWidget *frame = put(panel, cc_scrolled_window_new(), NULL);
     gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(frame), 120);
     gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(frame), 230);
     gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(frame), TRUE);
@@ -312,7 +312,7 @@ static void reviewed(struct desk *d, struct page *p, char **lines, const char *e
     args[n + 1] = NULL;
     g_object_set_data_full(obj, "maintenance", args, (GDestroyNotify)g_strfreev);
     GtkWidget *panel = column(review, 8);
-    GtkWidget *frame = put(panel, gtk_scrolled_window_new(), NULL);
+    GtkWidget *frame = put(panel, cc_scrolled_window_new(), NULL);
     gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(frame), 92);
     gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(frame), 240);
     gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(frame), TRUE);

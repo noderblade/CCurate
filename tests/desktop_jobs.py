@@ -169,6 +169,28 @@ def browsing_case(folder, binaries):
     assert before == command('plan', project)
 
 
+def inspector_case(folder, binaries):
+    project = folder / 'inspect.ccp'
+    source = folder / 'source'
+    source.mkdir()
+    for i in range(731):
+        (source / f'same-{i:03d}').write_bytes(b'shared')
+    with (source / 'bytes').open('wb') as file:
+        file.write(b'abc')
+        file.seek(0x4000f1)
+        file.write(b'd')
+        file.seek(0x800000)
+        file.write(b'xyz')
+    env = dict(os.environ, XDG_CONFIG_HOME=str(folder / 'config'), GTK_A11Y='none',
+               XDG_STATE_HOME=str(folder / 'state'), G_DEBUG='fatal-criticals',
+               GSK_RENDERER='cairo', CC_TEST_INSPECTOR='1')
+    for args in [('init', project, 'Inspector'), ('scan', project, folder / 'source.cci',
+                                                  source, 'A', '')]:
+        subprocess.run((binaries / 'ccurate', *args), cwd=folder, env=env, check=True, timeout=30)
+    subprocess.run((binaries / 'desktop-jobs', project), cwd=folder, env=env,
+                   check=True, timeout=desktop_timeout(60))
+
+
 def issue_case(folder, binaries):
     from shutil import copy2
 
@@ -179,7 +201,7 @@ def issue_case(folder, binaries):
     names = [f'file-{i:03d}' for i in range(129)] + ['file-129%\t' + raw]
     env = dict(os.environ, XDG_CONFIG_HOME=str(folder / 'config'), GTK_A11Y='none',
                XDG_STATE_HOME=str(folder / 'state'), G_DEBUG='fatal-criticals',
-               GSK_RENDERER='cairo', CC_TEST_ORIGINAL=names[-1])
+               GSK_RENDERER='cairo', CC_TEST_ORIGINAL=names[-1], CC_TEST_PORTABLE="1")
 
     def command(*args):
         return subprocess.check_output((binaries / 'ccurate', *args), cwd=folder, env=env,
@@ -503,6 +525,8 @@ if __name__ == '__main__':
             contributor_case(Path(tmp), Path(sys.argv[1]).resolve())
         with tempfile.TemporaryDirectory(prefix='ccurate-folders-') as tmp:
             browsing_case(Path(tmp), Path(sys.argv[1]).resolve())
+        with tempfile.TemporaryDirectory(prefix='ccurate-inspector-') as tmp:
+            inspector_case(Path(tmp), Path(sys.argv[1]).resolve())
         with tempfile.TemporaryDirectory(prefix='ccurate-issues-') as tmp:
             issue_case(Path(tmp), Path(sys.argv[1]).resolve())
         with tempfile.TemporaryDirectory(prefix='ccurate-gtk-') as tmp:
