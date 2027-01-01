@@ -863,7 +863,11 @@ int main(void)
 {
     char temp[] = "/tmp/ccurate-session-XXXXXX";
     check(mkdtemp(temp) && !chdir(temp));
-    check(!setenv("XDG_STATE_HOME", temp, 1));
+    /* macOS routes /tmp through a symlink. The private journal opens
+     * each directory component with O_NOFOLLOW. Use the actual directory. */
+    char *state_home = realpath(".", NULL);
+    check(state_home && !setenv("XDG_STATE_HOME", state_home, 1));
+    free(state_home);
     test_job_history();
     test_wide_sets();
     test_simultaneous_scans();
