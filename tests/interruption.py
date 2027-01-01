@@ -34,7 +34,12 @@ struct dirent64 *__wrap_readdir64(DIR *dir)
 {
     static unsigned seen;
     struct dirent64 *item = __real_readdir64(dir);
-    if (getenv("CC_TEST_SCAN_LISTING") && item && item->d_name[0] != '.' && ++seen == 2) {
+    const char *fault = getenv("CC_TEST_SCAN_LISTING");
+    if (fault && item && item->d_name[0] != '.' && ++seen == 2) {
+        if (!strcmp(fault, "cancel")) {
+            raise(SIGINT);
+            return item;
+        }
         errno = EIO;
         return NULL;
     }
@@ -191,8 +196,13 @@ def interrupted_scan(tool):
             assert proc.returncode == code and b'runtime error:' not in proc.stderr, proc
             if code:
                 assert before == [Path(file).read_bytes() for file in ('source.ccs', 'session')]
+            return proc.stderr
 
-        refresh('CC_TEST_SCAN_LISTING', 'error', 1)
+        cancelled = refresh('CC_TEST_SCAN_LISTING', 'cancel', 1)
+        assert b'Scan cancelled while listing source root' in cancelled, cancelled
+        failed = refresh('CC_TEST_SCAN_LISTING', 'error', 1)
+        assert b'Incomplete directory listing at source root: ' in failed, failed
+        assert b'cancelled' not in failed and not list(Path().glob('source.ccs.new.*'))
         refresh('CC_TEST_SCAN_ATTR', 'disconnect', 1)
         Path('source').rmdir()
         Path('removed').rename('source')
@@ -217,10 +227,45 @@ def interrupted_scan(tool):
     print('Interrupted source listing, replaced root and independently denied metadata passed')
 
 
-def limited_write():
+def limited_write(limit=1024 * 1024):
     # Ask the kernel to fail the oversized write instead of delivering SIGXFSZ.
     signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-    resource.setrlimit(resource.RLIMIT_FSIZE, (1024 * 1024, 1024 * 1024))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+
+
+def limited_refresh():
+    """An incomplete catalog replacement cannot invalidate the previous approval."""
+    Path('bounded/drive').mkdir(parents=True)
+    os.chdir('bounded')
+    try:
+        for i in range(1024):
+            Path(f'drive/file-{i:04d}').write_bytes(i.to_bytes(4, 'little'))
+        run('init', 'session', 'Constrained catalog replacement')
+        uid = scan('session', 'drive')
+        run('add', 'session', uid, 'file-0000', 'chosen')
+        run('approve', 'session')
+
+        def snapshot():
+            return Path('drive.ccs').read_bytes(), Path('session').read_bytes(), run('plan', 'session')
+
+        before = snapshot()
+        cap = 32768
+        assert len(before[0]) > cap
+        Path('drive/extra').write_bytes(b'extra')
+        proc = subprocess.run([binary, 'refresh', 'session', uid], capture_output=True,
+                              preexec_fn=lambda: limited_write(cap), timeout=60)
+        assert proc.returncode == 1 and proc.stderr and b'runtime error:' not in proc.stderr, proc
+        assert snapshot() == before and not list(Path().glob('drive.ccs.new.*'))
+        run('verify', 'drive.ccs')
+        run('verify', 'session')
+        run('refresh', 'session', uid)
+        after = snapshot()
+        assert after[0] != before[0] and after[2] == before[2]
+        run('verify', 'drive.ccs')
+        run('verify', 'session')
+    finally:
+        os.chdir('..')
+    print('Constrained refresh preserved the previous catalog and approval through a checked retry')
 
 
 def exercise(tool, case):
@@ -363,6 +408,7 @@ if sys.platform == 'linux':
             os.environ['XDG_STATE_HOME'] = str(Path(work, 'state'))
             wrapped = wrapped_cli()
             interrupted_scan(wrapped)
+            limited_refresh()
             for fault in ('linked', 'limited', 'metadata', 'permissions', 'bytes'):
                 exercise(wrapped, fault)
         finally:

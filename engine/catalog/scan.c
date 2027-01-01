@@ -753,15 +753,21 @@ static void listing_progress(struct scan *s, const char *name, size_t count)
     free(path);
 }
 
+static const char *listing_name(const struct scan *s)
+{
+    return *s->head->rel ? progress_path(s->head->rel) : "source root";
+}
+
 static int list_directory(struct scan *s, struct cc_error *err)
 {
     int fd = open_directory(s->root, s->head->rel, &s->head->expected);
     DIR *dir = fd < 0 ? NULL : fdopendir(fd);
     if (!dir) {
+        int failure = errno;
         if (fd >= 0) {
             close(fd);
         }
-        return cc_fail(err, "Cannot open directory %s: %s", s->head->rel, strerror(errno));
+        return cc_fail(err, "Cannot open directory %s: %s", listing_name(s), strerror(failure));
     }
     char **names = NULL;
     size_t n = 0, cap = 0;
@@ -770,11 +776,17 @@ static int list_directory(struct scan *s, struct cc_error *err)
     for (;;) {
         errno = 0;
         struct dirent *d = readdir(dir);
-        if (cc_cancelled || (!d && errno)) {
-            cc_fail(err, "Incomplete directory %s", s->head->rel);
+        if (cc_cancelled) {
+            cc_fail(err, "Scan cancelled while listing %s", listing_name(s));
             goto done;
         }
         if (!d) {
+            int failure = errno;
+            if (failure) {
+                cc_fail(err, "Incomplete directory listing at %s: %s", listing_name(s),
+                        strerror(failure));
+                goto done;
+            }
             break;
         }
         if (!strcmp(d->d_name, ".") || !strcmp(d->d_name, "..")) {
@@ -810,11 +822,11 @@ static int list_directory(struct scan *s, struct cc_error *err)
     }
     for (size_t i = 0; i < n; ++i) {
         if (i && !strcmp(names[i], names[i - 1])) {
-            cc_fail(err, "Unstable directory %s", s->head->rel);
+            cc_fail(err, "Unstable directory %s", listing_name(s));
             goto done;
         }
         if (cc_cancelled) {
-            cc_fail(err, "Directory check cancelled");
+            cc_fail(err, "Directory check cancelled at %s", listing_name(s));
             goto done;
         }
         if (s->check ? check_child(s, fd, names[i], err) : observe(s, fd, names[i], err)) {
@@ -822,7 +834,7 @@ static int list_directory(struct scan *s, struct cc_error *err)
         }
     }
     if (fstat(fd, &cur) || !cc_stat_unchanged(&cur, &s->head->expected)) {
-        cc_fail(err, "Directory changed during listing: %s", s->head->rel);
+        cc_fail(err, "Directory changed during listing: %s", listing_name(s));
         goto done;
     }
     rc = 0;

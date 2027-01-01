@@ -4,6 +4,7 @@ from pathlib import Path
 import struct
 import subprocess
 import tempfile
+import time
 import zipfile
 import zlib
 
@@ -234,3 +235,38 @@ with tempfile.TemporaryDirectory() as work:
         assert run('scope', 'session', '--analysis', tool, uid, '').startswith('manual\t1200\t')
     assert before == [Path(name).read_bytes() for name in ('session', 'manual.ccs')]
     print('Both manual tools stop, require fresh reviews and resume at complete item boundaries')
+
+
+def measure_manual():
+    """Time both explicitly requested tools separately from normal indexing."""
+    Path('gallery').mkdir()
+    for i in range(128):
+        ext = 'jpg' if i % 16 == 0 else 'png'
+        Path(f'gallery/{i:03d}.{ext}').write_bytes(png(64 + i))
+    timings = {name: [] for name in ('scan', 'similarity', 'quality')}
+    for i in range(5):
+        project, catalog = f'set-{i}.ccp', f'set-{i}.cci'
+        run('init', project, 'Separate manual tools')
+        start = time.monotonic()
+        uid = run('scan', project, catalog, 'gallery', 'Gallery', '')
+        timings['scan'].append(time.monotonic() - start)
+        files = [Path(project), Path(catalog)]
+        before = [f.read_bytes() for f in files]
+        order = ('quality', 'similarity') if i % 2 else ('similarity', 'quality')
+        for tool in order:
+            scope = run('scope', project, '--analysis', tool, uid, '').split('\t')
+            assert scope[:2] == ['manual', '128'], scope
+            start = time.monotonic()
+            result = run(tool, project, '--review', scope[-1], uid, '')
+            timings[tool].append(time.monotonic() - start)
+            findings = 8128 if tool == 'similarity' else 8
+            assert f'examined\t128\tfindings\t{findings}\tskipped\t0' in result
+            assert before == [f.read_bytes() for f in files]
+    for name, samples in timings.items():
+        print(f'{name} median of five runs {1000 * sorted(samples)[2]:.2f} ms')
+
+
+if os.environ.get('CC_BENCH_MANUAL') == '1':
+    with tempfile.TemporaryDirectory() as work:
+        os.chdir(work)
+        measure_manual()

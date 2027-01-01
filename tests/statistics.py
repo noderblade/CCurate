@@ -154,4 +154,3 @@ with tempfile.TemporaryDirectory() as temp:
             assert len(hits) == 2
 
 print('Scoped statistics, overlapping marks, contribution pages, file and archive evidence passed.')
-

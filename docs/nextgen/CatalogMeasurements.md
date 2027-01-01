@@ -192,6 +192,18 @@ CC_BENCH_PLAN=50000 out/session-test
 CC_BENCH_PLAN=250000 out/session-test
 ~~~
 
+### Half a million planned files
+
+A subsequent run with `CC_BENCH_PLAN=500000` at [f7b7da3](https://github.com/noderblade/CCurate/commit/f7b7da314e4cd1751546f10ab0f1b39a9d49647b) used 500,000 actual four-byte files on tmpfs with other tests sharing the host. The fixture scanned the files, renamed the source directory to take it offline and checked identical root listings for each pair of query modes. It then cleaned up its own files. Peak resident memory of the test process was 141,760 KiB. File data, filesystem cache and scratch storage are separate.
+
+| State | Project bytes | Reload, median | Shared project, median |
+| --- | ---: | ---: | ---: |
+| Empty | 372 | 0.058 ms | 0.052 ms |
+| Draft | 57,300,506 | 593.906 ms | 0.053 ms |
+| Approved | 83,800,645 | 925.751 ms | 0.058 ms |
+
+The root has one folder with all files beneath it. The numbers isolate the cost of loading project state for a repeated in-process request. They exclude GTK painting, the initial project open, approval and navigation through the half-million siblings.
+
 ## Project revision 3 integration run
 
 The Linux x86-64 build from `e10c7d8` ran `make bench SCALE=17000000 SOURCES=10` with GCC and optimization level 2 on 31 December 2026. Other tests ran concurrently. The fixture generated records directly on tmpfs and created one CCC2 file.

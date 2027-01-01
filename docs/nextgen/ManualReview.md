@@ -47,3 +47,15 @@ ccurate similarity project.ccp --review "$TOKEN" --resume "$CHECKPOINT" "$A" Pho
 ```
 
 The resumed CLI stream contains only new findings and a cumulative summary. Keep the completed prefix separately if you need both parts. The desktop handles this automatically after an explicit resume. Run `make check-media` separately from concurrent scans to exercise the exclusion and continuation tests.
+
+## Separate timing of manual tools
+
+Run `CC_BENCH_MANUAL=1 make check-media` to append an isolated timing trial. The trial creates 128 distinct grayscale PNG files, deliberately giving eight files a JPEG extension. Each of five projects gets a normal scan with full content checksums, followed by separate scope reviews and explicit launches of each manual tool. The order alternates. The elapsed time includes process startup and reading the output. Scope review is outside the timed interval. The test compares the project and source catalog byte for byte after each tool.
+
+| Operation | Median elapsed time | Expected result |
+| --- | ---: | --- |
+| Ordinary scan | 21.50 ms | 128 files available for review |
+| Similarity | 361.16 ms | 8,128 candidate pairs and zero skipped inputs |
+| Metadata quality | 128.62 ms | Eight findings and zero skipped inputs |
+
+These are five-run medians from a shared Linux development host with temporary storage in memory. The images are small, closely related gradients. Natural photos, video decoding, document rendering and storage latency produce different costs. Findings cannot grant approval or change a placement.
