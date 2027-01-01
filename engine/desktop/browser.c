@@ -1414,6 +1414,9 @@ void show_locations_hint(struct desk *d, GtkWidget *button, char **lines)
         g_autofree char *name = display_path(s[label]);
         gboolean selected = !g_strcmp0(entry[1], g_object_get_data(G_OBJECT(button), "uuid")) &&
                             !g_strcmp0(entry[2], g_object_get_data(G_OBJECT(button), "path"));
+        if (!selected && !g_object_get_data(G_OBJECT(button), "other-location"))
+            g_object_set_data_full(G_OBJECT(button), "other-location",
+                                   g_strdup_printf("%s / %s", name, path), g_free);
         g_string_append_printf(text, "\n%s    /    %s    ·    %s", name, path,
                                selected ? "Indexed original" : "Identical catalog bytes");
         shown++;
@@ -1425,6 +1428,56 @@ void show_locations_hint(struct desk *d, GtkWidget *button, char **lines)
                                       : "\nOutside the plan. Archive status unchecked.");
     gtk_widget_set_tooltip_text(button, text->str);
     gtk_widget_trigger_tooltip_query(button);
+}
+
+/* At high magnification a digest alone can span several screens. Limit
+ * the transient hint to three lines, including a location when available.
+ * The keyboard inspector retains the complete recorded facts. */
+static gboolean compact_hint(GtkWidget *widget, int x, int y, gboolean keyboard,
+                             GtkTooltip *tooltip, gpointer data)
+{
+    (void)x;
+    (void)y;
+    (void)keyboard;
+    struct page *p = data;
+    GtkRoot *window = gtk_widget_get_root(widget);
+    if (!window || p->desk->scale < 150)
+        return FALSE;
+    GtkWidget *parent = gtk_widget_get_parent(widget);
+    if (GTK_IS_BUTTON(widget))
+        parent = gtk_widget_get_parent(parent);
+    struct list_row *item = g_object_get_data(G_OBJECT(parent), "row");
+    if (!item)
+        return FALSE;
+    int width = gtk_widget_get_width(GTK_WIDGET(window));
+    int columns = CLAMP((int)(width * 7 / p->desk->scale), 8, 64);
+    g_auto(GStrv) sources = NULL;
+    g_autofree char *summary = NULL;
+    const char *lines[3] = {NULL};
+    if (widget == item->cells[4]) {
+        sources = g_strsplit(gtk_widget_get_tooltip_text(widget), "\n", 4);
+        for (int i = 0; i < 3 && sources[i]; ++i)
+            lines[i] = sources[i];
+    } else {
+        GtkWidget *button = g_object_get_data(G_OBJECT(parent), "name-button");
+        lines[0] = gtk_button_get_label(GTK_BUTTON(button));
+        summary = g_strdup_printf("%s · %s", gtk_label_get_text(GTK_LABEL(item->cells[2])),
+                                   gtk_label_get_text(GTK_LABEL(item->cells[6])));
+        lines[1] = summary;
+        lines[2] = g_object_get_data(G_OBJECT(button), "other-location");
+        if (!lines[2])
+            lines[2] = gtk_label_get_text(GTK_LABEL(item->cells[p->type == files ? 1 : 7]));
+    }
+    GtkWidget *box = column(NULL, 1);
+    for (int i = 0; i < 3 && lines[i]; ++i) {
+        GtkWidget *line = put(box, gtk_label_new(lines[i]), NULL);
+        gtk_label_set_xalign(GTK_LABEL(line), 0);
+        gtk_label_set_single_line_mode(GTK_LABEL(line), TRUE);
+        gtk_label_set_max_width_chars(GTK_LABEL(line), columns);
+        gtk_label_set_ellipsize(GTK_LABEL(line), PANGO_ELLIPSIZE_MIDDLE);
+    }
+    gtk_tooltip_set_custom(tooltip, box);
+    return TRUE;
 }
 
 static GtkWidget *file_row(struct page *p, int index)
@@ -2338,6 +2391,15 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
                                      : valid || folder ? "Outside"
                                                        : "—");
         }
+        /* Column IDs persist across layouts. GTK displays the insertion order,
+         * which places the Files date before Status and the Find date after it. */
+        if (!is_find) {
+            item->dates[0] = entry->modified;
+            item->dates[1] = entry->created;
+            g_autofree char *stamp =
+                date_text(item->dates[!!p->show_created], p->show_created, FALSE);
+            item->cells[1] = caption(line_box, "mono", "%s", stamp);
+        }
         item->cells[6] = cc_file_status(p, line_box, entry->kind, entry->verified, empty,
                                        entry->incomplete);
         if (is_find) {
@@ -2348,15 +2410,8 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
                 g_strdup_printf("%s    /    %s\nModified    %s", s[label], name, stamp);
             cc_initial_tooltip(b, tip);
             cc_initial_tooltip(item->cells[7], tip);
-        }
-        if (!is_find) {
-            item->dates[0] = entry->modified;
-            item->dates[1] = entry->created;
-            g_autofree char *stamp =
-                date_text(item->dates[!!p->show_created], p->show_created, FALSE);
-            item->cells[1] = caption(line_box, "mono", "%s", stamp);
+        } else
             item->cells[7] = caption(line_box, "mono", "%04o", entry->mode & 07777);
-        }
         for (int j = 0; j < file_column_count; j++) {
             if (item->cells[j]) {
                 gtk_widget_set_size_request(item->cells[j], column_pixels(p, j), -1);
@@ -2371,11 +2426,13 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
             if (entry->verified)
                 cc_hex(entry->key.sha512, 64, hash);
             g_autofree char *details = g_strdup_printf(
-                "%s\n%" G_GUINT64_FORMAT " paths on %" G_GUINT64_FORMAT " sources    ·    "
-                "%" G_GUINT64_FORMAT " bytes\nModified    %s\nCreated     %s\n"
+                "%s\n%" G_GUINT64_FORMAT " %s on %" G_GUINT64_FORMAT " %s    ·    "
+                "%" G_GUINT64_FORMAT " %s\nModified    %s\nCreated     %s\n"
                 "Mode    %04o    ·    UID    %u    ·    GID    %u\n"
                 "Extended metadata    %s\nSHA-512    %.64s%s%s",
-                name, (guint64)entry->paths, (guint64)entry->sources, (guint64)entry->key.size,
+                name, (guint64)entry->paths, entry->paths == 1 ? "path" : "paths",
+                (guint64)entry->sources, entry->sources == 1 ? "source" : "sources",
+                (guint64)entry->key.size, entry->key.size == 1 ? "byte" : "bytes",
                 modified, created, entry->mode & 07777, entry->uid, entry->gid,
                 entry->incomplete ? "partial" : "complete", hash, entry->verified ? "\n" : "",
                 entry->verified ? hash + 64 : "");
@@ -2385,6 +2442,10 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
         }
         if (!folder && !empty && entry->paths > 1)
             g_signal_connect(b, "query-tooltip", G_CALLBACK(request_hint), d);
+        g_signal_connect(b, "query-tooltip", G_CALLBACK(compact_hint), p);
+        g_signal_connect(item->cells[1], "query-tooltip", G_CALLBACK(compact_hint), p);
+        g_signal_connect(item->cells[4], "query-tooltip", G_CALLBACK(compact_hint), p);
+        g_signal_connect(item->cells[7], "query-tooltip", G_CALLBACK(compact_hint), p);
         if (!g_strcmp0(p->selection, path) && !g_strcmp0(id, p->selection_id)) {
             selected_button = b;
             gtk_widget_add_css_class(line_box, "selected");

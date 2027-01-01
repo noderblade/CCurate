@@ -120,7 +120,7 @@ The **Sources** column in Files and Find shows the count and up to three Explore
 
 In **Files** and **Find**, hover over a repeated file name to see a sample of up to six paths across available project catalogs. This lookup runs on demand and reads the catalogs only. It leaves the selection, destination and current tab alone. The total shown in the tooltip is project-wide, even when the row belongs to a comparison of selected sources.
 
-Choose a file for the full, paginated list of known locations. Select a path there to pin its indexed metadata. In a split workspace, pins stay on their selected originals and an unpinned Preview follows the current selection. Press **F3** on a file to explicitly bring up a following view. For an eligible original outside the plan, edit the suggested output name before choosing **Add this original to plan**.
+At 150% zoom and above, the hover panel is limited to three lines so it fits the workspace. A repeated name shows an alternate source and path when the lookup completes. Choose a file for the full, paginated list of known locations. Select a path there to pin its indexed metadata. In a split workspace, pins stay on their selected originals and an unpinned Preview follows the current selection. Press **F3** on a file to explicitly bring up a following view. For an eligible original outside the plan, edit the suggested output name before choosing **Add this original to plan**.
 
 In Preview and Details, **Open original** or **Ctrl+Enter** hands the live file to its default application, which may edit it. Hover over the button to see the absolute path before opening it. For an offline source, use **Locate source** to review the mount first.
 

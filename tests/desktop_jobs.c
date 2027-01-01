@@ -905,6 +905,28 @@ static void check_reports(struct page *p)
     g_assert_false(g_file_test(bad, G_FILE_TEST_EXISTS));
 }
 
+static void check_table_columns(struct page *p)
+{
+    GtkWidget *row = gtk_widget_get_first_child(p->table);
+    GtkWidget *cell = gtk_widget_get_first_child(row);
+    for (GtkWidget *h = gtk_widget_get_first_child(p->headings); h;
+         h = gtk_widget_get_next_sibling(h)) {
+        g_assert_nonnull(cell);
+        int heading_width, cell_width;
+        gtk_widget_get_size_request(h, &heading_width, NULL);
+        gtk_widget_get_size_request(cell, &cell_width, NULL);
+        g_assert_cmpint(cell_width, ==, heading_width);
+        GObject *header = g_object_get_data(G_OBJECT(h), "header");
+        int key = GPOINTER_TO_INT(g_object_get_data(header, "column"));
+        if (key == 7)
+            g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(cell)), ==, "Verified");
+        if (key == (p->type == files ? 2 : 8))
+            g_assert_nonnull(strchr(gtk_label_get_text(GTK_LABEL(cell)), ':'));
+        cell = gtk_widget_get_next_sibling(cell);
+    }
+    g_assert_null(cell);
+}
+
 static void check_search(struct desk *d)
 {
     struct page *p = show(d, search, NULL, main_group);
@@ -927,11 +949,7 @@ static void check_search(struct desk *d)
     g_assert_cmpstr(p->path, ==, "? path:\"private-\" plan:\"in\"");
     await_widget(p, "private-000", TRUE);
     await_widget(p, "Verified", FALSE);
-    GtkWidget *first_row = gtk_widget_get_first_child(p->table);
-    GtkWidget *last = gtk_widget_get_last_child(first_row);
-    GtkWidget *state = gtk_widget_get_prev_sibling(last);
-    g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(state)), ==, "Verified");
-    g_assert_nonnull(strchr(gtk_label_get_text(GTK_LABEL(last)), ':'));
+    check_table_columns(p);
     check_reports(p);
     await_widget(p, "private-000", TRUE);
     GtkWidget *all = find_widget(p->actions, "Review files on all pages", TRUE);
@@ -998,6 +1016,7 @@ static void check_search(struct desk *d)
     g_signal_emit_by_name(hit, "query-tooltip", 1, 1, FALSE, tooltip, &shown);
     while (!strstr(gtk_widget_get_tooltip_text(hit), "Secondary    /    alias"))
         pump("offline location tooltip");
+    g_assert_cmpstr(g_object_get_data(G_OBJECT(hit), "other-location"), ==, "Secondary / alias");
     g_assert_cmpuint(p->serial, ==, serial);
     g_assert_true(!p->selection || !*p->selection);
     request_locations_hint(d, await_widget(p, "alias", TRUE));
@@ -1164,6 +1183,7 @@ static void check_workspace_scale(struct page *source)
         gtk_widget_get_size_request(first, &pixels, NULL);
         g_assert_cmpint(pixels, ==, (logical_width * scales[i] + 50) / 100);
         g_assert_cmpint(source->widths[0], ==, logical_width);
+        check_table_columns(source);
         gtk_widget_measure(d->body, GTK_ORIENTATION_HORIZONTAL, -1, &width, NULL, NULL, NULL);
         gtk_widget_measure(d->body, GTK_ORIENTATION_VERTICAL, 1280, &height, NULL, NULL, NULL);
         g_assert_cmpint(width, <=, 1280);
