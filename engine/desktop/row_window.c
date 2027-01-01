@@ -12,7 +12,7 @@ struct window_rows {
     response_fn reply;
     guint64 total, wanted, anchor;
     guint length, stride, slot;
-    double seek_from, pin_end;
+    double seek_from, pin_end, restore_y;
     gboolean busy, queued, initial, failed, seeking;
 };
 
@@ -94,7 +94,18 @@ static gboolean inspect_scroll(GtkWidget *list, GdkFrameClock *clock, gpointer u
         r->pin_end = 0;
     }
     if (r->initial) {
+        /* The first allocation only spans the initial batch. Restoring
+         * earlier would clamp a visit to the end of that partial extent. */
+        if (gtk_widget_get_height(r->above) != gap_before(r)) {
+            schedule_rows(list);
+            return G_SOURCE_REMOVE;
+        }
         r->initial = FALSE;
+        if (r->restore_y >= 0) {
+            gtk_adjustment_set_value(y, r->restore_y);
+            schedule_rows(list);
+            return G_SOURCE_REMOVE;
+        }
         if (p->offset && gtk_adjustment_get_value(y) < area.origin.y - r->stride) {
             gtk_adjustment_set_value(y, area.origin.y);
             schedule_rows(list);
@@ -169,6 +180,7 @@ void cc_rows_start(struct page *p, GtkWidget *list, guint64 total, guint length,
     r->total = total;
     r->reply = reply;
     r->initial = TRUE;
+    r->restore_y = -1;
     r->args = g_strdupv(args);
     const char *verb = args[1];
     r->slot = !strcmp(verb, "directory") ? 7 : !strcmp(verb, "pair") ? 6 :
@@ -187,6 +199,14 @@ void cc_rows_start(struct page *p, GtkWidget *list, guint64 total, guint length,
                             G_CONNECT_SWAPPED);
     g_signal_connect(list, "map", G_CALLBACK(schedule_rows), NULL);
     gtk_box_insert_child_after(GTK_BOX(box), list, r->above);
+}
+
+gboolean cc_rows_restore(GtkWidget *list, double position)
+{
+    struct window_rows *r = g_object_get_data(G_OBJECT(list), "rows");
+    if (r)
+        r->restore_y = position;
+    return r != NULL;
 }
 
 /* A later request can supersede an in-flight read without replacing its

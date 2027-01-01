@@ -128,7 +128,20 @@ analysis lists. `tests/wide_comparison.py` covers both axes of a 70-source
 matrix. `tests/statistics_ui.h` covers contributors and known locations.
 The command line retains offsets and limits for scripts.
 
-### Large folder regression
+### Folder history
+
+Files lists the direct children of the open folder. The total path count
+of the source does not determine the scrollbar range. Disk Usage can
+aggregate descendants without flattening the Files view.
+
+A Linux GTK exercise used a synthetic offline tree of 17,000,000 files in
+34,187 directories. The four successive views contained 17 collections,
+10 years, 200 rolls and 500 files. Navigating back and forward restored
+the selected child, marks and the saved scroll offsets in both long lists.
+The regression in `tests/folder_scroll.h` checks the same return path
+between a parent with 460 children and an empty child folder.
+
+### Extreme single-folder regression
 
 GTK lost pixel precision when a single directory needed hundreds of millions
 of logical pixels. The desktop now reserves full height for visible and

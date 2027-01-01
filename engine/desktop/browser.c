@@ -2587,7 +2587,9 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
         folder_count(p, matches, total);
         list_marks(p);
         struct scroll_target *target = g_object_steal_data(G_OBJECT(p->header), "restore-scroll");
-        if (target)
+        if (target && cc_rows_restore(list, target->y))
+            g_free(target);
+        else if (target)
             gtk_widget_add_tick_callback(list, restore_scroll, target, g_free);
         return;
     }

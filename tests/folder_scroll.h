@@ -54,6 +54,32 @@ static void check_folder_scroll(struct desk *d)
     GtkCheckButton *mark = g_object_get_data(G_OBJECT(first_row), "mark-check");
     g_assert_true(gtk_check_button_get_active(mark));
     gtk_check_button_set_active(mark, FALSE);
+
+    /* Open an actual child beyond the first batch. History must restore
+     * the parent offset after GTK allocates the list's virtual gaps. */
+    GtkAdjustment *files_y = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(p->scroller));
+    first_paint(p->table);
+    gtk_adjustment_set_value(files_y, (gtk_adjustment_get_upper(files_y) -
+                                       gtk_adjustment_get_page_size(files_y)) / 2);
+    GtkWidget *folder = await_widget(p, "child-229", TRUE);
+    first_paint(p->table);
+    click(p, "child-229");
+    gtk_widget_grab_focus(folder);
+    first_paint(p->table);
+    double position = gtk_adjustment_get_value(files_y);
+    g_assert_cmpfloat(position, >, 0);
+    g_assert_true(browser_key(p, GDK_KEY_Return, 0));
+    await_widget(p, "This folder is empty.", FALSE);
+    g_assert_cmpstr(p->path, ==, "child-229");
+    g_assert_cmpuint(*(guint64 *)g_object_get_data(G_OBJECT(p->box), "result-count"), ==, 0);
+    history(p, FALSE);
+    await_widget(p, "child-229", TRUE);
+    for (guint frame = 0; frame < 5; frame++)
+        first_paint(p->table);
+    g_assert_cmpstr(p->path, ==, "");
+    g_assert_cmpuint(*(guint64 *)g_object_get_data(G_OBJECT(p->box), "result-count"), ==, 460);
+    g_assert_cmpstr(p->selection, ==, "child-229");
+    g_assert_cmpfloat_with_epsilon(gtk_adjustment_get_value(files_y), position, 1.);
     struct page *q = show(d, output, NULL, side_group);
     while (!find_widget(q->content, "item-001", TRUE))
         pump("first planned folder");
