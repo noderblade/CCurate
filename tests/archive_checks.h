@@ -417,6 +417,18 @@ static void check_restore(struct page *physical, const char *target_path)
     g_assert_null(g_object_get_data(page_box, "checked-target"));
     click(physical, "Check restore");
     await_widget(physical, "Write original paths", TRUE);
+    GtkCheckButton *all_names = g_object_get_data(page_box, "all-originals");
+    g_assert_false(gtk_check_button_get_active(all_names));
+    gtk_check_button_set_active(all_names, TRUE);
+    g_assert_null(g_object_get_data(page_box, "checked-target"));
+    g_assert_null(find_widget(physical->content, "Write original paths", TRUE));
+    click(physical, "Check restore");
+    await_widget(physical, "Write original paths", TRUE);
+    g_assert_nonnull(find_widget(physical->content, "All original names    /    101 files", FALSE));
+    gtk_check_button_set_active(all_names, FALSE);
+    g_assert_null(g_object_get_data(page_box, "checked-target"));
+    click(physical, "Check restore");
+    await_widget(physical, "Write original paths", TRUE);
     gtk_editable_set_text(g_object_get_data(page_box, "subtree"), "private-000");
     g_assert_null(g_object_get_data(page_box, "checked-target"));
     g_assert_null(find_widget(physical->content, "Write original paths", TRUE));

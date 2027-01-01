@@ -133,3 +133,69 @@ with tempfile.TemporaryDirectory() as work:
     run("exposure", "p", "--details", "0", "x", a, expected=1)
     assert Path("p").read_bytes() == before
     print("Every affected key available across source-loss pages without project edits")
+
+with tempfile.TemporaryDirectory() as work:
+    import fcntl
+
+    os.chdir(work)
+    for folder in ("A/chosen", "B", "C", "out"):
+        Path(folder).mkdir(parents=True)
+    for name, value in {
+        "A/chosen/saved.jpg": b"ccc", "A/alias": b"ccc", "C/backup": b"ccc",
+        "A/chosen/lost.jpg": b"ab", "B/pair": b"ab", "A/irrelevant": b"other",
+        "A/chosen/unknown": b"pending", "C/unknown": b"pending", "C/irrelevant": b"else"
+    }.items():
+        Path(name).write_bytes(value)
+    run("init", "p", "Independent population")
+    with open("A/chosen/unknown", "rb") as left, open("C/unknown", "rb") as right:
+        for fd in (left, right):
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        a, b, c = [scan("p", name) for name in "ABC"]
+    run("add", "p", a, "chosen/lost.jpg", "lost")
+    run("approve", "p")
+    first_copy("p", "out")
+    run("remove", "p", "lost")
+    run("add", "p", a, "chosen/saved.jpg", "placed/saved")
+    for folder in "ABC":
+        Path(folder).rename(folder + ".offline")
+
+    def snapshot():
+        return [Path(name).read_bytes() for name in ("p", "A.ccs", "B.ccs", "C.ccs",
+                                                    "out/.ccurate/archive.ccr")]
+
+    def simulation(*scope, focus="-", path="", verify=False, expected=0):
+        evidence = ["--verify", "out"] if verify else []
+        report = run("exposure", "p", *evidence, "--details", "0", "999", a, b,
+                     "--scope", focus, path, "all", *scope, expected=expected)
+        records = [line.split("\t") for line in report.splitlines()]
+        detail = [r for r in records if r[0] == "affected"]
+        summary = totals([r for r in records if r[0] != "affected"])
+        return summary, detail
+
+    initial = snapshot()
+    assert simulation("project")[0] == totals(rows("exposure", "p", a, b))
+    assert simulation("source", focus=b)[0]["lost"] == (1, 2)
+    assert simulation("source", focus=c)[0]["unverified"] == (0, 1)
+    assert simulation("source", focus=c)[1][0][4:6] == [c, "backup"]
+    summary, detail = simulation("source", focus=a, path="chosen", verify=True)
+    assert summary == {"total": (2, 5), "lost": (1, 2), "reduced": (1, 3), "unaffected": (0, 0),
+                       "planned-lost": (0, 0), "lost-after-plan": (1, 2), "verified-lost": (1, 2),
+                       "lost-after-verified": (0, 0), "unverified": (1, 0)}, summary
+    assert {r[5]: (r[1], r[4], *r[6:]) for r in detail} == {
+        "chosen/saved.jpg": ("reduced", a, "planned", "uncovered"),
+        "chosen/lost.jpg": ("lost", a, "outside", "verified")}
+    for scope in (("selection", a, "chosen", b, "pair"),
+                  ("matches", "--except", "1", f"{a}:irrelevant", "directory", a, "", "", "all"),
+                  ("matches", "--except", "1", f"{a}:chosen/unknown", "search", "? path:chosen"),
+                  ("search", "? ext:jpg"), ("--bucket", "extension", ".jpg", "project")):
+        results, affected = simulation(*scope)
+        assert results["total"] == (2, 5) and results["lost"] == (1, 2)
+        assert len(affected) == 2 and all(r[7] == "unknown" for r in affected)
+    assert simulation("plan", path="placed")[0]["reduced"] == (1, 3)
+    assert simulation("plan")[0]["lost"] == (0, 0)
+    simulation("matches", "--except", "1", f"{a}:irrelevant", "search", "? path:chosen",
+               expected=1)
+    simulation("source", focus="missing", expected=1)
+    simulation("bad", expected=1)
+    assert snapshot() == initial
+    print("Source-loss populations, exact evidence, exceptions and unchanged offline inputs passed")

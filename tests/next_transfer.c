@@ -528,6 +528,31 @@ static void migration(char *uuid)
     free(text);
 }
 
+static void recorded_issue(struct cc_placement *plan)
+{
+    check(!rename("target/photos/selected", "held"));
+    for (size_t skip = 0; skip < 2; ++skip) {
+        char *report = NULL;
+        size_t length = 0;
+        struct cc_job job = {.issues = open_memstream(&report, &length), .output = tmpfile()};
+        check(job.issues && job.output);
+        cc_active_job = &job;
+        check(cc_preflight("target", plan + skip, 3 - skip, &error) < 0);
+        cc_active_job = NULL;
+        check(!fclose(job.issues) && !fclose(job.output));
+        check(strstr(report, "issue\tpreflight\tphotos/selected\tRecorded output is missing"));
+        if (!skip) {
+            check(strstr(report, plan->origins[0].uuid));
+            check(strstr(report, "\tpicture\trecorded\t\n"));
+        } else {
+            /* The same entry is no longer part of the current plan. */
+            check(!strstr(report, "\trecorded\t"));
+        }
+        free(report);
+    }
+    check(!rename("held", "target/photos/selected"));
+}
+
 int main(void)
 {
     char temp[] = "/tmp/ccurate-transfer-XXXXXX";
@@ -605,6 +630,7 @@ int main(void)
     /* Candidate B has valid bytes but synthetic timestamps in its approved
      * metadata. Both changed reads must reach source reconciliation. */
     check(candidates[0].observed_change && candidates[1].observed_change);
+    recorded_issue(plan);
     check(!cc_archive_verify("target", true, &error));
     check(!cc_execute("target", plan, 3, &error));
     struct stat s;
@@ -636,7 +662,8 @@ int main(void)
     check(!cc_restore_check("target", a, "restore", &error));
     check(access("restore/alias", F_OK));
     check(!cc_restore("target", a, "restore", &error));
-    check(!stat("restore/alias", &s) && (s.st_mode & 0777) == 0644);
+    /* The ledger still has alias, but the retained tree excludes that rejection. */
+    check(stat("restore/alias", &s) && errno == ENOENT);
     check(!stat("restore/picture", &s) && (s.st_mode & 0777) == 0640);
     check(!stat("restore/zero", &s) && !s.st_size);
     check(!stat("restore/empty", &s) && S_ISDIR(s.st_mode));

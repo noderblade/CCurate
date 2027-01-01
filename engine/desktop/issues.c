@@ -1,9 +1,23 @@
 #include "issues.h"
+#include "ui.h"
+
+/* A preview or replacement menu can outlive a project refresh. Only the
+ * revision that produced these controls may request or confirm an edit. */
+gboolean cc_issue_current(struct page *p, GtkWidget *control)
+{
+    for (GtkWidget *w = control; w && w != p->box; w = gtk_widget_get_parent(w)) {
+        const char *revision = g_object_get_data(G_OBJECT(w), "checked-revision");
+        if (revision && strcmp(revision, p->desk->snapshot)) {
+            message(p->desk, "The plan changed. Run the check again before editing.");
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
 
 #ifdef G_OS_UNIX
 #include "ccurate/project.h"
 #include "path_check.h"
-#include "ui.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <glib/gstdio.h>
@@ -33,47 +47,21 @@ static void release(gpointer data)
     g_free(a);
 }
 
-static gboolean export_issues(struct issue_panel *a)
-{
-    g_autofree char *path = cc_canonical(a->export_path);
-    if (!path || !cc_separate_destination(a->roots, path, FALSE))
-        return FALSE;
-    g_autofree char *dir = g_path_get_dirname(path);
-    g_autofree char *tmp = g_build_filename(dir, ".ccurate-issues-XXXXXX", NULL);
-    int fd = g_mkstemp_full(tmp, O_WRONLY | O_CLOEXEC, 0600);
-    if (fd < 0)
-        return FALSE;
-    FILE *out = fdopen(fd, "wb");
-    gboolean ok = out && !fseeko(a->stream, 0, SEEK_SET);
-    char bytes[65536];
-    while (ok) {
-        size_t n = fread(bytes, 1, sizeof(bytes), a->stream);
-        if (!n)
-            break;
-        ok = fwrite(bytes, 1, n, out) == n;
-    }
-    ok = ok && !ferror(a->stream) && !fflush(out) && !fsync(fd);
-    if (out ? fclose(out) : close(fd))
-        ok = FALSE;
-    ok = ok && !link(tmp, path);
-    unlink(tmp);
-    return ok;
-}
-
 static void read_issues(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
 {
     (void)source;
     (void)cancel;
     struct issue_panel *a = data;
     if (a->export_path) {
-        if (export_issues(a))
+        /* Only the first four fields are public. Keep source and proposal context private. */
+        if (cc_export_tsv(a->stream, a->roots, a->export_path, NULL, 4))
             g_task_return_boolean(task, TRUE);
         else
             g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED,
                                     "Choose a new file outside source and archive folders.");
         return;
     }
-    g_autoptr(GPtrArray) rows = g_ptr_array_new_with_free_func(g_free);
+    g_autoptr(GPtrArray) rows = g_ptr_array_new_with_free_func((GDestroyNotify)g_strfreev);
     gboolean ok = !fseeko(a->stream, g_array_index(a->pages, off_t, a->page), SEEK_SET);
     g_autofree char *line = NULL;
     size_t cap = 0;
@@ -83,7 +71,8 @@ static void read_issues(GTask *task, gpointer source, gpointer data, GCancellabl
             ok = feof(a->stream) && !ferror(a->stream);
             break;
         }
-        g_strchomp(line);
+        /* A trailing tab is a real empty proposal field. */
+        line[strcspn(line, "\n")] = 0;
         g_auto(GStrv) item = fields(line, 4);
         if (!item || at < 0) {
             ok = FALSE;
@@ -102,7 +91,9 @@ static void read_issues(GTask *task, gpointer source, gpointer data, GCancellabl
                 g_array_append_val(a->pages, at);
             break;
         }
-        g_ptr_array_add(rows, g_steal_pointer(&text));
+        g_free(item[0]);
+        item[0] = g_steal_pointer(&text);
+        g_ptr_array_add(rows, g_steal_pointer(&item));
     }
     if (ok)
         g_task_return_pointer(task, g_steal_pointer(&rows), (GDestroyNotify)g_ptr_array_unref);
@@ -135,10 +126,23 @@ static void finished(GObject *panel, GAsyncResult *result, gpointer data)
     gtk_widget_set_sensitive(a->next, a->page + 1 < a->pages->len);
     g_autofree char *count = g_strdup_printf("Page %u    /    %u issues", a->page + 1, rows->len);
     gtk_label_set_text(GTK_LABEL(a->status), rows->len ? count : "No matching issues.");
+    /* Resolve the owning page only after the asynchronous read. A closed
+     * tab has no ancestor page, even if the task still holds the panel. */
+    struct page *p = NULL;
+    for (GtkWidget *w = GTK_WIDGET(panel); w && !p; w = gtk_widget_get_parent(w))
+        p = g_object_get_data(G_OBJECT(w), "page");
     for (guint i = 0; i < rows->len; ++i) {
-        GtkWidget *item_label = caption(a->rows, "mono", "%s", (char *)rows->pdata[i]);
+        char **item = rows->pdata[i];
+        GtkWidget *item_label = caption(a->rows, "mono", "%s", item[0]);
         gtk_label_set_selectable(GTK_LABEL(item_label), TRUE);
-        gtk_widget_set_tooltip_text(item_label, rows->pdata[i]);
+        gtk_widget_set_tooltip_text(item_label, item[0]);
+        if (p && g_strv_length(item) == 8) {
+            if (!cc_issue_current(p, a->rows)) {
+                caption(a->rows, "gold", "The plan changed. Run the check again.");
+                break;
+            }
+            cc_issue_actions(p, a->rows, item);
+        }
     }
 }
 
@@ -199,6 +203,8 @@ void cc_issue_list(struct page *p, GtkWidget *parent)
         a->roots[n + 1] = NULL;
     }
     g_object_set_data_full(G_OBJECT(panel), "list", a, release);
+    g_object_set_data_full(G_OBJECT(panel), "checked-revision",
+                           g_object_steal_data(G_OBJECT(p->box), "issue-revision"), g_free);
     caption(panel, "strong", "Issues from this check");
     a->controls = column(panel, 4);
     GtkWidget *nav = row(a->controls, 6);

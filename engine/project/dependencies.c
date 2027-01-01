@@ -84,16 +84,17 @@ int cc_check_selections(struct cc_project *p, void (*escaped)(const char *), str
                 cc_fail(err, "Approval review cancelled");
                 goto done;
             }
-            cc_issue("validation", a->dest, problem.message);
-            if (v.bad++ < 100) {
+            const char *kind = a->kind == CC_FILE && a->key.size ? "file" : "other";
+            cc_plan_issue("validation", a->dest, problem.message, p->sources[a->source].uuid,
+                          a->path, kind, NULL);
+            if (cc_issue_preview(++v.bad)) {
                 fputs("invalid\t", cc_output());
                 escaped(a->dest);
                 fprintf(cc_output(), "\t%s\t", p->sources[a->source].uuid);
                 escaped(a->path);
                 fputc('\t', cc_output());
                 escaped(problem.message);
-                fprintf(cc_output(), "\t%s\n",
-                        a->kind == CC_FILE && a->key.size ? "file" : "other");
+                fprintf(cc_output(), "\t%s\n", kind);
             }
             continue;
         }
@@ -114,7 +115,7 @@ int cc_check_selections(struct cc_project *p, void (*escaped)(const char *), str
                     s->available, p->sources[i].online ? "bound" : "offline");
         }
     }
-    rc = v.bad ? cc_fail(err, "%" PRIu64 " plan entries require review. Showing up to 100",
+    rc = v.bad ? cc_fail(err, "%" PRIu64 " plan entries require review",
                           (uint64_t)v.bad)
                : 0;
 done:

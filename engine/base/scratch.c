@@ -1,5 +1,6 @@
 #include "ccurate/scratch.h"
 
+#include <errno.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,11 +27,15 @@ static void *spill(struct cc_scratch *s, size_t bytes)
     int fd = fileno(f);
     size_t start = s->file ? s->bytes : 0;
     void *base = MAP_FAILED;
-    if (!posix_fallocate(fd, (off_t)start, (off_t)(bytes - start)))
+    int failure = posix_fallocate(fd, (off_t)start, (off_t)(bytes - start));
+    if (!failure)
         base = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (base == MAP_FAILED) {
+        if (!failure)
+            failure = errno;
         if (!s->file)
             fclose(f);
+        errno = failure;
         return NULL;
     }
     if (s->file)
@@ -46,8 +51,10 @@ static void *spill(struct cc_scratch *s, size_t bytes)
 
 void *cc_scratch_grow(struct cc_scratch *s, size_t count, size_t unit)
 {
-    if (!unit || !count || count > SIZE_MAX / unit)
+    if (!unit || !count || count > SIZE_MAX / unit) {
+        errno = EINVAL;
         return NULL;
+    }
     size_t bytes = count * unit;
     if (bytes <= s->bytes)
         return s->data;

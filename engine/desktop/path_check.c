@@ -3,6 +3,10 @@
 #include "ui.h"
 #include <errno.h>
 #include <glib/gstdio.h>
+#ifdef G_OS_UNIX
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 /* A dialog can outlive a tab. Keep only strings on the read side of the
  * request, and only act if the original form is still accepting this check. */
@@ -65,6 +69,45 @@ gboolean cc_separate_destination(char **roots, const char *path, gboolean tree)
     return FALSE;
 #endif
 }
+
+#ifdef G_OS_UNIX
+/* Publish only complete, private snapshots. If columns is nonzero strip
+ * fields beyond the public schema without decoding any path. */
+gboolean cc_export_tsv(FILE *stream, char **roots, const char *destination, const char *header,
+                       guint columns)
+{
+    g_autofree char *path = cc_canonical(destination);
+    if (!path || !cc_separate_destination(roots, path, FALSE))
+        return FALSE;
+    g_autofree char *dir = g_path_get_dirname(path);
+    g_autofree char *tmp = g_build_filename(dir, ".ccurate-report-XXXXXX", NULL);
+    int fd = g_mkstemp_full(tmp, O_WRONLY | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return FALSE;
+    FILE *out = fdopen(fd, "wb");
+    gboolean ok = out && !fseeko(stream, 0, SEEK_SET);
+    if (ok && header)
+        ok = fputs(header, out) >= 0;
+    g_autofree char *line = NULL;
+    size_t cap = 0;
+    while (ok && getline(&line, &cap, stream) >= 0) {
+        char *end = columns ? line : NULL;
+        for (guint i = 0; i < columns && end; ++i)
+            end = strchr(end + 1, '\t');
+        if (end) {
+            *end++ = '\n';
+            *end = 0;
+        }
+        ok = fputs(line, out) >= 0;
+    }
+    ok = ok && feof(stream) && !ferror(stream) && !fflush(out) && !fsync(fd);
+    if (out ? fclose(out) : close(fd))
+        ok = FALSE;
+    ok = ok && !link(tmp, path);
+    unlink(tmp);
+    return ok;
+}
+#endif
 
 static void free_probe(gpointer data)
 {

@@ -253,13 +253,24 @@ static void field(const char *text)
 /* Collect independent path conflicts only after the inventory is complete.
  * A failed structural, identity or integrity check still stops immediately. */
 static void blocker(size_t *count, const char *path, const struct cc_error *problem,
+                    const struct cc_placement *item, bool recorded, const char *proposal,
                     struct cc_error *err)
 {
-    cc_issue("preflight", path, problem->message);
+    if (item) {
+        const struct cc_origin *origin = item->count ? item->origins : NULL;
+        const struct cc_entry *e = &item->origins->entry;
+        const char *kind = e->kind == CC_FILE && e->key.size ? "file" : "other";
+        cc_plan_issue("preflight", path, problem->message, origin ? origin->uuid : NULL,
+                      origin ? e->path : NULL, recorded ? "recorded" : kind, proposal);
+    } else {
+        /* Inventory duplicates and old ledger operations need not belong
+         * to this plan, even when a new placement has the same name. */
+        cc_issue("preflight", path, problem->message);
+    }
     if (!(*count)++) {
         cc_fail(err, "%s", problem->message);
     }
-    if (cc_active_job && *count <= 100) {
+    if (cc_active_job && cc_issue_preview(*count)) {
         fputs("blocked\t", cc_output());
         field(path);
         fputc('\t', cc_output());
@@ -315,13 +326,18 @@ static int check_path(struct cc_book *book, const struct cc_placement *p,
             /* Only one unambiguous live match can be offered for a plan edit.
              * A ledger operation is immutable. A suggestion must never turn
              * into a successful preflight or authorize a different output. */
-            if (proposal && cc_safe_dest(found) &&
-                (match == inv->files || compare_file(match - 1, match)) &&
-                (match + 1 == inv->files + inv->count || compare_file(match, match + 1))) {
+            if (proposal) {
+                if (!cc_safe_dest(found))
+                    return cc_fail(err, "Existing match has an unsafe output path: %s", found);
+                if ((match != inv->files && !compare_file(match - 1, match)) ||
+                    (match + 1 != inv->files + inv->count && !compare_file(match, match + 1)))
+                    return cc_fail(err, "Multiple existing files match these bytes. "
+                                        "Resolve the duplicates before choosing a location.");
                 struct cc_error evidence = {0};
-                if (current_file(book->root, found, e, match, NULL, &evidence)) {
-                    *proposal = found;
-                }
+                if (!current_file(book->root, found, e, match, NULL, &evidence))
+                    return cc_fail(err, "Existing bytes match but identity or selected metadata "
+                                        "could not be confirmed at %s", found);
+                *proposal = found;
             }
             return cc_fail(err, "Target already contains these bytes at %s", found);
         }
@@ -329,7 +345,10 @@ static int check_path(struct cc_book *book, const struct cc_placement *p,
     struct cc_parent parent;
     struct stat s;
     gid_t group;
-    int rc = cc_restore_parent(book->root, p->dest, &parent, &group);
+    struct cc_error naming = {0};
+    int rc = cc_restore_parent(book->root, p->dest, &parent, &group, &naming);
+    if (rc < 0 && *naming.message)
+        return cc_fail(err, "%s: %s", naming.message, p->dest);
     if (!rc) {
         rc = fstatat(parent.fd, parent.leaf, &s, AT_SYMLINK_NOFOLLOW);
         if (rc && errno == ENOENT) {
@@ -499,6 +518,30 @@ int cc_walk_target(struct cc_book *book, cc_observe_fn observe, void *ctx, struc
     return cc_book_check(book, err);
 }
 
+/* cc_check_unique leaves the plan and ledger in tree order. Only the
+ * insertion neighbours can occupy a new file path or block a parent. */
+static bool conflicts_with_output(const struct cc_placement **list, size_t count,
+                                  const char *path)
+{
+    size_t lo = 0, hi = count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (cc_transfer_order(list[mid]->dest, path) < 0)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    size_t len = strlen(path);
+    if (lo < count && !strncmp(list[lo]->dest, path, len) &&
+        (!list[lo]->dest[len] || list[lo]->dest[len] == '/'))
+        return true;
+    if (!lo || list[lo - 1]->origins->entry.kind == CC_DIR)
+        return false;
+    const char *parent = list[lo - 1]->dest;
+    len = strlen(parent);
+    return !strncmp(path, parent, len) && path[len] == '/';
+}
+
 static int inspect(struct cc_book *book, const struct cc_placement *items, size_t n, size_t *ids,
                    struct inventory *inv, const struct cc_placement **list, struct cc_error *err)
 {
@@ -526,7 +569,7 @@ static int inspect(struct cc_book *book, const struct cc_placement *items, size_
             else
                 cc_fail(&problem, "Unsupported selected mode or extended attributes: %s",
                         items[i].dest);
-            blocker(&problems, items[i].dest, &problem, err);
+            blocker(&problems, items[i].dest, &problem, items + i, false, NULL, err);
         }
         if (selected->metadata_size > UINT64_MAX - budget.attrs) {
             return cc_fail(err, "Selected metadata total overflows");
@@ -595,14 +638,20 @@ static int inspect(struct cc_book *book, const struct cc_placement *items, size_
             const char *names = inv->names.data;
             cc_fail(&problem, "Existing duplicates on target: %s and %s",
                     names + file[-1].offset, names + file->offset);
-            blocker(&problems, names + file->offset, &problem, err);
+            blocker(&problems, names + file->offset, &problem, NULL, false, NULL, err);
         }
     }
     for (size_t i = 0; i < book->count && !cc_cancelled; i++) {
         struct cc_operation *op = &book->ops[i];
         struct cc_error problem = {0};
         if (check_path(book, &op->item, op, inv, &budget, NULL, &problem)) {
-            blocker(&problems, op->item.dest, &problem, err);
+            /* The merged, sorted list retains the plan pointer only for
+             * matching approvals. A ledger-only entry points to itself. */
+            const struct cc_placement *record = &op->item;
+            const struct cc_placement **match =
+                bsearch(&record, list, total, sizeof(*list), cc_placement_order);
+            const struct cc_placement *linked = match && *match != record ? *match : NULL;
+            blocker(&problems, record->dest, &problem, linked, true, NULL, err);
         }
     }
     for (size_t i = 0; i < n && !cc_cancelled; i++) {
@@ -610,11 +659,16 @@ static int inspect(struct cc_book *book, const struct cc_placement *items, size_
             cc_progress("Checking planned destination %zu of %zu.\n", i + 1, n);
         struct cc_error problem = {0};
         const char *proposal = NULL;
-        const char **offer = cc_active_job && problems < 100 ? &proposal : NULL;
+        const char **offer = cc_active_job && (cc_active_job->issues || problems < 100)
+                                 ? &proposal : NULL;
         if (ids[i] == SIZE_MAX &&
             check_path(book, items + i, NULL, inv, &budget, offer, &problem)) {
-            blocker(&problems, items[i].dest, &problem, err);
-            if (proposal) {
+            if (proposal && conflicts_with_output(list, total, proposal)) {
+                cc_fail(&problem, "Existing location conflicts with another output: %s", proposal);
+                proposal = NULL;
+            }
+            blocker(&problems, items[i].dest, &problem, items + i, false, proposal, err);
+            if (proposal && cc_issue_preview(problems)) {
                 fputs("propose-location\t", cc_output());
                 field(items[i].dest);
                 fputc('\t', cc_output());

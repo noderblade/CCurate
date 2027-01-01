@@ -20,6 +20,7 @@ enum subject {
     N_SUBJECTS
 };
 
+GStrv cc_statistics_files(struct page *p);
 void cc_contribution_button(GtkWidget *box, struct page *p, const char *id);
 void cc_capacity_scope(struct page *p, GtkWidget *box, guint64 unique_bytes, guint64 extra,
                        guint64 count, gboolean known);

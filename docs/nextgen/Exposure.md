@@ -8,6 +8,26 @@ ccurate exposure PROJECT --verify TARGET UUID_A UUID_B
 ccurate donors PROJECT
 ~~~
 
+## Choosing the population
+
+In **Analysis**, choose **Population** independently of **Sources to lose together**. Use **Refresh populations** to capture the applied filters, folders, file lists and marks in open tabs. Select an entry again after refreshing. The picker offers the whole project, a source, the current virtual output, open virtual folders, applied Files and Find results, marked subsets and available Statistics file lists. A group and tab number distinguish similar results. A captured selection stays fixed when focus moves. Refresh after changing a query or selection. A changed project publication requires a fresh selection.
+
+A selected folder includes its descendants. Marking all matches preserves cleared exceptions across pages. For explicit marks, check the selected and total counts. Choose **Include hidden** in Files or Find before refreshing populations to include hidden marks. The virtual output selects the planned content in the chosen folder, including draft placements. It establishes no evidence that a copy has finished.
+
+The CLI accepts the same Disk Usage scope after the UUIDs to lose. Use `--scope FOCUS DIRECTORY all|eligible [--bucket DIMENSION LABEL] KIND [ARGS...]`. Supply `-` for no source focus and an empty string for the root. Without `--scope`, the population is the whole project.
+
+~~~sh
+ccurate exposure PROJECT "$A" "$B" --scope "$A" "" all source
+ccurate exposure PROJECT "$A" "$B" --scope "$A" Photos all source
+ccurate exposure PROJECT "$A" "$B" --scope - "" all selection "$A" Photos "$B" scans/pic.jpg
+ccurate exposure PROJECT "$A" "$B" --scope - "" all matches --except 1 "$A:Photos/skip.jpg" search "? ext:jpg"
+ccurate exposure PROJECT "$A" "$B" --scope - "" all search "? ext:jpg year:2020"
+ccurate exposure PROJECT "$A" "$B" --scope - "" all --bucket extension .jpg project
+ccurate exposure PROJECT "$A" "$B" --scope - "" all plan
+~~~
+
+The population determines which content keys enter the totals. Every linked catalog contributes evidence of survival, even if a copy is outside the chosen folder, filter or marks. A selected file on A and B survives loss of both if C also holds a verified matching copy. A second selected file held only by A and B counts as one loss. Other content is excluded. Unverified paths are counted only inside the population and never treated as proof of a surviving copy.
+
 ## Checking the archive
 
 The default simulation uses only the source catalogs. In Analysis, choose **Read archived files and simulate loss** or use the second command to re-read every completed nonempty payload in the project’s bound archive. The ledger identity, current bytes and digest must agree. Missing or changed bytes stop the report. Pending records are excluded. This can take as long as a full content audit.
@@ -22,18 +42,20 @@ The tab-separated rows below give a content count followed by bytes.
 
 | Row | Meaning |
 | --- | --- |
-| total | Distinct verified contents across all linked sources |
+| total | Distinct verified nonempty content in the selected population |
 | lost | No known remaining source |
 | reduced | At least one lost source and one remaining source |
 | unaffected | All known sources remain |
 | planned-lost | Subset of losses included in the plan |
 | lost-after-plan | Losses left if all planned content had been copied successfully |
 
-The **unverified** row counts unresolved files on removed and remaining sources, respectively. Their contents are unknown. Up to 32 **example** rows per affected category identify an original occurrence on a removed disk. Columns give the category, full SHA-512, byte length, source UUID and percent-escaped relative path. The limit affects examples only.
+The **unverified** row counts unresolved files on removed and remaining sources, respectively. Their contents are unknown. Up to 32 **example** rows per affected category identify a selected occurrence, preferring a removed source. If only a surviving occurrence was selected, the example points to that path. Columns give the category, full SHA-512, byte length, source UUID and percent-escaped relative path. The limit affects examples only.
 
 ## Inspect every affected group
 
 In **Analysis**, select the sources to lose and run the simulation. The result names the selected sources. Each group shows whether any source remains, whether the plan represents it and what the optional archive check found. Select the representative path to inspect known locations. **Previous** and **Next** read a private temporary report in pages of 100. They work after disconnecting the archive. Rerun the simulation for fresh evidence. Temporary storage grows with the number and path lengths of affected groups.
+
+On Linux, choose **Export simulation (TSV)** to save the complete result from this run. The file includes the population label, removed source UUIDs, counts, archive evidence and every affected group, including those outside the visible page. The export works after disconnecting the archive and also saves totals when there are no affected groups. Choose a new file outside source and archive trees. Treat it as private. The population label and raw paths use percent escaping.
 
 ~~~sh
 ccurate exposure PROJECT --details 0 100 UUID_A UUID_B

@@ -277,7 +277,7 @@ static gboolean selection_args(struct page *p, GPtrArray *args, GPtrArray *owned
     return TRUE;
 }
 
-static void submit_scope(struct page *p)
+static GStrv statistics_request(struct page *p)
 {
     struct desk *d = p->desk;
     guint scope = p->usage_scope;
@@ -292,7 +292,7 @@ static void submit_scope(struct page *p)
     if (scope == ARCHIVE) {
         if (!*p->path) {
             caption(p->content, "sub", "Choose an archive root or detached .ccr index.");
-            return;
+            return NULL;
         }
         g_ptr_array_add(args, "archive");
         g_ptr_array_add(args, p->path);
@@ -307,7 +307,7 @@ static void submit_scope(struct page *p)
             parts = cc_captured_matches(p);
             if (!parts) {
                 caption(p->content, "gold", "Selection expired. Mark the current results again.");
-                return;
+                return NULL;
             }
             g_ptr_array_add(args, scope == CHART_SCOPE ? "chart" : "matches");
             for (guint i = 1; parts[i]; ++i)
@@ -316,7 +316,7 @@ static void submit_scope(struct page *p)
             if (!selection_args(p, args, owned)) {
                 caption(p->content, "gold",
                         "Selection expired. Mark paths in the current catalogs.");
-                return;
+                return NULL;
             }
         } else if (scope == SOURCES || scope == CONTRIBUTION) {
             if (scope == CONTRIBUTION) {
@@ -356,8 +356,40 @@ static void submit_scope(struct page *p)
         }
     }
     g_ptr_array_add(args, NULL);
+    return g_strdupv((GStrv)args->pdata);
+}
+
+static void submit_scope(struct page *p)
+{
+    g_auto(GStrv) args = statistics_request(p);
+    if (!args)
+        return;
     cc_statistics_stop(p->summary, p, "Reading indexed evidence…");
-    submit(d, p, cc_statistics_display, (const char **)args->pdata);
+    submit(p->desk, p, cc_statistics_display, (const char **)args);
+}
+
+/* Pin the worker predicate, not a page of displayed paths. The original
+ * offset is deliberately absent. A contribution summary means all its files. */
+GStrv cc_statistics_files(struct page *p)
+{
+    if (!cc_usage_transferable(p) || p->type != statistics)
+        return NULL;
+    if (p->usage_scope == MARKS) {
+        g_autofree char *token = search_publication(p->desk);
+        if (!*token || g_strcmp0(token, p->publication) || !g_hash_table_size(p->marks))
+            return NULL;
+    }
+    g_auto(GStrv) request = statistics_request(p);
+    if (!request)
+        return NULL;
+    g_autoptr(GPtrArray) args = g_ptr_array_new();
+    g_ptr_array_add(args, p->desk->snapshot);
+    g_ptr_array_add(args, "statistic");
+    g_ptr_array_add(args, p->usage_mode ? request[4] : "logical");
+    for (guint i = 6; request[i]; ++i)
+        g_ptr_array_add(args, request[i]);
+    g_ptr_array_add(args, NULL);
+    return g_strdupv((GStrv)args->pdata);
 }
 
 static void open_contribution(GtkWidget *button, gpointer data)
@@ -404,8 +436,11 @@ void cc_statistics_page(struct page *p)
     char **s = lookup(d, p->selection_id);
     g_autofree char *path = cc_display_path(p->path);
     caption(p->header, "sub", "%s    /    %s", p->pinned ? "Pinned" : "Following", names[scope]);
-    if (cc_usage_transferable(p))
+    if (cc_usage_transferable(p)) {
         cc_usage_button(p->actions, p);
+        if (p->usage_mode || scope == CONTRIBUTION)
+            report_menu(p, p->actions);
+    }
     if (scope == ARCHIVE) {
         p->entry = input(p->actions, "Archive root or .ccr", p->path);
         choose(p->actions, p->entry, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
@@ -417,7 +452,8 @@ void cc_statistics_page(struct page *p)
                G_CALLBACK(apply), p);
         caption(p->actions, "sub", "%s",
                 g_object_get_data(G_OBJECT(p->box), "unsecured-mask") ? "Unsecured at Files check"
-                : p->usage_treemap ? "Eligible paths" : "All paths");
+                : p->usage_treemap                                    ? "Eligible paths"
+                                                                      : "All paths");
     }
     if (scope == MARKS) {
         g_autofree char *token = search_publication(p->desk);

@@ -18,6 +18,7 @@ struct cc_source {
     char *saved_binding;
     enum cc_connection connection;
     int pinned_root_plus_one; /* borrowed descriptor for one execution, zero if absent */
+    int binding_error; /* transient errno from opening or observing this root */
     bool online, volume_conflict;
 };
 /* A stamp is shared by approvals from one source publication. No mutable

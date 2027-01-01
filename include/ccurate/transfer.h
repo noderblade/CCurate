@@ -13,6 +13,7 @@ struct cc_origin {
     struct cc_entry entry;
     int pinned_root_plus_one; /* borrowed descriptor for one execution, zero if absent */
     bool eligible;
+    uint8_t unavailable; /* cc_donor_issue when the root or catalog could not be used */
     bool observed_change;
     bool waiting; /* result for this execution, set on the first origin only */
 };
@@ -68,11 +69,28 @@ enum cc_copy_issue {
     CC_COPY_PUBLISH,
     CC_COPY_ISSUES
 };
+/* For each waiting file, in placement order. The little-endian index is
+ * into this revision's immutable origins, never a current catalog row. */
+enum cc_donor_issue {
+    CC_DONOR_NONE,
+    CC_DONOR_REJECTED,
+    CC_DONOR_OFFLINE,
+    CC_DONOR_STALE,
+    CC_DONOR_IO,
+    CC_DONOR_ACCESS,
+    CC_DONOR_LOCKED,
+    CC_DONOR_CHANGED
+};
+struct cc_wait {
+    uint8_t reason, index[4];
+};
 struct cc_checkpoint {
     uint64_t copied, copied_bytes, reused, reused_bytes, folders;
     enum cc_job_phase phase;
     enum cc_copy_issue issue;
     uint8_t *map; /* borrowed during callback, size ceil(placement count / 4) */
+    struct cc_wait *waits;
+    size_t n_waits;
     /* Each intermediate callback after the initial snapshot changes one row. */
     size_t row;
     bool supplied;

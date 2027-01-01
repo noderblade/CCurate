@@ -48,16 +48,34 @@ FILE *cc_output(void)
     return cc_active_job && cc_active_job->output ? cc_active_job->output : stdout;
 }
 
+/* CLI previews are bounded unless --issues requests the complete stream.
+ * The desktop reads details from its private spool instead of duplicating
+ * them in the in-memory command response. */
+bool cc_issue_preview(size_t number)
+{
+    FILE *issues = cc_active_job ? cc_active_job->issues : NULL;
+    return issues ? issues == cc_output() : number <= 100;
+}
+
 /* Independent of the bounded preview. Keep all path bytes reversible,
  * including tabs, newlines and names that are not UTF-8. */
 void cc_issue(const char *scope, const char *path, const char *reason)
+{
+    cc_plan_issue(scope, path, reason, NULL, NULL, NULL, NULL);
+}
+
+void cc_plan_issue(const char *scope, const char *path, const char *reason, const char *source,
+                   const char *original, const char *kind, const char *proposal)
 {
     FILE *out = cc_active_job ? cc_active_job->issues : NULL;
     if (!out)
         return;
     fprintf(out, "issue\t%s", scope);
-    const char *fields[] = {path, reason};
-    for (unsigned i = 0; i < 2; ++i) {
+    const char *fields[] = {path, reason, source ? source : "", original ? original : "",
+                            kind, proposal ? proposal : ""};
+    /* Keep the public TSV contract. Only the private spool includes actions. */
+    unsigned count = kind && out != cc_output() ? 6 : 2;
+    for (unsigned i = 0; i < count; ++i) {
         fputc('\t', out);
         for (const unsigned char *p = (const unsigned char *)fields[i]; *p; ++p) {
             if (*p < 32 || *p >= 127 || *p == '%')

@@ -13,14 +13,21 @@ enum display_scope {
     FIND_RESULTS,
     MATCHES,
     ALL_MARKS,
+    CONTRIBUTORS,
     SCOPE_COUNT
 };
 enum { FOLLOW = 16 };
-static const char *const modes[] = {"source",    "project", "plan",     "sources",
-                                    "selection", "search",  "compared", "matches"};
-static const char *const names[] = {
-    "Source",    "Project",        "Virtual output",     "Selected sources",
-    "Selection", "Search results", "Comparison results", "Marked results"};
+static const char *const modes[] = {"source", "project",  "plan",    "sources", "selection",
+                                    "search", "compared", "matches", "matches"};
+static const char *const names[] = {"Source",
+                                    "Project",
+                                    "Virtual output",
+                                    "Selected sources",
+                                    "Selection",
+                                    "Search results",
+                                    "Comparison results",
+                                    "Marked results",
+                                    "Statistics contributors"};
 static const char *const orders[] = {"bytes", "files", "name", "distinct", "repeats", "unverified"};
 
 /* A destination check is a view of one catalog publication. Share its
@@ -30,8 +37,9 @@ void cc_copy_filter(struct page *dst, const struct page *src)
 {
     GBytes *mask = src ? g_object_get_data(G_OBJECT(src->box), "unsecured-mask") : NULL;
     const char *root_path = !mask ? NULL
-                            : src->type == files ? src->path
-                            : g_object_get_data(G_OBJECT(src->box), "unsecured-root");
+                            : src->type == files
+                                ? src->path
+                                : g_object_get_data(G_OBJECT(src->box), "unsecured-root");
     g_object_set_data_full(G_OBJECT(dst->box), "unsecured-root", g_strdup(root_path), g_free);
     g_object_set_data_full(G_OBJECT(dst->box), "unsecured-mask", mask ? g_bytes_ref(mask) : NULL,
                            (GDestroyNotify)g_bytes_unref);
@@ -68,7 +76,7 @@ gboolean cc_usage_extended(const struct page *p)
 {
     guint mode = subject(p);
     return mode == VIRTUAL || mode == CHECKED || mode == MARKED || mode == MATCHES ||
-           mode == ALL_MARKS;
+           mode == ALL_MARKS || mode == CONTRIBUTORS;
 }
 
 const char *cc_usage_child(const struct page *p)
@@ -172,8 +180,19 @@ GStrv cc_captured_matches(const struct page *p)
 
 /* Statistics stores positive source sets and fully qualified marks. Preserve
  * those identities instead of recomputing a scope from the current Files tab. */
-static void from_statistics(struct page *tab, const struct page *src)
+static void from_statistics(struct page *tab, struct page *src)
 {
+    if (src->usage_mode || src->usage_scope == CONTRIBUTION) {
+        reset_scope(tab, CONTRIBUTORS);
+        tab->pinned = TRUE;
+        g_auto(GStrv) args = cc_statistics_files(src);
+        if (args) {
+            save_scope(tab, src, args);
+            cc_copy_filter(tab, src);
+        }
+        render(tab);
+        return;
+    }
     static const guint subjects[] = {[PROJECT] = WHOLE,    [SOURCE] = LOCAL,
                                      [FOLDER] = LOCAL,     [ENTRY] = MARKED,
                                      [MARKS] = MARKED,     [RESULTS] = FIND_RESULTS,
@@ -291,9 +310,19 @@ gboolean cc_usage_transferable(const struct page *p)
 {
     if (!p)
         return FALSE;
-    if (p->type == statistics)
-        return !p->usage_mode && p->usage_scope <= MARKED_RESULTS && p->usage_scope != ARCHIVE &&
-               p->usage_scope != CONTRIBUTION;
+    if (p->type == statistics) {
+        const char *metric = cc_statistics_key(p->usage_mode);
+        if (!metric || p->usage_scope >= N_SUBJECTS || p->usage_scope == ARCHIVE ||
+            !strcmp(metric, "folders"))
+            return FALSE;
+        if (p->usage_scope == CHART_SCOPE) {
+            g_auto(GStrv) chart = cc_captured_matches(p);
+            return p->usage_mode && chart && g_strv_length(chart) >= 7 &&
+                   strcmp(chart[6], "plan") &&
+                   (strcmp(chart[6], "matches") || g_strcmp0(chart[7], "statistic"));
+        }
+        return !p->usage_mode || p->usage_scope != PLAN;
+    }
     if (p->type == search) {
         return g_hash_table_size(p->marks) || *p->id ||
                g_object_get_data(G_OBJECT(p->header), "query");
@@ -472,6 +501,19 @@ void cc_usage_controls(struct page *p)
         const char *title = actions[i] & FOLLOW ? "Follow navigation" : names[actions[i]];
         GtkWidget *choice = action(box, title, "link", G_CALLBACK(switch_subject), p);
         g_object_set_data(G_OBJECT(choice), "subject", GUINT_TO_POINTER(actions[i]));
+    }
+    if (subject(p) == CONTRIBUTORS) {
+        g_auto(GStrv) details = cc_captured_matches(p);
+        if (details && g_strv_length(details) >= 4) {
+            caption(p->header, "strong", "%s", cc_statistics_metric(details[2]));
+            caption(box, "sub", "%s    /    %s", details[3], cc_statistics_metric(details[2]));
+            if (!strcmp(details[3], "contribution"))
+                for (guint i = 4; details[i]; ++i) {
+                    char **s = lookup(p->desk, details[i]);
+                    caption(box, "sub", "%s    /    %s", i == 4 ? "Source" : "Reference",
+                            s ? s[label] : details[i]);
+                }
+        }
     }
     caption(box, "sub", "Use Usage in Files, Find or Compare for a specific scope.");
     action(p->header, p->pinned ? "Unpin" : "Pin", "border", G_CALLBACK(pin), p);
@@ -751,6 +793,7 @@ static gboolean append_scope(struct page *p, GPtrArray *args)
         }
         return g_hash_table_size(p->marks) > 0;
     }
+    case CONTRIBUTORS:
     case ALL_MARKS: {
         g_auto(GStrv) result = cc_captured_matches(p);
         if (!result)

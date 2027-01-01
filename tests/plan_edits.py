@@ -227,11 +227,17 @@ def preflight():
     assert 'propose-location\tfirst%25\texisting%25file' in proposal, proposal
     assert Path('p').read_bytes() == before and not (target / '.ccurate').exists()
     assert alternate.stat().st_ino == inode and not (target / 'first%').exists()
+    alternate.rename(target / 'second')
+    occupied = run('preflight', 'p', 'out', '--issues', expected=1)
+    assert 'propose-location' not in occupied and 'conflicts with another output' in occupied
+    (target / 'second').rename(alternate)
     copy2('A/first', target / 'duplicate')
-    assert 'propose-location' not in run('preflight', 'p', 'out', expected=1)
+    ambiguous = run('preflight', 'p', 'out', expected=1)
+    assert 'propose-location' not in ambiguous and 'Multiple existing files match' in ambiguous
     (target / 'duplicate').unlink()
     alternate.chmod(alternate.stat().st_mode ^ 0o100)
-    assert 'propose-location' not in run('preflight', 'p', 'out', expected=1)
+    incompatible = run('preflight', 'p', 'out', expected=1)
+    assert 'propose-location' not in incompatible and 'selected metadata' in incompatible
     alternate.chmod(alternate.stat().st_mode ^ 0o100)
     run('impact-move', 'p', 'first%', alternate.name)
     assert Path('p').read_bytes() == before
@@ -257,6 +263,61 @@ if __name__ == '__main__':
         os.chdir(work)
         os.environ['XDG_STATE_HOME'] = str(Path(work, 'xdg-state'))
         preflight()
+
+
+def issue_pages():
+    from shutil import copy2
+    import sys
+    from urllib.parse import unquote_to_bytes
+
+    source, target = Path('A'), Path('out')
+    source.mkdir()
+    target.mkdir()
+    # APFS requires Unicode. On Linux keep a raw byte in the final row.
+    raw = os.fsdecode(b'\xff') if sys.platform.startswith('linux') else ''
+    names = [f'file-{i:03d}' for i in range(129)] + ['file-129%\t' + raw]
+    for i, name in enumerate(names):
+        (source / name).write_bytes(f'file-{i}'.encode())
+        copy2(source / name, target / ('found-' + name))
+    run('init', 'p', 'Full issue pages')
+    uid = scan('p', 'A')
+    run('add', 'p', uid, *(path for n in names for path in (n, 'plan-' + n)))
+    run('approve', 'p')
+
+    def check(cmd, count, detail):
+        before = Path('p').read_bytes()
+        result = run(*cmd, '--issues', expected=1)
+        assert before == Path('p').read_bytes() and not (target / '.ccurate').exists()
+        issues = [r.split('\t') for r in result.splitlines() if r.startswith('issue\t')]
+        assert len(issues) == count and all(len(r) == 4 for r in issues)
+        records = [r.split('\t') for r in result.splitlines() if r.startswith(detail + '\t')]
+        assert len(records) == count
+        return [[unquote_to_bytes(v) for v in r[1:]] for r in records]
+
+    cmd = ('preflight', 'p', 'out')
+    old, new = 'plan-' + names[-1], 'found-' + names[-1]
+    assert check(cmd, 130, 'propose-location')[-1] == [os.fsencode(old), os.fsencode(new)]
+    assert run(*cmd, expected=1).count('propose-location\t') == 100
+    run('impact-move', 'p', old, new)
+    run('move', 'p', old, new)
+    run('approve', 'p')
+    check(cmd, 129, 'propose-location')
+    for name in names:
+        (source / name).write_bytes(b'changed')
+    run('refresh', 'p', uid)
+    cmd = ('validate', 'p')
+    invalid = check(cmd, 130, 'invalid')
+    assert [os.fsencode(new), uid.encode(), os.fsencode(names[-1])] in [r[:3] for r in invalid]
+    run('remove', 'p', new)
+    check(cmd, 129, 'invalid')
+    print('All 130 validation and destination issues carry exact paths and independent actions')
+
+
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory() as work:
+        os.chdir(work)
+        os.environ['XDG_STATE_HOME'] = str(Path(work, 'xdg-state'))
+        issue_pages()
 
 
 def checkpoints():
@@ -298,7 +359,8 @@ def checkpoints():
     assert rows('job-progress', 'p', '--if-present', '--states') == [history, totals]
     assert rows('job-progress', 'p', '0', '100', '--states') == [history, totals, remaining]
     assert rows('job-progress', 'p', '1', '100', '--states') == [history, totals]
-    assert remaining == ['unfinished', 'later', '5', 'Waiting for a verified source', b]
+    assert remaining == ['unfinished', 'later', '5', 'Source offline. Reconnect and retry',
+                         b, b, 'later']
     assert rows('job-progress', 'p', '1', '100') == [history]
     assert rows('job-progress', 'p', '0', '0') == [history]
     run('job-progress', 'p', '-1', '3', expected=1)

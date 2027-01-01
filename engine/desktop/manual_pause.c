@@ -7,13 +7,68 @@
 #include <fcntl.h>
 #include <glib/gstdio.h>
 #include <sys/stat.h>
+#ifdef __linux__
+#include <sys/mman.h>
+#endif
 #include <unistd.h>
 
 struct header {
     char magic[8], snapshot[65], checkpoint[256];
     guint8 lengths[16];
 };
-enum { MAX_SCOPE = 16 * 1024 * 1024, DIGEST = 32 };
+enum { DIGEST = 32 };
+
+size_t cc_manual_scope_size(const char *const *args, size_t count)
+{
+    if (count < 2 || count > CC_MANUAL_SCOPE_FIELDS)
+        return 0;
+    size_t bytes = 0;
+    for (size_t i = 0; i < count; ++i) {
+        size_t length = strlen(args[i]) + 1;
+        if (length > CC_MANUAL_SCOPE_BYTES - bytes)
+            return 0;
+        bytes += length;
+    }
+    return bytes;
+}
+
+/* Never give the helper a pathname to reopen. Linux can keep the bounded
+ * input in memory. Other POSIX hosts use the same anonymous file policy
+ * as the existing findings stream. The launcher owns the returned fd. */
+int cc_manual_scope_stream(const char *const *args, struct cc_error *err)
+{
+    size_t count = g_strv_length((char **)args);
+    size_t bytes = cc_manual_scope_size(args, count);
+    if (!bytes)
+        return cc_fail(err, "Scope exceeds 16 MiB or the field limit. Review a smaller selection");
+    FILE *stream = NULL;
+#if defined(__linux__) && defined(MFD_CLOEXEC)
+    int memory = memfd_create("ccurate-analysis", MFD_CLOEXEC);
+    if (memory >= 0) {
+        if (!fchmod(memory, 0600))
+            stream = fdopen(memory, "w+b");
+        if (!stream)
+            close(memory);
+    }
+#endif
+    if (!stream)
+        stream = tmpfile();
+    if (!stream)
+        return cc_fail(err, "Cannot create private analysis input");
+    struct cc_manual_scope_header h = {.magic = CC_MANUAL_SCOPE_MAGIC,
+                                        .fields_le = GUINT32_TO_LE((guint32)count),
+                                        .bytes_le = GUINT32_TO_LE((guint32)bytes)};
+    gboolean ok = fwrite(&h, 1, sizeof(h), stream) == sizeof(h);
+    for (size_t i = 0; ok && i < count; ++i) {
+        size_t length = strlen(args[i]) + 1;
+        ok = fwrite(args[i], 1, length, stream) == length;
+    }
+    int fd = -1;
+    if (ok && !fflush(stream) && !fseek(stream, 0, SEEK_SET))
+        fd = fcntl(fileno(stream), F_DUPFD_CLOEXEC, 4);
+    fclose(stream);
+    return fd < 0 ? cc_fail(err, "Cannot prepare private analysis input") : fd;
+}
 
 char *cc_pause_path(const char *project, const char *tool)
 {
@@ -190,7 +245,7 @@ gboolean cc_pause_record(char **args, const char *snapshot, FILE *file, gboolean
     g_autoptr(GByteArray) scope = g_byte_array_new();
     for (guint i = start; args[i]; ++i) {
         gsize len = strlen(args[i]) + 1;
-        if (len > MAX_SCOPE - scope->len) {
+        if (i - start >= CC_MANUAL_SCOPE_FIELDS || len > CC_MANUAL_SCOPE_BYTES - scope->len) {
             return FALSE;
         }
         g_byte_array_append(scope, (const guint8 *)args[i], len);
@@ -242,7 +297,7 @@ struct cc_paused_review *cc_pause_open(const char *path, const char *snapshot, G
     guint64 sizes[2];
     memcpy(sizes, h.lengths, sizeof(sizes));
     guint64 length = GUINT64_FROM_LE(sizes[0]), size = GUINT64_FROM_LE(sizes[1]);
-    if (length < 2 || length > MAX_SCOPE || size > G_MAXLONG) {
+    if (length < 2 || length > CC_MANUAL_SCOPE_BYTES || size > G_MAXLONG) {
         fclose(in);
         return NULL;
     }
@@ -269,6 +324,10 @@ struct cc_paused_review *cc_pause_open(const char *path, const char *snapshot, G
         return NULL;
     }
     for (gsize i = 0; i < length;) {
+        if (saved->pairs->len >= CC_MANUAL_SCOPE_FIELDS) {
+            cc_pause_free(saved);
+            return NULL;
+        }
         const char *text = (const char *)args + i;
         g_ptr_array_add(saved->pairs, g_strdup(text));
         i += strlen(text) + 1;

@@ -29,6 +29,7 @@ const char *cc_connection_name(enum cc_connection state)
 void cc_check_binding(struct cc_source *s)
 {
     s->online = false;
+    s->binding_error = 0;
     s->volume_conflict = false;
     memset(&s->observed, 0, sizeof(s->observed));
     s->connection = CC_DISCONNECTED;
@@ -36,6 +37,7 @@ void cc_check_binding(struct cc_source *s)
         return;
     int fd = open(s->binding, O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) {
+        s->binding_error = errno;
         switch (errno) {
         case ENOENT:
         case ENOTDIR:
@@ -65,6 +67,8 @@ void cc_check_binding(struct cc_source *s)
         s->connection = s->volume_conflict        ? CC_CONFLICT
                         : evidence == CC_ROOT_MATCH ? CC_AVAILABLE
                                                     : CC_UNCERTAIN;
+    } else {
+        s->binding_error = errno;
     }
     close(fd);
 }

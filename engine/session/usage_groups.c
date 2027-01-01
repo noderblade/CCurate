@@ -488,7 +488,7 @@ static int run_usage(struct cc_project *p, int id, const char *dir, const char *
     if (!r.labels)
         return cc_fail(err, "Cannot allocate usage index");
     int rc =
-        n ? cc_usage_walk(p, id, dir, eligible, n, args, scoped_member, &r, cc_visit_selected, err)
+        n ? cc_usage_walk(p, id, dir, eligible, n, args, scoped_member, &r, cc_usage_matches, err)
           : collect(&r, expression, err);
     if (!rc && (writer ? writer->summary != NULL : !filter))
         rc = distinct(&r, err);

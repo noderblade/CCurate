@@ -1817,6 +1817,33 @@ static void saved(struct desk *d, struct page *p, char **lines, const char *erro
         message(d, "Workspace saved");
 }
 
+static void save_comparison(GKeyFile *key, const char *section, const struct cc_compare_view *view)
+{
+    g_key_file_set_string(key, section, "comparison-pair", view->pair);
+    g_key_file_set_string(key, section, "comparison-focus", view->focus);
+    g_key_file_set_integer(key, section, "comparison-minimum", view->minimum);
+    g_key_file_set_string(key, section, "comparison-row", view->anchor[0]);
+    g_key_file_set_string(key, section, "comparison-column", view->anchor[1]);
+}
+
+static void restore_comparison(GKeyFile *key, const char *section, struct cc_compare_view *view)
+{
+    /* Never truncate a saved subject into a different, valid UUID. The
+     * tab resolves subjects against checked catalogs on its first render. */
+    g_autofree char *pair = g_key_file_get_string(key, section, "comparison-pair", NULL);
+    if (pair && strlen(pair) < sizeof(view->pair))
+        g_strlcpy(view->pair, pair, sizeof(view->pair));
+    const char *names[] = {"comparison-focus", "comparison-row", "comparison-column"};
+    char *ids[] = {view->focus, view->anchor[0], view->anchor[1]};
+    for (guint i = 0; i < G_N_ELEMENTS(names); ++i) {
+        g_autofree char *id = g_key_file_get_string(key, section, names[i], NULL);
+        if (id && g_uuid_string_is_valid(id))
+            g_strlcpy(ids[i], id, sizeof(view->focus));
+    }
+    int percent = g_key_file_get_integer(key, section, "comparison-minimum", NULL);
+    view->minimum = percent >= 0 && percent <= 100 ? (guint)percent : 0;
+}
+
 /* Only the active session restores marks. Applying an old layout preset
  * must never revive a previously applied batch. Raw paths may contain any
  * byte except NUL, including line breaks and non-UTF-8 names. */
@@ -2089,6 +2116,8 @@ static GKeyFile *capture_layout(struct desk *d, gboolean session)
             }
             if (p->type == output)
                 g_key_file_set_boolean(key, section, "output-details", p->output_details);
+            if (p->type == compare)
+                save_comparison(key, section, &p->comparison);
             if (p->type == usage || p->type == statistics) {
                 g_key_file_set_integer(key, section, "usage-mode", p->usage_mode);
                 g_key_file_set_integer(key, section, "usage-depth", p->usage_depth);
@@ -2646,6 +2675,8 @@ static void apply_snapshot(struct desk *d, GKeyFile *key, gboolean preset)
                 if (g_key_file_get_boolean(key, section, s[uuid], NULL))
                     g_hash_table_add(p->omit, g_strdup(s[uuid]));
             }
+            if (type == compare)
+                restore_comparison(key, section, &p->comparison);
             if (type == preview || type == file_details) {
                 p->media_position =
                     MAX(0, g_key_file_get_integer(key, section, "media-position", NULL));
@@ -2840,6 +2871,7 @@ static struct page *copy_view(struct page *p, int to)
             g_hash_table_add(copy->marks, g_strdup(path));
         }
     }
+    copy->comparison = p->comparison;
     copy->usage_measure = p->usage_measure;
     copy->usage_columns = p->usage_columns;
     copy->usage_layout = p->usage_layout;

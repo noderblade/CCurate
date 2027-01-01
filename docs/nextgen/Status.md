@@ -1,10 +1,37 @@
 # Implementation record · Linux development build
 
 **1 January 2027** · Branch `nextgen` · Design baseline `3e433916`. This record tracks the current development formats. Test with newly created projects and catalogs. The [approved requirements](Requirements.md) and [implementation plan](Implementation.md) describe the full product. This record describes what can be exercised today. Use a disposable destination. A successful early test cannot establish safe migration of an irreplaceable collection.
+## Frozen Linux scope
+
+The [closeout register](Closeout.md) records the seven functional cases,
+the retained-tree decision, the scale exercise and the evidence index.
+The index covers 102 product IDs, 27 continuity checks, 10 scale requirements
+and 103 action entries including four retired bindings. It distinguishes
+implemented behavior from outstanding verification. See the [deferred user
+reports](Backlog.md) for GUI-01, the Shortcuts list height in Appearance.
+
+- [Preflight and Restore](Archive.md) check remaining name lengths under
+  missing parents. Retained-tree restoration omits rejected aliases by
+  default. Review **Restore all original names** to reconstruct them.
+- [Job progress](Planning.md) preserves the cause and source path for file
+  waits. The local progress format is now `CCJOB005`. Resume after checking
+  an older job to rebuild its local snapshot from verified evidence.
+- Every recorded validation and destination issue can be paged and
+  filtered. Actions use the reviewed plan revision and exact path bytes.
+  Committed ledger entries permit inspection without a new move proposal.
+- [Compare](Workspace.md) keeps each tab's graph and matrix choices offline.
+  [Contributor lists](Statistics.md) feed Usage and reports. [Source loss](Exposure.md)
+  separates the population from the sources being removed.
+- The POSIX [manual analyses](ManualReview.md) accept large selections
+  through a private descriptor. The serialized limit is 16 MiB.
+- The [Linux scale exercise](CatalogMeasurements.md#linux-closeout-workload)
+  distinguished 170 million names, 18.7 million distinct payloads and
+  200,000 planned outputs under a 4 GiB process limit.
+
 
 ## Working paths and limits
 
-The workspace, approval and archive operations below are integrated on `nextgen`. This remains a development build. The next acceptance step is a repeatable, native usability and recovery exercise across the [action map](Actions.md), [continuity checklist](Continuity.md) and [scale requirements](Scale.md). Each row separates available functions from further work or missing evidence.
+The workspace, approval and archive operations below are integrated on `nextgen`. This remains a development build. Remaining native usability and recovery checks are tracked against the [action map](Actions.md), [continuity checklist](Continuity.md) and [scale requirements](Scale.md). Each row separates available functions from further work or missing evidence.
 
 | Area | Available in this tree | Work still open |
 | --- | --- | --- |
@@ -19,7 +46,7 @@ The workspace, approval and archive operations below are integrated on `nextgen`
 | Manual analysis | [Scope review, evidence, dismissal and explicit resume](ManualReview.md). Similarity samples images, video frames and PDF pages. Quality checks can be selected individually. Dates and field availability use catalog facts. Embedded dates and type checks read live bytes. Results use a private paged stream. Scan priority interrupts the tool without restarting it. | Analysis is advisory. Pairwise comparison can be expensive. The first images, pages or frames cannot establish whole-document similarity. A local interruption checkpoint requires a fresh scope check and an explicit resume. Losing private desktop state can lose the checkpoint. Process isolation provides no OS sandbox. |
 | Jobs and integrity | Independent stops for concurrent new-source scans, retry drafts, Attention links, scan progress, a filterable activity log with pause and follow, and independent project, catalog, ledger and payload verification. The status bar reports known index sizes and unavailable catalogs. Its storage menu shows the project file and planned payload per workspace. | Concurrent inventories share one project writer. Other conflicting project changes remain serialized. Test actual disconnects, constrained temp space and large interrupted jobs. |
 
-### Current development changes
+### Integrated development changes
 
 - [Themes](Themes.md) includes Catppuccin Mocha, Tokyo Night, Dracula and Gruvbox Dark. Charts follow the active palette and typography. [Context actions](Actions.md) support right-click, Menu and Shift+F10. A scoped action uses the selected row and its current command binding.
 - [Statistics](Statistics.md), Capacity Planner, Usage and [reports](Reports.md) can share the selected sources. Contribution distinguishes new content from extra names and paths. Large marked query results retain individual exceptions for review, planning, export and manual analysis.
@@ -38,7 +65,7 @@ The workspace, approval and archive operations below are integrated on `nextgen`
 - Each native package includes offline manuals and illustrations. Packaging checks relative links in its staging directory. Links to the source code use the CI commit when available.
 - The retired renderer snapshot was removed. The [bundled font and license](../../assets/roboto-mono/LICENSE) remain in the distribution. Archived measurements below describe the revisions on which they were collected.
 
-### Linux checks for the current batch
+### Previous Linux checks
 
 - The theme test exercises 14 presets across 1,120 combinations. The headless desktop scenarios cover 400% scaling at 1280 × 800 and 1920 × 1200, a 25-tab restart and the Appearance tab on Wayland.
 - The selection test uses 4,104 matches and three individual exceptions. A GTK scenario marks a 520-row result and excludes items on separate pages. Migration tests inspect 130 unexpected names in the CLI and page, filter and export 103 issues through GTK.

@@ -503,7 +503,7 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
 {
     uint64_t offset = 0, limit = 500;
     if (!strcmp(op, "usage") && n && !strcmp(args[0], "--tree")) {
-        return cc_usage_tree_resolved(p, n - 1, args + 1, cc_visit_selected, err);
+        return cc_usage_tree_resolved(p, n - 1, args + 1, cc_usage_matches, err);
     }
     if (!strcmp(op, "scope") && n >= 2 && !strcmp(args[0], "--mark"))
         return cc_result_selection(p, n - 1, args + 1, NULL, err);

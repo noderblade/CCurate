@@ -393,6 +393,37 @@ static int examine(void *context, struct cc_source *s, struct cc_entry *e, struc
     return 0;
 }
 
+/* Read only the anonymous descriptor inherited from this launch. Bound
+ * allocation before parsing, including malicious runs of empty fields. */
+static int receive_scope(char **storage, char ***fields, struct cc_error *err)
+{
+    struct stat s;
+    struct cc_manual_scope_header h;
+    if (fstat(STDIN_FILENO, &s) || !S_ISREG(s.st_mode) || s.st_nlink ||
+        s.st_uid != geteuid() || (s.st_mode & 0077) ||
+        fread(&h, 1, sizeof(h), stdin) != sizeof(h) ||
+        memcmp(h.magic, CC_MANUAL_SCOPE_MAGIC, sizeof(h.magic)))
+        return cc_fail(err, "Missing or invalid private analysis input");
+    uint32_t count = GUINT32_FROM_LE(h.fields_le), bytes = GUINT32_FROM_LE(h.bytes_le);
+    if (count < 2 || count > CC_MANUAL_SCOPE_FIELDS || bytes < count ||
+        bytes > CC_MANUAL_SCOPE_BYTES || s.st_size != (off_t)(sizeof(h) + bytes))
+        return cc_fail(err, "Invalid analysis input size");
+    *storage = g_try_malloc(bytes);
+    *fields = g_try_new0(char *, count + 1);
+    if (!*storage || !*fields || fread(*storage, 1, bytes, stdin) != bytes ||
+        fgetc(stdin) != EOF || ferror(stdin))
+        return cc_fail(err, "Cannot read complete analysis input");
+    char *start = *storage, *end = start + bytes;
+    for (uint32_t i = 0; i < count; ++i) {
+        char *nul = memchr(start, 0, (size_t)(end - start));
+        if (!nul)
+            return cc_fail(err, "Incomplete analysis selection");
+        (*fields)[i] = start;
+        start = nul + 1;
+    }
+    return start == end ? (int)count : cc_fail(err, "Unexpected analysis fields");
+}
+
 int analysis(const char *op, const char *project, int n, char **args, struct cc_error *err)
 {
     struct cc_project p = {0};
@@ -427,6 +458,16 @@ int analysis(const char *op, const char *project, int n, char **args, struct cc_
             n -= 2;
             args += 2;
         }
+    }
+    g_autofree char *storage = NULL;
+    g_autofree char **fields = NULL;
+    if (n && !strcmp(args[0], "--scope-fd")) {
+        if (!review || n != 1)
+            return cc_fail(err, "Private analysis needs a single reviewed selection");
+        n = receive_scope(&storage, &fields, err);
+        if (n < 0)
+            return -1;
+        args = fields;
     }
     int admission = cc_guard("scan/manual admission", true, err);
     if (admission < 0) {

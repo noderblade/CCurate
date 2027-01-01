@@ -6,6 +6,10 @@ Open **Analysis** and select sources, folders or individual files. **Add path** 
 
 A tab marked with **Mark all matching results** contributes the complete applied set, even beyond 512 paths. Unchecked rows stay excluded from that tab. A folder contributes its descendants. Another tab can independently include the same path. The file type and metadata check options still apply to the combined scope. Changing the selection, its exceptions or the project requires another review.
 
+The POSIX desktop passes the reviewed scope to the media helper through a private anonymous file descriptor. This keeps individual paths, exclusions and analysis options out of the process argument list. Linux uses an in-memory file when available. Scope review accepts up to 16 MiB of raw fields, including one terminating byte per field, and at most 1,048,576 fields. For a larger selection use a folder or a whole-result selection with fewer exceptions, or review it in parts. Ordinary shell commands still have the host argument limit.
+
+The helper checks the descriptor, byte count and individual field boundaries, then verifies the review token against the project snapshot, tool, options and ordered selection. Invalid or truncated inputs stop before analysis. A scan can interrupt either tool. Returning to a project, completing a scan or changing the selection never starts or resumes analysis.
+
 For scripts, a source and path pair can be replaced by `--matches COUNT SCOPE`. Count all arguments in the scope, including the exception prefix and any empty arguments. For example, `ccurate scope PROJECT --analysis quality --matches 5 --except 1 UUID:skip.raw search "? ext:raw"` reviews matching files except the specified occurrence. Use the same arguments with the review token when starting the analysis.
 
 **Recorded type** can limit the selection to image, video container or PDF hints already present in the catalogs. Unknown and unobserved hints are omitted from filtered scopes. **All selected files** includes them. A type hint does not guarantee that the helper will be able to decode the input.
@@ -25,7 +29,7 @@ Open either path to inspect the evidence. **Dismiss** dims that finding. **Resto
 
 A competing scan takes priority. The POSIX desktop can retain one paused review per project and tool when the helper completes at least one item before yielding. The private pause file under `$XDG_STATE_HOME/ccurate/paused` contains the exact scope, a review token, completed findings and an integrity checksum. It excludes any unfinished item. Closing a tab or restarting the application does not authorize either tool to run.
 
-1. Choose **Review paused similarity scope** or **Review paused metadata scope**. The desktop checks the saved file, shows the paths and recounts the current scope using catalog data.
+1. Choose **Review paused similarity scope** or **Review paused metadata scope**. The desktop checks the saved file, shows the paths and recounts the current scope using catalog data. Each marked result set has its own **Next exclusions** and **Previous exclusions** controls for reviewing up to 24 excluded paths at a time. An ellipsis indicates a field preview longer than 4,096 bytes. The review uses the full original values.
 2. Check the selection and totals. Use **Return to selection** to edit the scope or **Discard checkpoint** to remove a saved continuation.
 3. Choose **Run similarity / Resume** or **Run metadata quality / Resume**. A separate fresh-run action remains available. Resume rechecks earlier input availability and, for similarity, rebuilds previous samples so remaining items can be compared with them.
 

@@ -165,7 +165,7 @@ The one-step undo is local to this open workspace. A project status reload, swit
 
 In Files, press **Ctrl+G** or choose **Path**, enter a folder relative to the source root and press **Enter**. An empty field returns to the root. The catalog lookup works offline. A file name or unknown folder stays editable and leaves the current page and history intact. Change the text or press **Esc** to cancel the lookup.
 
-Reopening a saved workspace restores the state of inactive Files, Overview, Disk Usage and Compare tabs without issuing their initial folder and chart queries. Selecting one starts its query against the current catalog publications. A new combined chart opens at one level in projects with at least one million files. Open a source or increase the depth to rank the folders below it. A saved depth wins over this initial setting.
+Reopening a saved workspace restores the state of inactive Files, Overview, Disk Usage and Compare tabs without issuing their initial folder and chart queries. Selecting one starts its query against the current catalog publications. Each [Compare](Statistics.md) tab restores its checked sources, selected pair, graph focus, minimum overlap and matrix position independently, including while the drives are offline. A new combined chart opens at one level in projects with at least one million files. Open a source or increase the depth to rank the folders below it. A saved depth wins over this initial setting.
 
 ## Inspect copies without losing the selection
 

@@ -122,6 +122,7 @@ $(OUT)/catalog-scale: tests/next_catalog_scale.c $(lib)
 	$(compile) $< $(lib) $(LDFLAGS) -lcrypto -lzstd -lm $(LDLIBS) -o $@
 .PHONY: check-links
 check-links:
+	python3 tests/closeout.py
 	python3 tests/links.py
 check: check-links cli $(OUT)/root-test $(OUT)/volume-test $(OUT)/catalog-test $(OUT)/transfer-test $(OUT)/session-test
 	$(OUT)/root-test
@@ -156,6 +157,8 @@ check-fault: cli
 	python3 tests/fault.py $(OUT)/ccurate
 	python3 tests/binding.py $(OUT)/ccurate
 	python3 tests/migration.py $(OUT)/ccurate
+	python3 tests/destination_names.py $(OUT)/ccurate
+	python3 tests/restore_names.py $(OUT)/ccurate
 	python3 tests/compare_archive.py $(OUT)/ccurate
 	python3 tests/decisions.py $(OUT)/ccurate
 	python3 tests/statistics.py $(OUT)/ccurate

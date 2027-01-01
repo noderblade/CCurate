@@ -1,6 +1,6 @@
 # Offline project reports
 
-Use **Report** in a Disk Usage chart, the comparison scope, an open group, an applied global search or a source directory with marked paths. Choose a new file outside source and archive trees. The desktop stages output before publishing a completed file and refuses to replace an existing file. Reports may contain private names, paths and SHA-512 digests. Source disks can stay offline. Every selected catalog file must be accessible.
+Use **Report** on a [Statistics file list or Contribution summary](Statistics.md#source-contribution), in a Disk Usage chart, the comparison scope, an open group, an applied global search or a source directory with marked paths. Choose a new file outside source and archive trees. The desktop stages output before publishing a completed file and refuses to replace an existing file. Reports may contain private names, paths and SHA-512 digests. Source disks can stay offline. Every selected catalog file must be accessible.
 
 Open **Report** to check the applied scope before choosing a file. The preview samples up to five included paths and calculates totals for every page, including empty and unresolved counts. A changed filter, selection or publication requires a new preview. In the CLI, `preview` accepts the same scope as any report format.
 

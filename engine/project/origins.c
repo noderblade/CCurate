@@ -1,5 +1,6 @@
 #include "approval.h"
 #include "portable.h"
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -299,6 +300,15 @@ int cc_materialize(const struct cc_project *p, const struct cc_selection *a,
         o->live = available && s->online ? s->binding : NULL;
         o->pinned_root_plus_one = live ? s->pinned_root_plus_one : 0;
         o->eligible = !cc_rejected(p, stamp->source, i ? f->alias : a->path);
+        o->unavailable = CC_DONOR_OFFLINE;
+        if (live && !available && s->info && o->eligible)
+            o->unavailable = CC_DONOR_STALE;
+        else if (live && !s->online) {
+            if (s->binding_error == EACCES || s->binding_error == EPERM)
+                o->unavailable = CC_DONOR_ACCESS;
+            else if (s->binding_error == EIO)
+                o->unavailable = CC_DONOR_IO;
+        }
         o->entry = (struct cc_entry){.path = i ? f->alias : a->path,
                                      .key = a->key,
                                      .kind = a->kind,

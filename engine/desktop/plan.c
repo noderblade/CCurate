@@ -2,6 +2,7 @@
 #include "order_watch.h"
 #include "replacement.h"
 #include "issues.h"
+#include "exposure.h"
 
 static void verify_result(struct desk *d, struct page *p, char **lines, const char *error)
 {
@@ -100,7 +101,7 @@ static void local_evidence(struct desk *d, struct page *p, char **lines, const c
     }
     caption(box, "sub", "Sources listed at approval. Check their current eligibility before copying.");
     for (guint i = 1; lines[i]; ++i) {
-        g_auto(GStrv) entry = fields(lines[i], 5);
+        g_auto(GStrv) entry = fields(lines[i], 7);
         if (!entry || strcmp(entry[0], "unfinished")) {
             continue;
         }
@@ -109,7 +110,17 @@ static void local_evidence(struct desk *d, struct page *p, char **lines, const c
         GtkWidget *line = row(box, 10);
         stretch(caption(line, "mono", "%s", display));
         caption(line, "sub", "%s", size);
-        caption(line, "gold", "%s", entry[3]);
+        caption(box, "gold", "%s", entry[3]);
+        if (*entry[5]) {
+            g_autofree char *path = cc_display_path(entry[6]);
+            char **source = lookup(d, entry[5]);
+            GtkWidget *donor = row(box, 8);
+            stretch(caption(donor, "mono", "Supplier    %s    /    %s    /    %s",
+                            source ? source[label] : "Unavailable", entry[5], path));
+            GtkWidget *review = action(donor, "Review originals", "border",
+                                       G_CALLBACK(inspect_originals), p);
+            g_object_set_data_full(G_OBJECT(review), "dest", g_strdup(entry[1]), g_free);
+        }
         if (*entry[4]) {
             g_auto(GStrv) ids = g_strsplit(entry[4], ",", -1);
             GtkWidget *options = row(box, 8);
@@ -500,16 +511,10 @@ static void show_validation(struct page *p, GtkWidget *box, char **lines)
             caption(box, "mono", "%s    /    %s    /    %s selected    /    %s eligible payloads",
                     s ? s[label] : entry[1], entry[4], entry[2], entry[3]);
         } else if (!strcmp(entry[0], "invalid") && n == 6) {
-            char **s = lookup(d, entry[2]);
             caption(box, "gold", "%s", entry[4]);
-            caption(box, "mono", "%s / %s    →    /%s", s ? s[label] : entry[2], entry[3], entry[1]);
-            GtkWidget *actions = row(box, 6);
-            output_actions(actions, p, entry[1], NULL);
-            replacement_menu(actions, p, entry[1]);
-            if (!strcmp(entry[5], "file")) {
-                GtkWidget *b = action(actions, "Review originals", "border", G_CALLBACK(inspect_originals), p);
-                g_object_set_data_full(G_OBJECT(b), "dest", g_strdup(entry[1]), g_free);
-            }
+            caption(box, "mono", "/%s", entry[1]);
+            char *item[] = {NULL, "validation", entry[1], entry[4], entry[2], entry[3], entry[5], ""};
+            cc_issue_actions(p, box, item);
         } else if (!strcmp(entry[0], "missing")) {
             char **s = lookup(d, entry[1]);
             caption(box, "gold", "Missing catalog    /    %s", s ? s[label] : entry[1]);
@@ -645,6 +650,14 @@ static void restore_ready(struct desk *d, struct page *p, char **lines, const ch
                 caption(box, "small", "ISSUES    /    %s EXAMPLES    /    ORIGINAL → ARCHIVE", f[9]);
             paths = g_ascii_strtoull(f[1], NULL, 10) + g_ascii_strtoull(f[2], NULL, 10);
             complete = paths > 0;
+        } else if (!strcmp(f[0], "restore-retention") && g_strv_length(f) == 7) {
+            caption(box, "strong", "%s    /    %s files    /    %s folders    /    %s bytes",
+                    !strcmp(f[1], "all") ? "All original names" : "Retained tree", f[2], f[3], f[4]);
+            if (strcmp(f[5], "0")) {
+                caption(box, "gold", "%s rejected names omitted    /    %s bytes", f[5], f[6]);
+                paths += g_ascii_strtoull(f[5], NULL, 10);
+                complete = TRUE;
+            }
         } else if (!strcmp(f[0], "restore-policy") && g_strv_length(f) == 4) {
             caption(box, "gold", "%s paths eligible    /    %s skipped    /    Owner: %s",
                     f[1], f[2], f[3]);
@@ -738,6 +751,8 @@ static void loss_result(struct desk *d, struct page *p, char **lines, const char
         char **s = lookup(d, ids[i]);
         g_string_append_printf(names, "%s%s", i ? ", " : "", s ? s[label] : ids[i]);
     }
+    caption(box, "strong", "Population    /    %s",
+            (char *)g_object_get_data(G_OBJECT(p->box), "loss-population"));
     caption(box, "strong", "%s", names->str);
     cc_loss_groups(p, box, lines);
 }
@@ -746,6 +761,10 @@ static void simulate(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
     struct desk *d = p->desk;
+    if (d->busy || d->loading) {
+        message(d, "Wait for pending operations before simulating loss.");
+        return;
+    }
     GtkWidget *checks = g_object_get_data(G_OBJECT(button), "checks");
     g_autoptr(GPtrArray) args = g_ptr_array_new();
     g_ptr_array_add(args, d->cli);
@@ -754,8 +773,8 @@ static void simulate(GtkWidget *button, gpointer data)
     GtkEditable *target = g_object_get_data(G_OBJECT(button), "archive-root");
     if (target) {
         const char *path = gtk_editable_get_text(target);
-        if (!g_path_is_absolute(path) || d->busy || d->loading) {
-            message(d, "Wait for pending operations and enter the bound archive root.");
+        if (!g_path_is_absolute(path)) {
+            message(d, "Enter the bound archive root.");
             return;
         }
         g_ptr_array_add(args, "--verify");
@@ -772,13 +791,16 @@ static void simulate(GtkWidget *button, gpointer data)
             return;
         }
     }
-    g_ptr_array_add(args, NULL);
-    if (d->busy || d->loading) {
-        message(d, "Wait for pending operations before simulating loss.");
+    guint end = args->len;
+    if (!cc_loss_population(p, args))
         return;
-    }
-    g_object_set_data_full(G_OBJECT(p->box), "loss-scope", g_strdupv((char **)args->pdata + start),
-                           (GDestroyNotify)g_strfreev);
+    g_ptr_array_add(args, NULL);
+    GStrv ids = g_new0(char *, end - start + 1);
+    for (guint i = start; i < end; ++i)
+        ids[i - start] = g_strdup(g_ptr_array_index(args, i));
+    g_object_set_data_full(G_OBJECT(p->box), "loss-scope", ids, (GDestroyNotify)g_strfreev);
+    g_object_set_data_full(G_OBJECT(p->box), "loss-root",
+                           target ? g_strdup(gtk_editable_get_text(target)) : NULL, g_free);
     submit(d, p, loss_result, (const char **)args->pdata);
 }
 
@@ -950,22 +972,57 @@ static void cancel_review(GtkWidget *button, gpointer data)
     message(p->desk, "Destination released. Check the target again before copying.");
 }
 
-static void propose_location(GtkWidget *box, struct page *p, char **entry)
+static void propose_location(GtkWidget *box, struct page *p, const char *path, const char *proposal)
 {
-    g_autofree char *display = cc_display_path(entry[2]);
+    g_autofree char *display = cc_display_path(proposal);
     caption(box, "strong", "Verified bytes and metadata at /%s", display);
-    if (!g_utf8_validate(entry[2], -1, NULL) || strpbrk(entry[2], "\r\n")) {
-        caption(box, "sub", "This path cannot be edited here. Choose another destination root.");
-        return;
-    }
     caption(box, "sub", "Change the planned location, approve again and check this root again. "
                         "The existing file stays in place.");
     GtkWidget *line = row(box, 6);
-    output_actions(line, p, entry[1], "1");
+    output_actions(line, p, path, "1");
     GtkMenuButton *menu = g_object_get_data(G_OBJECT(line), "output-edit");
     gtk_menu_button_set_label(menu, "Review planned move");
     GtkPopover *popover = gtk_menu_button_get_popover(menu);
-    g_object_set_data_full(G_OBJECT(popover), "proposed-path", g_strdup(entry[2]), g_free);
+    g_object_set_data_full(G_OBJECT(popover), "proposed-path", g_strdup(proposal), g_free);
+}
+
+/* The private stream carries the exact destination, source UUID, original
+ * bytes, payload kind and optional verified location. Never reconstruct any
+ * of them from the reason text or the filtered position. */
+void cc_issue_actions(struct page *p, GtkWidget *box, char **item)
+{
+    const char *path = item[2], *id = item[4], *original = item[5];
+    gboolean file = !strcmp(item[6], "file");
+    GtkWidget *line = row(box, 6);
+    GtkWidget *find = action(line, "Find in plan", "border", G_CALLBACK(cc_show_placement), p);
+    g_object_set_data_full(G_OBJECT(find), "output", g_strdup(path), g_free);
+    if (*id) {
+        char **s = lookup(p->desk, id);
+        g_autofree char *name = cc_display_path(original);
+        if (s) {
+            GtkWidget *open = action(line, "Preview original", "border", G_CALLBACK(cc_preview_original), p);
+            g_object_set_data_full(G_OBJECT(open), "source-id", g_strdup(id), g_free);
+            g_object_set_data_full(G_OBJECT(open), "source-path", g_strdup(original), g_free);
+        }
+        caption(line, s ? "mono" : "gold", "%s    /    %s", s ? s[label] : id, name);
+    }
+    if (!strcmp(item[6], "recorded")) {
+        caption(box, "sub", "Recorded archive output. Inspect the archive before retrying. "
+                            "This review cannot change its location.");
+        return;
+    }
+    if (*item[7]) {
+        propose_location(box, p, path, item[7]);
+        return;
+    }
+    GtkWidget *actions = row(box, 6);
+    output_actions(actions, p, path, NULL);
+    if (file) {
+        if (!strcmp(item[1], "validation"))
+            replacement_menu(actions, p, path);
+        GtkWidget *b = action(actions, "Review originals", "border", G_CALLBACK(inspect_originals), p);
+        g_object_set_data_full(G_OBJECT(b), "dest", g_strdup(path), g_free);
+    }
 }
 
 static void checked(struct desk *d, struct page *p, char **lines, const char *error)
@@ -988,9 +1045,9 @@ static void checked(struct desk *d, struct page *p, char **lines, const char *er
                 caption(box, "mono", "/%s", display);
                 caption(box, "gold", "%s", why);
             } else if (entry && !strcmp(entry[0], "propose-location") && entry[2]) {
-                propose_location(box, p, entry);
+                propose_location(box, p, entry[1], entry[2]);
             } else if (entry && !strcmp(entry[0], "conflicts")) {
-                caption(box, "strong", "%s conflicts    /    up to 100 shown", entry[1]);
+                caption(box, "strong", "%s conflicts", entry[1]);
                 link_view(box, d, output, NULL, "Review planned paths", "link");
                 link_view(box, d, archive, NULL, "Inspect existing archive", "link");
             }
@@ -1050,6 +1107,7 @@ void transfer(struct page *p)
         cc_manual_review(p, box);
         job_controls(p);
         caption(box, "small", "SIMULATE SOURCE LOSS    /    READ ONLY");
+        cc_loss_picker(p, box);
         GtkWidget *checks = column(box, 4);
         for (guint i = 0; i < d->sources->len; ++i) {
             char **s = g_ptr_array_index(d->sources, i);
@@ -1159,6 +1217,11 @@ void transfer(struct page *p)
         cc_field_hint(box, to);
         g_object_set_data(G_OBJECT(p->box), "source", source);
         g_object_set_data(G_OBJECT(p->box), "to", to);
+        caption(box, "sub", "Restore the retained tree. Explicitly rejected names are omitted.");
+        GtkWidget *all = gtk_check_button_new_with_label("Restore all original names");
+        gtk_box_append(GTK_BOX(box), all);
+        g_object_set_data(G_OBJECT(p->box), "all-originals", all);
+        g_signal_connect(all, "toggled", G_CALLBACK(restore_edited), p);
         GtkWidget *available = gtk_check_button_new_with_label(
             "Restore only eligible paths and skip blocked subtrees");
         GtkWidget *owner = gtk_check_button_new_with_label(

@@ -23,6 +23,8 @@ struct cc_usage_writer {
  * the same resolver used by Statistics, reports and plan operations. */
 typedef int (*cc_resolve_fn)(struct cc_project *p, int n, char **args, cc_match_fn visit, void *ctx,
                              struct cc_error *err);
+int cc_usage_matches(struct cc_project *p, int n, char **args, cc_match_fn visit, void *ctx,
+                     struct cc_error *err);
 int cc_usage_tree_resolved(struct cc_project *p, int n, char **args, cc_resolve_fn resolve,
                            struct cc_error *err);
 typedef int (*cc_usage_fn)(void *ctx, size_t id, const struct cc_entry *row, struct cc_error *err);

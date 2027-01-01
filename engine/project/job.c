@@ -22,11 +22,12 @@ enum field {
     reused_bytes,
     folders,
     issue,
+    waiting_files,
     field_count
 };
 struct record {
     char magic[8], archive[36], revision[36];
-    uint8_t values[field_count][8], map_check[32], check[32];
+    uint8_t values[field_count][8], map_check[32], waits_check[32], check[32];
 };
 
 static bool private_directory(int dir)
@@ -143,9 +144,11 @@ static uint64_t tail_limit(uint64_t bytes)
 static int write_record(struct cc_local_job *cache, const struct cc_checkpoint *counts)
 {
     const struct cc_project *p = cache->project;
-    struct record r = {.magic = "CCJOB004"};
+    struct record r = {.magic = "CCJOB005"};
     size_t bytes = p->n / 4 + !!(p->n % 4);
-    if (!counts->map || cc_sha256(counts->map, bytes, r.map_check)) {
+    size_t details = counts->n_waits * sizeof(struct cc_wait);
+    if (!counts->map || cc_sha256(counts->map, bytes, r.map_check) ||
+        cc_sha256(counts->waits, details, r.waits_check)) {
         return -1;
     }
     memcpy(r.archive, p->archive, 36);
@@ -153,7 +156,7 @@ static int write_record(struct cc_local_job *cache, const struct cc_checkpoint *
     uint64_t values[field_count] = {time(NULL),       counts->phase,        p->n,
                                     p->planned_bytes, counts->copied,       counts->copied_bytes,
                                     counts->reused,   counts->reused_bytes, counts->folders,
-                                    counts->issue};
+                                    counts->issue,       counts->n_waits};
     for (size_t i = 0; i < field_count; i++)
         encode(r.values[i], values[i]);
     char temporary[37];
@@ -171,7 +174,8 @@ static int write_record(struct cc_local_job *cache, const struct cc_checkpoint *
     if (fd < 0)
         return -1;
     bool ok = (!live || !flock(fd, LOCK_EX | LOCK_NB)) && write(fd, &r, sizeof(r)) == sizeof(r) &&
-              write(fd, counts->map, bytes) == (ssize_t)bytes && !fsync(fd);
+              write(fd, counts->map, bytes) == (ssize_t)bytes &&
+              (!details || write(fd, counts->waits, details) == (ssize_t)details) && !fsync(fd);
     if (!live && close(fd))
         ok = false;
     bool published = ok && !renameat(dir, temporary, dir, cache->name);
@@ -184,20 +188,20 @@ static int write_record(struct cc_local_job *cache, const struct cc_checkpoint *
     }
     if (live) {
         cache->journal = fd;
+        cache->snapshot = bytes + details;
         cache->tail = 0;
         memcpy(cache->previous, r.check, 32);
     }
     return 0;
 }
 
-static int append_row(struct cc_local_job *cache, const struct cc_checkpoint *counts, size_t bytes,
-                      bool flush)
+static int append_row(struct cc_local_job *cache, const struct cc_checkpoint *counts, bool flush)
 {
     int fd = cache->journal;
     struct stat opened, named;
-    if (cache->tail + sizeof(struct delta) > tail_limit(bytes) || fstat(fd, &opened) ||
+    if (cache->tail + sizeof(struct delta) > tail_limit(cache->snapshot) || fstat(fd, &opened) ||
         !local_file(&opened) ||
-        (uint64_t)opened.st_size != sizeof(struct record) + bytes + cache->tail ||
+        (uint64_t)opened.st_size != sizeof(struct record) + cache->snapshot + cache->tail ||
         fstatat(cache->directory, cache->name, &named, AT_SYMLINK_NOFOLLOW) ||
         opened.st_dev != named.st_dev || opened.st_ino != named.st_ino)
         return -1;
@@ -214,6 +218,11 @@ static int append_row(struct cc_local_job *cache, const struct cc_checkpoint *co
                      : folder                ? new_folder
                      : counts->supplied      ? new_copy
                                              : new_reuse);
+    if (state == CC_NEED_SOURCE && !folder) {
+        if (!counts->n_waits)
+            return -1;
+        memcpy(d.change + 1, &counts->waits[counts->n_waits - 1], sizeof(struct cc_wait));
+    }
     encode(d.bytes, folder ? 0 : item->key.size);
     encode(d.stamp, time(NULL));
     if (checksum(cache->previous, &d, d.check) || write(fd, &d, sizeof(d)) != sizeof(d) ||
@@ -235,7 +244,7 @@ void cc_save_checkpoint(struct cc_local_job *cache, const struct cc_checkpoint *
     if (cache->directory >= 0) {
         size_t n = cache->project->n;
         if (live && counts->map && counts->row < n &&
-            !append_row(cache, counts, n / 4 + !!(n % 4), flush))
+            !append_row(cache, counts, flush))
             return;
         /* A short write, failed flush or compaction boundary requires a new
          * complete image. Never append beyond an unconfirmed record. */
@@ -259,7 +268,7 @@ void cc_save_checkpoint(struct cc_local_job *cache, const struct cc_checkpoint *
 /* Only complete, validated appends advance the count. A process killed during
  * the final append may leave a short suffix. Finished snapshots have no tail. */
 static bool replay(int fd, uint64_t tail, uint64_t v[field_count], uint8_t *map,
-                   uint8_t previous[32], const struct cc_project *same)
+                   struct cc_wait *waits, uint8_t previous[32], const struct cc_project *same)
 {
     if (!tail)
         return true;
@@ -276,18 +285,26 @@ static bool replay(int fd, uint64_t tail, uint64_t v[field_count], uint8_t *map,
         for (size_t i = 0; i < count; ++i) {
             struct delta *d = batch + i;
             uint8_t digest[32];
-            uint64_t row = decode(d->row), kind = decode(d->change), size = decode(d->bytes);
+            uint64_t row = decode(d->row), kind = d->change[0], size = decode(d->bytes);
+            struct cc_wait wait;
+            memcpy(&wait, d->change + 1, sizeof(wait));
             if (checksum(previous, d, digest) || memcmp(digest, d->check, 32) ||
                 row >= v[planned] || kind > deferred || row_state(map, row) != CC_OUTSTANDING ||
-                (kind == new_folder && size))
+                (kind == new_folder && size) || d->change[6] || d->change[7] ||
+                (wait.reason && (kind != deferred || wait.reason > CC_DONOR_CHANGED ||
+                                 v[waiting_files] >= v[planned])) ||
+                (!wait.reason && decode(d->change) != kind))
                 return false;
             if (same) {
                 const struct cc_selection *item = same->items + row;
                 bool folder = item->kind == CC_DIR;
-                if ((kind != deferred && (kind == new_folder) != folder) ||
+                if ((kind == deferred && !!wait.reason == folder) ||
+                    (kind != deferred && (kind == new_folder) != folder) ||
                     size != (folder ? 0 : item->key.size))
                     return false;
             }
+            if (wait.reason)
+                waits[v[waiting_files]++] = wait;
             memcpy(previous, digest, 32);
             v[checked_at] = decode(d->stamp);
             unsigned state = kind == deferred ? CC_NEED_SOURCE : CC_FINISHED;
@@ -326,8 +343,47 @@ static const char *reason_for(enum cc_copy_issue cause, bool folder)
     }
 }
 
-static int unfinished(const struct cc_project *p, const uint8_t *map, uint64_t offset,
-                      uint64_t limit, enum cc_copy_issue cause, struct cc_error *err)
+static uint32_t origin_index(const struct cc_wait *wait)
+{
+    uint32_t value = 0;
+    for (size_t j = 0; j < sizeof(wait->index); ++j)
+        value |= (uint32_t)wait->index[j] << (8 * j);
+    return value;
+}
+
+static const char *wait_reason(enum cc_donor_issue reason)
+{
+    switch (reason) {
+    case CC_DONOR_REJECTED:
+        return "All sources rejected. Review original names and approval";
+    case CC_DONOR_LOCKED:
+        return "Source locked. Release the lock and retry";
+    case CC_DONOR_ACCESS:
+        return "Source access denied. Restore read and folder access, then retry";
+    case CC_DONOR_IO:
+        return "Source I/O failure. Check the drive or connect an approved alternate";
+    case CC_DONOR_CHANGED:
+        return "Source changed. Review the catalog or connect an approved alternate";
+    case CC_DONOR_STALE:
+        return "Catalog no longer confirms this file. Review sources and approval";
+    default:
+        return "Source offline. Reconnect and retry";
+    }
+}
+
+static void escape_path(FILE *out, const char *path)
+{
+    for (const char *c = path; *c; ++c) {
+        unsigned char byte = (unsigned char)*c;
+        if (byte < 32 || byte >= 127 || byte == '%')
+            fprintf(out, "%%%02X", byte);
+        else
+            fputc(byte, out);
+    }
+}
+
+static int unfinished(const struct cc_project *p, const uint8_t *map, const struct cc_wait *waits,
+                      uint64_t offset, uint64_t limit, enum cc_copy_issue cause, struct cc_error *err)
 {
     size_t *seen = calloc(p->count ? p->count : 1, sizeof(*seen));
     if (!seen) {
@@ -339,28 +395,22 @@ static int unfinished(const struct cc_project *p, const uint8_t *map, uint64_t o
         if (state == CC_FINISHED) {
             continue;
         }
+        const struct cc_selection *item = p->items + i;
+        bool folder = item->kind == CC_DIR;
+        const struct cc_wait *wait = state == CC_NEED_SOURCE && !folder ? waits++ : NULL;
         if (offset) {
             --offset;
             continue;
         }
         --limit;
-        const struct cc_selection *item = p->items + i;
-        bool folder = item->kind == CC_DIR;
         const char *reason = "Awaiting verification";
         if (state == CC_NEED_SOURCE) {
-            reason = folder ? "Waiting for child files" : "Waiting for a verified source";
+            reason = wait ? wait_reason(wait->reason) : "Waiting for child files";
         } else if (state == CC_UNSETTLED) {
             reason = reason_for(cause, folder);
         }
         fputs("unfinished\t", out);
-        for (const char *c = item->dest; *c; ++c) {
-            unsigned char byte = (unsigned char)*c;
-            if (byte < 32 || byte >= 127 || byte == '%') {
-                fprintf(out, "%%%02X", byte);
-            } else {
-                fputc(byte, out);
-            }
-        }
+        escape_path(out, item->dest);
         fprintf(out, "\t%" PRIu64 "\t%s\t", folder ? UINT64_C(0) : item->key.size, reason);
         bool first = true;
         for (uint32_t j = 0; !folder && j < item->n_facts && !cc_cancelled; ++j) {
@@ -372,6 +422,15 @@ static int unfinished(const struct cc_project *p, const uint8_t *map, uint64_t o
             seen[source] = i + 1;
             fprintf(out, "%s%s", first ? "" : ",", p->sources[source].uuid);
             first = false;
+        }
+        if (wait) {
+            uint32_t index = origin_index(wait);
+            const struct cc_fact *fact = item->facts + index;
+            uint32_t source = p->stamps[fact->stamp].source;
+            fprintf(out, "\t%s\t", p->sources[source].uuid);
+            escape_path(out, index ? fact->alias : item->path);
+        } else {
+            fputs("\t\t", out);
         }
         fputc('\n', out);
     }
@@ -401,7 +460,7 @@ int cc_job_details(const char *file, const struct cc_project *p, uint64_t offset
     struct record r = {0};
     uint8_t digest[32];
     bool ok = !fstat(fd, &s) && local_file(&s) && read(fd, &r, sizeof(r)) == sizeof(r) &&
-              !memcmp(r.magic, "CCJOB004", 8) &&
+              !memcmp(r.magic, "CCJOB005", 8) &&
               !cc_sha256(&r, offsetof(struct record, check), digest) &&
               !memcmp(digest, r.check, 32) && *p->archive && !memcmp(r.archive, p->archive, 36);
     uint64_t v[field_count] = {0};
@@ -409,13 +468,22 @@ int cc_job_details(const char *file, const struct cc_project *p, uint64_t offset
         v[i] = decode(r.values[i]);
     bool same = p->approved && !memcmp(r.revision, p->revision, 36);
     uint64_t bytes = v[planned] / 4 + !!(v[planned] % 4);
-    ok = ok && bytes && v[planned] <= SIZE_MAX && (uint64_t)s.st_size >= sizeof(r) + bytes &&
-         (uint64_t)s.st_size - sizeof(r) - bytes <= tail_limit(bytes) &&
+    ok = ok && bytes && v[planned] <= SIZE_MAX && v[waiting_files] <= v[planned] &&
+         (uint64_t)s.st_size >= sizeof(r) + bytes &&
+         v[waiting_files] <= ((uint64_t)s.st_size - sizeof(r) - bytes) / sizeof(struct cc_wait) &&
          (!same || (v[planned] == p->n && v[planned_bytes] == p->planned_bytes));
-    uint8_t *map = ok ? malloc((size_t)bytes) : NULL;
+    uint64_t details = v[waiting_files] * sizeof(struct cc_wait);
+    uint64_t tail = ok ? (uint64_t)s.st_size - sizeof(r) - bytes - details : 0;
+    /* Reserve one sparse record per waiting file plus at most one per append. */
+    uint64_t slots = v[waiting_files] + tail / sizeof(struct delta);
+    ok = ok && tail <= tail_limit(bytes + details) && slots <= (SIZE_MAX - bytes) / sizeof(struct cc_wait);
+    uint8_t *map = ok ? malloc((size_t)(bytes + slots * sizeof(struct cc_wait))) : NULL;
+    struct cc_wait *waits = map ? (struct cc_wait *)(map + bytes) : NULL;
     ok = map && read(fd, map, (size_t)bytes) == (ssize_t)bytes &&
          !cc_sha256(map, (size_t)bytes, digest) && !memcmp(digest, r.map_check, 32) &&
-         replay(fd, (uint64_t)s.st_size - sizeof(r) - bytes, v, map, r.check, same ? p : NULL);
+         read(fd, waits, (size_t)details) == (ssize_t)details &&
+         !cc_sha256(waits, (size_t)details, digest) && !memcmp(digest, r.waits_check, 32) &&
+         replay(fd, tail, v, map, waits, r.check, same ? p : NULL);
     bool running =
         ok && v[phase] == CC_COPYING && flock(fd, LOCK_SH | LOCK_NB) && errno == EWOULDBLOCK;
     close(fd);
@@ -434,12 +502,23 @@ int cc_job_details(const char *file, const struct cc_project *p, uint64_t offset
     }
     uint64_t entries[CC_UNSETTLED + 1] = {0}, sizes[CC_UNSETTLED + 1] = {0};
     if (same) {
+        size_t used = 0;
         for (size_t i = 0; i < p->n && !cc_cancelled; ++i) {
             enum cc_record_state state = row_state(map, i);
+            if (state == CC_NEED_SOURCE && p->items[i].kind == CC_FILE) {
+                if (used >= v[waiting_files] || !waits[used].reason ||
+                    waits[used].reason > CC_DONOR_CHANGED ||
+                    origin_index(waits + used) >= p->items[i].n_facts) {
+                    free(map);
+                    return cc_fail(err, "Invalid local supplier evidence");
+                }
+                ++used;
+            }
             ++entries[state];
             sizes[state] += p->items[i].kind == CC_FILE ? p->items[i].key.size : 0;
         }
-        if (cc_cancelled || entries[CC_FINISHED] != v[copied] + v[reused] + v[folders] ||
+        if (cc_cancelled || used != v[waiting_files] ||
+            entries[CC_FINISHED] != v[copied] + v[reused] + v[folders] ||
             sizes[CC_FINISHED] != v[copied_bytes] + v[reused_bytes]) {
             free(map);
             return cc_fail(err, "Interrupted or inconsistent local evidence");
@@ -460,7 +539,7 @@ int cc_job_details(const char *file, const struct cc_project *p, uint64_t offset
         }
         fputc('\n', cc_output());
     }
-    int rc = same && limit ? unfinished(p, map, offset, limit, v[issue], err) : 0;
+    int rc = same && limit ? unfinished(p, map, waits, offset, limit, v[issue], err) : 0;
     free(map);
     return rc;
 }

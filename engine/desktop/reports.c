@@ -1,4 +1,5 @@
 #include "marks.h"
+#include "statistics.h"
 #include "ui.h"
 #include "usage.h"
 
@@ -153,6 +154,15 @@ static GStrv report_scope(struct page *p, gboolean marked)
         }
         for (guint i = first; parts[i]; ++i)
             g_ptr_array_add(args, parts[i]);
+    } else if (p->type == statistics) {
+        parts = cc_statistics_files(p);
+        if (!parts)
+            return NULL;
+        const char *scope[] = {"--usage-scope", "-", "", "folder", "logical", "all", "", "matches"};
+        for (guint i = 0; i < G_N_ELEMENTS(scope); ++i)
+            g_ptr_array_add(args, (gpointer)scope[i]);
+        for (guint i = 1; parts[i]; ++i)
+            g_ptr_array_add(args, parts[i]);
     } else if (p->type == usage) {
         if (!append_usage(p, args, ids)) {
             message(d, "Apply the chart changes and review the report scope first.");
@@ -220,7 +230,7 @@ static void preview_report(struct page *p, GtkWidget *box, GtkWidget *buttons, g
     g_object_set_data_full(G_OBJECT(sample), "scope", args, (GDestroyNotify)g_strfreev);
     g_object_set_data_full(G_OBJECT(sample), "snapshot", g_strdup(p->desk->snapshot), g_free);
     GBytes *mask = g_object_get_data(G_OBJECT(p->box), "unsecured-mask");
-    if (p->type == usage && mask)
+    if ((p->type == usage || p->type == statistics) && mask)
         g_object_set_data_full(G_OBJECT(sample), "mask", g_bytes_ref(mask),
                                (GDestroyNotify)g_bytes_unref);
     caption(sample, "sub", "Checking all matching paths…");
@@ -237,7 +247,9 @@ static void save_report(GtkWidget *button, gpointer data)
     g_auto(GStrv) args = report_scope(p, marked);
     GtkWidget *sample = g_object_get_data(G_OBJECT(p->header), "report-preview");
     GStrv scope = sample ? g_object_get_data(G_OBJECT(sample), "scope") : NULL;
-    GBytes *mask = p->type == usage ? g_object_get_data(G_OBJECT(p->box), "unsecured-mask") : NULL;
+    GBytes *mask = (p->type == usage || p->type == statistics)
+                       ? g_object_get_data(G_OBJECT(p->box), "unsecured-mask")
+                       : NULL;
     if (!args || !scope || g_object_get_data(G_OBJECT(sample), "mask") != mask ||
         !g_strv_equal((const char *const *)args, (const char *const *)scope) ||
         g_strcmp0(g_object_get_data(G_OBJECT(sample), "snapshot"), d->snapshot)) {
@@ -292,6 +304,9 @@ static void report_options(GtkWidget *menu, gpointer data)
     GtkWidget *buttons = row(NULL, 6);
     if (p->type == usage)
         usage_scope(p, box);
+    else if (p->type == statistics)
+        caption(box, "strong", "%s    /    All contributing files across all pages",
+                cc_statistics_metric(p->usage_mode ? cc_statistics_key(p->usage_mode) : "logical"));
     else if (marked && cc_whole_marks(p)) {
         caption(box, "strong", "%" G_GUINT64_FORMAT " marked paths across all pages · %u excluded",
                 cc_whole_count(p), cc_whole_excluded(p));

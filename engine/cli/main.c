@@ -88,7 +88,8 @@ static const char *const help[] = {
     "  SCOPE source [NAME_FILTER], project, plan, sources UUID..., selection UUID PATH..., search "
     "QUERY.\n"
     "  Also compared pair A B, compared single A, compared groups DIMENSION VALUE UUID...,\n"
-    "  or matches [--except COUNT UUID:PATH ...] SCOPE as for scope --mark.\n",
+    "  or matches [--except COUNT UUID:PATH ...] SCOPE as for scope --mark.\n"
+    "  Use matches statistic METRIC SUBJECT [ARGS] for Statistics file contributors.\n",
     "ccurate usage-groups PROJECT UUID DIRECTORY "
     "extension|year|created|size|copies|status|format|source|folder "
     "[OFFSET LIMIT [--report QUERY [--children NAME]] [BUCKET]]\n"
@@ -133,7 +134,8 @@ static const char *const help[] = {
     "ccurate archive-manage PROJECT TARGET review-recover PATH [--links]\n",
     "ccurate archive-manage PROJECT TARGET recover PATH [TOKEN]\n",
     "ccurate archive-folder PROJECT TARGET RELATIVE_PATH [TOKEN]\n",
-    "ccurate exposure PROJECT [--verify TARGET] [--details OFFSET LIMIT] UUID [UUID ...]\n",
+    "ccurate exposure PROJECT [--verify TARGET] [--details OFFSET LIMIT] UUID [UUID ...] "
+    "[--scope UUID|- FOLDER all|eligible [--bucket DIMENSION LABEL] SCOPE ...]\n",
     "ccurate donors PROJECT\n",
     "ccurate source-order PROJECT SLOTS [TARGET|- [OFFSET LIMIT [UUID]]]\n",
     "ccurate folder-rank PROJECT UUID FOLDER OFFSET LIMIT\n",
@@ -197,9 +199,9 @@ static const char *const help[] = {
     "ccurate audit-run STATE TARGET [due|all|path RELATIVE_PATH]\n"
     "  Keep audit state outside all source and destination trees. Run checks explicitly.\n",
     "ccurate export TARGET [jsonl|csv|html]\n",
-    "ccurate restore-check [--available-only] [--local-owner] TARGET UUID NEW_ROOT [SUBTREE]\n",
-    "ccurate restore-preview [--available-only] [--local-owner] TARGET UUID NEW_ROOT [SUBTREE]\n",
-    "ccurate restore [--available-only] [--local-owner] TARGET UUID NEW_ROOT [SUBTREE] [--review TOKEN]\n",
+    "ccurate restore-check [--all-originals] [--available-only] [--local-owner] TARGET UUID NEW_ROOT [SUBTREE]\n",
+    "ccurate restore-preview [--all-originals] [--available-only] [--local-owner] TARGET UUID NEW_ROOT [SUBTREE]\n",
+    "ccurate restore [--all-originals] [--available-only] [--local-owner] TARGET UUID NEW_ROOT [SUBTREE] [--review TOKEN]\n",
     NULL,
 };
 
@@ -251,11 +253,11 @@ static int command_help(const char *name, struct cc_error *err)
         fputs("\nChanges the virtual output. Review impact before editing an approved plan.\n",
               stdout);
     } else if (!strcmp(name, "restore-preview")) {
-        fputs("\nList every original and archive path, size, mode, owner, modification time and "
+        fputs("\nList retained names, omissions, archive paths, size, mode, owner, modification time and "
               "check result. A complete preview ends with a summary. No paths are written.\n",
               stdout);
     } else if (!strcmp(name, "restore-check") || !strcmp(name, "restore")) {
-        fputs("\nRestore-check previews original names. Restore writes into a separate new root.\n",
+        fputs("\nRetained names by default. Review --all-originals to include rejected names.\n",
               stdout);
     }
     return 0;
@@ -330,9 +332,12 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
     if (!strcmp(argv[1], "restore-preview") || !strcmp(argv[1], "restore-check") ||
         !strcmp(argv[1], "restore")) {
         while (argc > 5 && (!strcmp(argv[2], "--available-only") ||
+                             !strcmp(argv[2], "--all-originals") ||
                              !strcmp(argv[2], "--local-owner"))) {
             if (!strcmp(argv[2], "--available-only"))
                 job.available_only = true;
+            else if (!strcmp(argv[2], "--all-originals"))
+                job.all_originals = true;
             else
                 job.local_owner = true;
             memmove(argv + 2, argv + 3, (size_t)(argc - 2) * sizeof(*argv));

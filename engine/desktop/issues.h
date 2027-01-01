@@ -5,5 +5,7 @@
 
 struct page;
 void cc_issue_list(struct page *p, GtkWidget *parent);
+gboolean cc_issue_current(struct page *p, GtkWidget *control);
+void cc_issue_actions(struct page *p, GtkWidget *box, char **item);
 
 #endif

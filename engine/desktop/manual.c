@@ -234,6 +234,57 @@ static void load_prefix(GTask *task, gpointer object, gpointer data, GCancellabl
     g_task_return_pointer(task, saved, cc_pause_free);
 }
 
+/* One saved selection may contain thousands of exclusions. Keep navigation
+ * local to that selection and borrow the review's unchanged argument vector. */
+struct saved_fields {
+    GtkWidget *box;
+    char **args;
+    guint count;
+    gboolean excluded;
+};
+
+static void field_page(GtkWidget *button, gpointer data)
+{
+    struct saved_fields *f = data;
+    guint first = button ? GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "offset")) : 0;
+    guint end = MIN(first + 24, f->count);
+    clear_box(f->box);
+    GtkWidget *nav = row(f->box, 6);
+    if (f->excluded || f->count > 24)
+        caption(nav, "sub", "%s    %u–%u of %u", f->excluded ? "Excluded paths" : "Query fields",
+                first + 1, end, f->count);
+    if (first) {
+        GtkWidget *back = action(nav, f->excluded ? "Previous exclusions" : "Previous fields",
+                                 "border", G_CALLBACK(field_page), f);
+        g_object_set_data(G_OBJECT(back), "offset", GUINT_TO_POINTER(first - 24));
+    }
+    if (end < f->count) {
+        GtkWidget *next = action(nav, f->excluded ? "Next exclusions" : "Next fields", "border",
+                                 G_CALLBACK(field_page), f);
+        g_object_set_data(G_OBJECT(next), "offset", GUINT_TO_POINTER(end));
+    }
+    g_autoptr(GString) description = g_string_new("Marked matches");
+    for (guint i = first; i < end; ++i) {
+        const char *raw = f->args[i];
+        g_autofree char *prefix = strlen(raw) > 4096 ? g_strndup(raw, 4096) : NULL;
+        g_autofree char *value = cc_display_path(prefix ? prefix : raw);
+        if (f->excluded)
+            caption(f->box, "sub", "%s%s", value, prefix ? "…" : "");
+        else
+            g_string_append_printf(description, "    %s%s", value, prefix ? "…" : "");
+    }
+    if (!f->excluded)
+        caption(f->box, "sub", "%s", description->str);
+}
+
+static void show_fields(GtkWidget *parent, char **args, guint count, gboolean excluded)
+{
+    struct saved_fields *f = g_new(struct saved_fields, 1);
+    *f = (struct saved_fields){column(parent, 3), args, count, excluded};
+    g_object_set_data_full(G_OBJECT(f->box), "fields", f, g_free);
+    field_page(NULL, f);
+}
+
 static void show_saved_scope(GtkWidget *button, gpointer data)
 {
     struct manual *m = data;
@@ -266,12 +317,16 @@ static void show_saved_scope(GtkWidget *button, gpointer data)
         const char *id = g_ptr_array_index(m->pairs, at);
         if (!strcmp(id, "--matches")) {
             guint n = (guint)g_ascii_strtoull(g_ptr_array_index(m->pairs, at + 1), NULL, 10);
-            g_autoptr(GString) description = g_string_new("Marked matches");
-            for (guint j = at + 2; j < at + 2 + n; ++j) {
-                g_autofree char *value = cc_display_path(g_ptr_array_index(m->pairs, j));
-                g_string_append_printf(description, "    %s", value);
+            char **args = (char **)m->pairs->pdata + at + 2;
+            guint64 omitted;
+            if (n >= 4 && !strcmp(args[0], "--except") &&
+                g_ascii_string_to_unsigned(args[1], 10, 1, n - 3, &omitted, NULL)) {
+                guint prefix = (guint)omitted + 2;
+                show_fields(m->results, args + prefix, n - prefix, FALSE);
+                show_fields(m->results, args + 2, (guint)omitted, TRUE);
+            } else {
+                show_fields(m->results, args, n, FALSE);
             }
-            caption(m->results, "sub", "%s", description->str);
             continue;
         }
         char **s = lookup(m->p->desk, id);
@@ -722,6 +777,13 @@ static void review_scope(struct manual *m)
     struct desk *d = m->p->desk;
     replace(&m->snapshot, d->snapshot);
     g_clear_pointer(&m->token, g_free);
+#ifdef G_OS_UNIX
+    if (!cc_manual_scope_size((const char *const *)m->pairs->pdata, m->pairs->len)) {
+        caption(m->summary, "gold",
+                "Scope exceeds 16 MiB or the field limit. Review a smaller selection.");
+        return;
+    }
+#endif
     g_autoptr(GPtrArray) args = g_ptr_array_new();
     g_ptr_array_add(args, d->cli);
     g_ptr_array_add(args, "scope");

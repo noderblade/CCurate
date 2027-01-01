@@ -30,6 +30,10 @@ Choose **Contribution** in a source's Statistics tab to compare that source with
 - **Locations of known content** counts every path on the evaluated source whose content already occurs in the reference set. **New relative paths** counts those paths whose exact relative spelling was absent there for the same content. **Additional names** counts each new basename once per content group. Comparisons preserve case and raw filename bytes.
 - Select a row to inspect the contributing paths. A basename row links to one example. Additional names, relative paths and second-source coverage can overlap. Their byte counts do not increase the distinct total. Unverified files can change the observed overlap. Locate missing selected catalogs before running the comparison.
 
+Choose **Usage** or **Report** on the Contribution summary for all file paths on the evaluated source. Open **Additional names**, **New relative paths** or another file metric first to measure only its contributors. Both actions rerun the complete predicate with the original source UUIDs and filters, even from a later page. The new chart is pinned. Reopen it from refreshed Statistics if the project publication changes. The report preview and CSV, JSONL and HTML exports include the same files. A basename uses the first matching relative path in raw byte order. For example, 130 new names on a single three-byte payload contribute 390 logical bytes and three distinct bytes.
+
+The same handoff works for file metrics on source, project, search, folder, marked and comparison scopes. Archive, directory-only and virtual placement lists do not provide catalog file contributors. The virtual output summary opens its own Disk Usage view.
+
 ## Capacity for a selected scope
 
 In **Capacity Planner**, use **Select sources** to size the union of the checked catalogs. In a Statistics summary or a Disk Usage tree or grouping, expand **Capacity Planner for this scope**. The calculator uses the complete scope, including pages outside the current view. It counts verified nonempty content once for the lower bound. The upper bound adds unverified lengths when the inventory is complete. **Current plan** always refers to the project. Changing drive units, overhead or free-space reserve only updates the estimate.
@@ -57,6 +61,8 @@ ccurate scope project.ccp --statistics summary 0 project
 ccurate scope project.ccp --statistics summary 0 chart - "" extension all .jpg sources "$A" "$B"
 ccurate scope project.ccp --statistics summary 0 contribution "$A" "$B" "$C"
 ccurate scope project.ccp --statistics new-names 0 contribution "$A" "$B" "$C"
+ccurate usage project.ccp --tree 3 bytes all - matches - "" statistic new-names contribution "$A" "$B" "$C"
+ccurate report project.ccp jsonl --usage-scope - "" folder distinct all "" matches statistic new-paths contribution "$A" "$B" "$C"
 ccurate scope project.ccp --statistics summary 0 matches --except 1 "$A:Photos/skip.jpg" search "? ext:jpg"
 ccurate scope project.ccp --statistics shared 0 source "$A"
 ccurate scope project.ccp --statistics elsewhere 0 folder "$A" Photos "" eligible
@@ -79,6 +85,10 @@ The first argument after a metric is the contributor offset. The summary emits m
 Use **Select sources** in Compare. The header shows the selected and project source counts separately. The graph, matrix, pair list and combination pages all use the same checked order. The matrix diagonal opens all distinct groups on that source. An off-diagonal cell or graph link opens the intersection including matches on additional checked sources. **Only these two** excludes those additional matches. Percentages use each endpoint's distinct verified bytes.
 
 With more than twelve sources, choose row and column ranges and press **Show block**. The keyboard-accessible pair list follows that block. **Enlarge graph** makes closely spaced nodes easier to inspect. Matrix navigation never narrows the graph, distributions or exact combination pages.
+
+To focus on one source, choose its name above the graph or select its node. Use the arrow keys on **Minimum overlap** to change the percentage of the largest verified overlap. The summary distinguishes hidden links from pairs without verified overlap. **Reset** clears the selected pair, focus and minimum. It keeps the checked sources and matrix block.
+
+Each Compare tab saves its pair, graph filters and matrix ranges independently. After a reload, the threshold applies to the current maximum. The workspace resolves source UUIDs and opens the blocks containing the previously selected row and column anchors. A missing or unchecked subject resets the affected control and produces a notice.
 
 A missing catalog stays in the expected count. Positive matches among available catalogs remain inspectable. Unverified paths and missing catalogs prevent a claim that no other checked source contains a group. The panel withholds exact sets and differences in that case. An offline source with an accessible catalog still contributes its indexed content.
 

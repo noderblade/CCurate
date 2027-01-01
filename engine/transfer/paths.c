@@ -115,9 +115,30 @@ static int creation_group(int fd, gid_t *group)
     return 0;
 }
 
+/* Existing directories may cross mounts. Once traversal stops, all names
+ * still to create inherit the nearest existing parent's byte limit. */
+static int check_names(int fd, const char *path, const char *cursor, struct cc_error *err)
+{
+    long limit = fpathconf(fd, _PC_NAME_MAX);
+    if (limit < 0)
+        return cc_fail(err, "Destination name limit unknown at byte %zu. Check the target filesystem",
+                       (size_t)(cursor - path));
+    while (*cursor) {
+        size_t length = strcspn(cursor, "/");
+        if (length > (size_t)limit)
+            return cc_fail(err, "Component at byte %zu uses %zu bytes, destination limit %ld. "
+                                "Shorten this name or choose another target and recheck",
+                           (size_t)(cursor - path), length, limit);
+        cursor += length;
+        if (*cursor)
+            ++cursor;
+    }
+    return 0;
+}
+
 /* Return 1 when no parent exists. Never follow a symlink component. */
 static int walk_parent(int root, const char *rel, bool create, struct cc_parent *parent,
-                       gid_t *group)
+                       gid_t *group, struct cc_error *names)
 {
     parent->fd = -1;
     if (!cc_valid_path(rel)) {
@@ -143,6 +164,11 @@ static int walk_parent(int root, const char *rel, bool create, struct cc_parent 
         }
         int saved = errno;
         free(name);
+        if (next < 0 && names && (saved == ENOENT || saved == ENAMETOOLONG) &&
+            check_names(fd, rel, cursor, names)) {
+            close(fd);
+            return -1;
+        }
         if (next < 0 && !create && saved == ENOENT && group &&
             (creation_group(fd, group) || faccessat(fd, ".", W_OK | X_OK, 0))) {
             close(fd);
@@ -156,7 +182,7 @@ static int walk_parent(int root, const char *rel, bool create, struct cc_parent 
         fd = next;
         cursor = slash + 1;
     }
-    if (creation_group(fd, group)) {
+    if ((names && check_names(fd, rel, cursor, names)) || creation_group(fd, group)) {
         close(fd);
         return -1;
     }
@@ -167,12 +193,13 @@ static int walk_parent(int root, const char *rel, bool create, struct cc_parent 
 
 int cc_walk_parent(int root, const char *rel, bool create, struct cc_parent *parent)
 {
-    return walk_parent(root, rel, create, parent, NULL);
+    return walk_parent(root, rel, create, parent, NULL, NULL);
 }
 
-int cc_restore_parent(int root, const char *rel, struct cc_parent *parent, gid_t *group)
+int cc_restore_parent(int root, const char *rel, struct cc_parent *parent, gid_t *group,
+                      struct cc_error *names)
 {
-    return walk_parent(root, rel, false, parent, group);
+    return walk_parent(root, rel, false, parent, group, names);
 }
 
 int cc_open_read(int parent, const char *name)
@@ -577,10 +604,10 @@ int cc_stream(int src, int dst, const struct cc_entry *e, bool *changed, struct 
 {
     struct stat before, after;
     *changed = false;
-    if (!can_read_file(src) || fstat(src, &before) || !S_ISREG(before.st_mode)) {
+    if (!can_read_file(src) || fstat(src, &before)) {
         return 2;
     }
-    if ((uint64_t)before.st_size != e->key.size) {
+    if (!S_ISREG(before.st_mode) || (uint64_t)before.st_size != e->key.size) {
         *changed = true;
         return 2;
     }
@@ -589,6 +616,7 @@ int cc_stream(int src, int dst, const struct cc_entry *e, bool *changed, struct 
     int rc = -1;
     unsigned int length = 0;
     uint64_t total = 0;
+    int source_error = 0;
     if (!ctx || !EVP_DigestInit_ex(ctx, EVP_sha512(), NULL)) {
         goto done;
     }
@@ -601,6 +629,7 @@ int cc_stream(int src, int dst, const struct cc_entry *e, bool *changed, struct 
             continue;
         }
         if (got < 0) {
+            source_error = errno;
             rc = 2;
             break;
         }
@@ -608,8 +637,11 @@ int cc_stream(int src, int dst, const struct cc_entry *e, bool *changed, struct 
             if (!EVP_DigestFinal_ex(ctx, digest, &length) || length != 64) {
                 break;
             }
-            if (fstat(src, &after) || !cc_unchanged(&before, &after) || total != e->key.size ||
-                memcmp(digest, e->key.sha512, 64)) {
+            if (fstat(src, &after)) {
+                source_error = errno;
+                rc = 2;
+            } else if (!cc_unchanged(&before, &after) || total != e->key.size ||
+                       memcmp(digest, e->key.sha512, 64)) {
                 *changed = true;
                 rc = 2;
             } else {
@@ -650,6 +682,8 @@ int cc_stream(int src, int dst, const struct cc_entry *e, bool *changed, struct 
     }
 done:
     EVP_MD_CTX_free(ctx);
+    if (source_error)
+        errno = source_error;
     if (rc < 0) {
         return cc_fail(err, cc_cancelled ? "Copy interrupted" : "Cannot hash or stage output");
     }

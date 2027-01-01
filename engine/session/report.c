@@ -477,12 +477,50 @@ static int usage_report(struct report *r, int n, char **args, const char *date)
             return -1;
         start += prefix;
     }
+    bool statistic = scoped && !strcmp(args[8], "matches") && n >= start + 3 &&
+                     !strcmp(args[start], "statistic");
     if (scoped && id < 0) {
-        if (!strcmp(args[8], "sources")) {
-            count = n - start;
-        } else if (!strcmp(args[8], "selection")) {
+        const char *subject = args[8];
+        int at = start;
+        if (statistic) {
+            subject = args[start + 2];
+            at = start + 3;
+            if (!strcmp(subject, "chart") && n - at >= 6) {
+                if (strcmp(args[at], "-"))
+                    count = 1;
+                subject = args[at + 5];
+                at += 6;
+            }
+        }
+        /* The outer matches wrapper carries the metric. Report the source
+         * population of its predicate, independently of the visible bucket. */
+        if (!strcmp(subject, "matches") && at < n) {
+            int prefix = cc_exception_prefix(n - at, args + at, r->err);
+            if (prefix < 0)
+                return -1;
+            at += prefix;
+            if (at < n)
+                subject = args[at++];
+        }
+        if (!strcmp(subject, "source") || !strcmp(subject, "folder") ||
+            !strcmp(subject, "entry") || !strcmp(subject, "directory")) {
+            count = 1;
+        } else if (!strcmp(subject, "sources") || !strcmp(subject, "contribution") ||
+                   !strcmp(subject, "pair")) {
+            count = n - at;
+        } else if (!strcmp(subject, "groups") && n - at > 2) {
+            count = n - at - 2;
+        } else if (!strcmp(subject, "search") && n - at == 1) {
+            struct cc_search *query = cc_search_open(r->p, args[at], r->err);
+            if (!query)
+                return -1;
             count = 0;
-            for (int i = start; i < n; i += 2) {
+            for (size_t i = 0; i < r->p->count; ++i)
+                count += cc_search_source(query, i);
+            cc_search_close(query);
+        } else if (!strcmp(subject, "selection")) {
+            count = 0;
+            for (int i = at; i < n; i += 2) {
                 int source = cc_source_id(r->p, args[i]);
                 if (source < 0)
                     return cc_fail(r->err, "Unknown selected source");
@@ -491,7 +529,7 @@ static int usage_report(struct report *r, int n, char **args, const char *date)
                     ++count;
                 }
             }
-        } else if (!strcmp(args[8], "plan")) {
+        } else if (!strcmp(subject, "plan")) {
             count = 0;
             for (size_t i = 0; i < r->p->n; ++i) {
                 const struct cc_selection *item = r->p->items + i;
@@ -501,10 +539,6 @@ static int usage_report(struct report *r, int n, char **args, const char *date)
                     ++count;
                 }
             }
-        } else if (start < n && !strcmp(args[start], "directory")) {
-            count = 1;
-        } else if (n - start > 3 && !strcmp(args[start], "groups")) {
-            count = n - start - 3;
         }
         memset(r->contributors, 0, r->p->count * sizeof(*r->contributors));
     }
@@ -539,6 +573,12 @@ static int usage_report(struct report *r, int n, char **args, const char *date)
         if (!strcmp(args[8], "matches") && start < n && !strcmp(args[start], "directory") &&
             n - start > 5)
             end = start + 5;
+        if (statistic) {
+            const char *subject = args[start + 2];
+            if (!strcmp(subject, "selection") || !strcmp(subject, "matches") ||
+                !strcmp(subject, "chart") || !strcmp(subject, "entry"))
+                end = start + 3;
+        }
         for (int i = start; i < end; ++i) {
             struct row item = {.type = "scope-argument", .filter = args[8], .value = args[i]};
             if (emit(r, &item))

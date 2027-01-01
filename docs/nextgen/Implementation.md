@@ -1,8 +1,13 @@
 # CCurate nextgen · Implementation plan
 
-**31 December 2026** · [Approved UX 03](README.md) · [Requirements](Requirements.md) · [Architecture](architecture/README.md) · [C modules](architecture/Code.md) · [Engineering rules](architecture/Engineering.md)
+**1 January 2027** · [Approved UX 03](README.md) · [Requirements](Requirements.md) · [Architecture](architecture/README.md) · [C modules](architecture/Code.md) · [Engineering rules](architecture/Engineering.md)
 
 **How to read this plan.** UX 03 and decisions A–H are approved. Decision I and GAP-15 remain excluded. The eight stages below record the original integration sequence and the evidence expected for each area. They are internal milestones and require no intermediate owner approval. For the current implementation, open work and the tested revisions, use [Status](Status.md). Hardware qualification is a separate workflow.
+
+The [Linux closeout register](Closeout.md) freezes the follow-up cases
+against `97c96b5`. It maps requirements and retained actions to tests and
+identifies verification and native platform work separately. The [backlog](Backlog.md)
+tracks subsequent reports outside that baseline.
 
 ## Implementation map
 

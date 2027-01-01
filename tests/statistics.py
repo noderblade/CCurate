@@ -200,3 +200,84 @@ with tempfile.TemporaryDirectory() as temp:
     assert verify_buckets('contribution', a, c)['new-names'] == (3, 12)
 
 print('Scoped statistics, overlapping marks, contribution pages, file and archive evidence passed.')
+
+
+def contributor_report(format_name, *scope):
+    import csv
+    import html
+    import io
+    import json
+    import re
+
+    text = run('report', 'p', format_name, '--usage-scope',
+               '-', '', 'folder', 'distinct', 'all', '', *scope)
+    if format_name == 'jsonl':
+        report = [json.loads(line) for line in text.splitlines()]
+        for row in report:
+            if row['type'] == 'selection':
+                row['path'] = row['path'].encode('latin1' if row['encoding'] == 'bytes' else 'utf8')
+    else:
+        if format_name == 'html':
+            table = [[html.unescape(field) for field in re.findall(r'<t[dh][^>]*>(.*?)</t[dh]>', tr)]
+                     for tr in re.findall(r'<tr>(.*?)</tr>', text)]
+            report = [dict(zip(table[0], row)) for row in table[1:]]
+        else:
+            report = list(csv.DictReader(io.StringIO(text)))
+        for row in report:
+            row['path'] = re.sub(rb'\\x(..)', lambda m: bytes.fromhex(m[1].decode()),
+                                 row['path'].encode())
+    assert [r['value'] for r in report if r['type'] == 'scope-argument'] == list(scope[1:])
+    return report
+
+
+with tempfile.TemporaryDirectory() as temp:
+    os.chdir(temp)
+    run('init', 'p', 'Full contributor sets')
+    for folder in ('a/other', 'b', 'c'):
+        Path(folder).mkdir(parents=True)
+    names = {f'name-{i}'.encode() for i in range(129)} | {b'tab\t%\xff<bad>'}
+    extra_paths = {b'other/name-1', b'other/known'}
+    for name in names | extra_paths | {b'same'}:
+        with open(b'a/' + name, 'wb') as file:
+            file.write(b'one')
+    Path('a/private').write_bytes(b'unrelated')
+    Path('b/known').write_bytes(b'one')
+    Path('c/same').write_bytes(b'one')
+    a, b, c = [scan('p', name) for name in 'abc']
+    import json
+    for expected_sources, args in (
+        (1, ('source', a)), (1, ('folder', a, 'other', '', 'all')),
+        (1, ('entry', a, 'same')), (2, ('sources', a, c)),
+        (2, ('selection', a, 'same', a, 'private', c, 'same')),
+        (2, ('groups', 'sources', '2', a, b)),
+        (1, ('matches', 'directory', a, '', 'name', 'all')),
+        (1, ('search', '? source:' + b)), (3, ('contribution', a, b, c)),
+    ):
+        result = run('report', 'p', 'jsonl', '--usage-scope', '-', '', 'folder',
+                     'logical', 'all', '', 'matches', 'statistic', 'logical', *args)
+        header = json.loads(result.splitlines()[0])
+        assert header['sources'] == expected_sources, (args, header)
+    subject = ('contribution', a, b, c)
+    for metric, expected in [('new-names', names), ('new-paths', names | extra_paths)]:
+        scope = ('matches', 'statistic', metric, *subject)
+        shown = [entry for offset in (0, 100)
+                 for entry in measure(*subject, bucket=metric, offset=offset)[1]]
+        oracle = {(a, path, 3) for path in expected}
+        assert {(uuid, os.fsencode(path), size) for uuid, path, size in shown} == oracle
+        tree = run('usage', 'p', '--tree', '3', 'bytes', 'all', '-', scope[0], '-', '',
+                   *scope[1:]).splitlines()[0].split('\t')
+        grouped = run('usage-groups', 'p', '--scope', '-', '', 'folder', '0', '10',
+                      'all', '', *scope).splitlines()[0].split('\t')
+        assert tree[1:4] == grouped[1:4] == [str(3 * len(expected)), str(len(expected)), '3']
+        for format_name in ('csv', 'jsonl', 'html'):
+            report = contributor_report(format_name, *scope)
+            actual = [(r['uuid'], r['path'], int(r['logical_bytes'])) for r in report
+                      if r['type'] == 'selection']
+            assert len(actual) == len(expected) and set(actual) == oracle
+            total = report[-1]
+            assert [int(total[k]) for k in ('files', 'logical_bytes', 'groups', 'bytes')] == [
+                len(expected), len(expected) * 3, 1, 3]
+    Path('b.ccs').rename('missing')
+    run('usage', 'p', '--tree', '3', 'bytes', 'all', '-', 'matches', '-', '',
+        'statistic', 'new-paths', *subject, expected=1)
+    print('Paged contributors, raw paths, one distinct payload and three report formats passed')

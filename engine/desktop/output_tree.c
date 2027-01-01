@@ -1,4 +1,5 @@
 #include "context.h"
+#include "issues.h"
 #include "typography.h"
 #include "ui.h"
 
@@ -34,7 +35,7 @@ static void pin_here(GtkWidget *button, gpointer data)
     message(p->desk, "Pinned for new selections. Existing marked batches keep their folder.");
 }
 
-static void inspect_original(GtkWidget *button, gpointer data)
+void cc_preview_original(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
     const char *path = g_object_get_data(G_OBJECT(button), "source-path");
@@ -148,6 +149,14 @@ static void free_weak_button(gpointer data)
     g_free(data);
 }
 
+/* A verified destination may contain bytes GtkEditable cannot represent.
+ * Keep that proposal read-only and use the exact raw path for both steps. */
+static const char *move_path(GtkEditable *entry)
+{
+    const char *raw = g_object_get_data(G_OBJECT(entry), "raw-proposal");
+    return raw ? raw : gtk_editable_get_text(entry);
+}
+
 static void impact_ready(struct desk *d, struct page *p, char **lines, const char *error)
 {
     GWeakRef *ref = p ? g_object_get_data(G_OBJECT(p->box), "preview-button") : NULL;
@@ -169,7 +178,7 @@ static void impact_ready(struct desk *d, struct page *p, char **lines, const cha
         caption(impact, "gold", "%s", error ? error : "Preview unavailable. Retry the edit.");
         return;
     }
-    if (!proposed || (entry && g_strcmp0(proposed, gtk_editable_get_text(entry)))) {
+    if (!proposed || (entry && g_strcmp0(proposed, move_path(entry)))) {
         caption(impact, "sub", "The path changed. Review the new destination.");
         return;
     }
@@ -209,7 +218,9 @@ static void change_output(GtkWidget *button, gpointer data)
     GtkPopover *menu = GTK_POPOVER(gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER));
     const char *old = g_object_get_data(G_OBJECT(menu), "dest");
     GtkEditable *entry = g_object_get_data(G_OBJECT(button), "entry");
-    const char *dest = entry ? gtk_editable_get_text(entry) : NULL;
+    const char *dest = entry ? move_path(entry) : NULL;
+    if (!cc_issue_current(p, button))
+        return;
     if (d->busy || d->loading) {
         message(d, "Wait for pending project changes before editing the output.");
         return;
@@ -245,7 +256,8 @@ static void edit_actions(GtkWidget *menu, gpointer data)
     gtk_widget_set_size_request(box, 340, -1);
     cc_menu_content(menu, box);
     caption(box, "small", "EDIT VIRTUAL OUTPUT");
-    caption(box, "mono", "%s", path);
+    g_autofree char *display = cc_display_path(path);
+    caption(box, "mono", "%s", display);
     if (count)
         caption(box, "gold", "%s planned entries affected", count);
     else
@@ -255,8 +267,14 @@ static void edit_actions(GtkWidget *menu, gpointer data)
         caption(box, "gold", "This edit requires a new approval.");
     const char *proposed = g_object_get_data(G_OBJECT(menu), "proposed-path");
     const char *initial = proposed ? proposed : path;
-    GtkWidget *entry =
-        input(box, "Full relative output path", g_utf8_validate(initial, -1, NULL) ? initial : "");
+    gboolean raw = !g_utf8_validate(initial, -1, NULL) || strpbrk(initial, "\r\n\t");
+    g_autofree char *escaped = raw && proposed ? cc_display_path(initial) : NULL;
+    GtkWidget *entry = input(box, "Full relative output path", escaped ? escaped : raw ? "" : initial);
+    if (escaped) {
+        gtk_editable_set_editable(GTK_EDITABLE(entry), FALSE);
+        g_object_set_data_full(G_OBJECT(entry), "raw-proposal", g_strdup(initial), g_free);
+        caption(box, "sub", "Escaped display only. Confirming uses the exact existing name.");
+    }
     GtkWidget *line = row(box, 6);
     GtkWidget *move = action(line, "Move or rename", "border", G_CALLBACK(change_output), p);
     g_object_set_data(G_OBJECT(move), "entry", entry);
@@ -349,10 +367,11 @@ static void tree_rows(struct desk *d, struct page *p, char **lines, const char *
         GtkWidget *line = row(rows, 8);
         gboolean folder = !strcmp(entry[1], "dir");
         g_autofree char *leaf = g_path_get_basename(entry[2]);
-        g_autofree char *title = g_strconcat(folder ? "›   " : "", leaf, NULL);
+        g_autofree char *display = cc_display_path(leaf);
+        g_autofree char *title = g_strconcat(folder ? "›   " : "", display, NULL);
         GtkWidget *open =
             stretch(action(line, title, folder ? "gold" : "mono",
-                           folder ? G_CALLBACK(enter_folder) : G_CALLBACK(inspect_original), p));
+                           folder ? G_CALLBACK(enter_folder) : G_CALLBACK(cc_preview_original), p));
         cc_file_button_icon(open, entry[2], folder);
         g_object_set_data(G_OBJECT(open), "open-output",
                           folder ? "Open folder" : "Preview original");

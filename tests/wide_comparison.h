@@ -94,12 +94,130 @@ static void check_alias_counts(struct desk *d)
     close_tab(NULL, source);
 }
 
+static GtkWidget *graph_control(struct page *p, GType type)
+{
+    GtkWidget *reset = await_widget(p, "Reset", TRUE);
+    GtkWidget *line = gtk_widget_get_parent(reset);
+    for (GtkWidget *child = gtk_widget_get_first_child(line); child;
+         child = gtk_widget_get_next_sibling(child)) {
+        if (g_type_is_a(G_OBJECT_TYPE(child), type))
+            return child;
+    }
+    g_assert_not_reached();
+}
+
+static void set_graph_context(struct desk *d, guint n)
+{
+    struct page *p = cc_new_tab(d, compare, NULL, main_group);
+    if (n) {
+        char **omitted = d->sources->pdata[11];
+        g_hash_table_add(p->omit, g_strdup(omitted[uuid]));
+    }
+    render(p);
+    GtkWidget *pair = await_widget(p, n ? "Disk 2    ↔    Disk 3" : "Disk 1    ↔    Disk 2", TRUE);
+    g_assert_true(gtk_widget_grab_focus(pair));
+    g_assert_true(gtk_widget_activate(pair));
+    while (current(d, main_group) == p)
+        pump("keyboard pair selection");
+    struct page *matches = current(d, main_group);
+    g_assert_cmpint(matches->type, ==, search);
+    while (!matches->table)
+        pump("selected pair");
+    close_tab(NULL, matches);
+    g_assert_true(current(d, main_group) == p);
+    GtkDropDown *focus = GTK_DROP_DOWN(graph_control(p, GTK_TYPE_DROP_DOWN));
+    gtk_drop_down_set_selected(focus, n ? 63 : 1);
+    GtkRange *minimum = GTK_RANGE(graph_control(p, GTK_TYPE_SCALE));
+    gtk_range_set_value(minimum, n ? 59 : 39);
+    g_signal_emit_by_name(minimum, "move-slider", GTK_SCROLL_STEP_FORWARD);
+    g_assert_cmpuint(p->comparison.minimum, ==, n ? 60 : 40);
+    GtkWidget *go = await_widget(p, "Show block", TRUE);
+    gtk_drop_down_set_selected(g_object_get_data(G_OBJECT(go), "rows"), n ? 3 : 1);
+    gtk_drop_down_set_selected(g_object_get_data(G_OBJECT(go), "columns"), n ? 4 : 5);
+    g_signal_emit_by_name(go, "clicked");
+    await_widget(p, n ? "Selected   Disk 2" : "Selected   Disk 1", TRUE);
+}
+
+static void check_graph_context(struct desk *d, gboolean partial, gboolean reset)
+{
+    GtkNotebook *book = GTK_NOTEBOOK(d->books[main_group]);
+    guint n = 0;
+    for (int i = 0; i < gtk_notebook_get_n_pages(book); ++i) {
+        GtkWidget *widget = gtk_notebook_get_nth_page(book, i);
+        struct page *p = g_object_get_data(G_OBJECT(widget), "page");
+        if (p->type != compare)
+            continue;
+        gtk_notebook_set_current_page(book, i);
+        GtkWidget *go = await_widget(p, "Show block", TRUE);
+        guint row_index = n ? 3 : 1, col_index = n ? 4 : 5;
+        g_assert_cmpuint(gtk_drop_down_get_selected(g_object_get_data(G_OBJECT(go), "rows")),
+                         ==, row_index);
+        g_assert_cmpuint(gtk_drop_down_get_selected(g_object_get_data(G_OBJECT(go), "columns")),
+                         ==, col_index);
+        g_assert_cmpuint(g_hash_table_size(p->omit), ==, n);
+        char **a = d->sources->pdata[n], **b = d->sources->pdata[n + 1];
+        g_autofree char *pair = g_strdup_printf("%s,%s", a[uuid], b[uuid]);
+        g_assert_cmpstr(p->comparison.pair, ==, pair);
+        GtkWidget *selected = await_widget(p, n ? "Selected   Disk 2" : "Selected   Disk 1", TRUE);
+        g_assert_nonnull(strstr(gtk_button_get_label(GTK_BUTTON(selected)), "1 groups"));
+        GtkRange *minimum = GTK_RANGE(graph_control(p, GTK_TYPE_SCALE));
+        GtkDropDown *focus = GTK_DROP_DOWN(graph_control(p, GTK_TYPE_DROP_DOWN));
+        g_assert_cmpfloat(gtk_range_get_value(minimum), ==, n ? 60 : 40);
+        g_assert_cmpuint(gtk_drop_down_get_selected(focus), ==, n ? (partial ? 0 : 63) : 1);
+        if (partial && n)
+            g_assert_nonnull(find_widget(p->header, "Graph focus reset", FALSE));
+        const char *summary = n ? (partial ? "1 link shown    ·    45 hidden"
+                                           : "0 links shown    ·    48 hidden")
+                                : (partial ? "10 links shown    ·    36 hidden"
+                                           : "11 links shown    ·    37 hidden");
+        await_widget(p, summary, FALSE);
+        if (partial && !n) {
+            /* Drop one endpoint and only the row anchor. The column
+             * subject survives in a different block after the shift. */
+            g_autofree char *column_id = g_strdup(p->comparison.anchor[1]);
+            g_hash_table_add(p->omit, g_strdup(b[uuid]));
+            g_hash_table_add(p->omit, g_strdup(p->comparison.anchor[0]));
+            render(p);
+            await_widget(p, "Show block", TRUE);
+            g_assert_nonnull(find_widget(p->header, "Selected pair reset", FALSE));
+            g_assert_nonnull(find_widget(p->header, "Matrix rows reset", FALSE));
+            g_assert_cmpstr(p->comparison.pair, ==, "");
+            g_assert_cmpstr(p->comparison.focus, ==, a[uuid]);
+            g_assert_cmpuint(p->comparison.minimum, ==, 40);
+            g_assert_cmpuint(p->comparison.start[0], ==, 0);
+            g_assert_cmpuint(p->comparison.start[1], ==, 48);
+            g_assert_cmpstr(p->comparison.anchor[1], ==, column_id);
+        } else if (reset) {
+            click(p, "Reset");
+            g_assert_cmpuint(gtk_drop_down_get_selected(focus), ==, 0);
+            g_assert_cmpfloat(gtk_range_get_value(minimum), ==, 0);
+            g_assert_cmpstr(p->comparison.pair, ==, "");
+            await_widget(p, partial ? "46 links shown    ·    0 hidden"
+                                    : "48 links shown    ·    0 hidden", FALSE);
+        }
+        ++n;
+    }
+    g_assert_cmpuint(n, ==, 2);
+}
+
 static void check_wide_comparison(struct desk *d)
 {
     const char *mode = g_getenv("CC_TEST_WIDE");
     gboolean missing = !strcmp(mode, "missing");
     gboolean absent = !strcmp(mode, "absent");
     g_assert_cmpuint(d->sources->len, ==, 70);
+    if (!strcmp(mode, "save-context")) {
+        set_graph_context(d, 0);
+        set_graph_context(d, 1);
+        check_graph_context(d, FALSE, FALSE);
+        save_layout(d);
+        settle();
+        return;
+    }
+    if (!strcmp(mode, "restore-context") || !strcmp(mode, "partial-context")) {
+        check_graph_context(d, !strcmp(mode, "partial-context"), TRUE);
+        return;
+    }
     struct page *home = show(d, overview, NULL, main_group);
     await_widget(home, "Source inventory", FALSE);
     if (missing || absent) {

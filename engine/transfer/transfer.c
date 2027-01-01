@@ -49,13 +49,27 @@ bool cc_under_parent(int root, const char *path, int fd)
     return ok;
 }
 
-static int read_donor(struct cc_origin *o, int output, struct cc_error *err)
+static enum cc_donor_issue source_error(int code)
 {
+    if (code == EWOULDBLOCK || code == EAGAIN || code == EBUSY)
+        return CC_DONOR_LOCKED;
+    if (code == EACCES || code == EPERM)
+        return CC_DONOR_ACCESS;
+    if (code == ENODEV || code == ENXIO || code == ENOENT || code == ESTALE)
+        return CC_DONOR_OFFLINE;
+    return CC_DONOR_IO;
+}
+
+static int read_donor(struct cc_origin *o, int output, enum cc_donor_issue *reason,
+                      struct cc_error *err)
+{
+    *reason = o->unavailable ? o->unavailable : CC_DONOR_OFFLINE;
     if (!o->live || !o->eligible) {
         return 2;
     }
     int root = open(o->live, CC_DIR_FLAGS);
     if (root < 0) {
+        *reason = source_error(errno);
         return 2;
     }
     if (o->pinned_root_plus_one && !cc_same_object(root, o->pinned_root_plus_one - 1)) {
@@ -64,8 +78,11 @@ static int read_donor(struct cc_origin *o, int output, struct cc_error *err)
     }
     int input = cc_open_input(root, o->entry.path);
     if (input < 0) {
-        if (errno == ENOENT && cc_bound(root, o->live)) {
+        int code = errno;
+        *reason = source_error(code);
+        if ((code == ENOENT || code == ENOTDIR || code == ELOOP) && cc_bound(root, o->live)) {
             o->observed_change = true;
+            *reason = CC_DONOR_CHANGED;
         }
         close(root);
         return 2;
@@ -78,14 +95,31 @@ static int read_donor(struct cc_origin *o, int output, struct cc_error *err)
     }
     bool changed = false;
     int rc = cc_stream(input, output, &o->entry, &changed, err);
+    if (rc == 2)
+        *reason = source_error(errno);
     int current = cc_open_input(root, o->entry.path);
+    int code = errno;
     if (!cc_bound(root, o->live)) {
         changed = false;
+        *reason = CC_DONOR_OFFLINE;
         rc = rc < 0 ? rc : 2;
-    } else if (current < 0 || !cc_same_object(input, current)) {
-        changed = true;
+    } else if (current < 0) {
+        changed = code == ENOENT || code == ENOTDIR || code == ELOOP;
+        *reason = source_error(code);
         rc = rc < 0 ? rc : 2;
+    } else {
+        struct stat opened, named;
+        if (fstat(input, &opened) || fstat(current, &named)) {
+            changed = false;
+            *reason = source_error(errno);
+            rc = rc < 0 ? rc : 2;
+        } else if (opened.st_dev != named.st_dev || opened.st_ino != named.st_ino) {
+            changed = true;
+            rc = rc < 0 ? rc : 2;
+        }
     }
+    if (changed)
+        *reason = CC_DONOR_CHANGED;
     o->observed_change |= changed;
     if (current >= 0) {
         close(current);
@@ -113,7 +147,7 @@ static int check_file(int fd, const struct cc_entry *approved, const char *path,
 
 static int stage_file(struct cc_book *book, const struct cc_placement *p, size_t *id,
                       const struct destination_binding *binding, enum cc_copy_issue *issue,
-                      struct cc_error *err)
+                      struct cc_wait *wait, struct cc_error *err)
 {
     const struct cc_entry *approved = &p->origins->entry;
     char name[37];
@@ -139,7 +173,15 @@ static int stage_file(struct cc_book *book, const struct cc_placement *p, size_t
             break;
         }
         struct cc_origin *origin = p->origins + i;
-        rc = read_donor(origin, stage, err);
+        enum cc_donor_issue reason;
+        rc = read_donor(origin, stage, &reason, err);
+        /* Keep the first strongest eligible observation. An offline alias
+         * must not hide a changed file or a lock on the connected disk. */
+        if (rc == 2 && origin->eligible && reason > wait->reason) {
+            wait->reason = reason;
+            for (size_t j = 0; j < sizeof(wait->index); ++j)
+                wait->index[j] = (uint8_t)((uint32_t)i >> (8 * j));
+        }
         /* An alternate may take hours to read. Reconcile this observation
          * first, then recheck the pinned archive after the owner's I/O. */
         if (origin->observed_change && binding && binding->correct &&
@@ -252,7 +294,7 @@ done:
 
 static int copy_file(struct cc_book *book, size_t id, const struct cc_placement *p,
                      const struct destination_binding *binding, enum cc_copy_issue *issue,
-                     struct cc_error *err)
+                     struct cc_wait *wait, struct cc_error *err)
 {
     struct cc_operation *op = id == SIZE_MAX ? NULL : book->ops + id;
     if (op && op->state == CC_COMPLETE) {
@@ -287,7 +329,7 @@ static int copy_file(struct cc_book *book, size_t id, const struct cc_placement 
             if (errno != ENOENT) {
                 return cc_fail(err, "Destination inaccessible: %s", p->dest);
             }
-            int rc = stage_file(book, p, &id, binding, issue, err);
+            int rc = stage_file(book, p, &id, binding, issue, wait, err);
             if (rc < 0 && *issue == CC_COPY_UNCERTAIN) {
                 *issue = CC_COPY_STAGE;
             }
@@ -562,6 +604,7 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
     size_t num_dirs = 0, made = 0;
     struct cc_checkpoint tally = {.phase = CC_COPYING};
     bool tracking = false;
+    size_t wait_capacity = 0;
     size_t *ids = calloc(n ? n : 1, sizeof(*ids));
     if (!ids) {
         return cc_fail(err, "Insufficient memory for transfer plan");
@@ -657,7 +700,8 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
                         waiting);
         size_t id = ids[i] == SIZE_MAX ? book.count : ids[i];
         bool prior = complete(&book, id);
-        int result = copy_file(&book, ids[i], p, binding, &tally.issue, err);
+        struct cc_wait wait = {.reason = CC_DONOR_REJECTED};
+        int result = copy_file(&book, ids[i], p, binding, &tally.issue, &wait, err);
         if (result && !prior) {
             record_state(&tally, i, result == 2 ? CC_NEED_SOURCE : CC_UNSETTLED);
         }
@@ -667,8 +711,25 @@ static int run(const char *target, const struct cc_placement *items, size_t n, b
             goto done;
         }
         if (result == 2) {
-            if (tracking && !prior)
+            if (tracking && !prior) {
+                if (tally.map && tally.n_waits == wait_capacity) {
+                    size_t next = wait_capacity ? 2 * wait_capacity : 64;
+                    struct cc_wait *list = next > wait_capacity && next <= SIZE_MAX / sizeof(*list)
+                                               ? realloc(tally.waits, next * sizeof(*list))
+                                               : NULL;
+                    if (list) {
+                        tally.waits = list;
+                        wait_capacity = next;
+                    } else {
+                        /* Local history is optional. Never publish a partial map. */
+                        free(tally.map);
+                        tally.map = NULL;
+                    }
+                }
+                if (tally.map)
+                    tally.waits[tally.n_waits++] = wait;
                 binding->record(&tally, binding->ctx);
+            }
             defer_parents(created, made, p->dest);
             if (!waiting) {
                 first = p->dest;
@@ -724,6 +785,7 @@ done:
      * invocation, even when some children have already been published. */
     cc_book_close(&book);
     free(tally.map);
+    free(tally.waits);
     free(created);
     free(dirs);
     free(ids);

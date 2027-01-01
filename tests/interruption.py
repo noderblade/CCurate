@@ -29,6 +29,33 @@ wrappers = r"""
 int __real_linkat(int oldfd, const char *old, int newfd, const char *name, int flags);
 int __real_fchmod(int fd, mode_t mode);
 #include "engine/transfer/internal.h"
+#include "ccurate/root.h"
+
+int __real_cc_root_observe(int, struct cc_root_hint *);
+int __wrap_cc_root_observe(int fd, struct cc_root_hint *hint)
+{
+    const char *fault = getenv("CC_TEST_DONOR_ROOT");
+    struct stat wanted, actual;
+    static unsigned visits;
+    if (fault && !stat("locked-root", &wanted) && !fstat(fd, &actual) &&
+        wanted.st_dev == actual.st_dev && wanted.st_ino == actual.st_ino &&
+        (!strcmp(fault, "binding") || ++visits == 2)) {
+        errno = !strcmp(fault, "pin-denied") ? EPERM : EIO;
+        return -1;
+    }
+    return __real_cc_root_observe(fd, hint);
+}
+
+static int donor_fd = -1;
+ssize_t __real_read(int, void *, size_t);
+ssize_t __wrap_read(int fd, void *data, size_t count)
+{
+    if (fd == donor_fd && fd >= 0) {
+        errno = EIO;
+        return -1;
+    }
+    return __real_read(fd, data, count);
+}
 
 int __real_cc_stream(int, int, const struct cc_entry *, bool *, struct cc_error *);
 int __wrap_cc_stream(int src, int dst, const struct cc_entry *entry, bool *changed,
@@ -36,7 +63,11 @@ int __wrap_cc_stream(int src, int dst, const struct cc_entry *entry, bool *chang
 {
     if (getenv("CC_TEST_BEFORE_ALTERNATE") && !strcmp(entry->path, "alternate"))
         kill(getpid(), SIGKILL);
-    return __real_cc_stream(src, dst, entry, changed, error);
+    if (getenv("CC_TEST_DONOR_IO") && !strcmp(entry->path, "unreadable"))
+        donor_fd = src;
+    int rc = __real_cc_stream(src, dst, entry, changed, error);
+    donor_fd = -1;
+    return rc;
 }
 
 struct dirent64 *__real_readdir64(DIR *dir);
@@ -196,8 +227,9 @@ def wrapped_cli():
                                 'none', str(out / 'engine/cli/main.o'), str(out / 'libccurate.a'),
                                 '-Wl,--wrap=cc_verify_observation', '-Wl,--wrap=cc_verify_fd',
                                 '-Wl,--wrap=cc_discard', '-Wl,--wrap=cc_sync', '-Wl,--wrap=cc_stream',
+                                '-Wl,--wrap=cc_root_observe',
                                 '-Wl,--wrap=fgetxattr', '-Wl,--wrap=flistxattr', '-Wl,--wrap=readdir64',
-                                '-Wl,--wrap=linkat', '-Wl,--wrap=fchmod', '-lcrypto', '-lzstd',
+                                '-Wl,--wrap=linkat', '-Wl,--wrap=read', '-Wl,--wrap=fchmod', '-lcrypto', '-lzstd',
                                 '-lm', '-pthread', '-o', 'interrupt']
     subprocess.run(cmd, check=True, input=wrappers.encode(), timeout=60)
     return Path('interrupt').resolve()
@@ -406,6 +438,117 @@ def limited_refresh():
     print('Constrained refresh preserved the previous catalog and approval through a checked retry')
 
 
+def unavailable_roots(tool):
+    """Distinguish a failed binding, lost access during pinning and an unbound disk."""
+    Path('root-waits').mkdir()
+    os.chdir('root-waits')
+    try:
+        for folder in ('locked-root', 'out'):
+            Path(folder).mkdir()
+        Path('locked-root/original').write_bytes(b'input')
+        run('init', 'session', 'Root diagnostics')
+        uid = scan('session', 'locked-root')
+        run('add', 'session', uid, 'original', 'placement')
+        run('approve', 'session')
+        for fault in ('binding', 'pin-denied', 'pin-io', 'access'):
+            if fault == 'access' and not os.geteuid():
+                continue
+            if fault == 'access':
+                Path('locked-root').chmod(0)
+            env = dict(os.environ)
+            if fault != 'access':
+                env['CC_TEST_DONOR_ROOT'] = fault
+            command = [tool, 'execute', 'session', 'out']
+            if fault == 'binding':
+                command.append('--interactive')
+            proc = subprocess.run(command, env=env, input=b'COPY\n', capture_output=True, timeout=60)
+            assert proc.returncode == 2 and b'runtime error:' not in proc.stderr, (fault, proc)
+            if fault.startswith('pin-'):
+                assert b'Source unavailable or replaced before copy' in proc.stderr, proc
+            history, wait = rows('job-progress', 'session', '0', '1')
+            reason = 'Source access denied' if fault in ('pin-denied', 'access') else 'Source I/O failure'
+            assert history[3:5] == ['same-revision', 'waiting'] and wait[1] == 'placement'
+            assert wait[3].startswith(reason) and wait[5:] == [uid, 'original'], (fault, wait)
+            assert not Path('out/placement').exists()
+        Path('locked-root').chmod(0o700)
+        run('execute', 'session', 'out')
+        run('verify-migration', 'session', 'out')
+    finally:
+        Path('locked-root').chmod(0o700)
+        os.chdir('..')
+    print('Binding and pinned source root diagnostics, cold reads and retry passed')
+
+
+def donor_waits(tool):
+    """Cold reads of the job history distinguish waits and preserve exact donor names."""
+    import fcntl
+
+    Path('donors').mkdir()
+    os.chdir('donors')
+    try:
+        for folder in ('one', 'two', 'out'):
+            Path(folder).mkdir()
+        locked = os.fsdecode(b'locked%\t\xff')
+        Path('one', locked).write_bytes(b'copy')
+        Path('one/good').write_bytes(b'good')
+        Path('two/alternate').write_bytes(b'copy')
+        run('init', 'session', 'Lock and alternate')
+        first, second = scan('session', 'one'), scan('session', 'two')
+        run('add', 'session', first, 'good', 'A', locked, 'B%\t')
+        run('unbind', 'session', second)
+        run('approve', 'session')
+        with Path('one', locked).open('rb') as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            from system import first_copy
+            first_copy('session', 'out', expected=2)
+            history, states, wait = rows('job-progress', 'session', '0', '10', '--states')
+            assert history[3:5] == ['same-revision', 'waiting'], history
+            assert states == ['states', '1', '4', '1', '4', '0', '0', '0', '0'], states
+            assert wait[:3] == ['unfinished', 'B%25%09', '4'] and 'locked' in wait[3], wait
+            assert wait[5:] == [first, 'locked%25%09%FF'], wait
+            assert not Path('out/B%\t').exists()
+        run('execute', 'session', 'out')
+        run('verify-migration', 'session', 'out')
+        assert Path('out/B%\t').read_bytes() == b'copy'
+
+        for folder in ('primary', 'backup', 'target'):
+            Path(folder).mkdir()
+        for name in ('unreadable', 'changed', 'denied', 'stable'):
+            Path('primary', name).write_bytes(name.encode())
+        Path('backup/approved').write_bytes(b'changed')
+        run('init', 'project', 'Source errors')
+        a, b = scan('project', 'primary'), scan('project', 'backup')
+        run('unbind', 'project', b)
+        run('add', 'project', a, 'unreadable', 'one', 'changed', 'two', 'denied', 'three')
+        run('approve', 'project')
+        Path('primary/changed').write_bytes(b'CHANGED')
+        if os.geteuid():
+            Path('primary/denied').chmod(0)
+        proc = subprocess.run([tool, 'execute', 'project', 'target', '--interactive'],
+                              env=dict(os.environ, CC_TEST_DONOR_IO='1'), input=b'COPY\n',
+                              capture_output=True, timeout=60)
+        assert proc.returncode == 2, proc
+        history, *waits = rows('job-progress', 'project', '0', '10')
+        assert history[3:5] == ['same-revision', 'waiting'], history
+        expected = {'one': ('Source I/O failure', 'unreadable'), 'two': ('Source changed', 'changed')}
+        if os.geteuid():
+            expected['three'] = ('Source access denied', 'denied')
+            Path('primary/denied').chmod(0o644)
+        assert len(waits) == len(expected), waits
+        for offset, row in enumerate(waits):
+            reason, path = expected[row[1]]
+            assert row[3].startswith(reason) and row[5:] == [a, path], row
+            assert rows('job-progress', 'project', str(offset), '1') == [history, row]
+            assert not Path('target', row[1]).exists()
+        run('bind', 'project', b, 'backup')
+        run('execute', 'project', 'target')
+        run('verify-migration', 'project', 'target')
+        assert Path('target/two').read_bytes() == b'changed'
+    finally:
+        os.chdir('..')
+    print('Durable lock, access, read and change diagnostics, retry and exact alternate passed')
+
+
 def donor_changes(tool):
     """Both changed candidates must be current before the alternate is read."""
     for case in ('before-alternate', 'failed-correction', 'after-alternate'):
@@ -611,6 +754,8 @@ if sys.platform == 'linux':
             initial_resume(wrapped)
             interrupted_scan(wrapped)
             limited_refresh()
+            unavailable_roots(wrapped)
+            donor_waits(wrapped)
             donor_changes(wrapped)
             for fault in ('linked', 'limited', 'metadata', 'permissions', 'bytes'):
                 exercise(wrapped, fault)

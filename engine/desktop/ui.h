@@ -170,7 +170,16 @@ static inline void cc_update_destination(struct desk *d)
 
 enum { file_column_count = 8 };
 
+/* The graph and matrix are recreated when the comparison is refreshed.
+ * Only source UUIDs and the threshold persist. Recompute the numeric
+ * block starts in the current selection order. */
+struct cc_compare_view {
+    char pair[74], focus[37], anchor[2][37];
+    guint minimum, start[2];
+};
+
 struct page {
+    struct cc_compare_view comparison;
     struct desk *desk;
     enum view type;
     GtkWidget *box, *content, *header, *entry, *actions;
@@ -326,6 +335,8 @@ void cc_loss_groups(struct page *p, GtkWidget *box, char **lines);
 void source_order_controls(struct page *p, GtkWidget *box);
 void originals_page(struct page *p);
 void inspect_originals(GtkWidget *button, gpointer data);
+void cc_preview_original(GtkWidget *button, gpointer data);
+void cc_show_placement(GtkWidget *button, gpointer data);
 void integrity_page(struct page *p);
 void open_schedule(GtkWidget *button, gpointer data);
 void folder_comparison(struct page *p);

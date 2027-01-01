@@ -47,6 +47,8 @@ struct coverage {
     struct cc_project *p;
     struct cc_error *err;
     struct amount totals[N_BUCKETS];
+    cc_match_fn visit;
+    void *context;
     struct cc_group_map *maps;
     bool *scope;
     enum bucket list;
@@ -66,14 +68,28 @@ static int add(struct coverage *c, enum bucket key, uint64_t count, uint64_t siz
     return 0;
 }
 
-static int account(struct coverage *c, enum bucket key, size_t id, const char *path, uint64_t size)
+/* A chart consumes every matching catalog row, including those outside the
+ * visible Statistics page. It will read full metadata in catalog order. */
+static int item(struct coverage *c, size_t id, const char *path, uint64_t size, uint64_t row)
 {
-    if (c->list == key && c->totals[key].count >= c->offset && c->returned < 100) {
-        fprintf(cc_output(), "item\t%s\t", id == SIZE_MAX ? "" : c->p->sources[id].uuid);
-        escaped(path);
-        fprintf(cc_output(), "\t%" PRIu64 "\n", size);
-        ++c->returned;
+    const char *uuid = id == SIZE_MAX ? "" : c->p->sources[id].uuid;
+    if (c->visit) {
+        struct cc_entry e = {.kind = CC_FILE, .row = row};
+        return c->visit(uuid, &e, 0, 0, c->context);
     }
+    fprintf(cc_output(), "item\t%s\t", uuid);
+    escaped(path);
+    fprintf(cc_output(), "\t%" PRIu64 "\n", size);
+    ++c->returned;
+    return 0;
+}
+
+static int account(struct coverage *c, enum bucket key, size_t id, const char *path, uint64_t size,
+                   uint64_t row)
+{
+    if (c->list == key && c->totals[key].count >= c->offset && c->returned < 100 &&
+        item(c, id, path, size, row))
+        return -1;
     return add(c, key, 1, size);
 }
 
@@ -91,13 +107,13 @@ static int content(struct coverage *c, size_t id, const struct cc_entry *row, bo
 {
     uint64_t size = row->key.size;
     const char *path = row->path;
-    if ((first && account(c, shared ? SHARED : EXCLUSIVE, id, path, size)) ||
-        (first && account(c, covered ? PLANNED : OUTSIDE, id, path, size)) ||
-        (shared && account(c, ELSEWHERE, id, path, size)) ||
-        (covered && account(c, PLACED, id, path, size))) {
+    if ((first && account(c, shared ? SHARED : EXCLUSIVE, id, path, size, row->row)) ||
+        (first && account(c, covered ? PLANNED : OUTSIDE, id, path, size, row->row)) ||
+        (shared && account(c, ELSEWHERE, id, path, size, row->row)) ||
+        (covered && account(c, PLACED, id, path, size, row->row))) {
         return -1;
     }
-    return account(c, first ? DISTINCT : REPEATS, id, path, size);
+    return account(c, first ? DISTINCT : REPEATS, id, path, size, row->row);
 }
 
 /* For a small set use direct probes. A large folder instead allocates one
@@ -165,21 +181,22 @@ static int path_row(struct coverage *c, size_t id, const struct cc_entry *e, boo
         return 0;
     }
     if (e->kind == CC_DIR) {
-        return account(c, FOLDERS, id, e->path, 0);
+        return account(c, FOLDERS, id, e->path, 0, e->row);
     }
     if (e->kind != CC_FILE) {
         return 0;
     }
-    if (account(c, LOGICAL, id, e->path, e->key.size) ||
-        (eligible && account(c, ELIGIBLE, id, e->path, e->key.size)) ||
-        ((e->meta_flags & CC_META_PARTIAL) && account(c, ATTRIBUTES, id, e->path, e->key.size))) {
+    if (account(c, LOGICAL, id, e->path, e->key.size, e->row) ||
+        (eligible && account(c, ELIGIBLE, id, e->path, e->key.size, e->row)) ||
+        ((e->meta_flags & CC_META_PARTIAL) &&
+         account(c, ATTRIBUTES, id, e->path, e->key.size, e->row))) {
         return -1;
     }
     if (!e->verified) {
-        return account(c, PENDING, id, e->path, e->key.size);
+        return account(c, PENDING, id, e->path, e->key.size, e->row);
     }
     if (!e->key.size) {
-        return account(c, EMPTY, id, e->path, 0);
+        return account(c, EMPTY, id, e->path, 0, e->row);
     }
     struct cc_source *s = c->p->sources + id;
     struct cc_group_map *map = c->maps + id;
@@ -370,7 +387,7 @@ static int selected(struct coverage *c, int n, char **args, bool file)
             rc = cc_fail(c->err, "Selected path no longer in this catalog");
             break;
         }
-        if (file) {
+        if (file && !c->visit) {
             rc = e.kind == CC_FILE && c->list == SUMMARY
                      ? cc_locations(c->p, t->id, &e, c->offset, 100, true, "natural", c->err)
                      : print_row(c->p, t->id, &e, c->err);
@@ -423,11 +440,10 @@ static int group_page(struct coverage *c, const struct cc_key *key, uint64_t sta
                 cc_entry_clear(&e);
                 return cc_fail(c->err, "Inconsistent statistics occurrence");
             }
-            fprintf(cc_output(), "item\t%s\t", s->uuid);
-            escaped(e.path);
-            fprintf(cc_output(), "\t%" PRIu64 "\n", key->size);
-            ++c->returned;
+            rc = item(c, id, e.path, key->size, index);
             cc_entry_clear(&e);
+            if (rc)
+                return -1;
         }
         end = end > g.count ? end - g.count : 0;
         start = 0;
@@ -479,7 +495,7 @@ static int one_group(void *ctx, size_t id, const struct cc_group *g, uint64_t pa
             return cc_fail(err, "Invalid result representative");
         }
     }
-    int rc = account(c, LOGICAL, id, e.path, g->key.size) ||
+    int rc = account(c, LOGICAL, id, e.path, g->key.size, e.row) ||
              content(c, id, &e, cc_covered(c->p, &e, id), sources > 1, true);
     cc_entry_clear(&e);
     return rc;
@@ -557,10 +573,10 @@ static int aggregate(struct coverage *c, int n, char **args)
                        : c->list == PENDING ? !e.verified
                                             : true;
             if (hit && !offset) {
-                fprintf(cc_output(), "item\t%s\t", s->uuid);
-                escaped(e.path);
-                fprintf(cc_output(), "\t%" PRIu64 "\n", e.key.size);
-                ++c->returned;
+                if (item(c, i, e.path, e.key.size, j)) {
+                    cc_entry_clear(&e);
+                    return -1;
+                }
             } else if (hit) {
                 --offset;
             }
@@ -581,11 +597,11 @@ static int plan(struct coverage *c, const char *path)
             continue;
         }
         if (s->kind == CC_DIR) {
-            if (account(c, FOLDERS, SIZE_MAX, s->dest, 0)) {
+            if (account(c, FOLDERS, SIZE_MAX, s->dest, 0, 0)) {
                 return -1;
             }
-        } else if (account(c, LOGICAL, SIZE_MAX, s->dest, s->key.size) ||
-                   account(c, s->key.size ? DISTINCT : EMPTY, SIZE_MAX, s->dest, s->key.size)) {
+        } else if (account(c, LOGICAL, SIZE_MAX, s->dest, s->key.size, 0) ||
+                   account(c, s->key.size ? DISTINCT : EMPTY, SIZE_MAX, s->dest, s->key.size, 0)) {
             return -1;
         }
     }
@@ -613,6 +629,7 @@ static void evidence(const struct coverage *c)
 struct alias {
     char *path;
     const char *name;
+    uint64_t row;
     bool same_path, same_name;
 };
 
@@ -635,6 +652,13 @@ static int compare_names(const void *x, const void *y)
     return strcmp((*a)->name, (*b)->name);
 }
 
+static int compare_aliases(const void *x, const void *y)
+{
+    int order = compare_names(x, y);
+    const struct alias *const *a = x, *const *b = y;
+    return order ? order : compare_paths(*a, *b);
+}
+
 static void clear_aliases(struct contribution *t)
 {
     for (size_t i = 0; i < t->count; ++i)
@@ -649,14 +673,15 @@ static void clear_aliases(struct contribution *t)
 static int additional_names(struct contribution *t, uint64_t size)
 {
     for (size_t i = 0; i < t->count; ++i)
-        if (!t->paths[i].same_path && account(t->c, NEW_PATHS, t->ids[0], t->paths[i].path, size))
+        if (!t->paths[i].same_path &&
+            account(t->c, NEW_PATHS, t->ids[0], t->paths[i].path, size, t->paths[i].row))
             return -1;
     for (size_t i = 0; i < t->count;) {
         const struct alias *a = t->names[i++];
         bool known = a->same_name;
         while (i < t->count && !strcmp(a->name, t->names[i]->name))
             known |= t->names[i++]->same_name;
-        if (!known && account(t->c, NEW_NAMES, t->ids[0], a->path, size))
+        if (!known && account(t->c, NEW_NAMES, t->ids[0], a->path, size, a->row))
             return -1;
     }
     clear_aliases(t);
@@ -691,8 +716,8 @@ static int contribution_member(void *ctx, const struct cc_key *key, size_t index
                 if (cc_occurrence(catalog, &g, i, &row, err) || cc_row_meta(catalog, row, &e, err))
                     return -1;
             }
-            int rc = (!i && account(c, EXCLUSIVE, id, e.path, key->size)) ||
-                     account(c, i ? REPEATS : DISTINCT, id, e.path, key->size);
+            int rc = (!i && account(c, EXCLUSIVE, id, e.path, key->size, e.row)) ||
+                     account(c, i ? REPEATS : DISTINCT, id, e.path, key->size, e.row);
             cc_entry_clear(&e);
             if (rc)
                 return -1;
@@ -713,15 +738,15 @@ static int contribution_member(void *ctx, const struct cc_key *key, size_t index
         if (cc_occurrence(catalog, &g, i, &row, err) || cc_row_meta(catalog, row, &e, err))
             return -1;
         const char *slash = strrchr(e.path, '/');
-        struct alias a = {.path = e.path, .name = slash ? slash + 1 : e.path};
+        struct alias a = {.row = row, .path = e.path, .name = slash ? slash + 1 : e.path};
         if (first) {
             t->paths[t->count++] = a;
             e.path = NULL;
             cc_entry_clear(&e);
-            if ((!i && account(c, SHARED, id, a.path, key->size)) ||
-                (!i && count == 2 && account(c, SECOND, id, a.path, key->size)) ||
-                account(c, ELSEWHERE, id, a.path, key->size) ||
-                account(c, i ? REPEATS : DISTINCT, id, a.path, key->size))
+            if ((!i && account(c, SHARED, id, a.path, key->size, row)) ||
+                (!i && count == 2 && account(c, SECOND, id, a.path, key->size, row)) ||
+                account(c, ELSEWHERE, id, a.path, key->size, row) ||
+                account(c, i ? REPEATS : DISTINCT, id, a.path, key->size, row))
                 return -1;
         } else {
             struct alias *needle = &a;
@@ -739,7 +764,7 @@ static int contribution_member(void *ctx, const struct cc_key *key, size_t index
         qsort(t->paths, t->count, sizeof(*t->paths), compare_paths);
         for (size_t i = 0; i < t->count; ++i)
             t->names[i] = t->paths + i;
-        qsort(t->names, t->count, sizeof(*t->names), compare_names);
+        qsort(t->names, t->count, sizeof(*t->names), compare_aliases);
     }
     return t->remaining ? 0 : additional_names(t, key->size);
 }
@@ -780,9 +805,9 @@ static int contribution(struct coverage *c, int n, char **args)
             if (cc_cancelled || cc_row_meta(s->catalog, i, &e, c->err))
                 return cc_fail(c->err, "Cannot list source paths");
             if (e.kind == CC_FILE &&
-                (account(c, LOGICAL, id, e.path, e.key.size) ||
-                 (!e.verified && account(c, PENDING, id, e.path, e.key.size)) ||
-                 (e.verified && !e.key.size && account(c, EMPTY, id, e.path, 0))))
+                (account(c, LOGICAL, id, e.path, e.key.size, e.row) ||
+                 (!e.verified && account(c, PENDING, id, e.path, e.key.size, e.row)) ||
+                 (e.verified && !e.key.size && account(c, EMPTY, id, e.path, 0, e.row))))
                 rc = -1;
             cc_entry_clear(&e);
             if (rc)
@@ -819,8 +844,8 @@ static int chart_member(void *ctx, const struct cc_source *s, const struct cc_en
     (void)bucket;
     (void)covered;
     if (c->virtual_chart)
-        return account(c, LOGICAL, SIZE_MAX, row->path, row->key.size) ||
-               account(c, row->key.size ? DISTINCT : EMPTY, SIZE_MAX, row->path, row->key.size);
+        return account(c, LOGICAL, SIZE_MAX, row->path, row->key.size, 0) ||
+               account(c, row->key.size ? DISTINCT : EMPTY, SIZE_MAX, row->path, row->key.size, 0);
     size_t id = s - c->p->sources;
     c->scope[id] = true;
     return path_row(c, id, row, false, 0, false);
@@ -891,22 +916,20 @@ static int measure(struct coverage *c, const char *subject, int n, char **args)
     return cc_fail(c->err, "Choose an available statistics subject");
 }
 
-int cc_statistics(struct cc_project *p, int n, char **args, struct cc_error *err)
+static int collect(struct cc_project *p, const char *metric, uint64_t offset, int n, char **args,
+                   cc_match_fn visit, void *ctx, struct cc_error *err)
 {
-    struct coverage c = {.p = p, .err = err, .stale = p->missing};
-    if (!n) {
-        return cc_fail(err, "Select a statistics metric");
-    }
-    if (!strcmp(args[0], "verify") || !strcmp(args[0], "ledger") || !strcmp(args[0], "archive") ||
-        !strcmp(args[0], "audit-file")) {
-        return cc_statistics_evidence(p, n, args, err);
-    }
-    while (c.list < N_BUCKETS && strcmp(buckets[c.list], args[0])) {
+    struct coverage c = {
+        .p = p, .err = err, .stale = p->missing, .offset = offset, .visit = visit, .context = ctx};
+    while (c.list < N_BUCKETS && strcmp(buckets[c.list], metric))
         ++c.list;
-    }
-    if (n < 3 || c.list == N_BUCKETS || cc_decimal(args[1], &c.offset)) {
-        return cc_fail(err, "Use --statistics METRIC OFFSET SUBJECT [SCOPE...]");
-    }
+    if (c.list == N_BUCKETS)
+        return cc_fail(err, "Unknown statistics metric");
+    if (visit && (c.list == SUMMARY || c.list == FOLDERS || !strcmp(args[0], "plan") ||
+                  (!strcmp(args[0], "chart") && n >= 7 &&
+                   (!strcmp(args[6], "plan") ||
+                    (n > 7 && !strcmp(args[6], "matches") && !strcmp(args[7], "statistic"))))))
+        return cc_fail(err, "Choose a catalog file metric without nested statistics");
     c.scope = calloc(p->count + 1, sizeof(*c.scope));
     c.maps = calloc(p->count + 1, sizeof(*c.maps));
     if (!c.scope || !c.maps) {
@@ -914,21 +937,21 @@ int cc_statistics(struct cc_project *p, int n, char **args, struct cc_error *err
         free(c.maps);
         return cc_fail(err, "Cannot allocate statistics");
     }
-    int rc = measure(&c, args[2], n - 3, args + 3);
+    int rc = measure(&c, args[0], n - 1, args + 1);
     if (!rc && c.compact) {
         rc = combine(&c);
     }
-    if (!rc) {
-        bool broad = !strcmp(args[2], "project") || !strcmp(args[2], "sources") ||
-                     !strcmp(args[2], "pair") || !strcmp(args[2], "single") ||
-                     !strcmp(args[2], "groups");
-        bool output = !strcmp(args[2], "plan") || c.virtual_chart;
-        bool source_delta = !strcmp(args[2], "contribution");
+    if (!rc && !visit) {
+        bool broad = !strcmp(args[0], "project") || !strcmp(args[0], "sources") ||
+                     !strcmp(args[0], "pair") || !strcmp(args[0], "single") ||
+                     !strcmp(args[0], "groups");
+        bool output = !strcmp(args[0], "plan") || c.virtual_chart;
+        bool source_delta = !strcmp(args[0], "contribution");
         if (!output) {
             evidence(&c);
         }
         for (int i = LOGICAL; i < N_BUCKETS; ++i) {
-            if ((i == FOLDERS && !strcmp(args[2], "chart")) || (!source_delta && i >= SECOND) ||
+            if ((i == FOLDERS && !strcmp(args[0], "chart")) || (!source_delta && i >= SECOND) ||
                 (source_delta && (i == FOLDERS || i == PLANNED || i == OUTSIDE || i == PLACED ||
                                   i == ELIGIBLE || i == ATTRIBUTES)) ||
                 (broad && (i == ELIGIBLE || i == ATTRIBUTES)) ||
@@ -949,4 +972,27 @@ int cc_statistics(struct cc_project *p, int n, char **args, struct cc_error *err
     free(c.scope);
     free(c.maps);
     return rc || ferror(cc_output()) ? -1 : 0;
+}
+
+int cc_statistics(struct cc_project *p, int n, char **args, struct cc_error *err)
+{
+    if (!n)
+        return cc_fail(err, "Select a statistics metric");
+    if (!strcmp(args[0], "verify") || !strcmp(args[0], "ledger") || !strcmp(args[0], "archive") ||
+        !strcmp(args[0], "audit-file"))
+        return cc_statistics_evidence(p, n, args, err);
+    uint64_t offset;
+    if (n < 3 || cc_decimal(args[1], &offset))
+        return cc_fail(err, "Use --statistics METRIC OFFSET SUBJECT [SCOPE...]");
+    return collect(p, args[0], offset, n - 2, args + 2, NULL, NULL, err);
+}
+
+/* This resolver is for Disk Usage membership only. It cannot broaden a
+ * writable result selection or recursively evaluate another contributor list. */
+int cc_usage_matches(struct cc_project *p, int n, char **args, cc_match_fn visit, void *ctx,
+                     struct cc_error *err)
+{
+    if (n >= 3 && !strcmp(args[0], "statistic"))
+        return collect(p, args[1], 0, n - 2, args + 2, visit, ctx, err);
+    return cc_visit_selected(p, n, args, visit, ctx, err);
 }

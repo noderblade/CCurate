@@ -25,7 +25,7 @@
 #include <unistd.h>
 
 static unsigned rows, volume;
-static bool force_ties;
+static bool force_ties, repeated;
 
 static double now(void)
 {
@@ -61,7 +61,16 @@ int cc_enumerate(struct cc_builder *b, struct cc_catalog *old, bool force, struc
         struct cc_entry e = {0};
         /* Volumes share the first half, then contribute disjoint content. */
         unsigned serial = i < rows / 2 ? i : i + volume * rows;
-        if (fill(serial, &e, name) || cc_builder_push(b, &e, CC_ROW_NONE, name, err)) {
+        /* The closeout workload stores five distinct names per payload.
+         * All payloads have the same size, including the first group. */
+        if (fill(repeated ? serial / 5 : serial, &e, name))
+            return -1;
+        if (repeated) {
+            e.key.size = (uint64_t)snprintf(name, sizeof(name), "DSC_%09u.ARW", serial);
+            e.uid = geteuid();
+            e.gid = getegid();
+        }
+        if (cc_builder_push(b, &e, CC_ROW_NONE, name, err)) {
             return -1;
         }
     }
@@ -511,7 +520,8 @@ int main(int argc, char **argv)
 {
     if (argc == 12 && !strcmp(argv[1], "--probe-volumes"))
         return independent_queries(argv + 2);
-    if (argc == 4 && !strcmp(argv[1], "--volume")) {
+    repeated = argc == 4 && !strcmp(argv[1], "--repeated-volume");
+    if (repeated || (argc == 4 && !strcmp(argv[1], "--volume"))) {
         uint64_t count, number;
         if (cc_decimal(argv[2], &count) || count < 2 || count > 99999999 ||
             cc_decimal(argv[3], &number) || number >= 10) {

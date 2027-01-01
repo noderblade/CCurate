@@ -188,7 +188,8 @@ static gboolean show_mappings(struct mapping_pages *pages, guint index)
             return FALSE;
         line[n - 1] = 0;
         g_auto(GStrv) entry = fields(line, pages->restore ? 12 : 4);
-        if (!entry || strcmp(entry[0], pages->restore ? "restore-path" : "link"))
+        gboolean omitted = pages->restore && entry && !strcmp(entry[0], "restore-omitted");
+        if (!entry || (!omitted && strcmp(entry[0], pages->restore ? "restore-path" : "link")))
             return FALSE;
         g_autofree char *path = cc_display_path(entry[2]);
         g_autofree char *target = cc_display_path(entry[3]);
@@ -201,7 +202,7 @@ static gboolean show_mappings(struct mapping_pages *pages, guint index)
                 "%s    %s → %s    /    %s bytes\n"
                 "    Mode %s    UID %s    GID %s    Modified %s (%s ns)\n"
                 "    Archive %s    Destination %s    Metadata %s\n",
-                entry[1], target, path, entry[4], entry[5], entry[6], entry[7], date, entry[8],
+                omitted ? "Omitted (rejected)" : entry[1], target, path, entry[4], entry[5], entry[6], entry[7], date, entry[8],
                 entry[9], entry[10], entry[11]);
         } else {
             g_string_append_printf(text, "%s    %s → %s\n", entry[1], path, target);

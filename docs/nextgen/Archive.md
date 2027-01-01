@@ -32,7 +32,7 @@ Once execution has bound a project to the archive UUID, resume with `ccurate exe
 - Publication uses a private, independently reread staging file. The ledger records intent, verified donor or reuse, then completion after exclusive publication and directory synchronization. A recovery hard link lets a restarted job recognize an interrupted publication. A matching existing path can be reused after content and metadata checks. Empty files and directories retain individual placements.
 - Database verification reads the checked roots, frame chain, source references and operation transitions without reading payload files. A valid pending operation can pass this check. Audit additionally reads committed payloads and checks the selected metadata for both regular files and explicit directories. It fails on unsettled ledger operations and stops at the first discrepancy. A clean archive audit cannot establish that every planned placement has been copied. Audits leave no new verification history.
 - Export emits one row per origin. Group by operation before summing output bytes. The chosen and supplier fields distinguish planned metadata from the actual byte donor. Status distinguishes reuse, copying, directories and incomplete operations. JSON Lines preserves UTF-8 where valid. A row marked **posix-bytes-latin1** maps each codepoint back to one original byte. CSV and HTML reports use reversible backslash-x hexadecimal escapes for controls, backslashes and invalid byte strings. CSV also escapes leading formula characters.
-- Restore checks original paths, space and archive payloads before writing. It recreates recorded names for one source UUID, including aliases, directories and empty files. It refuses to overwrite a path. Two placements of the same original empty marker or directory restore to one path only if their recorded facts agree. Distinct original names remain separate. Multiple original names can require more space than the archive. Restore can only reconstruct recorded entries. Interrupted restores can leave verified files in the working directory. Inspect these and use a separate empty directory for a fresh attempt.
+- Restore checks original paths, space and archive payloads before writing. It recreates retained names for one source UUID, including accepted aliases, directories and empty files. It refuses to overwrite a path. Two placements of the same original empty marker or directory restore to one path only if their recorded facts agree. Distinct original names remain separate. Multiple original names can require more space than the archive. Restore can only reconstruct recorded entries. Interrupted restores can leave verified files in the working directory. Inspect these and use a separate empty directory for a fresh attempt.
 
 ## Investigating missing and untracked paths
 
@@ -142,7 +142,7 @@ New explicit directories stay private while descendants are waiting. On supporte
 
 During plan validation, choose local ownership for newly approved outputs when the original account is unavailable. The CLI equivalent is `ccurate approve PROJECT --local-owner`. The selection uses the copying account and the group assigned by the destination. Original numeric owners remain available in the ledger. An already frozen decision retains its policy. Re-approving a saved project cannot silently change earlier outputs.
 
-Use **Issues from this check** to page through 50 findings at a time, filter by path or reason, or save the complete TSV to a new file outside source and archive trees. The search applies to the displayed pages. Export includes every issue from that check. The desktop keeps the stream privately for the lifetime of the result.
+Use **Issues from this check** to page through 50 findings at a time, filter by path or reason, or save the complete TSV to a new file outside source and archive trees. Filtering searches the entire result and starts at page one. Search for controls and non-UTF-8 bytes using the displayed escapes such as `\x09` or `\xFF`. Export includes every issue from that check, independent of filters. A plan edit makes old review controls obsolete. Check the revised plan again. The desktop keeps the stream privately for the lifetime of the result.
 
 ~~~sh
 ccurate validate PROJECT --issues
@@ -150,9 +150,48 @@ ccurate preflight PROJECT TARGET --issues
 ccurate verify-migration PROJECT TARGET --issues
 ~~~
 
-These commands add `issue` rows with scope, escaped path and escaped reason to standard output. Preview limits and exit codes remain in effect. Structural errors, inaccessible inventory or a failed identity check can end a check before all paths are inspected. Review its final status before treating the output as complete.
+These commands add `issue` rows with scope, escaped path and escaped reason to standard output. Validation also emits all `invalid` rows, including the source UUID and original path. Preflight emits all `blocked` rows and every eligible `propose-location` pair. An ambiguous match, incompatible metadata or a location occupied by another output has a reason and no suggested move. The four-field issue export and exit codes stay unchanged. Structural errors, inaccessible inventory or a failed identity check can end a check before all paths are inspected. Review its final status before treating the output as complete.
 
 During one inspection, an existing nonempty file with a matching full digest can reuse the inventory read. The check reopens the exact name, holds a read lock where supported, and checks file identity, size, change and modification timestamps and selected metadata. A separate execution or resume performs a fresh inspection. Staged data still gets an independent verification read.
+
+### Destination component limits
+
+On Linux, preflight and restore check the destination filesystem's byte limit
+for every new component. After the first absent directory the remaining names
+use its nearest existing parent's limit. A different mount can have a different
+limit. A failure identifies the path, the zero-based byte offset of the name in
+the original path bytes, its byte length and the reported limit. An unknown
+limit blocks authorization. Neither review creates a directory.
+
+Use **Move or rename** in Virtual output to shorten the affected name, approve
+the revised plan and repeat preflight. The archived original keeps its exact
+bytes. For restoration use a compatible target or review an explicit subset
+with **Restore only eligible paths**.
+
+## Choosing the original names
+
+The Linux and macOS restore default is the **retained tree**. A rejected alias
+stays in archive provenance but is omitted from this restore. An accepted
+origin remains in scope even when that source is offline. The archive records
+the decision when the placement is created. Disconnecting a source or changing
+the project later cannot rewrite that record.
+
+Select **Restore all original names** for historical reconstruction. Both
+policies still check the chosen source UUID, subtree, payload and destination.
+Changing any policy clears confirmation. For the CLI, repeat the switch and
+use the token from the new check.
+
+~~~sh
+ccurate restore-preview --all-originals TARGET SOURCE_UUID NEW_ROOT
+ccurate restore --all-originals TARGET SOURCE_UUID NEW_ROOT --review TOKEN
+~~~
+
+`restore-retention` gives the policy (`retained` or `all`), selected files,
+directories and bytes after any partial-restore exclusions, followed by
+rejected names omitted and their logical bytes. `restore-omitted` uses the
+same fields as `restore-path` to identify each omission. These rows remain
+visible in the desktop mapping list. A selection containing only rejected
+names has no writable paths under the default policy.
 
 ## Checking or restoring just one folder
 
@@ -165,7 +204,7 @@ ccurate restore-preview TARGET SOURCE_UUID NEW_ROOT Camera/2016
 ccurate restore TARGET SOURCE_UUID NEW_ROOT Camera/2016
 ~~~
 
-Both original names reappear under **NEW_ROOT/Camera/2016**. To select a single file, pass its full relative path. The path must be nonempty and must match a recorded name or a complete directory prefix. Choosing **Camera/2016** excludes **Camera/2016-old**. An absent scope fails instead of producing an empty success.
+Both accepted original names reappear under **NEW_ROOT/Camera/2016**. To select a single file, pass its full relative path. The path must be nonempty and must match a recorded name or a complete directory prefix. Choosing **Camera/2016** excludes **Camera/2016-old**. An absent scope fails instead of producing an empty success.
 
 The complete ledger is still validated. Only selected payloads are read. A scoped audit can succeed while an unrelated file has changed. Only a full audit covers all recorded outputs.
 
@@ -180,11 +219,11 @@ ccurate restore-preview --available-only --local-owner TARGET SOURCE_UUID NEW_RO
 ccurate restore --available-only --local-owner TARGET SOURCE_UUID NEW_ROOT Camera --review TOKEN
 ~~~
 
-Both switches are optional. A changed set of eligible paths invalidates the review even when the number of eligible files stays the same. A destination without a strong root identity requires the desktop's open-directory review for these switches. Copying rechecks the selection and archive. An interruption after publication may leave files in place.
+All three switches are optional. A changed set of eligible paths invalidates the review even when the number of eligible files stays the same. A destination without a strong root identity requires the desktop's open-directory review for these switches. Copying rechecks the selection and archive. An interruption after publication may leave files in place.
 
 Expand **Review restore paths and metadata** to inspect every mapping from the archive to the working folder, including originals whose content is filed elsewhere. Pages contain up to 25 paths. Moving between pages reads a private temporary file and does not start another check. Each path includes logical bytes, mode, owner and group IDs, modification time, archive availability, name conflicts and metadata support. A blocked review can still show the full list. A failed read of the list invalidates confirmation.
 
-The equivalent CLI command `restore-preview` adds a tab-separated `restore-path` row for each original. Fields after the tag are kind, escaped original path, escaped archive path, bytes, octal mode, numeric UID, numeric GID, Unix modification time in nanoseconds, archive availability, destination status and metadata status. Require the final `restore-summary` and check the exit code. The program can report paths before discovering a blocker. Neither review command restores any files.
+The equivalent CLI command `restore-preview` adds a tab-separated `restore-path` row for each selected original. Fields after the tag are kind, escaped original path, escaped archive path, bytes, octal mode, numeric UID, numeric GID, Unix modification time in nanoseconds, archive availability, destination status and metadata status. Require the final `restore-summary` and check the exit code. The program can report paths before discovering a blocker. Neither review command restores any files.
 
 **Cancel check** stops a pending destination or restore review and discards any confirmation. **Check restore** keeps the checked working directory open until confirmation or cancellation. Editing the source UUID, original scope or working directory discards a pending or completed review immediately. Returning to the earlier value requires another check. **Write original paths** verifies the directory, original source, scope and archive ledger again. For a CLI check that returns a `review` row, append `--review TOKEN` to the corresponding `restore` command for the same selection. The token requires a high-resolution creation time. Direct CLI restore remains available without a token and checks the current locations before writing. It cannot detect a change since a previous command.
 

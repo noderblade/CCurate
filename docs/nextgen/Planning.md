@@ -51,7 +51,7 @@ ccurate redo PROJECT
 
 ## Validate and approve
 
-**Validate plan** checks the catalogs and the selected decisions. It reports dependencies, alternate suppliers, empty entries, stored metadata and files without a bound reader. The preview includes up to 100 blocking paths. **Issues from this check** pages, filters and exports the [complete list](Archive.md#owner-selection-and-complete-issue-lists). Resolve issues and validate again. **Approve this plan** freezes the current decision. A changed project or catalog requires a fresh review.
+**Validate plan** checks the catalogs and the selected decisions. It reports dependencies, alternate suppliers, empty entries, stored metadata and files without a bound reader. **Issues from this check** pages, filters and exports the [complete list](Archive.md#owner-selection-and-complete-issue-lists). Use **Find in plan** to focus the exact entry, even on a later page. **Preview original** opens the recorded source and path. For a changed file, use **Changed file** to compare the catalog evidence and review a replacement or omission. Resolve issues and validate again. **Approve this plan** freezes the current decision. A changed project or catalog requires a fresh review.
 
 ~~~sh
 ccurate validate PROJECT
@@ -59,7 +59,7 @@ ccurate approve PROJECT
 ccurate preflight PROJECT TARGET
 ~~~
 
-Preflight reads the target. It reports file reuse, payload bytes, allocation rounding, estimated ledger growth and available space. Actual filesystem metadata costs can vary. Resolve conflicting names and permissions before continuing. For a single verified match under a different name, **Review planned move** proposes that location in the virtual output. Compare the move preview, explicitly confirm the plan edit, renew approval and check the target again. The existing physical file stays in place. A conflict with different metadata or a duplicate group requires separate resolution or another destination. The CLI shows up to 100 `propose-location` rows with escaped approved and suggested paths and up to 100 `reuse` rows for existing matches at agreed locations. A new preflight supersedes an earlier check. Only start copying after confirming the intended target. See [Destination archive](Archive.md) for copy and recovery commands.
+Preflight reads the target. It reports file reuse, payload bytes, allocation rounding, estimated ledger growth and available space. Actual filesystem metadata costs can vary. Resolve conflicting names and permissions before continuing. For a single verified match under a different name, **Review planned move** proposes that location in the virtual output. Compare the move preview, explicitly confirm the plan edit, renew approval and check the target again. The existing physical file stays in place. A conflict with different metadata or a duplicate group requires separate resolution or another destination. The CLI preview shows up to 100 conflicts with their available `propose-location` rows and up to 100 `reuse` rows for existing matches at agreed locations. Add `--issues` to see every conflict and verified proposal. A proposal that uses a tab or non-UTF-8 byte has an escaped, read-only display in the desktop. Confirming that proposal uses the original bytes. If a recorded archive output still matches a plan entry, its issue links to that entry and its original for inspection. Recovery of a missing recorded file requires archive review. A new preflight supersedes an earlier check. Only start copying after confirming the intended target. See [Destination archive](Archive.md) for copy and recovery commands.
 
 ## Temporary space for large plans
 
@@ -103,9 +103,21 @@ Opening **Copy jobs** for an approved project checks for a local checkpoint in t
 | `incomplete` | The active record has no final checkpoint and no current writer. Counts may lag behind the archive. |
 | `recorded` | Copy completed. Use **Verify migration** to check the current files. |
 
-A private two-bit map per approved placement records completion, waiting, unsettled or outstanding work. When a blocking operation stops the job, the affected row distinguishes incomplete staging, failed payload verification, a metadata failure after a successful byte check, incomplete directory attributes and uncertain publication. A successful staged byte check does not imply a completed output.
+Open **Copy jobs → Offline progress** or run `ccurate job-progress PROJECT 0 100 --states` for the first page. Each `unfinished` row contains the destination, byte count, reason with a suggested action, comma-separated eligible source IDs, affected supplier UUID and supplier-relative path. Both paths use percent-escaped bytes. The last two fields are empty for folders and rows without a supplier wait. **Review originals** opens the exact placement. **Inspect** or **Locate** opens the source. After resolving the issue, check the target and confirm **Start or resume copy**.
 
-Each new completion or deferral appends a checksummed 64-byte update. A new snapshot replaces the file when another append would exceed the larger of 64 KiB and the map size. The writer flushes updates when an append enters a new second and synchronizes a compact snapshot on completion, waiting, failure, pause or cancellation. A short last append after an interruption cannot advance the count. An invalid complete update causes a read error. A failed local write triggers a fresh snapshot attempt, with further retries limited to once per second and another attempt at the final checkpoint. A process killed between archive publication and the local update, a power loss or unavailable local storage can leave older evidence. The record can never authorize a write, skip verification or establish that a file is still present. Reconnect and inspect the queue before resuming.
+| Observation | Recovery |
+| --- | --- |
+| Source offline | Reconnect the original disk or an approved alternate. |
+| Source locked | Release the lock and retry. |
+| Source access denied | Restore permission to traverse parent folders and read the file. |
+| Source I/O failure | Check the drive or use an approved alternate. |
+| Source changed or no longer confirmed by its catalog | Review the original and the current catalog. Only a verified exact match can supply the approved bytes. A different payload requires a new decision. |
+
+For multiple failed candidates the row shows the first at the highest priority, from confirmed change through lock, denied access, I/O failure, catalog discrepancy and offline. Rejected aliases cannot supply bytes. A successful alternate supersedes the earlier wait.
+
+A private two-bit map per approved placement records completion, waiting, unsettled or outstanding work. Each waiting file adds a checksummed five-byte record with a reason and the index into its frozen origins. The local checkpoint format changed. Recheck the archive and resume to replace an older checkpoint. When a blocking operation stops the job, the affected row distinguishes incomplete staging, failed payload verification, a metadata failure after a successful byte check, incomplete directory attributes and uncertain publication. A successful staged byte check does not imply a completed output.
+
+Each new completion or deferral appends a checksummed 64-byte update. A new snapshot replaces the file when another append would exceed the larger of 64 KiB and the snapshot map with its wait records. The writer flushes updates when an append enters a new second and synchronizes a compact snapshot on completion, waiting, failure, pause or cancellation. A short last append after an interruption cannot advance the count. An invalid complete update causes a read error. A failed local write triggers a fresh snapshot attempt, with further retries limited to once per second and another attempt at the final checkpoint. A process killed between archive publication and the local update, a power loss or unavailable local storage can leave older evidence. The record can never authorize a write, skip verification or establish that a file is still present. Reconnect and inspect the queue before resuming.
 
 ## Coverage for a project, source or folder
 

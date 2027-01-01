@@ -216,7 +216,10 @@ static void pin_sources(struct cc_project *p)
             continue;
         int fd = open(s->binding, O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
         struct cc_root_hint hint;
-        if (fd < 0 || cc_root_observe(fd, &hint) || memcmp(&hint, &s->observed, sizeof(hint))) {
+        bool failed = fd < 0 || cc_root_observe(fd, &hint);
+        if (failed || memcmp(&hint, &s->observed, sizeof(hint))) {
+            /* A replacement is not an I/O failure. Ignore errno after success. */
+            s->binding_error = failed ? errno : 0;
             if (fd >= 0)
                 close(fd);
             s->online = false;

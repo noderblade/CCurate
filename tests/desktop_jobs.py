@@ -21,6 +21,122 @@ def desktop_timeout(default):
     return max(default, value + 20) if 'CC_DESKTOP_TIMEOUT' in os.environ else default
 
 
+def manual_scope_case(folder, binaries):
+    """Drive both native Run callbacks beyond the host's exec argument limit."""
+    if not sys.platform.startswith('linux'):
+        return
+    source = folder / 'inputs'
+    source.mkdir()
+    raw = os.fsdecode(b'keep-%\t\xff.txt')
+    (source / raw).write_bytes(b'plain text')
+    limit = os.sysconf('SC_ARG_MAX')
+    count = 1 + limit // 256
+    for i in range(count):
+        (source / (f'item-{i:06}-' + 'x' * 214)).touch()
+    env = dict(os.environ, XDG_CONFIG_HOME=str(folder / 'config'), GTK_A11Y='none',
+               XDG_STATE_HOME=str(folder / 'state'), G_DEBUG='fatal-criticals',
+               GSK_RENDERER='cairo', CC_TEST_MANUAL_SCOPE='1')
+
+    def command(*args):
+        return subprocess.check_output((binaries / 'ccurate', *args), cwd=folder, env=env,
+                                       timeout=100).strip(b'\n')
+
+    project = folder / 'project.ccp'
+    command('init', project, 'Large manual selections')
+    uid = command('scan', project, folder / 'scope.cci', source, 'Inputs', '').decode()
+    before = project.read_bytes()
+    subprocess.run((binaries / 'desktop-jobs', project), cwd=folder, env=env,
+                   check=True, timeout=desktop_timeout(150))
+    for helper in ('quality', 'similarity'):
+        for whole, path in enumerate(('', raw)):
+            review = command('scope', project, '--analysis', helper, uid, path)
+            token = review.split(b'\t')[-1]
+            compact = command(helper, project, '--review', token, uid, path).splitlines()
+            result = (folder / f'{helper}-{whole}.tsv').read_bytes().splitlines()
+            assert result[-1] == compact[-1], (helper, whole, result[-1], compact[-1])
+            assert sorted(result[:-1]) == sorted(compact[:-1]), (helper, whole, result[0], compact[0])
+            assert int(result[-1].split(b'\t')[1]) == (1 if whole else count + 1)
+    assert project.read_bytes() == before
+    print(f'GTK explicit and all-except scopes above {limit} bytes matched compact scopes '
+          f'for both tools across {count + 1} inputs.')
+
+
+def contributor_case(folder, binaries):
+    import json
+
+    project = folder / 'project.ccp'
+    env = dict(os.environ, XDG_CONFIG_HOME=str(folder / 'config'), GTK_A11Y='none',
+               XDG_STATE_HOME=str(folder / 'state'), G_DEBUG='fatal-criticals',
+               GSK_RENDERER='cairo', CC_TEST_CONTRIBUTORS='1')
+
+    def command(*args):
+        return subprocess.check_output((binaries / 'ccurate', *args), cwd=folder, env=env,
+                                       timeout=30, text=True).strip()
+
+    command('init', project, 'All contributor pages')
+    names = {f'name-{i:03d}' for i in range(130)}
+    uuids = []
+    for label in ('A', 'B', 'C'):
+        source = folder / label
+        source.mkdir()
+        (source / 'same').write_bytes(b'one')
+        if label == 'A':
+            (source / 'unrelated').write_bytes(b'private')
+            for name in names:
+                (source / name).write_bytes(b'one')
+        uuids.append(command('scan', project, folder / f'{label}.cci', source, label, ''))
+        source.rename(folder / f'{label}-offline')
+    subprocess.run((binaries / 'desktop-jobs', project), cwd=folder, env=env,
+                   check=True, timeout=desktop_timeout(60))
+    for key in ('new-names', 'new-paths'):
+        entries = [json.loads(line) for line in (folder / f'{key}.jsonl').read_text().splitlines()]
+        files = [(r['uuid'], r['path']) for r in entries if r['type'] == 'selection']
+        assert len(files) == len(names) and set(files) == {(uuids[0], n) for n in names}
+        assert entries[-1]['groups'] == 1 and entries[-1]['bytes'] == 3
+        for format_name in ('csv', 'html'):
+            text = (folder / f'{key}.{format_name}').read_text()
+            assert all(text.count(name) == 1 for name in names)
+            assert 'unrelated' not in text and key in text
+    print('GTK 130 contributors across two pages, pinning and all three report formats passed.')
+
+
+def issue_case(folder, binaries):
+    from shutil import copy2
+
+    source, target = folder / 'source', folder / 'target'
+    source.mkdir()
+    target.mkdir()
+    raw = os.fsdecode(b'\xff') if sys.platform.startswith('linux') else ''
+    names = [f'file-{i:03d}' for i in range(129)] + ['file-129%\t' + raw]
+    env = dict(os.environ, XDG_CONFIG_HOME=str(folder / 'config'), GTK_A11Y='none',
+               XDG_STATE_HOME=str(folder / 'state'), G_DEBUG='fatal-criticals',
+               GSK_RENDERER='cairo', CC_TEST_ORIGINAL=names[-1])
+
+    def command(*args):
+        return subprocess.check_output((binaries / 'ccurate', *args), cwd=folder, env=env,
+                                       text=True, timeout=30).strip()
+
+    for i, name in enumerate(names):
+        (source / name).write_bytes(f'file-{i}'.encode())
+        copy2(source / name, target / ('found-' + name))
+    project = folder / 'project.ccp'
+    command('init', project, 'Paged actions')
+    uid = command('scan', project, folder / 'source.cci', source, 'Source', '')
+    command('add', project, uid, *(path for n in names for path in (n, 'plan-' + n)))
+    command('approve', project)
+    for mode in ('preflight', 'validation'):
+        if mode == 'validation':
+            for name in names:
+                (source / name).write_bytes(('changed-' + name[:8]).encode())
+            command('refresh', project, uid)
+        before = command('plan', project)
+        subprocess.run((binaries / 'desktop-jobs', project), cwd=folder, check=True,
+                       env=dict(env, CC_TEST_ISSUES=mode), timeout=desktop_timeout(60))
+        assert before == command('plan', project)
+        assert not (target / '.ccurate').exists()
+    print('GTK filtered validation, raw proposals, stale review and complete export passed.')
+
+
 def exercise(project_root, binaries):
     project = project_root / 'collection.ccp'
     first = project_root / 'one'
@@ -303,6 +419,12 @@ def workspace_case(folder, binaries, scratch):
 
 if __name__ == '__main__':
     if '--workspace-only' not in sys.argv:
+        with tempfile.TemporaryDirectory(prefix='ccurate-manual-') as tmp:
+            manual_scope_case(Path(tmp), Path(sys.argv[1]).resolve())
+        with tempfile.TemporaryDirectory(prefix='ccurate-contributors-') as tmp:
+            contributor_case(Path(tmp), Path(sys.argv[1]).resolve())
+        with tempfile.TemporaryDirectory(prefix='ccurate-issues-') as tmp:
+            issue_case(Path(tmp), Path(sys.argv[1]).resolve())
         with tempfile.TemporaryDirectory(prefix='ccurate-gtk-') as tmp:
             exercise(Path(tmp), Path(sys.argv[1]).resolve())
 

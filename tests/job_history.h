@@ -26,10 +26,13 @@ static void test_history_journal(void)
     check(p.items);
     for (size_t i = 0; i < p.n; ++i) {
         p.items[i].kind = CC_FILE;
+        p.items[i].n_facts = 1;
         p.items[i].key.size = 1;
     }
     struct cc_local_job cache = {.directory = -1, .project = &p, .target = &target};
-    struct cc_checkpoint c = {.phase = CC_COPYING, .map = calloc(p.n / 4, 1)};
+    struct cc_wait waits[] = {{.reason = CC_DONOR_IO}, {.reason = CC_DONOR_LOCKED},
+                              {.reason = CC_DONOR_ACCESS}};
+    struct cc_checkpoint c = {.phase = CC_COPYING, .map = calloc(p.n / 4, 1), .waits = waits};
     check(c.map);
     cc_save_checkpoint(&cache, &c);
     struct stat base, updated;
@@ -59,6 +62,7 @@ static void test_history_journal(void)
     check_history(&cache, "states\t1100\t1100\t0\t0\t3900\t3900\t0\t0");
     for (size_t i = 1100; i < 1102; ++i) {
         c.row = i;
+        ++c.n_waits;
         c.map[i / 4] |= CC_NEED_SOURCE << (2 * (i % 4));
         cc_save_checkpoint(&cache, &c);
     }
@@ -75,6 +79,7 @@ static void test_history_journal(void)
     int dir = dup(cache.directory);
     check(dir >= 0 && !linkat(dir, cache.name, dir, "blocked", 0));
     c.row = 1102;
+    ++c.n_waits;
     c.map[c.row / 4] |= CC_NEED_SOURCE << (2 * (c.row % 4));
     cc_save_checkpoint(&cache, &c);
     check(cache.failed && cache.directory < 0);
@@ -135,6 +140,8 @@ static void test_job_history(void)
     check(!run("job-progress", "p", "--states"));
     check(strstr(output, "\tincomplete\t100\t198\t98\t196\t0\t0\t0\n"));
     check(strstr(output, "states\t98\t196\t1\t1\t1\t1\t0\t0"));
+    check(!run("job-progress", "p", "0", "2"));
+    check(strstr(output, "unfinished\tfirst\t1\tSource offline") && strstr(output, "\tfirst\n"));
     check(!rename("offline", "out"));
     for (reason = CC_STOP_PAUSE; reason <= CC_STOP_CANCEL; ++reason) {
         check(!run("preflight", "p", "out"));

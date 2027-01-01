@@ -21,7 +21,8 @@ struct plot {
     guint highlighted, selected;
     struct point *nodes;
     int width, height;
-    GtkWidget *selection, *owner;
+    GtkWidget *selection;
+    struct cc_compare_view *view;
     guint focus_id;
     double threshold;
     GPtrArray *labels;
@@ -343,9 +344,10 @@ static void graph_summary(struct plot *plot)
         g_autofree char *size =
             g_format_size_full((guint64)plot->threshold, G_FORMAT_SIZE_IEC_UNITS);
         message = g_strdup_printf("%u %s shown    ·    %u hidden    ·    %u with no verified "
-                                  "overlap    /    Minimum %s",
+                                  "overlap    /    Minimum %u%% (%s)",
                                   shown, shown == 1 ? "link" : "links", nonzero - shown,
-                                  plot->ids->len * (plot->ids->len - 1) / 2 - nonzero, size);
+                                  plot->ids->len * (plot->ids->len - 1) / 2 - nonzero,
+                                  plot->view->minimum, size);
     }
     gtk_label_set_text(GTK_LABEL(plot->summary), message);
     gtk_widget_set_tooltip_text(plot->summary, message);
@@ -376,7 +378,13 @@ static void graph_filter(GtkWidget *control, gpointer data)
     (void)control;
     struct plot *plot = data;
     plot->focus_id = gtk_drop_down_get_selected(GTK_DROP_DOWN(plot->focus));
-    plot->threshold = plot->max * (gtk_range_get_value(GTK_RANGE(plot->minimum)) / 100.);
+    if (plot->focus_id > plot->ids->len)
+        plot->focus_id = 0;
+    struct cc_compare_view *view = plot->view;
+    g_strlcpy(view->focus, plot->focus_id ? plot->ids->pdata[plot->focus_id - 1] : "",
+              sizeof(view->focus));
+    view->minimum = (guint)round(gtk_range_get_value(GTK_RANGE(plot->minimum)));
+    plot->threshold = plot->max * (view->minimum / 100.);
     plot->highlighted = 0;
     graph_summary(plot);
 }
@@ -403,37 +411,41 @@ static void select_pair(struct plot *plot, const char *pair)
     guint a = source_number(plot, ids[0]), b = source_number(plot, ids[1]);
     if (a >= plot->ids->len || b >= plot->ids->len)
         return;
-    for (guint i = 0; i < plot->edges->len; ++i) {
-        struct edge e = g_array_index(plot->edges, struct edge, i);
-        if (e.a != MIN(a, b) || e.b != MAX(a, b))
-            continue;
-        char **sa = lookup(plot->desk, ids[0]), **sb = lookup(plot->desk, ids[1]);
-        if (!sa || !sb)
-            return;
-        plot->selected = i + 1;
-        gtk_widget_set_visible(plot->selection, TRUE);
-        g_autofree char *left = coverage_text(e.bytes, sa);
-        g_autofree char *right = coverage_text(e.bytes, sb);
-        g_autofree char *size = g_format_size_full(e.bytes, G_FORMAT_SIZE_IEC_UNITS);
-        g_autofree char *title = g_strdup_printf(
-            "Selected   %s  %s    ↔    %s  %s    /    %" G_GUINT64_FORMAT " groups   ·   %s",
-            sa[label], left, sb[label], right, e.groups, size);
-        GtkWidget *chosen = group_button(plot, title, "contains", pair);
-        /* This pair is selected already. Avoid rebuilding its own controls. */
-        g_object_set_data(G_OBJECT(chosen), "comparison", NULL);
-        put(plot->selection, chosen, NULL);
-        if (e.elsewhere != G_MAXUINT64) {
-            g_autofree char *amount = g_format_size_full(e.elsewhere, G_FORMAT_SIZE_IEC_UNITS);
-            g_autofree char *text = g_strdup_printf("Also on others    /    %s", amount);
-            put(plot->selection, group_button(plot, text, "extra", pair), NULL);
-        }
+    char **sa = lookup(plot->desk, ids[0]), **sb = lookup(plot->desk, ids[1]);
+    if (!sa || !sb)
         return;
+    /* Matrix cells can select a pair with no verified overlap. Such
+     * pairs have no edge but still retain their selected endpoints. */
+    struct edge e = {.elsewhere = G_MAXUINT64};
+    for (guint i = 0; i < plot->edges->len; ++i) {
+        struct edge candidate = g_array_index(plot->edges, struct edge, i);
+        if (candidate.a == MIN(a, b) && candidate.b == MAX(a, b)) {
+            e = candidate;
+            plot->selected = i + 1;
+            break;
+        }
+    }
+    gtk_widget_set_visible(plot->selection, TRUE);
+    g_autofree char *left = coverage_text(e.bytes, sa);
+    g_autofree char *right = coverage_text(e.bytes, sb);
+    g_autofree char *size = g_format_size_full(e.bytes, G_FORMAT_SIZE_IEC_UNITS);
+    g_autofree char *title = g_strdup_printf(
+        "Selected   %s  %s    ↔    %s  %s    /    %" G_GUINT64_FORMAT " groups   ·   %s",
+        sa[label], left, sb[label], right, e.groups, size);
+    GtkWidget *chosen = group_button(plot, title, "contains", pair);
+    /* This pair is selected already. Avoid rebuilding its own controls. */
+    g_object_set_data(G_OBJECT(chosen), "comparison", NULL);
+    put(plot->selection, chosen, NULL);
+    if (e.elsewhere != G_MAXUINT64) {
+        g_autofree char *amount = g_format_size_full(e.elsewhere, G_FORMAT_SIZE_IEC_UNITS);
+        g_autofree char *text = g_strdup_printf("Also on others    /    %s", amount);
+        put(plot->selection, group_button(plot, text, "extra", pair), NULL);
     }
 }
 
 static void remember_pair(struct plot *plot, const char *pair)
 {
-    g_object_set_data_full(G_OBJECT(plot->owner), "comparison-pair", g_strdup(pair), g_free);
+    g_strlcpy(plot->view->pair, pair ? pair : "", sizeof(plot->view->pair));
     select_pair(plot, pair);
 }
 
@@ -515,6 +527,7 @@ static void graph_controls(GtkWidget *box, struct plot *plot)
         gtk_string_list_append(options, valid);
     }
     plot->focus = put(line, gtk_drop_down_new(G_LIST_MODEL(options), NULL), NULL);
+    cc_control_name(plot->focus, "Focus graph on a source");
     if (plot->ids->len > 12) {
         gtk_drop_down_set_enable_search(GTK_DROP_DOWN(plot->focus), TRUE);
         GtkWidget *zoom = put(line, gtk_toggle_button_new_with_label("Enlarge graph"), "border");
@@ -524,18 +537,22 @@ static void graph_controls(GtkWidget *box, struct plot *plot)
     plot->minimum =
         stretch(put(line, gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0, 100, 1), NULL));
     gtk_widget_set_size_request(plot->minimum, 106, -1);
-    gtk_widget_set_tooltip_text(plot->minimum, "Percentage of the largest verified overlap");
+    cc_control_name(plot->minimum, "Percentage of the largest verified overlap");
     action(line, "Reset", "border", G_CALLBACK(reset_graph), plot);
     plot->summary = caption(box, "sub", "All links");
     plot->selection = row(box, 8);
-    select_pair(plot, g_object_get_data(G_OBJECT(plot->owner), "comparison-pair"));
+    select_pair(plot, plot->view->pair);
+    guint focus = source_number(plot, plot->view->focus);
+    if (focus < plot->ids->len)
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(plot->focus), focus + 1);
+    gtk_range_set_value(GTK_RANGE(plot->minimum), plot->view->minimum);
     g_signal_connect(plot->focus, "notify::selected", G_CALLBACK(focus_source), plot);
     g_signal_connect(plot->minimum, "value-changed", G_CALLBACK(graph_filter), plot);
     GtkEventController *motion = gtk_event_controller_motion_new();
     g_signal_connect(motion, "motion", G_CALLBACK(highlight_edge), plot);
     g_signal_connect(motion, "leave", G_CALLBACK(leave_edge), plot);
     gtk_widget_add_controller(plot->canvas, motion);
-    graph_summary(plot);
+    graph_filter(NULL, plot);
 }
 
 /* Buttons share one immutable selection. Build the serialized query only
@@ -676,20 +693,65 @@ static gboolean missing_catalog(char **s)
     return s[field_count] && !strcmp(s[field_count], "missing");
 }
 
-static guint block_start(struct page *p, const char *axis, guint count)
+static gboolean checked_subject(struct page *p, const char *id, const char *role, guint *index)
 {
-    guint start = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(p->box), axis));
-    return start < count ? start : 0;
+    guint position = 0;
+    for (guint i = 0; i < p->desk->sources->len; ++i) {
+        char **s = g_ptr_array_index(p->desk->sources, i);
+        if (g_hash_table_contains(p->omit, s[uuid]) || missing_catalog(s))
+            continue;
+        if (!strcmp(id, s[uuid])) {
+            if (index)
+                *index = position;
+            return TRUE;
+        }
+        ++position;
+    }
+    char **s = lookup(p->desk, id);
+    caption(p->header, "gold", "%s reset    /    %s is unavailable or outside this selection.",
+            role, s ? s[label] : id);
+    return FALSE;
+}
+
+/* Resolve the saved matrix before requesting a panel. A missing catalog
+ * can shift a block without changing any of the other saved subjects. */
+static void resolve_comparison(struct page *p)
+{
+    struct cc_compare_view *view = &p->comparison;
+    if (*view->focus && !checked_subject(p, view->focus, "Graph focus", NULL))
+        *view->focus = 0;
+    if (*view->pair) {
+        g_auto(GStrv) ids = g_strsplit(view->pair, ",", 3);
+        if (g_strv_length(ids) != 2 || !strcmp(ids[0], ids[1])) {
+            *view->pair = 0;
+        } else {
+            gboolean a = checked_subject(p, ids[0], "Selected pair", NULL);
+            gboolean b = checked_subject(p, ids[1], "Selected pair", NULL);
+            if (!a || !b)
+                *view->pair = 0;
+        }
+    }
+    const char *axes[] = {"Matrix rows", "Matrix columns"};
+    for (guint i = 0; i < G_N_ELEMENTS(axes); ++i) {
+        guint index = 0;
+        if (*view->anchor[i] && !checked_subject(p, view->anchor[i], axes[i], &index))
+            *view->anchor[i] = 0;
+        view->start[i] = index / matrix_side * matrix_side;
+    }
 }
 
 static void switch_block(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
     const char *axis[] = {"rows", "columns"};
+    GPtrArray *ids = g_object_get_data(G_OBJECT(button), "ids");
     for (guint i = 0; i < G_N_ELEMENTS(axis); ++i) {
         GtkDropDown *choice = g_object_get_data(G_OBJECT(button), axis[i]);
         guint start = gtk_drop_down_get_selected(choice) * matrix_side;
-        g_object_set_data(G_OBJECT(p->box), axis[i], GUINT_TO_POINTER(start));
+        if (start >= ids->len)
+            continue;
+        p->comparison.start[i] = start;
+        g_strlcpy(p->comparison.anchor[i], ids->pdata[start], sizeof(p->comparison.anchor[i]));
     }
     refresh_comparison(p);
 }
@@ -719,7 +781,11 @@ static void matrix_controls(struct page *p, GtkWidget *matrix, struct plot *plot
     GtkWidget *rows = choose_block(line, plot, top);
     caption(line, "small", "COLUMNS");
     GtkWidget *columns = choose_block(line, plot, left);
+    cc_control_name(rows, "Matrix row range");
+    cc_control_name(columns, "Matrix column range");
     GtkWidget *go = action(line, "Show block", "border", G_CALLBACK(switch_block), p);
+    g_object_set_data_full(G_OBJECT(go), "ids", g_ptr_array_ref(plot->ids),
+                           (GDestroyNotify)g_ptr_array_unref);
     g_object_set_data(G_OBJECT(go), "rows", rows);
     g_object_set_data(G_OBJECT(go), "columns", columns);
     caption(matrix, "sub",
@@ -766,8 +832,7 @@ void cc_compare_rows(struct desk *d, struct page *p, char **lines)
         if (!available)
             return;
     }
-    guint top = block_start(p, "rows", available);
-    guint left = block_start(p, "columns", available);
+    guint top = p->comparison.start[0], left = p->comparison.start[1];
     GtkWidget *graph = card(box, partial ? "Verified overlap    /    Partial coverage"
                                          : "Shared content    /    Checked sources");
     GtkWidget *plot_row = row(graph, 20);
@@ -779,7 +844,7 @@ void cc_compare_rows(struct desk *d, struct page *p, char **lines)
         gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(frame), surface);
     }
     struct plot *plot = chart(d, surface, TRUE, NULL);
-    plot->owner = p->box;
+    plot->view = &p->comparison;
     plot->actions = actions;
     GtkWidget *area = plot->canvas;
     GtkGesture *press = gtk_gesture_click_new();
@@ -1665,9 +1730,6 @@ static void compare_scope(GtkWidget *button, gpointer data)
     GtkWidget *checks = g_object_get_data(G_OBJECT(button), "checks");
     p->offset = 0;
     g_hash_table_remove_all(p->omit);
-    g_object_set_data(G_OBJECT(p->box), "comparison-pair", NULL);
-    g_object_set_data(G_OBJECT(p->box), "rows", NULL);
-    g_object_set_data(G_OBJECT(p->box), "columns", NULL);
     for (GtkWidget *w = gtk_widget_get_first_child(checks); w; w = gtk_widget_get_next_sibling(w)) {
         const char *id = g_object_get_data(G_OBJECT(w), "uuid");
         if (!gtk_check_button_get_active(GTK_CHECK_BUTTON(w)))
@@ -1810,6 +1872,7 @@ void dashboard(struct page *p)
             caption(p->content, "sub", "Reading indexed content…");
             return;
         }
+        resolve_comparison(p);
         guint available = args->len - 3;
         if (!available) {
             if (selected)
@@ -1823,8 +1886,8 @@ void dashboard(struct page *p)
         g_ptr_array_insert(args, 4, offset);
         g_autofree char *limit = g_strdup_printf("%d", combination_page);
         g_ptr_array_insert(args, 5, limit);
-        g_autofree char *top = g_strdup_printf("%u", block_start(p, "rows", available));
-        g_autofree char *left = g_strdup_printf("%u", block_start(p, "columns", available));
+        g_autofree char *top = g_strdup_printf("%u", p->comparison.start[0]);
+        g_autofree char *left = g_strdup_printf("%u", p->comparison.start[1]);
         g_autofree char *side = g_strdup_printf("%u", matrix_side);
         g_ptr_array_insert(args, 6, "--panel");
         g_ptr_array_insert(args, 7, top);

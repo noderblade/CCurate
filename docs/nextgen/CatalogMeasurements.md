@@ -411,3 +411,76 @@ Four of five first page paints met the 3 s target. One took over 5 s. The previo
 All ten routing tables opened in 0.978 s. Digest lookups exceeded the 5 ms warm target at p95 under these conditions. Lookup peak RSS was 48,400 KiB. No open scratch allocation was observed during lookup or desktop sampling. The highest generator RSS was 212,064 KiB and the largest sampled scratch allocation for a generator was 2,934,226,944 bytes. The catalogs occupied 15,656,652,800 bytes, about 92.1 bytes per path on these synthetic inputs. The project occupied 7,114 bytes and private desktop state 1,227 bytes. Total persistent size was 15,656,661,141 bytes.
 
 The initial plan and full comparison took 137.35 s. The independent oracle checked 93,500,000 distinct keys including 85,000,000 exclusive keys, 45 source pairs, all multiplicity buckets, bytes and plan coverage. Separate CLI calls reached the final pages in 0.060–0.412 s and the shared locations in 0.011–0.077 s. To reproduce, use the resource check with 17,000,000 rows per catalog and five rounds. This generator creates records directly. It does not read a physical collection or measure copy throughput.
+
+## Linux closeout workload
+
+The January 2027 S1 test starts from ten separately sealed synthetic catalogs.
+The generator replaces enumeration only. Source UUIDs differ. Each root has
+17,000,000 regular filenames, no child directories, five paths per digest,
+17 logical bytes per file and no optional extended metadata. Half of the
+3,400,000 groups on each source are common to all ten. The rest are exclusive.
+The 45 pair intersections each contained 1,700,000 groups. The independent
+oracle found 18,700,000 distinct groups and 170,000,000 paths. The earlier
+93,500,000-group workload above used a different distribution.
+
+Run on Linux with Python 3.11 or later, a release build, a fresh working
+directory, 10 GiB of free working storage and a scratch filesystem that
+supports preallocation. All program invocations after publication use the
+same detached catalogs and reopen the saved project.
+
+~~~sh
+make -j4 cli out/catalog-scale
+repo=$PWD
+work=$(mktemp -d ./offline-scale-XXXXXX)
+(cd "$work" && python3 "$repo/tests/closeout_scale.py" "$repo/out")
+~~~
+
+The measured run generated the ten publications in pairs and reused them
+with `--reuse`. Each command had a 4 GiB virtual address ceiling. The scratch
+check allows 2 GiB of simultaneous temporary storage, sampled at 50 ms
+intervals on unlinked file descriptors. Samples can miss short peaks.
+Linux reports maximum resident memory for each child via wait4. The retained
+files below are counted separately from temporary storage. These are CLI
+measurements on a virtual Linux host. They do not measure physical disk
+throughput, interactive frame rate or real-world compression.
+
+| Operation | Elapsed seconds | Peak RSS KiB | Largest sampled temporary allocation in bytes |
+|---|---:|---:|---:|
+| open | 0.05 | 9,144 | 0 |
+| compare | 7.67 | 31,424 | 0 |
+| final-input | 3.53 | 14,024 | 0 |
+| mark | 3.18 | 31,808 | 0 |
+| preview | 5.99 | 72,744 | 45,363,200 |
+| place | 6.28 | 72,896 | 45,363,200 |
+| move | 0.30 | 71,748 | 22,401,024 |
+| final-output | 0.10 | 45,900 | 22,401,024 |
+| undo | 0.25 | 71,756 | 22,401,024 |
+| final-output | 0.10 | 45,904 | 22,401,024 |
+| approve | 10.84 | 168,880 | 22,401,024 |
+| reopen | 0.36 | 142,696 | 22,401,024 |
+| final-output | 0.46 | 142,656 | 22,401,024 |
+| full-scratch | 0.71 | 168,492 | 22,401,024 |
+| cancel | 0.12 | 48,284 | 22,401,024 |
+| final-output | 0.31 | 142,664 | 22,401,024 |
+| preflight | 1.90 | 415,880 | 22,401,024 |
+| offline | 5.70 | 415,968 | 22,401,024 |
+| migration | 1.26 | 388,540 | 162,971,648 |
+
+Catalog bytes by source in generator order were 593887232, 593883136, 593879040, 593899520, 593874944, 593874944, 593870848, 593895424, 593870848, 593895424.
+Total catalog storage was 5,938,831,360 bytes (34.93 bytes per path).
+The bound project occupied 95,601,985 bytes and the archive ledger 1,845
+bytes for two reused files. The archive contained 34 payload bytes. Project
+size can vary with the absolute location of the fixture. The per-user job
+cache, test executable, output logs and filesystem allocation overhead are
+outside these portable file sizes.
+
+The filter on the tenth catalog reached row 1,000,000. Marking all matches
+and previewing gave 17,000,000 logical bytes, 800,000 repeats and 200,000
+placements totaling 3,400,000 bytes. After moving and undoing the whole
+folder, the last output and the approval survived reopening. Injected
+ENOSPC during table growth and SIGINT during another edit each left the
+saved file byte-for-byte unchanged. Read-only preflight left the target
+empty. Two matching files were then supplied at the first and last positions.
+Execution and migration verification both returned incomplete as expected.
+Two files were verified and 199,998 were pending. Missing, mismatched and
+unexpected counts were zero. There was no copying of 170 million files.

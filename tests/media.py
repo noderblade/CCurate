@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import zipfile
@@ -208,7 +209,46 @@ with tempfile.TemporaryDirectory() as work:
     print('Manual scopes, review tokens, evidence boundaries and 1081 image pairs passed')
 
 
-def interrupt_review(project, uuid, tool, scan_priority):
+def private_scope(payload, fields):
+    return struct.pack('<8sII', b'CCMS0001', fields, len(payload)) + payload
+
+
+def private_run(command, data, expected=0):
+    with tempfile.TemporaryFile() as stream:
+        stream.write(data)
+        stream.seek(0)
+        proc = subprocess.run([binary, *command, '--scope-fd'], stdin=stream, timeout=30,
+                              capture_output=True)
+    assert proc.returncode == expected and b'runtime error:' not in proc.stderr, proc.stderr
+    if expected:
+        assert b'examined\t' not in proc.stdout
+    return proc.stdout.splitlines()
+
+
+def check_private_input(project, uuid):
+    pair = [uuid, 'small']
+    args = ['--checks', 'dates', *pair]
+    token = run('scope', project, '--analysis', 'quality', *args).split('\t')[-1]
+    command = ['quality', project, '--review', token]
+    data = b''.join(os.fsencode(s) + b'\0' for s in args)
+    wire = private_scope(data, len(args))
+    assert private_run(command, wire) == run(*command, *args).encode().splitlines()
+    for broken in (wire[:-1], wire + b'\0', private_scope(data[:-1], 4), private_scope(data, 3),
+                   private_scope(data, 5), private_scope(data, 2 ** 31),
+                   private_scope(data.replace(b'dates', b'fields'), 4)):
+        private_run(command, broken, 1)
+    private_run(['quality', project], wire, 1)
+    run(*command, '--scope-fd', input_data=wire, expected=1)
+    named = Path('linked.scope')
+    named.write_bytes(wire)
+    named.chmod(0o600)
+    with named.open('rb') as stream:
+        proc = subprocess.run([binary, *command, '--scope-fd'], stdin=stream, timeout=20,
+                              capture_output=True)
+    assert proc.returncode == 1 and not proc.stdout and b'private analysis input' in proc.stderr
+
+
+def interrupt_review(project, uuid, tool, scan_priority, private=False):
     # A long stream permits synchronization on actual output, with no sleep or
     # dependency on decoder throughput. The scan lock is the production signal.
     import fcntl
@@ -218,8 +258,25 @@ def interrupt_review(project, uuid, tool, scan_priority):
     path = 'small' if tool == 'similarity' else ''
     token = run('scope', project, '--analysis', tool, uuid, path).split('\t')[-1]
     command = [tool, project, '--review', token]
-    proc = subprocess.Popen([binary, *command, uuid, path], stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE)
+    if private:
+        # Repeated overlapping pairs review exactly the same files. Build a
+        # wire image above ARG_MAX for interruption, resume and stale checks.
+        pair = os.fsencode(uuid) + b'\0' + os.fsencode(path) + b'\0'
+        snapshot = run('status', project).splitlines()[0].split('\t')[-1]
+        prefix = os.fsencode(snapshot) + b'\0' + os.fsencode(tool) + b'\0'
+        assert hashlib.sha256(prefix + pair).hexdigest() == token
+        copies = os.sysconf('SC_ARG_MAX') // len(pair) + 1
+        data = pair * copies
+        command[-1] = hashlib.sha256(prefix + data).hexdigest()
+        wire = private_scope(data, 2 * copies)
+        with tempfile.TemporaryFile() as stream:
+            stream.write(wire)
+            stream.seek(0)
+            proc = subprocess.Popen([binary, *command, '--scope-fd'], stdin=stream,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    else:
+        proc = subprocess.Popen([binary, *command, uuid, path], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE)
     try:
         assert select.select([proc.stdout], [], [], 25)[0], tool
         first = proc.stdout.readline()
@@ -239,12 +296,18 @@ def interrupt_review(project, uuid, tool, scan_priority):
             marker, = [line for line in rest.splitlines() if line.startswith(b'checkpoint\t')]
             checkpoint = marker.split(b'\t')[1].decode('ascii')
             previous = int(checkpoint.split(':')[2])
-            resumed = run(*command, '--resume', checkpoint, uuid, path).splitlines()
-            fresh = run(*command, uuid, path).splitlines()
-            assert resumed == fresh[previous:], (tool, previous, resumed[-1], fresh[-1])
-            run(*command, '--resume', checkpoint, uuid, 'small' if not path else '', expected=1)
             bad = checkpoint[:-1] + ('1' if checkpoint[-1] == '0' else '0')
-            run(*command, '--resume', bad, uuid, path, expected=1)
+            if private:
+                resumed = private_run([*command, '--resume', checkpoint], wire)
+                fresh = private_run(command, wire)
+                private_run([*command, '--resume', checkpoint], private_scope(pair, 2), 1)
+                private_run([*command, '--resume', bad], wire, 1)
+            else:
+                resumed = run(*command, '--resume', checkpoint, uuid, path).splitlines()
+                fresh = run(*command, uuid, path).splitlines()
+                run(*command, '--resume', checkpoint, uuid, 'small' if not path else '', expected=1)
+                run(*command, '--resume', bad, uuid, path, expected=1)
+            assert resumed == fresh[previous:], (tool, previous, resumed[-1], fresh[-1])
         else:
             assert b'checkpoint\t' not in rest
     finally:
@@ -263,7 +326,11 @@ with tempfile.TemporaryDirectory() as work:
     run('init', 'session', 'Explicit stops')
     uid = scan('session', 'manual')
     before = [Path(name).read_bytes() for name in ('session', 'manual.ccs')]
+    check_private_input('session', uid)
     for tool in ('quality', 'similarity'):
+        if sys.platform.startswith('linux'):
+            interrupt_review('session', uid, tool, False, private=True)
+            interrupt_review('session', uid, tool, True, private=True)
         interrupt_review('session', uid, tool, False)
         interrupt_review('session', uid, tool, True)
         # Reopening catalog state never resumes a partial run.

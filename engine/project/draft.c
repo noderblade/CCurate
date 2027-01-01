@@ -1,5 +1,6 @@
 #include "portable.h"
 #include "results.h"
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -97,7 +98,9 @@ static int append_item(struct cc_project *p, struct cc_batch *batch, size_t sour
             return cc_fail(err, "Plan exceeds the address space");
         struct cc_selection *items = cc_scratch_grow(&p->placements, cap, sizeof(*items));
         if (!items)
-            return cc_fail(err, "Out of memory");
+            return cc_fail(err, errno == ENOSPC ?
+                           "Insufficient temporary space to expand the plan. Free space and retry" :
+                           "Cannot allocate space for more placements");
         p->items = items;
         p->capacity = cap;
     }

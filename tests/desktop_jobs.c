@@ -1880,6 +1880,21 @@ static gboolean exercise(gpointer data)
         gtk_window_destroy(GTK_WINDOW(d->window));
         return G_SOURCE_REMOVE;
     }
+    if (g_getenv("CC_TEST_MANUAL_SCOPE")) {
+        check_manual_scope(d);
+        gtk_window_destroy(GTK_WINDOW(d->window));
+        return G_SOURCE_REMOVE;
+    }
+    if (g_getenv("CC_TEST_CONTRIBUTORS")) {
+        check_contributor_pages(d);
+        gtk_window_destroy(GTK_WINDOW(d->window));
+        return G_SOURCE_REMOVE;
+    }
+    if (g_getenv("CC_TEST_ISSUES")) {
+        check_plan_issues(d);
+        gtk_window_destroy(GTK_WINDOW(d->window));
+        return G_SOURCE_REMOVE;
+    }
     if (g_getenv("CC_TEST_WIDE")) {
         check_wide_comparison(d);
         gtk_window_destroy(GTK_WINDOW(d->window));
@@ -2000,8 +2015,13 @@ static gboolean exercise(gpointer data)
     await_widget(queue, "Sorted/result-100", FALSE);
     click(queue, "Offline progress");
     await_widget(queue, "Sorted/result-000", FALSE);
+    await_widget(queue, "Source offline. Reconnect and retry", FALSE);
+    GtkWidget *donor = await_widget(queue, "Supplier    Primary", FALSE);
+    g_assert_true(g_str_has_suffix(gtk_label_get_text(GTK_LABEL(donor)), "private-000"));
     click(queue, "Next");
     await_widget(queue, "Sorted/result-100", FALSE);
+    donor = await_widget(queue, "Supplier    Primary", FALSE);
+    g_assert_true(g_str_has_suffix(gtk_label_get_text(GTK_LABEL(donor)), "private-100"));
     click(queue, "Inspect queue");
     await_widget(queue, "POTENTIAL SUPPLIERS", FALSE);
     click(queue, "Next");
@@ -2016,6 +2036,7 @@ static gboolean exercise(gpointer data)
     click(queue, "Check target");
     click(queue, "Start or resume copy");
     settle();
+    check_recorded_issue(queue, target);
     check_issue_pages(queue, target);
     click(queue, "Verify migration");
     settle();
@@ -2091,9 +2112,37 @@ static gboolean exercise(gpointer data)
     g_assert_cmpint(rename(target, unmounted), ==, 0);
     click(loss, "Next");
     await_widget(loss, "AFFECTED GROUPS    /    PAGE 2", FALSE);
+    GtkWidget *save_loss = await_widget(loss, "Export simulation (TSV)", TRUE);
+    g_autofree char *loss_file = g_canonicalize_filename("source-loss.tsv", NULL);
+    gtk_editable_set_text(g_object_get_data(G_OBJECT(save_loss), "file"), loss_file);
+    g_signal_emit_by_name(save_loss, "clicked");
+    await_widget(loss, "Full simulation exported.", FALSE);
+    g_autofree char *saved_loss = NULL;
+    g_assert_true(g_file_get_contents(loss_file, &saved_loss, NULL, NULL));
+    g_assert_nonnull(strstr(saved_loss, "removed\t"));
+    g_assert_nonnull(strstr(saved_loss, "lost-after-verified\t"));
+    g_auto(GStrv) exported_groups = g_strsplit(saved_loss, "affected\t", -1);
+    g_assert_cmpuint(g_strv_length(exported_groups), >, 101);
     click(loss, "Previous");
     await_widget(loss, "AFFECTED GROUPS    /    PAGE 1", FALSE);
     g_assert_cmpint(rename(unmounted, target), ==, 0);
+    GtkDropDown *population = g_object_get_data(G_OBJECT(loss->box), "population-picker");
+    gtk_drop_down_set_selected(population, 3);
+    click(loss, "Simulate loss of selected sources");
+    settle();
+    await_widget(loss, "Population    /    Source · Secondary", FALSE);
+    await_widget(loss, "Fewer sources    /", FALSE);
+    await_widget(loss, "Archive coverage unknown", FALSE);
+    g_autofree char *reviewed_population =
+        g_strdup(g_object_get_data(G_OBJECT(loss->box), "loss-population"));
+    g_assert_true(g_str_has_prefix(reviewed_population, "Source · Secondary"));
+    gtk_drop_down_set_selected(population, 0);
+    d->busy = TRUE;
+    g_signal_emit_by_name(find_widget(loss->content, "Simulate loss of selected sources", TRUE),
+                          "clicked");
+    d->busy = FALSE;
+    g_assert_cmpstr(g_object_get_data(G_OBJECT(loss->box), "loss-population"), ==,
+                    reviewed_population);
     struct page *physical = show(d, archive, NULL, main_group);
     cc_archive_history(physical);
     GtkWidget *original_list = g_object_get_data(G_OBJECT(physical->box), "archive-list");

@@ -16,7 +16,8 @@ struct restore_entry {
 };
 
 struct restore_summary {
-    size_t files, directories, empty, skipped;
+    size_t files, directories, empty, skipped, omitted, skipped_files;
+    uint64_t omitted_bytes;
     size_t missing, conflicts, unsupported, recorded_only, samples;
     uint64_t bytes;
 };
@@ -53,6 +54,23 @@ static struct cc_entry restore_metadata(const struct restore_entry *item)
     return e;
 }
 
+static int mapping(const struct cc_entry *e, const char *archive, const char *tag,
+                   const char *availability, const char *destination, const char *metadata,
+                   struct cc_error *err)
+{
+    FILE *details = cc_active_job ? cc_active_job->links : NULL;
+    if (!details)
+        return 0;
+    fprintf(details, "%s\t%s\t", tag, e->kind == CC_FILE ? "file" : "folder");
+    display_path(details, e->path);
+    fputc('\t', details);
+    display_path(details, archive);
+    fprintf(details, "\t%" PRIu64 "\t%04o\t%u\t%u\t%" PRId64 "\t%s\t%s\t%s\n",
+            e->kind == CC_FILE ? e->key.size : 0, e->mode & 07777, e->uid, e->gid,
+            e->mtime_ns, availability, destination, metadata);
+    return ferror(details) ? cc_fail(err, "Cannot write restore path details") : 0;
+}
+
 static int inspect_original(struct restore_summary *t, int dest, struct restore_entry *item,
                             struct cc_error *err)
 {
@@ -79,7 +97,10 @@ static int inspect_original(struct restore_summary *t, int dest, struct restore_
     }
     struct cc_parent parent;
     gid_t group = 0;
-    int rc = cc_safe_dest(e->path) ? cc_restore_parent(dest, e->path, &parent, &group) : -1;
+    struct cc_error naming = {0};
+    int rc = cc_safe_dest(e->path)
+                 ? cc_restore_parent(dest, e->path, &parent, &group, &naming)
+                 : -1;
     if (!rc) {
         struct stat st;
         if (!fstatat(parent.fd, parent.leaf, &st, AT_SYMLINK_NOFOLLOW) || errno != ENOENT ||
@@ -89,7 +110,7 @@ static int inspect_original(struct restore_summary *t, int dest, struct restore_
     }
     if (rc < 0) {
         ++t->conflicts;
-        issue(t, item, "Existing or unsafe restore path");
+        issue(t, item, *naming.message ? naming.message : "Existing or unsafe restore path");
     }
     if (!cc_metadata_supported(e) ||
         (rc >= 0 && !(e->meta_flags & CC_META_LOCAL_OWNER) && group != e->gid)) {
@@ -102,28 +123,18 @@ static int inspect_original(struct restore_summary *t, int dest, struct restore_
         (item->unavailable || t->unsupported != unsupported || t->conflicts != conflicts)) {
         item->skip = true;
         ++t->skipped;
-        if (e->kind == CC_FILE)
+        if (e->kind == CC_FILE) {
+            ++t->skipped_files;
             t->bytes -= e->key.size;
+        }
     }
     /* A private review stream carries every original, even when the
      * summary only retains a bounded sample of problems. */
-    FILE *details = cc_active_job ? cc_active_job->links : NULL;
-    if (details) {
-        fprintf(details, "restore-path\t%s\t", e->kind == CC_FILE ? "file" : "folder");
-        display_path(details, e->path);
-        fputc('\t', details);
-        display_path(details, item->archive_path);
-        fprintf(details, "\t%" PRIu64 "\t%04o\t%u\t%u\t%" PRId64 "\t%s\t%s\t%s\n",
-                e->kind == CC_FILE ? e->key.size : 0, e->mode & 07777, e->uid, e->gid,
-                e->mtime_ns, item->unavailable ? item->unavailable : "available",
-                t->conflicts != conflicts ? "conflict" : "clear",
-                t->unsupported != unsupported ? "unsupported"
-                : t->recorded_only != recorded ? "recorded-only"
-                                                : "supported");
-        if (ferror(details))
-            return cc_fail(err, "Cannot write restore path details");
-    }
-    return 0;
+    return mapping(e, item->archive_path, "restore-path",
+                   item->unavailable ? item->unavailable : "available",
+                   *naming.message ? naming.message : t->conflicts != conflicts ? "conflict" : "clear",
+                   t->unsupported != unsupported ? "unsupported"
+                   : t->recorded_only != recorded ? "recorded-only" : "supported", err);
 }
 
 static int compare_entry(const void *a, const void *b)
@@ -138,6 +149,7 @@ static int plan_restore(struct cc_book *book, const char *uuid, const char *subt
                         struct cc_error *err)
 {
     struct restore_summary t = {0};
+    bool all = cc_active_job && cc_active_job->all_originals;
     size_t cap = 0;
     if (cc_overlap(book->path, to) || cc_same_object(book->root, dest)) {
         return cc_fail(err, "Restore requires a separate directory outside the archive");
@@ -160,6 +172,18 @@ static int plan_restore(struct cc_book *book, const char *uuid, const char *subt
                 return cc_fail(err, "Restore check cancelled");
             }
             if (strcmp(o->uuid, uuid) || !cc_archive_in_scope(subtree, e->path)) {
+                continue;
+            }
+            /* The archive records explicit rejection in eligibility.
+             * A disconnected accepted supplier still belongs to the tree. */
+            if (!all && !o->eligible) {
+                if (e->key.size > UINT64_MAX - t.omitted_bytes)
+                    return cc_fail(err, "Omitted original sizes overflow");
+                ++t.omitted;
+                t.omitted_bytes += e->key.size;
+                if (mapping(e, op->item.dest, "restore-omitted", "rejected name",
+                            "omitted", "recorded", err))
+                    return -1;
                 continue;
             }
             if (!checked) {
@@ -185,11 +209,12 @@ static int plan_restore(struct cc_book *book, const char *uuid, const char *subt
                 .entry = e, .archive_path = op->item.dest, .unavailable = unavailable};
         }
     }
-    if (!*n) {
+    if (!*n && !t.omitted) {
         return cc_fail(err, "No recorded origins for source %s under %s", uuid,
                        subtree ? subtree : "/");
     }
-    qsort(*entries, *n, sizeof(**entries), compare_entry);
+    if (*n > 1)
+        qsort(*entries, *n, sizeof(**entries), compare_entry);
     /* All selected outputs have been checked. The same empty marker or
      * directory can legitimately represent one original more than once.
      * Coalesce only identical recorded facts within this one source UUID. */
@@ -241,6 +266,13 @@ static int plan_restore(struct cc_book *book, const char *uuid, const char *subt
         fprintf(cc_output(), "restore-summary\t%zu\t%zu\t%zu\t%" PRIu64
                 "\t%zu\t%zu\t%zu\t%zu\t%zu\n", t.files, t.directories, t.empty, t.bytes,
                 t.missing, t.conflicts, t.unsupported, t.recorded_only, t.samples);
+    if (cc_active_job)
+        fprintf(cc_output(), "restore-retention\t%s\t%zu\t%zu\t%" PRIu64 "\t%zu\t%" PRIu64 "\n",
+                all ? "all" : "retained", t.files - t.skipped_files,
+                t.directories - (t.skipped - t.skipped_files), t.bytes, t.omitted, t.omitted_bytes);
+    if (!*n)
+        return cc_fail(err, "All names in this scope were rejected. Review all original names "
+                            "to include them");
     if (cc_active_job && (cc_active_job->available_only || cc_active_job->local_owner))
         fprintf(cc_output(), "restore-policy\t%zu\t%zu\t%s\n", *n - t.skipped, t.skipped,
                 cc_active_job->local_owner ? "local" : "recorded");
@@ -266,7 +298,8 @@ static int review_restore(const struct cc_book *book, int root, const char *to, 
     struct cc_review *pin = cc_active_job->target;
     const char *expected = cc_active_job->review_token;
     if (execute && !pin && (!expected || !*expected)) {
-        if (cc_active_job->available_only || cc_active_job->local_owner)
+        if (cc_active_job->available_only || cc_active_job->local_owner ||
+            cc_active_job->all_originals)
             return cc_fail(err, "Review the restore policy and provide --review TOKEN");
         return 0;
     }
@@ -300,9 +333,9 @@ static int review_restore(const struct cc_book *book, int root, const char *to, 
     char *selection = NULL;
     const char *path = scope ? scope : "";
     int n = !archive || !output ? -1 :
-        asprintf(&selection, "restore3\n%d%d:%ju:%ju:%s\n%s\n%s\n%s\n%s\n%" PRId64 "\n%ju\n"
+        asprintf(&selection, "restore4\n%d%d%d:%ju:%ju:%s\n%s\n%s\n%s\n%s\n%" PRId64 "\n%ju\n"
                  "%zu:%s%zu:%s%zu:%s", cc_active_job->available_only, cc_active_job->local_owner,
-                 (uintmax_t)geteuid(), (uintmax_t)getegid(), subset, book->uuid, ledger, uuid,
+                 cc_active_job->all_originals, (uintmax_t)geteuid(), (uintmax_t)getegid(), subset, book->uuid, ledger, uuid,
                  hint.volume, hint.birth_ns,
                  (uintmax_t)dest.st_ino, strlen(archive), archive, strlen(output), output,
                  strlen(path), path);

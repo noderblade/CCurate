@@ -222,6 +222,17 @@ static void check_statistics(struct desk *d)
     click(delta, "Additional names");
     struct page *names = current(d, side_group);
     await_widget(names, "Primary    /    original", TRUE);
+    GtkWidget *open = find_widget(names->actions, "Usage", TRUE);
+    g_assert_nonnull(open);
+    g_signal_emit_by_name(open, "clicked");
+    struct page *contributors = current(d, main_group);
+    g_assert_cmpint(contributors->type, ==, usage);
+    g_assert_true(contributors->pinned);
+    await_widget(contributors, "6 logical bytes", FALSE);
+    apply_grouped_usage(contributors, 8, 2);
+    await_widget(contributors, "Primary    [", TRUE);
+    g_assert_null(find_widget(contributors->content, "Secondary    [", TRUE));
+    close_tab(NULL, contributors);
     close_tab(NULL, names);
     close_tab(NULL, delta);
     close_tab(NULL, drill);
@@ -319,4 +330,67 @@ static void check_statistics(struct desk *d)
     check_grouped_usage(d);
     check_hidden_marks(d);
     g_assert_cmpuint(d->placements, ==, placements);
+}
+
+static void export_contributors(struct page *p, const char *metric, const char *format)
+{
+    if (p->type == usage)
+        await_widget(p, "390 logical bytes", FALSE);
+    GtkWidget *box = p->type == statistics ? p->actions : p->header;
+    GtkWidget *menu = NULL;
+    for (GtkWidget *w = gtk_widget_get_first_child(box); w; w = gtk_widget_get_next_sibling(w))
+        if (GTK_IS_MENU_BUTTON(w) &&
+            !g_strcmp0(gtk_menu_button_get_label(GTK_MENU_BUTTON(w)), "Report"))
+            menu = w;
+    if (!menu)
+        g_error("No Report menu for %s / %s", metric, format);
+    gtk_menu_button_popup(GTK_MENU_BUTTON(menu));
+    GtkWidget *popover = GTK_WIDGET(gtk_menu_button_get_popover(GTK_MENU_BUTTON(menu)));
+    g_autofree char *title = g_strdup_printf("Export %s", format);
+    GtkWidget *save;
+    while (!(save = find_widget(popover, title, TRUE)))
+        pump("contributor export preview");
+    g_assert_nonnull(
+        find_widget(popover, "130 files    /    390 logical bytes    /    3 distinct", FALSE));
+    g_autofree char *name = g_strdup_printf("%s.%s", metric, format);
+    g_autofree char *path = g_canonicalize_filename(name, NULL);
+    gtk_editable_set_text(g_object_get_data(G_OBJECT(save), "file"), path);
+    g_signal_emit_by_name(save, "clicked");
+    settle();
+    g_assert_true(g_file_test(path, G_FILE_TEST_IS_REGULAR));
+}
+
+static void check_contributor_pages(struct desk *d)
+{
+    struct page *comparison = show(d, compare, NULL, main_group);
+    d->active = main_group;
+    click(comparison, "Contribution");
+    struct page *summary = current(d, side_group);
+    const char *metrics[] = {"Additional names", "New relative paths"};
+    const char *keys[] = {"new-names", "new-paths"};
+    for (guint i = 0; i < G_N_ELEMENTS(keys); ++i) {
+        d->active = side_group;
+        click(summary, metrics[i]);
+        struct page *list = current(d, main_group);
+        click(list, "Next");
+        g_autofree char *later = g_strdup_printf("%s    101–130 of 130", metrics[i]);
+        await_widget(list, later, FALSE);
+        export_contributors(list, keys[i], "jsonl");
+        GtkWidget *open = find_widget(list->actions, "Usage", TRUE);
+        g_assert_nonnull(open);
+        g_signal_emit_by_name(open, "clicked");
+        struct page *chart = current(d, main_group);
+        g_assert_true(chart->pinned);
+        await_widget(chart, "390 logical bytes", FALSE);
+        cc_usage_follow(comparison);
+        export_contributors(chart, keys[i], "csv");
+        export_contributors(chart, keys[i], "html");
+        char saved = d->snapshot[0];
+        d->snapshot[0] = 'x';
+        g_autoptr(GPtrArray) scope = g_ptr_array_new_with_free_func(g_free);
+        g_assert_false(cc_usage_scope_args(chart, scope));
+        d->snapshot[0] = saved;
+        close_tab(NULL, chart);
+        close_tab(NULL, list);
+    }
 }

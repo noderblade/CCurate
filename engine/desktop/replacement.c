@@ -1,4 +1,5 @@
 #include "replacement.h"
+#include "issues.h"
 
 static void free_reference(gpointer data)
 {
@@ -10,6 +11,8 @@ static void accept_change(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
     struct desk *d = p->desk;
+    if (!cc_issue_current(p, button))
+        return;
     GtkWidget *menu = gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER);
     const char *path = g_object_get_data(G_OBJECT(menu), "destination");
     const char *target = g_object_get_data(G_OBJECT(menu), "target");
@@ -72,6 +75,8 @@ static void review_change(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
     struct desk *d = p->desk;
+    if (!cc_issue_current(p, button))
+        return;
     GtkWidget *menu = gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER);
     GObject *obj = G_OBJECT(menu);
     GtkEditable *entry = g_object_get_data(obj, "entry");
@@ -107,7 +112,8 @@ void replacement_menu(GtkWidget *parent, struct page *p, const char *path)
     gtk_widget_set_size_request(box, 390, -1);
     cc_menu_content(menu, box);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(button), menu);
-    caption(box, "strong", "Review corrected source    /    %s", path);
+    g_autofree char *display = cc_display_path(path);
+    caption(box, "strong", "Review corrected source    /    %s", display);
     caption(box, "sub", "If copying has started, reconnect the bound archive.");
     GtkWidget *line = row(box, 6);
     GtkWidget *entry = input(line, "Bound archive root", p->desk->target);

@@ -10,7 +10,7 @@ struct cc_local_job {
     bool failed;
     int journal;
     uint8_t previous[32];
-    size_t tail;
+    size_t snapshot, tail;
     int64_t last_flush;
 };
 

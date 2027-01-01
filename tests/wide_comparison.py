@@ -14,6 +14,7 @@ def exercise(folder, binaries):
                                        timeout=20).strip()
 
     command('init', project, 'Seventy catalogs')
+    ids = []
     for i in range(70):
         source = folder / f'disk-{i}'
         source.mkdir()
@@ -28,7 +29,7 @@ def exercise(folder, binaries):
             (source / 'common').write_bytes(b'three copies')
         if i in (0, 69):
             (source / 'exact').write_bytes(b'two copies')
-        command('scan', project, folder / f'{i}.cci', source, f'Disk {i + 1}', '')
+        ids.append(command('scan', project, folder / f'{i}.cci', source, f'Disk {i + 1}', ''))
 
     def verify(mode):
         env = dict(os.environ, XDG_CONFIG_HOME=str(folder / mode / 'config'),
@@ -43,7 +44,17 @@ def exercise(folder, binaries):
     for path in folder.glob('*.cci'):
         path.rename(path.with_suffix('.offline'))
     verify('absent')
-    print('GTK wide matrix blocks, high-bit exact set and partial coverage passed.')
+    for path in folder.glob('*.offline'):
+        path.rename(path.with_suffix('.cci'))
+    (folder / 'unavailable').rename(folder / '63.cci')
+    verify('save-context')
+    for i, uid in enumerate(ids):
+        command('unbind', project, uid)
+        (folder / f'disk-{i}').rename(folder / f'detached-{i}')
+    verify('restore-context')
+    (folder / '63.cci').rename(folder / 'unavailable')
+    verify('partial-context')
+    print('GTK wide blocks, exact sets, offline comparison tabs and partial recovery passed.')
 
 
 if __name__ == '__main__':

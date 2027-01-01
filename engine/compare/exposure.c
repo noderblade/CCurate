@@ -1,4 +1,5 @@
 #include "suppliers.h"
+#include "../session/usage_groups.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -89,13 +90,85 @@ struct example {
     struct cc_entry entry;
 };
 
-static int remember(struct cc_source *s, const struct cc_group *group, struct example *example,
-                    struct cc_error *err)
+/* Filter keys for inclusion, never the source merge that decides survival.
+ * One bit per local group tests inclusion. A second bit per row preserves
+ * the exact selected alias for the detail view. */
+struct population {
+    uint8_t *groups, *rows;
+    uint64_t pending;
+};
+
+static bool contains(const uint8_t *map, uint64_t i)
 {
-    uint64_t row;
+    return map && (map[i / 8] & (1u << (i % 8)));
+}
+
+struct collection {
+    struct cc_project *p;
+    struct population *sources;
+    struct cc_error *err;
+};
+
+static int selected(void *ctx, const struct cc_source *s, const struct cc_entry *row,
+                    const char *bucket, bool covered)
+{
+    struct collection *c = ctx;
+    struct population *m = c->sources + (s - c->p->sources);
+    (void)bucket;
+    (void)covered;
+    if (!row->verified) {
+        ++m->pending;
+        return 0;
+    }
+    if (!row->key.size)
+        return 0;
+    if (!m->groups) {
+        m->groups = calloc(s->info->groups / 8 + 1, 1);
+        m->rows = calloc(s->info->rows / 8 + 1, 1);
+        if (!m->groups || !m->rows)
+            return cc_fail(c->err, "Cannot allocate source loss selection");
+    }
+    uint32_t group;
+    if (row->row >= s->info->rows || cc_group_ref(s->catalog, row->row, &group, c->err) ||
+        group >= s->info->groups)
+        return cc_fail(c->err, "Invalid source loss selection");
+    m->groups[group / 8] |= 1u << (group % 8);
+    m->rows[row->row / 8] |= 1u << (row->row % 8);
+    return 0;
+}
+
+static int population(struct cc_project *p, struct population *sources, int n, char **args,
+                      struct cc_error *err)
+{
+    if (n < 4 || (strcmp(args[2], "all") && strcmp(args[2], "eligible")))
+        return cc_fail(err, "Specify a population with source or -, folder, eligibility and scope");
+    int id = -1;
+    if (strcmp(args[0], "-") && (id = cc_source_id(p, args[0])) < 0)
+        return cc_fail(err, "Unknown population source");
+    const char *mode = "source", *bucket = NULL;
+    int start = 3;
+    if (n >= 7 && !strcmp(args[3], "--bucket")) {
+        mode = args[4];
+        bucket = args[5];
+        start = 6;
+    }
+    struct collection c = {p, sources, err};
+    const struct cc_usage_writer writer = {&c, selected, NULL};
+    return cc_usage_scoped(p, id, args[1], mode, 0, UINT64_MAX, bucket,
+                           !strcmp(args[2], "eligible"), n - start, args + start, &writer, err);
+}
+
+static int remember(struct cc_source *s, const struct cc_group *group, struct example *example,
+                    const uint8_t *rows, struct cc_error *err)
+{
+    uint64_t row, index = 0;
+    do {
+        if (cc_cancelled || index >= group->count ||
+            cc_occurrence(s->catalog, group, index++, &row, err) || row >= s->info->rows)
+            return cc_fail(err, "Cannot locate the selected occurrence");
+    } while (rows && !contains(rows, row));
     example->uuid = s->uuid;
-    if (cc_occurrence(s->catalog, group, 0, &row, err) ||
-        cc_row(s->catalog, row, &example->entry, err)) {
+    if (cc_row(s->catalog, row, &example->entry, err)) {
         return -1;
     }
     if (!example->entry.verified || cc_key_cmp(&group->key, &example->entry.key)) {
@@ -151,6 +224,16 @@ int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err)
         n -= 3;
         ids += 3;
     }
+    char **scope = NULL;
+    int width = 0;
+    for (int i = 0; ids && i < n; ++i) {
+        if (!strcmp(ids[i], "--scope")) {
+            scope = ids + i + 1;
+            width = n - i - 1;
+            n = i;
+            break;
+        }
+    }
     if (n <= 0 || !ids || (size_t)n > p->count) {
         return cc_fail(err, "Choose one or more distinct sources to simulate losing");
     }
@@ -158,6 +241,7 @@ int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err)
         return -1;
     }
     int rc = -1;
+    struct population *selection = NULL;
     bool *removed = calloc(p->count, sizeof(*removed));
     struct head *heap = calloc(p->count, sizeof(*heap));
     struct example examples[2][EXAMPLES_PER_KIND] = {0};
@@ -180,6 +264,15 @@ int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err)
         }
         removed[id] = true;
     }
+    if (scope) {
+        selection = calloc(p->count, sizeof(*selection));
+        if (!selection) {
+            cc_fail(err, "Cannot allocate population");
+            goto done;
+        }
+        if (population(p, selection, width, scope, err))
+            goto done;
+    }
     if (target) {
         if (cc_archive_evidence(target, p->archive, &keys, &nkeys, &pending_ops, err)) {
             goto done;
@@ -189,11 +282,12 @@ int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err)
     for (size_t i = 0; i < p->count; i++) {
         struct cc_source *s = p->sources + i;
         uint64_t *pending = &unresolved[removed[i]];
-        if (UINT64_MAX - *pending < s->info->unverified) {
+        uint64_t unresolved_files = selection ? selection[i].pending : s->info->unverified;
+        if (UINT64_MAX - *pending < unresolved_files) {
             cc_fail(err, "Unverified counts overflow");
             goto done;
         }
-        *pending += s->info->unverified;
+        *pending += unresolved_files;
         if (!s->info->groups) {
             continue;
         }
@@ -214,24 +308,28 @@ int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err)
         }
         struct cc_key key = heap->group.key;
         struct head sample = {0};
-        bool left = false, affected = false;
+        bool left = false, affected = false, included = false;
         do {
             if (heap->group.key.size != key.size || !key.size) {
                 cc_fail(err, "Inconsistent content length in source catalog");
                 goto done;
             }
-            if (removed[heap->index]) {
-                if (!affected || heap->index < sample.index) {
+            bool lost_here = removed[heap->index];
+            if (!selection || contains(selection[heap->index].groups, heap->group.index)) {
+                if (!included || (lost_here && !removed[sample.index]) ||
+                    (lost_here == removed[sample.index] && heap->index < sample.index))
                     sample = *heap;
-                }
-                affected = true;
-            } else {
-                left = true;
+                included = true;
             }
+            affected |= lost_here;
+            left |= !lost_here;
             if (advance(p, heap, &count, err)) {
                 goto done;
             }
         } while (count && !memcmp(key.sha512, heap->group.key.sha512, sizeof(key.sha512)));
+        if (!included)
+            continue;
+        const uint8_t *rows = selection ? selection[sample.index].rows : NULL;
         struct tally *bucket = !affected ? &unaffected : left ? &reduced : &lost;
         if (accumulate(&all, 1, key.size, err) || accumulate(bucket, 1, key.size, err)) {
             goto done;
@@ -257,7 +355,7 @@ int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err)
         }
         if (show) {
             struct example row = {0};
-            if (remember(&p->sources[sample.index], &sample.group, &row, err)) {
+            if (remember(&p->sources[sample.index], &sample.group, &row, rows, err)) {
                 cc_entry_clear(&row.entry);
                 goto done;
             }
@@ -272,7 +370,7 @@ int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err)
             limit--;
         } else if (!details && affected && bucket->count <= EXAMPLES_PER_KIND &&
                    remember(&p->sources[sample.index], &sample.group,
-                            &examples[left][bucket->count - 1], err)) {
+                            &examples[left][bucket->count - 1], rows, err)) {
             goto done;
         }
         if (!(all.count % 1000000)) {
@@ -306,6 +404,12 @@ done:
             cc_entry_clear(&examples[i][j].entry);
         }
     }
+    if (selection)
+        for (size_t i = 0; i < p->count; ++i) {
+            free(selection[i].groups);
+            free(selection[i].rows);
+        }
+    free(selection);
     free(keys);
     free(heap);
     free(removed);

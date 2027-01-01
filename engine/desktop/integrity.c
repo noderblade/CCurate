@@ -35,7 +35,7 @@ static void inspect_output(GtkWidget *button, gpointer data)
     gtk_widget_grab_focus(GTK_WIDGET(scope));
 }
 
-static void show_placement(GtkWidget *button, gpointer data)
+void cc_show_placement(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
     g_autofree char *path = g_strdup(g_object_get_data(G_OBJECT(button), "output"));
@@ -72,7 +72,7 @@ static void check_item(GtkWidget *box, struct page *p, char **f)
     g_autofree char *size = size_text(f[6]);
     caption(item, "mono", "%s", size);
     if (problem && p->desk->project && *p->desk->project) {
-        GtkWidget *open = action(item, "Find in plan", "link", G_CALLBACK(show_placement), p);
+        GtkWidget *open = action(item, "Find in plan", "link", G_CALLBACK(cc_show_placement), p);
         g_object_set_data_full(G_OBJECT(open), "output", g_strdup(f[1]), g_free);
     }
     if (problem && g_utf8_validate(f[1], -1, NULL)) {

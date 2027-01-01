@@ -73,6 +73,9 @@ int cc_uuid(char out[37], struct cc_error *err);
 /* A successful lock is held for the lifetime of the open file description. */
 bool cc_read_guard(int fd);
 #endif
+void cc_plan_issue(const char *scope, const char *path, const char *reason, const char *source,
+                   const char *original, const char *kind, const char *proposal);
+bool cc_issue_preview(size_t number);
 void cc_issue(const char *scope, const char *path, const char *reason);
 int cc_hash_fd(int fd, struct cc_key *out, struct cc_error *err); /* reads from current position */
 int cc_hash_observed(int fd, struct cc_key *out, uint8_t *hint, struct cc_error *err);
@@ -219,7 +222,7 @@ struct cc_job {
     struct cc_review *target;
     const char *review_token; /* CLI cross-process review, empty until supplied */
     FILE *output;
-    bool available_only, local_owner;
+    bool available_only, local_owner, all_originals;
     FILE *issues; /* optional complete diagnostic stream, including rows beyond previews */
     FILE *exposure; /* optional private stream of every affected content key */
     FILE *links; /* optional private stream of reviewed archive mappings */

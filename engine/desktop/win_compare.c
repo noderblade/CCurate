@@ -63,9 +63,7 @@ static void choices_changed(GtkWidget *widget, gpointer data)
     c->from_tree = c->from_search = FALSE;
     g_ptr_array_set_size(c->usage.back, 0);
     g_object_set_data(G_OBJECT(c->page.box), "expanded", NULL);
-    g_object_set_data(G_OBJECT(c->page.box), "comparison-pair", NULL);
-    g_object_set_data(G_OBJECT(c->page.box), "rows", NULL);
-    g_object_set_data(G_OBJECT(c->page.box), "columns", NULL);
+    c->page.comparison = (struct cc_compare_view){0};
     caption(c->page.content, "sub", "Review the checked catalogs, then select Compare sources.");
 }
 
@@ -171,9 +169,8 @@ static void query(struct cc_win_compare *c, enum comparison_step step)
     c->actions.plan = append_pin(args, gtk_widget_get_first_child(c->plan), "--plan");
     char top[16], left[16], side[16], offset[32], limit[16];
     if (step == matrix) {
-        GObject *owner = G_OBJECT(c->page.box);
-        g_snprintf(top, sizeof(top), "%u", GPOINTER_TO_UINT(g_object_get_data(owner, "rows")));
-        g_snprintf(left, sizeof(left), "%u", GPOINTER_TO_UINT(g_object_get_data(owner, "columns")));
+        g_snprintf(top, sizeof(top), "%u", c->page.comparison.start[0]);
+        g_snprintf(left, sizeof(left), "%u", c->page.comparison.start[1]);
         g_snprintf(side, sizeof(side), "%d", matrix_side);
         g_ptr_array_add(args, "--panel");
         g_ptr_array_add(args, top);

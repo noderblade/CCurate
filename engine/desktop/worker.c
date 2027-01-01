@@ -39,7 +39,7 @@ struct operation {
     gboolean history_unavailable;
     char *report, *report_root;
     char **roots;
-    gboolean available_only, local_owner;
+    gboolean available_only, local_owner, all_originals;
     FILE *inventory, *exposure, *links, *issues;
     GArray *source_rows;
     GBytes *mask;
@@ -611,8 +611,10 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
                 g_object_set_data_full(widget, restore ? "restore-paths" : "management-links",
                                        g_steal_pointer(&op->links), release_inventory);
         }
-        if (p && current && op->issues)
+        if (p && current && op->issues) {
             g_object_set_data_full(widget, "issues", g_steal_pointer(&op->issues), release_inventory);
+            g_object_set_data_full(widget, "issue-revision", g_strdup(op->snapshot), g_free);
+        }
         if (p && current && op->inventory)
             g_object_set_data_full(G_OBJECT(p->box), "inventory", g_steal_pointer(&op->inventory),
                                    release_inventory);
@@ -843,6 +845,7 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
         if (out) {
             struct cc_job job = {.exposure = op->exposure,
                                  .available_only = op->available_only,
+                                 .all_originals = op->all_originals,
                                  .local_owner = op->local_owner,
                                  .issues = op->issues,
                                  .links = op->links,
@@ -1022,9 +1025,22 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         g_autoptr(GError) failure = NULL;
         g_autoptr(GPtrArray) command = g_ptr_array_new();
         g_ptr_array_add(command, path);
-        for (size_t i = 1; argv[i]; ++i) {
-            g_ptr_array_add(command, (gpointer)argv[i]);
+#ifdef G_OS_UNIX
+        /* Keep the complete list in op->args for pause recording. Only the
+         * project, review and optional resume token travel in argv. */
+        size_t count = g_strv_length((char **)argv);
+        size_t first = count > 5 && !strcmp(argv[5], "--resume") ? 7 : 5;
+        if (count < first + 2 || strcmp(argv[3], "--review") || strlen(argv[4]) != 64) {
+            done(d, p, NULL, "Review the analysis selection again");
+            return;
         }
+        for (size_t i = 1; i < first; ++i)
+            g_ptr_array_add(command, (gpointer)argv[i]);
+        g_ptr_array_add(command, "--scope-fd");
+#else
+        for (size_t i = 1; argv[i]; ++i)
+            g_ptr_array_add(command, (gpointer)argv[i]);
+#endif
         g_ptr_array_add(command, NULL);
         /* Keep the native desktop's complete review in a private anonymous
          * stream. Pagination never launches a second analysis. */
@@ -1048,6 +1064,14 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(flags);
 #ifdef G_OS_UNIX
         g_subprocess_launcher_take_stdout_fd(launcher, stream_fd);
+        struct cc_error scope_error = {0};
+        int scope_fd = cc_manual_scope_stream(argv + first, &scope_error);
+        if (scope_fd < 0) {
+            fclose(findings);
+            done(d, p, NULL, scope_error.message);
+            return;
+        }
+        g_subprocess_launcher_take_stdin_fd(launcher, scope_fd);
         if (g_unix_open_pipe(pipe_ends, FD_CLOEXEC, NULL)) {
             if (g_unix_set_fd_nonblocking(pipe_ends[0], TRUE, NULL) &&
                 g_unix_set_fd_nonblocking(pipe_ends[1], TRUE, NULL)) {
@@ -1093,6 +1117,8 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
     if (p && (!strcmp(argv[1], "restore-check") || !strcmp(argv[1], "restore"))) {
         GtkCheckButton *available = g_object_get_data(G_OBJECT(p->box), "available-only");
         GtkCheckButton *owner = g_object_get_data(G_OBJECT(p->box), "local-owner");
+        GtkCheckButton *all = g_object_get_data(G_OBJECT(p->box), "all-originals");
+        op->all_originals = all && gtk_check_button_get_active(all);
         op->available_only = available && gtk_check_button_get_active(available);
         op->local_owner = owner && gtk_check_button_get_active(owner);
     }
