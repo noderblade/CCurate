@@ -75,10 +75,20 @@ trailer. Bit 25 records incomplete optional header coverage. Bit 26 records
 that the source does not support listing extended attributes. This is
 distinct from a denial or an empty list. Higher bits are zero.
 
-The first 32 bytes identify candidate signatures. For supported headers the
-scanner observes up to 1 MiB of the same SHA-512 input stream. Reused
-observations retain their existing fields. Retrying incomplete metadata can
-read the prefix again. Names, file extensions, quality assessments and
+The first 32 bytes identify candidate signatures. The scanner samples up to
+1 MiB of structural data from the SHA-512 stream. Most readers use a prefix.
+For recognized MP4, MOV and M4A files, the sampler follows top-level box
+lengths while hashing, including 64-bit lengths and final boxes extending
+to end of file. It counts every box header and the contents of selected
+metadata boxes against the budget. It skips media payloads for metadata
+purposes only. A complete `moov` can precede or follow a large `mdat`.
+An apparent tag inside media data is ignored. A malformed length, incomplete
+box, missing movie box or exhausted budget leaves partial metadata coverage.
+
+A stable refresh reuses complete observations. A POSIX retry of incomplete
+fields reads from the same open file, skipping known media payloads and
+reading at most 1 MiB. Windows retries incomplete fields during a fresh
+primary stream read. Names, file extensions, quality assessments and
 similarity scores do not participate. Format hints and embedded values cannot
 establish identity, integrity, donor eligibility or approval.
 

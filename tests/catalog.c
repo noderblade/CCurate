@@ -1,3 +1,4 @@
+#include "../engine/catalog/fields.h"
 #include "ccurate/catalog.h"
 
 #include <fcntl.h>
@@ -59,6 +60,40 @@ static void test_damage(struct cc_catalog *c)
     }
     check(!cc_catalog_verify(c, &problem));
     check(!close(fd));
+}
+
+/* Recover a prefix-only observation from an older catalog. The media box
+ * spans a sparse region and its extended length crosses the initial sample. */
+static void test_movie_reuse(void)
+{
+    static const uint8_t head[] = {
+        0, 0, 0, 20, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 1, 'm', 'd', 'a', 't', 0, 0, 0, 0, 0, 32, 0, 16};
+    static const uint8_t tail[] = {
+        0, 0, 0, 36, 'm', 'o', 'o', 'v', 0, 0, 0, 28, 'm', 'v', 'h', 'd',
+        0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 3, 232, 0, 0, 0, 2};
+    int fd = open("movie", O_CREAT | O_EXCL | O_RDWR, 0600);
+    off_t offset = sizeof(head) + 2 * 1024 * 1024;
+    check(fd >= 0 && write(fd, head, sizeof(head)) == (ssize_t)sizeof(head));
+    check(pwrite(fd, tail, sizeof(tail), offset) == (ssize_t)sizeof(tail));
+    struct cc_entry old = {.kind = CC_FILE, .format_hint = cc_format_hint(head, sizeof(head)),
+                           .key.size = offset + sizeof(tail), .verified = true};
+    struct cc_entry repaired = old, reused = old;
+    old.meta_flags = CC_META_HEADER_PARTIAL;
+    cc_reuse_fields(&old, &repaired, fd);
+    check(!close(fd) && !unlink("movie"));
+    check(cc_embedded_valid(&repaired) && repaired.meta_flags == CC_META_EMBEDDED);
+    size_t at = 0;
+    struct cc_field field;
+    check(cc_next_field(&repaired, &at, &field) && field.name_size == 5 &&
+          !memcmp(field.name, "Brand", 5));
+    check(cc_next_field(&repaired, &at, &field) && field.size == 4 && !memcmp(field.data, "1000", 4));
+    /* A complete observation must work with no readable descriptor. */
+    cc_reuse_fields(&repaired, &reused, -1);
+    check(reused.meta_flags == CC_META_EMBEDDED && reused.metadata_size == repaired.metadata_size &&
+          !memcmp(reused.metadata, repaired.metadata, repaired.metadata_size));
+    cc_entry_clear(&reused);
+    cc_entry_clear(&repaired);
 }
 
 static void test_lifecycle(void)
@@ -598,6 +633,7 @@ int main(int argc, char **argv)
     const char *root = getenv("TMPDIR");
     char *temp = cc_join(root && root[0] == '/' ? root : "/tmp", "cc-catalog-XXXXXX");
     check(temp && mkdtemp(temp) && !chdir(temp));
+    test_movie_reuse();
     test_lifecycle();
     test_publication_guard();
     test_listing_progress();

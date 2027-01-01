@@ -392,7 +392,7 @@ static void embedded_details(const struct cc_entry *e)
                         : !e->key.size ? "Empty file."
                         : !(e->meta_flags & CC_META_EMBEDDED)
                             ? "No embedded field reader for this header."
-                            : "Indexed header fields from the first 1 MiB.";
+                            : "Indexed fields from up to 1 MiB of structural data.";
     fprintf(cc_output(), "embedded\t%s\tCoverage\t%s\t\n", *reason ? "partial" : "scope", scope);
     size_t at = cc_attribute_size(e);
     struct cc_field field;

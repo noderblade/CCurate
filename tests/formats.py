@@ -230,3 +230,64 @@ with tempfile.TemporaryDirectory() as temp:
     assert not run('unverified', 'p', uid, '0', '--details')
     run('verify', 'a.cci')
     print('Independent offline header fields, optional failures, retry and archive facts passed.')
+
+
+def movie_cases():
+    # Put a decoy moov inside mdat. Only a framed top-level moov may provide
+    # metadata, including when its 64-bit box header straddles a hash read.
+    def extended(kind, data):
+        return struct.pack('>I4sQ', 1, kind, len(data) + 16) + data
+
+    def movie_title(value):
+        field = atom(b'\xa9nam', atom(b'data', struct.pack('>II', 1, 0) + value))
+        return atom(b'meta', bytes(4) + atom(b'ilst', field))
+
+    payload = atom(b'moov', movie_title(b'Decoy'))
+    payload += bytes(17 * 65536 - 20 - 8 - 3 - len(payload))
+    media = atom(b'mdat', payload)
+    details = movie_title(b'Evening')
+    movie = atom(b'moov', details)
+    cases = {}
+    for kind, brand in [('mp4', b'isom'), ('mov', b'qt  '), ('m4a', b'M4A ')]:
+        head = atom(b'ftyp', brand + bytes(8))
+        cases[kind + '-first'] = head + movie + extended(b'mdat', payload)
+        cases[kind + '-last'] = head + media + extended(b'moov', details)
+    cases['to-end'] = head + movie + bytes(4) + b'mdat' + payload
+    cases['last-movie'] = head + media + bytes(4) + b'moov' + details
+    invalid = {
+        'decoy': head + media,
+        'truncated-media': head + movie + media[:-1],
+        'truncated-header': head + movie + media + struct.pack('>I4s', 1, b'free'),
+        'invalid-length': head + movie + struct.pack('>I4sQ', 1, b'mdat', 7),
+        'overflow': head + movie + struct.pack('>I4sQ', 1, b'mdat', 2**64 - 1),
+        'too-large': head + media + atom(b'moov', atom(b'free', bytes(1024 * 1024))),
+    }
+    source = Path('movies')
+    source.mkdir()
+    for name, content in {**cases, **invalid}.items():
+        (source / name).write_bytes(content)
+    run('init', 'session', 'Movies')
+    uid = run('scan', 'session', 'm.cci', 'movies', 'Movies', '')[0][0]
+    for cycle in range(2):
+        run('verify', 'm.cci')
+        problems = run('unverified', 'session', uid, '0', '--details')
+        assert {r[2] for r in problems} == invalid.keys(), problems
+        assert all(r[0] == 'metadata' for r in problems), problems
+        for name, content in {**cases, **invalid}.items():
+            rows = run('locations', 'session', uid, name, '0', '1', '--embedded')
+            assert rows[0][4] == '1' and rows[0][9] == hashlib.sha512(content).hexdigest()
+            titles = [r[3] for r in rows if r[0] == 'embedded' and r[2] == 'Title']
+            assert 'Decoy' not in titles, (name, titles)
+            if name in cases:
+                assert titles == ['Evening'], (name, titles)
+            if name == 'too-large':
+                assert any(r[1] == 'partial' and 'limit' in r[3] for r in rows), rows
+        if not cycle:
+            run('incremental', 'session', uid)
+            source.rename('offline')
+
+
+with tempfile.TemporaryDirectory() as temp:
+    os.chdir(temp)
+    movie_cases()
+    print('Large early and late movie metadata, structural limits and stable reuse passed.')

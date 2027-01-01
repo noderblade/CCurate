@@ -4,9 +4,9 @@
 #include <stdlib.h>
 #include <unistd.h>
 
-/* Capture only structural fields from the prefix of the verified byte
- * stream. No decoders, filename guesses, quality judgments or similarity
- * work run here. Untrusted lengths are checked before every field access. */
+/* Capture only structural fields from the verified byte stream. No decoders,
+ * filename guesses, quality judgments or similarity work run here.
+ * Untrusted lengths are checked before every field access. */
 struct tags {
     uint8_t bytes[CC_TAG_BYTES];
     size_t size, count;
@@ -496,9 +496,90 @@ static parser extractor(uint8_t hint)
     return NULL;
 }
 
+static bool keep_bytes(struct cc_sample *s, const uint8_t *bytes, size_t count)
+{
+    if (count > CC_HEADER_BYTES - s->omitted - s->kept) {
+        s->issue = CC_HEADER_LIMIT;
+        return false;
+    }
+    if (s->kept + count > s->capacity) {
+        size_t capacity = s->capacity ? s->capacity : 8192;
+        while (capacity < s->kept + count)
+            capacity *= 2;
+        uint8_t *next = realloc(s->bytes, capacity);
+        if (!next) {
+            s->issue = CC_HEADER_MEMORY;
+            return false;
+        }
+        s->capacity = capacity;
+        s->bytes = next;
+    }
+    if (count)
+        memcpy(s->bytes + s->kept, bytes, count);
+    s->kept += count;
+    return true;
+}
+
+/* Once the first eight bytes are present, only an extended length can
+ * still be outstanding. Never search media bytes for a plausible tag. */
+static size_t header_needed(const struct cc_sample *s)
+{
+    return (s->header < 8 ? 8 : 16) - s->header;
+}
+
+/* Media may precede or follow the movie metadata. Keep complete structural
+ * boxes together for the bounded nested parser. Charge even discarded box
+ * headers to the same budget, and never allocate based on a declared size. */
+static void movie_input(struct cc_sample *s, const uint8_t *bytes, size_t count)
+{
+    while (count && !s->issue) {
+        if (s->remaining || s->to_end) {
+            size_t take = !s->to_end && s->remaining < count ? (size_t)s->remaining : count;
+            if (s->retain && !keep_bytes(s, bytes, take))
+                return;
+            if (!s->to_end)
+                s->remaining -= take;
+            bytes += take;
+            count -= take;
+            continue;
+        }
+        size_t need = header_needed(s);
+        size_t take = count < need ? count : need;
+        if (!keep_bytes(s, bytes, take))
+            return;
+        s->header += take;
+        if (take < need)
+            return;
+        bytes += take;
+        count -= take;
+        const uint8_t *p = s->bytes + s->kept - s->header;
+        uint64_t size = integer(p, false);
+        s->to_end = size == 0;
+        if (size == 1) {
+            if (s->header == 8)
+                continue;
+            size = ((uint64_t)integer(p + 8, false) << 32) | integer(p + 12, false);
+        }
+        if (!s->to_end && size < s->header) {
+            s->issue = CC_HEADER_INVALID;
+            return;
+        }
+        s->remaining = s->to_end ? 0 : size - s->header;
+        const uint8_t *kind = p + 4;
+        s->retain = !memcmp(kind, "ftyp", 4) || !memcmp(kind, "moov", 4) ||
+                    !memcmp(kind, "meta", 4) || !memcmp(kind, "udta", 4) ||
+                    !memcmp(kind, "ilst", 4) || !memcmp(kind, "mvhd", 4);
+        if (!s->retain) {
+            s->kept -= s->header;
+            s->omitted += s->header;
+        }
+        s->header = 0;
+    }
+}
+
 void cc_sample_input(struct cc_sample *s, const uint8_t *bytes, size_t count)
 {
-    if (s->skipped || s->failed || s->kept == CC_HEADER_BYTES)
+    if (s->skipped || s->issue || (!s->movie && s->kept == CC_HEADER_BYTES))
         return;
     if (!s->bytes) {
         size_t n = sizeof(s->prefix) - s->kept;
@@ -510,34 +591,28 @@ void cc_sample_input(struct cc_sample *s, const uint8_t *bytes, size_t count)
             return;
         bytes += n;
         count -= n;
-        if (!extractor(cc_format_hint(s->prefix, s->kept))) {
+        parser parse = extractor(cc_format_hint(s->prefix, s->kept));
+        if (!parse) {
             s->skipped = true;
             return;
         }
-        s->capacity = 8192;
-        s->bytes = malloc(s->capacity);
-        if (!s->bytes) {
-            s->failed = true;
+        s->movie = parse == movie;
+        s->kept = 0;
+        if (s->movie) {
+            movie_input(s, s->prefix, sizeof(s->prefix));
+            /* Charge the full signature read even if it ended inside mdat. */
+            s->omitted = sizeof(s->prefix) - s->kept;
+        } else if (!keep_bytes(s, s->prefix, sizeof(s->prefix))) {
             return;
         }
-        memcpy(s->bytes, s->prefix, s->kept);
+    }
+    if (s->movie) {
+        movie_input(s, bytes, count);
+        return;
     }
     if (count > CC_HEADER_BYTES - s->kept)
         count = CC_HEADER_BYTES - s->kept;
-    if (s->kept + count > s->capacity) {
-        size_t capacity = s->capacity;
-        while (capacity < s->kept + count)
-            capacity *= 2;
-        uint8_t *next = realloc(s->bytes, capacity);
-        if (!next) {
-            s->failed = true;
-            return;
-        }
-        s->capacity = capacity;
-        s->bytes = next;
-    }
-    memcpy(s->bytes + s->kept, bytes, count);
-    s->kept += count;
+    keep_bytes(s, bytes, count);
 }
 
 static void append(struct cc_entry *e, const uint8_t *data, size_t size)
@@ -561,11 +636,18 @@ void cc_sample_finish(struct cc_sample *s, struct cc_entry *e, uint8_t hint)
     parser parse = extractor(hint);
     if (!parse)
         return;
-    struct tags t = {.complete = s->kept == e->key.size};
-    if (s->failed)
+    struct tags t = {.complete = s->movie || s->kept == e->key.size};
+    if (s->issue == CC_HEADER_MEMORY)
         t.issue = CC_HEADER_MEMORY;
-    else if (!parse(&t, s->bytes ? s->bytes : s->prefix, s->kept) && !t.issue)
-        t.issue = t.complete ? CC_HEADER_INVALID : CC_HEADER_LIMIT;
+    else {
+        bool ok = parse(&t, s->bytes ? s->bytes : s->prefix, s->kept);
+        if (s->issue)
+            t.issue = s->issue;
+        else if (s->movie && (s->header || s->remaining))
+            t.issue = CC_HEADER_INVALID;
+        else if (!ok && !t.issue)
+            t.issue = t.complete ? CC_HEADER_INVALID : CC_HEADER_LIMIT;
+    }
     t.bytes[t.size] = (uint8_t)t.issue;
     cc_put32(t.bytes + t.size + 1, (uint32_t)t.size + 5);
     append(e, t.bytes, t.size + 5);
@@ -587,9 +669,38 @@ void cc_reuse_fields(const struct cc_entry *prior, struct cc_entry *e, int fd)
     /* Retry optional header work without hashing a stable file again. */
     struct cc_sample sample = {0};
     uint8_t chunk[8192];
-    while (!cc_cancelled && sample.kept < CC_HEADER_BYTES && sample.kept < e->key.size &&
-           !sample.skipped && !sample.failed) {
-        ssize_t got = pread(fd, chunk, sizeof(chunk), (off_t)sample.kept);
+    uint64_t offset = 0;
+    bool is_movie = extractor(prior->format_hint) == movie;
+    while (!cc_cancelled && offset < e->key.size && !sample.skipped && !sample.issue) {
+        size_t want = sizeof(chunk);
+        if (sample.movie) {
+            /* The digest is already verified. Advance over skipped payloads
+             * without reading them or seeking beyond the observed file. */
+            if (!sample.retain && (sample.remaining || sample.to_end)) {
+                if (sample.to_end || sample.remaining > e->key.size - offset)
+                    break;
+                offset += sample.remaining;
+                sample.remaining = 0;
+                continue;
+            }
+            if (!sample.remaining && !sample.to_end)
+                want = header_needed(&sample);
+            else if (!sample.to_end && sample.remaining < want)
+                want = (size_t)sample.remaining;
+        } else if (is_movie && offset < sizeof(sample.prefix)) {
+            want = sizeof(sample.prefix) - (size_t)offset;
+        }
+        size_t budget = CC_HEADER_BYTES - sample.kept - sample.omitted;
+        if (!budget) {
+            if (sample.movie)
+                sample.issue = CC_HEADER_LIMIT;
+            break;
+        }
+        if (want > budget)
+            want = budget;
+        if (want > e->key.size - offset)
+            want = (size_t)(e->key.size - offset);
+        ssize_t got = pread(fd, chunk, want, (off_t)offset);
         if (got < 0 && errno == EINTR)
             continue;
         if (got <= 0) {
@@ -599,6 +710,7 @@ void cc_reuse_fields(const struct cc_entry *prior, struct cc_entry *e, int fd)
             return;
         }
         cc_sample_input(&sample, chunk, (size_t)got);
+        offset += (size_t)got;
     }
     cc_sample_finish(&sample, e, prior->format_hint);
     free(sample.bytes);
