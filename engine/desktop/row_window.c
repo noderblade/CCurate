@@ -10,9 +10,10 @@ struct window_rows {
     GtkWidget *list, *above, *below;
     char **args;
     response_fn reply;
-    guint64 total, wanted;
+    guint64 total, wanted, anchor;
     guint length, stride, slot;
-    gboolean busy, queued, initial, failed;
+    double seek_from, pin_end;
+    gboolean busy, queued, initial, failed, seeking;
 };
 
 static void release_rows(gpointer data)
@@ -27,20 +28,31 @@ static GtkAdjustment *vertical(struct page *p)
     return gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(p->scroller));
 }
 
-/* Scale both gaps with the same factor. Clamping either one separately
- * would make distant rows unreachable by dragging the scroll thumb. */
-static double virtual_stride(const struct window_rows *r)
+/* GTK translates children with single-precision coordinates. Keep the
+ * entire allocation within pixel precision, even at 400% zoom. Reserve
+ * the real height of mounted rows and divide the remaining pixels between
+ * the two gaps. The scroll range stays constant as rows are recycled. */
+enum { MAX_EXTENT = 8000000 };
+
+static gboolean compressed(const struct window_rows *r)
 {
-    return MIN((double)r->stride, (G_MAXINT / 3.) / r->total);
+    return r->stride && r->total > MAX_EXTENT / r->stride;
+}
+
+static int gap_before(const struct window_rows *r)
+{
+    if (!compressed(r))
+        return (int)(r->owner->offset * r->stride);
+    return (int)round((double)(MAX_EXTENT - r->length * r->stride) *
+                      r->owner->offset / (r->total - r->length));
 }
 
 static void resize_gaps(struct window_rows *r)
 {
-    struct page *p = r->owner;
-    double stride = virtual_stride(r);
-    gtk_widget_set_size_request(r->above, -1, (int)round(p->offset * stride));
-    gtk_widget_set_size_request(r->below, -1,
-                                (int)round((r->total - p->offset - r->length) * stride));
+    int before = gap_before(r);
+    int total = compressed(r) ? MAX_EXTENT : (int)(r->total * r->stride);
+    gtk_widget_set_size_request(r->above, -1, before);
+    gtk_widget_set_size_request(r->below, -1, total - before - (int)(r->length * r->stride));
 }
 
 static void schedule_rows(GtkWidget *list);
@@ -58,7 +70,9 @@ static gboolean inspect_scroll(GtkWidget *list, GdkFrameClock *clock, gpointer u
         return G_SOURCE_REMOVE;
     graphene_rect_t area;
     GtkWidget *first = gtk_widget_get_first_child(list);
-    if (!first || !gtk_widget_get_height(first) || !gtk_widget_compute_bounds(list, p->content, &area)) {
+    if (!first || !gtk_widget_get_height(first) ||
+        !gtk_widget_get_height(gtk_widget_get_last_child(list)) ||
+        !gtk_widget_compute_bounds(list, p->content, &area)) {
         schedule_rows(list);
         return G_SOURCE_REMOVE;
     }
@@ -73,6 +87,12 @@ static gboolean inspect_scroll(GtkWidget *list, GdkFrameClock *clock, gpointer u
         schedule_rows(list);
         return G_SOURCE_REMOVE;
     }
+    if (r->pin_end > 0) {
+        /* The horizontal scrollbar may have appeared with the new rows. */
+        if (gtk_adjustment_get_value(y) >= r->pin_end - 1)
+            gtk_adjustment_set_value(y, gtk_adjustment_get_upper(y));
+        r->pin_end = 0;
+    }
     if (r->initial) {
         r->initial = FALSE;
         if (p->offset && gtk_adjustment_get_value(y) < area.origin.y - r->stride) {
@@ -86,14 +106,23 @@ static gboolean inspect_scroll(GtkWidget *list, GdkFrameClock *clock, gpointer u
     double start = area.origin.y, end = start + area.size.height;
     guint64 offset = 0;
     guint64 after = p->offset + r->length;
+    r->seeking = FALSE;
     if (bottom < start || top > end) {
         double base = start - gtk_widget_get_height(r->above);
-        guint64 target = (guint64)MAX(0., (top - base) / virtual_stride(r));
+        guint64 target = (guint64)MAX(0., (top - base) / r->stride);
+        if (compressed(r)) {
+            double range = gtk_adjustment_get_upper(y) - gtk_adjustment_get_page_size(y);
+            double fraction = CLAMP(top / MAX(1., range), 0., 1.);
+            target = (guint64)round(fraction * (r->total - 1));
+            r->seeking = TRUE;
+            r->seek_from = top;
+        }
         if (bottom >= gtk_adjustment_get_upper(y) - 1)
             target = r->total - 1;
         else if (top < 1)
             target = 0;
-        offset = MIN(target, r->total - 1) / CC_VISIBLE_ROWS * CC_VISIBLE_ROWS;
+        r->anchor = MIN(target, r->total - 1);
+        offset = r->anchor / CC_VISIBLE_ROWS * CC_VISIBLE_ROWS;
         if (offset >= p->offset && offset < after)
             return G_SOURCE_REMOVE;
     } else if (p->offset && top < start + 14 * r->stride) {
@@ -187,6 +216,11 @@ void cc_rows_merge(struct page *p, GtkWidget *more, guint64 offset, guint count)
         cc_rows_error(p, NULL);
         return;
     }
+    GtkAdjustment *y = vertical(p);
+    double top = gtk_adjustment_get_value(y);
+    double start = gap_before(r);
+    guint64 previous = p->offset;
+    gboolean at_end = top + gtk_adjustment_get_page_size(y) >= gtk_adjustment_get_upper(y) - 1;
     gboolean prepend = offset + count == p->offset;
     GtkBox *target = GTK_BOX(r->list);
     if (!prepend && offset != p->offset + r->length) {
@@ -217,6 +251,26 @@ void cc_rows_merge(struct page *p, GtkWidget *more, guint64 offset, guint count)
         r->length -= n;
     }
     resize_gaps(r);
+    if (at_end && p->offset + r->length == r->total) {
+        r->pin_end = top;
+    } else if (compressed(r)) {
+        if (r->seeking) {
+            /* Don't move a thumb that the user has dragged on meanwhile. */
+            if (fabs(top - r->seek_from) < 1) {
+                graphene_rect_t area;
+                if (gtk_widget_compute_bounds(r->above, p->content, &area)) {
+                    double position = area.origin.y + gap_before(r) +
+                                      (r->anchor - p->offset) * r->stride;
+                    gtk_adjustment_set_value(y, r->anchor ? position : 0);
+                }
+            }
+        } else {
+            /* Replacing a compressed gap with full-height rows must leave
+             * the first visible file at the same position in the window. */
+            double shift = gap_before(r) - start - ((double)p->offset - previous) * r->stride;
+            gtk_adjustment_set_value(y, top + shift);
+        }
+    }
     r->busy = FALSE;
     schedule_rows(r->list);
 }

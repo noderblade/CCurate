@@ -127,3 +127,25 @@ Virtual output. `tests/desktop_jobs.c` exercises long review, archive and
 analysis lists. `tests/wide_comparison.py` covers both axes of a 70-source
 matrix. `tests/statistics_ui.h` covers contributors and known locations.
 The command line retains offsets and limits for scripts.
+
+### Large folder regression
+
+GTK lost pixel precision when a single directory needed hundreds of millions
+of logical pixels. The desktop now reserves full height for visible and
+neighboring rows, compresses the unused space and compensates for that
+difference when the mounted range moves.
+
+The Linux GTK check used one synthetic offline folder with 1,000,000
+entries and another with 17,000,000. At 100%, 200% and 400% text scale,
+it moved the scrollbar to the end, middle, 0.8%, end and start. It checked
+the actual button bounds in the viewport, retained the first mark and
+limited mounted rows to 300. These are software checks on a virtual display.
+
+To repeat the larger run with an existing build and an X server, use
+
+```sh
+make all out/catalog-scale out/desktop-jobs
+CC_WORKSPACE_ROWS=17000000 python3 tests/desktop_jobs.py out --large-folder-only
+```
+
+Omit `CC_WORKSPACE_ROWS` for the one-million-entry run.

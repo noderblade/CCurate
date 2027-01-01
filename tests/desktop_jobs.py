@@ -125,6 +125,25 @@ def contributor_case(folder, binaries):
     print('GTK 130 contributors with continuous scrolling, pinning and all three report formats passed.')
 
 
+def large_folder_case(folder, binaries):
+    """Exercise the full scrollbar separately from the multi-volume benchmark."""
+    rows = int(os.environ.get('CC_WORKSPACE_ROWS', '1000000'))
+    if not 1000000 <= rows <= 99999999:
+        raise ValueError('Use 1,000,000 to 99,999,999 rows for large folder checks')
+    (folder / 'input').mkdir()
+    subprocess.run((binaries / 'catalog-scale', '--volume', str(rows), '0'),
+                   cwd=folder, check=True, timeout=1800)
+    project = folder / 'scroll.ccp'
+    for args in [('init', project, 'Large folder'), ('attach', project, folder / '0.cci')]:
+        subprocess.run((binaries / 'ccurate', *args), cwd=folder, check=True, timeout=600)
+    for scale in (100, 200, 400):
+        env = dict(os.environ, XDG_CONFIG_HOME=str(folder / f'config-{scale}'), GTK_A11Y='none',
+                   XDG_STATE_HOME=str(folder / f'state-{scale}'), G_DEBUG='fatal-criticals',
+                   GSK_RENDERER='cairo', CC_TEST_FOLDER_ROWS=str(rows), CC_TEST_FOLDER_SCALE=str(scale))
+        subprocess.run((binaries / 'desktop-jobs', project), cwd=folder, env=env,
+                       check=True, timeout=desktop_timeout(275))
+
+
 def browsing_case(folder, binaries):
     source = folder / 'source'
     source.mkdir()
@@ -468,6 +487,10 @@ def workspace_case(folder, binaries, scratch):
 
 
 if __name__ == '__main__':
+    if '--large-folder-only' in sys.argv:
+        with tempfile.TemporaryDirectory(prefix='ccurate-range-') as tmp:
+            large_folder_case(Path(tmp), Path(sys.argv[1]).resolve())
+        sys.exit(0)
     if '--workspace-only' not in sys.argv:
         subprocess.run((Path(sys.argv[1]).resolve() / 'desktop-jobs', '--scan-meter'),
                        env=dict(os.environ, G_DEBUG='fatal-criticals', GTK_A11Y='none',

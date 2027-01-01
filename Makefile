@@ -92,8 +92,10 @@ $(lib): $(core)
 $(OUT)/ccurate: $(cli) $(lib)
 	$(CC) $(LDFLAGS) -o $@ $^ -lcrypto -lzstd -lm $(LDLIBS)
 ifeq ($(OS),Windows_NT)
-gui_core := $(OUT)/engine/base/path.o $(OUT)/engine/base/hex.o
-gui_link :=
+# Shared GTK lists use the usage index even when queries run in the reader.
+gui_core := $(addprefix $(OUT)/engine/,base/path.o base/hex.o base/base.o base/format.o \
+                                      base/scratch.o session/usage_index.o)
+gui_link := -lcrypto
 else
 gui_core := $(lib)
 gui_link := -lcrypto -lzstd

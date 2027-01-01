@@ -70,3 +70,50 @@ static void check_folder_scroll(struct desk *d)
     g_assert_true(results->table == stable);
     g_print("Explorer, Files, Find and Virtual output scrolled continuously and preserved marks.\n");
 }
+
+/* A visible last row matters even when the query returned the right name.
+ * At hundreds of millions of pixels, rounding in GTK's transforms can put
+ * an already loaded last row entirely below the bottom of the viewport. */
+static void check_large_folder(struct desk *d, guint rows, guint percent)
+{
+    zoom(d, percent - d->scale);
+    char **src = g_ptr_array_index(d->sources, 0);
+    struct page *p = show(d, files, src[uuid], main_group);
+    while (!p->table || !gtk_widget_get_mapped(p->table))
+        pump("large folder listing");
+    GtkWidget *stable = p->table;
+    GtkAdjustment *y = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(p->scroller));
+    while (gtk_adjustment_get_upper(y) < 7000000)
+        pump("large folder extent");
+    GtkWidget *first = gtk_widget_get_first_child(stable);
+    gtk_check_button_set_active(g_object_get_data(G_OBJECT(first), "mark-check"), TRUE);
+    const double points[] = {1., .5, .008, 1., 0.};
+    for (guint i = 0; i < G_N_ELEMENTS(points); ++i) {
+        guint index = (guint)round(points[i] * (rows - 1));
+        g_autofree char *path = g_strdup_printf("DSC_%09u.ARW", index);
+        double range = gtk_adjustment_get_upper(y) - gtk_adjustment_get_page_size(y);
+        gtk_adjustment_set_value(y, range * points[i]);
+        await_widget(p, path, TRUE);
+        first_paint(stable);
+        first_paint(stable);
+        settle();
+        first_paint(stable);
+        g_assert_true(p->table == stable);
+        g_assert_cmpuint(g_hash_table_size(p->marks), ==, 1);
+        guint count = 0;
+        for (GtkWidget *row_widget = gtk_widget_get_first_child(stable); row_widget;
+             row_widget = gtk_widget_get_next_sibling(row_widget))
+            ++count;
+        g_assert_cmpuint(count, <=, 3 * CC_VISIBLE_ROWS);
+        GtkWidget *target = find_widget(stable, path, TRUE);
+        g_assert_nonnull(target);
+        graphene_rect_t area;
+        g_assert_true(gtk_widget_compute_bounds(target, p->scroller, &area));
+        g_assert_cmpfloat(area.origin.y, >=, -1.);
+        g_assert_cmpfloat(area.origin.y + area.size.height, <=,
+                          gtk_widget_get_height(p->scroller) + 1.);
+    }
+    first = gtk_widget_get_first_child(stable);
+    g_assert_true(gtk_check_button_get_active(g_object_get_data(G_OBJECT(first), "mark-check")));
+    g_print("Full-range scrolling and marks passed for %u entries at %u%%.\n", rows, percent);
+}

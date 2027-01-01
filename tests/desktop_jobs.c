@@ -1960,6 +1960,12 @@ static gboolean exercise(gpointer data)
         gtk_window_destroy(GTK_WINDOW(d->window));
         return G_SOURCE_REMOVE;
     }
+    if (g_getenv("CC_TEST_FOLDER_ROWS")) {
+        check_large_folder(d, (guint)g_ascii_strtoull(g_getenv("CC_TEST_FOLDER_ROWS"), NULL, 10),
+                           (guint)g_ascii_strtoull(g_getenv("CC_TEST_FOLDER_SCALE"), NULL, 10));
+        gtk_window_destroy(GTK_WINDOW(d->window));
+        return G_SOURCE_REMOVE;
+    }
     if (g_getenv("CC_TEST_BROWSE_FOLDERS")) {
         check_folder_scroll(d);
         check_usage_scroll(d);
