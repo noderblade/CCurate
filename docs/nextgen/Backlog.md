@@ -77,7 +77,11 @@ catalog entry after publication. Refreshing an existing source preserves
 access to the last published revision.
 
 **Checks** · `tests/scan_attempts.h` exercises concurrent jobs, closing and
-reopening tabs, stop, retry and publication. See [Scan lifecycle](Refresh.md).
+reopening tabs, stop, retry and publication. In a separate X11 exercise,
+a scan of 24 sparse files of 256 MiB each started directly. After Ctrl+W,
+the source kept updating. Clicking its name reopened the same job with the
+percentage first and the count beside it, without shifting Explorer sideways.
+One catalog replaced the running entry. See [Scan lifecycle](Refresh.md).
 
 ## GUI-06 · Fixed status bar
 

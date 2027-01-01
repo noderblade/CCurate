@@ -148,7 +148,7 @@ static gboolean refreshing(const struct operation *op)
 static void refresh_progress(struct operation *op)
 {
     const char *text = op->visible;
-    g_autofree char *progress = text ? g_strdup_printf("Refreshing    /    %s", text) : NULL;
+    g_autofree char *progress = text ? g_strdup_printf("Refreshing  %s", text) : NULL;
     cc_refresh_row(op->desk, op->args[3], atomic_load(&op->cancelled) ? "Stopping refresh…"
                                           : progress ? progress : "Refreshing…", FALSE);
 }

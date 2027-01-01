@@ -19,6 +19,9 @@ static void check_scan_meter(void)
     g_assert_nonnull(find_widget(box, "4 / 10", FALSE));
     g_autofree char *percent = g_strdup_printf("%.1f%%", 40.);
     g_assert_nonnull(find_widget(box, percent, FALSE));
+    g_autofree char *compact = cc_scan_status(&sample);
+    g_assert_true(g_str_has_prefix(compact, percent));
+    g_assert_nonnull(strstr(compact, "4 / 10 files"));
     g_assert_nonnull(find_widget(box, "00:00:12", FALSE));
     GtkWidget *slot = find_widget(box, "File size", FALSE);
     g_assert_nonnull(slot);

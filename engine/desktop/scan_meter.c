@@ -97,16 +97,17 @@ static double percent(const struct cc_scan_progress *s)
 
 char *cc_scan_status(const struct cc_scan_progress *s)
 {
+    /* The same text is used on the narrow Sources rail and in the footer.
+     * Keep the changing value visible even when the tail is ellipsized. */
     if (s->phase == CC_SCAN_DISCOVER)
-        return g_strdup_printf("Discovering    /    %" G_GUINT64_FORMAT " files found",
-                               (guint64)s->discovered);
+        return g_strdup_printf("%" G_GUINT64_FORMAT " files found", (guint64)s->discovered);
     if (!s->total_known)
-        return g_strdup_printf("Scanning    /    %" G_GUINT64_FORMAT " files scanned",
+        return g_strdup_printf("%" G_GUINT64_FORMAT " files scanned", (guint64)s->completed);
+    if (s->phase == CC_SCAN_VERIFY)
+        return g_strdup_printf("Checking inventory  ·  %" G_GUINT64_FORMAT " files",
                                (guint64)s->completed);
-    return g_strdup_printf("%s    /    %" G_GUINT64_FORMAT " of %" G_GUINT64_FORMAT
-                           " files    /    %.1f%%",
-                           s->phase == CC_SCAN_VERIFY ? "Checking inventory" : "Scanning",
-                           (guint64)s->completed, (guint64)s->discovered, percent(s));
+    return g_strdup_printf("%.1f%%  ·  %" G_GUINT64_FORMAT " / %" G_GUINT64_FORMAT " files",
+                           percent(s), (guint64)s->completed, (guint64)s->discovered);
 }
 
 void cc_scan_meter_update(GtkWidget *box, const struct cc_scan_progress *s,

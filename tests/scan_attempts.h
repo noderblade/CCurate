@@ -38,6 +38,7 @@ static void check_parallel_scans(struct desk *d)
     g_assert_nonnull(find_widget(incoming, "Checking entry 17", FALSE));
     GtkWidget *reopen = find_widget(incoming, "Parallel A", TRUE);
     g_assert_nonnull(reopen);
+    g_assert_cmpint(gtk_widget_get_halign(reopen), ==, GTK_ALIGN_START);
     g_signal_emit_by_name(reopen, "clicked");
     first = current(d, main_group);
     g_assert_cmpstr(first->id, ==, tag);

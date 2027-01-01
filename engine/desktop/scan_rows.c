@@ -86,11 +86,18 @@ void cc_scan_started(struct desk *d, const char *tag, char **args)
     GtkWidget *spinner = put(line, gtk_spinner_new(), NULL);
     gtk_spinner_start(GTK_SPINNER(spinner));
     GtkWidget *open = stretch(link_view(line, d, scan, tag, args[5], "link"));
+    /* Explorer uses natural width for deep branches. Do not pan it when
+     * focus returns to a job whose root path is much wider than the pane. */
+    gtk_widget_set_halign(open, GTK_ALIGN_START);
+    gtk_label_set_max_width_chars(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(open))), 16);
     cc_initial_tooltip(open, "Open this scan without restarting it");
     GtkWidget *state = caption(line, "mint", "Scanning");
     GtkWidget *progress = caption(card, "mono", "Starting…");
     g_autofree char *path = cc_display_path(args[4]);
-    caption(card, "sub", "%s", path);
+    GtkWidget *root_label = caption(card, "sub", "%s", path);
+    gtk_label_set_ellipsize(GTK_LABEL(root_label), PANGO_ELLIPSIZE_MIDDLE);
+    gtk_label_set_max_width_chars(GTK_LABEL(root_label), 22);
+    gtk_label_set_max_width_chars(GTK_LABEL(progress), 24);
     g_object_set_data_full(G_OBJECT(card), "scan-tag", g_strdup(tag), g_free);
     g_object_set_data_full(G_OBJECT(card), "catalog", g_strdup(args[3]), g_free);
     g_object_set_data_full(G_OBJECT(card), "folder", g_strdup(args[4]), g_free);
@@ -193,6 +200,8 @@ void cc_refresh_row(struct desk *d, const char *id, const char *text, gboolean f
                                    (GDestroyNotify)g_hash_table_unref);
         }
         button = link_view(NULL, d, scan, id, safe, "link");
+        gtk_widget_set_halign(button, GTK_ALIGN_START);
+        gtk_label_set_max_width_chars(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(button))), 28);
         g_hash_table_insert(rows, g_strdup(id), g_object_ref_sink(button));
         for (GtkWidget *w = gtk_widget_get_first_child(d->tree); w;
              w = gtk_widget_get_next_sibling(w)) {
