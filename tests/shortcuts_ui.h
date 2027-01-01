@@ -69,6 +69,10 @@ static void check_shortcuts(struct desk *d)
     GtkEditable *filter = g_object_get_data(form, "shortcuts");
     g_assert_true(gtk_widget_get_mapped(box));
     GtkWidget *list_frame = g_object_get_data(G_OBJECT(box), "shortcut-frame");
+    GtkWidget *list = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(list_frame));
+    if (GTK_IS_VIEWPORT(list))
+        list = gtk_viewport_get_child(GTK_VIEWPORT(list));
+    g_assert_true(gtk_widget_has_css_class(list, "command-list"));
     g_assert_true(gtk_widget_get_vexpand(list_frame));
     g_assert_cmpint(gtk_widget_get_valign(box), ==, GTK_ALIGN_FILL);
     GtkWidget *bar = gtk_widget_get_parent(d->status);
@@ -79,6 +83,8 @@ static void check_shortcuts(struct desk *d)
         if (d->maximized < 0)
             maximize_group(d);
         int heights[] = {620, 960, 620};
+        GtkAdjustment *y = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(list_frame));
+        GtkWidget *last = gtk_widget_get_last_child(list);
         int previous = 0;
         for (guint i = 0; i < G_N_ELEMENTS(heights); ++i) {
             gtk_window_set_default_size(GTK_WINDOW(d->window), 1350, heights[i]);
@@ -88,10 +94,20 @@ static void check_shortcuts(struct desk *d)
             int height = gtk_widget_get_height(list_frame);
             g_print("Window %d, shortcuts %d, status %d\n", gtk_widget_get_height(d->window),
                     height, gtk_widget_get_height(bar));
-            if (i == 1)
+            if (i == 1) {
                 g_assert_cmpint(height, >, previous + 150);
-            if (i == 2)
+                gtk_list_box_select_row(GTK_LIST_BOX(list), GTK_LIST_BOX_ROW(last));
+                g_assert_true(gtk_widget_grab_focus(last));
+                gtk_adjustment_set_value(y, gtk_adjustment_get_upper(y));
+            }
+            if (i == 2) {
                 g_assert_cmpint(height, <, previous - 150);
+                g_assert_true(gtk_widget_has_focus(last));
+                graphene_rect_t area;
+                g_assert_true(gtk_widget_compute_bounds(last, list_frame, &area));
+                g_assert_cmpfloat(area.origin.y, >=, -1.0);
+                g_assert_cmpfloat(area.origin.y + area.size.height, <=, height + 1.0);
+            }
             previous = height;
         }
         int before = gtk_widget_get_height(bar);

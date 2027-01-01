@@ -119,6 +119,19 @@ static void run(GtkWidget *box, struct measurements *m)
                   contrast(ink(w), named(box, surfaces[j])), TRUE);
         }
     }
+    /* A desktop theme may supply black ink on a list even when the
+     * surrounding window uses light text. Exercise the real row cascade. */
+    GtkWidget *shortcuts = put(box, gtk_list_box_new(), "command-list");
+    GtkListBox *list = GTK_LIST_BOX(shortcuts);
+    GtkWidget *band = row(NULL, 4);
+    gtk_widget_add_css_class(band, "band");
+    GtkWidget *title = caption(band, "strong", "Find files");
+    gtk_list_box_append(list, band);
+    check(m, "shortcut", "row", contrast(ink(title), named(box, "surf")), TRUE);
+    gtk_list_box_select_row(list, gtk_list_box_get_row_at_index(list, 0));
+    check(m, "shortcut", "selected", contrast(ink(title), named(box, "hover")), TRUE);
+    GtkWidget *paths = put(box, gtk_list_view_new(NULL, NULL), "path-list");
+    check(m, "path", "list", contrast(ink(paths), named(box, "bg")), TRUE);
     GtkWidget *brand = caption(box, "brandbar", "Project");
     check(m, "brand", "fill", contrast(ink(brand), paint(brand, fill, named(box, "panel"))), TRUE);
     const char *actions[] = {"link", "gold", "border", "primary"};

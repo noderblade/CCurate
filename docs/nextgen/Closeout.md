@@ -16,6 +16,13 @@ on APFS. The follow-up covers both read entry points and uses a Unicode
 fixture on macOS while retaining the raw-byte case on Linux. The
 [GUI reports](Backlog.md) track subsequent workspace changes.
 
+[Linux acceptance revision](https://github.com/noderblade/CCurate/commit/567c202129e5375f2dc0ed2ac15f4459f4470f72) · [GCC, Clang and platform checks](https://github.com/noderblade/CCurate/actions/runs/53175933101)
+
+The Linux revision above contains L1–L7, R1, S1 and D1, plus the first six
+GUI fixes. Both Linux jobs passed, including the fortified fault test,
+sanitizers and the GTK workflow. Later contrast and window-resize checks
+are recorded in the GUI report register.
+
 ## Acceptance cases
 
 | Case | Contract | Starting observation | Expected result and observed Linux exercise | Regression |
@@ -108,12 +115,12 @@ permutation of the broader acceptance scenario.
 | ACT-29..40 | Partial | Activity, selection, sorting and reviewed flags. Full per-key routing needs a walkthrough. | `tests/selection_ui.h`, `tests/decisions.py`, `tests/job_history.h` |
 | ACT-41..49 | Partial | Focus and inspection, page or frame and occurrence navigation. Native external viewers remain separate. | `tests/desktop_jobs.c`, `tests/media.py` |
 | ACT-50..53 | Retired | Source version history and paging were explicitly removed. Archive originals remain available. | `docs/nextgen/Actions.md` |
-| ACT-54..65 | Partial | Scale, panels, palette, font, columns and bindings. GUI-01 has a resize regression. Real displays await qualification. | `tests/appearance_ui.h`, `tests/typography_ui.h`, `tests/shortcuts_ui.h` |
+| ACT-54..65 | Partial | Scale, panels, palette, font, columns and bindings. GUI-01 passed the resize check. Real displays await qualification. | `tests/appearance_ui.h`, `tests/typography_ui.h`, `tests/shortcuts_ui.h` |
 | ACT-66..70 | Regression | Statistics, typed commands and workspace changes | `tests/actions_ui.h`, `tests/statistics_ui.h`, `tests/next_gui_e2e.py` |
 | ACT-71..89 | Partial | Usage chart, depth, scope, sorting and recalculation. Per-action mouse and keyboard equivalence requires native walkthroughs. | `tests/usage_tree.py`, `tests/usage_groups.py`, `tests/desktop_jobs.c` |
 | AUX-01..05 | Partial | Home, scan scope, comparison, lists and navigation. Native folder chooser behavior remains platform-specific. | `tests/next_gui_e2e.py`, `tests/scan_attempts.h`, `tests/wide_comparison.h` |
 | AUX-06..10 | Partial | Selection, dividers, inspection and chart interactions. Physical pointing and touchpad behavior remain unverified. | `tests/selection_ui.h`, `tests/desktop_jobs.c`, `tests/statistics_ui.h` |
-| AUX-11..14 | Partial | Appearance, menus, job and archive controls. Native accessibility and shortcut-list sizing remain open. | `tests/appearance_ui.h`, `tests/job_history.h`, `tests/archive_checks.h` |
+| AUX-11..14 | Partial | Appearance, menus, job and archive controls. The shortcut list follows window height. Native accessibility awaits qualification. | `tests/shortcuts_ui.h`, `tests/appearance_ui.h`, `tests/job_history.h`, `tests/archive_checks.h` |
 
 ## Separate decisions and verification
 

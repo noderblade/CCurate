@@ -15,8 +15,17 @@ and the final row accessible.
 
 **Checks** · `tests/shortcuts_ui.h` covers the expandable list and controls.
 With `CC_TEST_RESIZE=1`, resizing the window from 610 to 950 logical pixels
-and back changed the list from 195 to 535 and back to 195 on Linux. Exact
-heights depend on the font and theme.
+and back changed the list from 195 to 535 and back to 195 on Linux. The
+last selected command retained focus and stayed visible. At 125% text
+scale, both End and wheel scrolling reached Open archive. Exact heights
+depend on the font and theme. The contrast check includes both selected
+and unselected shortcuts.
+
+Run the geometry checks on an isolated X11 display without a window manager.
+
+~~~sh
+CC_TEST_RESIZE=1 xvfb-run -a -s '-screen 0 1600x1080x24' make check-desktop-jobs
+~~~
 
 ## GUI-02 · Overall and current file progress
 

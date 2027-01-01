@@ -419,6 +419,7 @@ void cc_show_path_picker(GtkWidget *entry, GCallback system_picker, const char *
     g_signal_connect(factory, "setup", G_CALLBACK(make_row), p);
     g_signal_connect(factory, "bind", G_CALLBACK(bind_row), p);
     p->list = gtk_list_view_new(NULL, factory);
+    gtk_widget_add_css_class(p->list, "path-list");
     cc_control_name(p->list, p->files ? "Files and folders" : "Folders");
     g_signal_connect(p->list, "activate", G_CALLBACK(activate_item), p);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll(box, p->list)),

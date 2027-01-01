@@ -663,6 +663,35 @@ void cc_shortcuts_sync(struct page *p)
         redraw(e);
 }
 
+/* GtkViewport preserves the top edge on resize. Keep the selected
+ * command visible when the bottom edge moves, without taking focus or
+ * reacting to ordinary changes of the scroll position. */
+static gboolean reveal_command(GtkWidget *list, GdkFrameClock *clock, gpointer unused)
+{
+    (void)clock;
+    (void)unused;
+    g_object_set_data(G_OBJECT(list), "reveal-command", NULL);
+    GtkListBoxRow *item = gtk_list_box_get_selected_row(GTK_LIST_BOX(list));
+    GtkWidget *frame = gtk_widget_get_ancestor(list, GTK_TYPE_SCROLLED_WINDOW);
+    graphene_rect_t area;
+    if (frame && item && gtk_widget_compute_bounds(GTK_WIDGET(item), list, &area)) {
+        GtkAdjustment *y = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(frame));
+        gtk_adjustment_clamp_page(y, area.origin.y, area.origin.y + area.size.height);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void shortcut_view_resized(GtkAdjustment *vertical, GParamSpec *property, GtkWidget *list)
+{
+    (void)vertical;
+    (void)property;
+    /* Wait until GtkViewport has finished setting the scroll position. */
+    if (gtk_widget_get_mapped(list) && !g_object_get_data(G_OBJECT(list), "reveal-command")) {
+        g_object_set_data(G_OBJECT(list), "reveal-command", GINT_TO_POINTER(1));
+        gtk_widget_add_tick_callback(list, reveal_command, NULL, NULL);
+    }
+}
+
 GtkWidget *cc_shortcuts_editor(GtkWidget *box, struct page *p)
 {
     struct editor *e = g_new0(struct editor, 1);
@@ -671,11 +700,15 @@ GtkWidget *cc_shortcuts_editor(GtkWidget *box, struct page *p)
     e->filter = input(box, "Filter commands or shortcuts", NULL);
     cc_control_name(e->filter, "Find a command or shortcut");
     e->list = GTK_LIST_BOX(gtk_list_box_new());
+    gtk_widget_add_css_class(GTK_WIDGET(e->list), "command-list");
     cc_control_name(GTK_WIDGET(e->list), "Keyboard shortcuts");
     gtk_list_box_set_selection_mode(e->list, GTK_SELECTION_SINGLE);
     gtk_list_box_set_activate_on_single_click(e->list, FALSE);
     GtkWidget *frame = scroll(box, GTK_WIDGET(e->list));
     gtk_widget_set_size_request(frame, -1, 112);
+    GtkAdjustment *vertical = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(frame));
+    g_signal_connect_object(vertical, "notify::page-size", G_CALLBACK(shortcut_view_resized),
+                            e->list, 0);
     g_object_set_data(G_OBJECT(box), "shortcut-frame", frame);
     gtk_widget_set_vexpand(frame, TRUE);
     for (guint i = 0; i < G_N_ELEMENTS(bindings); ++i) {

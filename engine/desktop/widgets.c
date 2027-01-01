@@ -545,9 +545,6 @@ void theme(struct desk *d)
         ".cc .sub {color:@sub;} .cc .small {color:@sub;font: bold 12px monospace;}"
         ".cc .mono {font:13px monospace;}"
         ".cc .mint {color:@mint;} .cc .gold, .cc button.gold {color:@gold;}"
-        ".cc .command-list {background:@bg;color:@fg;}"
-        ".cc .command-list row:selected,.cc .command-list row:selected .band "
-        "{background:@hover;box-shadow:inset 4px 0 @rose;}"
         ".cc .accent {color:@rose;} .cc .pad {padding:14px;}"
         ".cc .card {background:@surf;border:1px solid @frame;padding:16px;}"
         ".cc .top {background:@tab;padding:5px 8px;border-bottom:1px solid @frame;}"
@@ -652,6 +649,16 @@ void theme(struct desk *d)
         ".cc paned > separator:hover,.cc paned > separator:active "
         "{background-color:@blue;background-image:linear-gradient(@tab,@tab);}";
 
+    const char *lists =
+        ".cc .command-list,.cc .path-list {background:@bg;color:@fg;}"
+        ".cc .command-list > row,.cc .path-list > row {background:@bg;color:@fg;}"
+        ".cc .path-list > row {padding:4px 8px;}"
+        ".cc .path-list > row:hover,.cc .command-list > row:hover .band "
+        "{background:mix(@bg,@hover,0.5);}"
+        ".cc .command-list > row:selected,.cc .command-list > row:selected .band,"
+        ".cc .path-list > row:selected {background:@hover;color:@fg;box-shadow:inset 4px 0 @rose;}"
+        ".cc .command-list > row:focus-visible,.cc .path-list > row:focus-visible "
+        "{outline:2px solid @blue;outline-offset:-2px;}";
     const char *charts =
         ".cc .graph-canvas {min-width:30.72em;min-height:24.29em;}"
         ".cc .graph-canvas.large-graph {min-width:60em;min-height:50em;}"
@@ -672,7 +679,7 @@ void theme(struct desk *d)
         ".cc .file-rows > box:nth-child(even):not(.selected):not(:hover) {background:@surf;}" : "";
     g_autofree char *type = cc_typography_css(d);
     g_autofree char *css = g_strconcat(palette, dividers, style, chrome, settings, stripes,
-                                      overrides, type, charts, NULL);
+                                      overrides, type, lists, charts, NULL);
 #if GTK_CHECK_VERSION(4, 12, 0)
     gtk_css_provider_load_from_string(d->style, css);
 #else

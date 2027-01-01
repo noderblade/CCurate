@@ -1756,6 +1756,7 @@ void edit_source(struct page *p)
     g_signal_connect(factory, "setup", G_CALLBACK(make_rule_row), rules);
     g_signal_connect(factory, "bind", G_CALLBACK(bind_rule_row), NULL);
     rules->list = gtk_list_view_new(NULL, factory);
+    gtk_widget_add_css_class(rules->list, "path-list");
     cc_control_name(rules->list, "Excluded paths");
     rules->frame = scroll(scope, rules->list);
     gtk_widget_set_vexpand(rules->frame, FALSE);
