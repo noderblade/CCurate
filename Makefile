@@ -81,7 +81,7 @@ $(lib): $(core)
 $(OUT)/ccurate: $(cli) $(lib)
 	$(CC) $(LDFLAGS) -o $@ $^ -lcrypto -lzstd -lm $(LDLIBS)
 ifeq ($(OS),Windows_NT)
-gui_core := $(OUT)/engine/base/path.o
+gui_core := $(OUT)/engine/base/path.o $(OUT)/engine/base/hex.o
 gui_link :=
 else
 gui_core := $(lib)

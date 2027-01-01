@@ -53,16 +53,6 @@ void cc_entry_clear(struct cc_entry *entry)
     }
 }
 
-void cc_hex(const uint8_t *in, size_t length, char *out)
-{
-    static const char digits[] = "0123456789abcdef";
-    for (size_t i = 0; i < length; ++i) {
-        *out++ = digits[in[i] >> 4];
-        *out++ = digits[in[i] & 15];
-    }
-    *out = 0;
-}
-
 int cc_uuid(char out[37], struct cc_error *err)
 {
     unsigned char b[16];

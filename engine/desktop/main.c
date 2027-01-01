@@ -251,8 +251,10 @@ static gboolean workspace_key(GtkEventControllerKey *keys, guint key, guint code
     gboolean tab = key == GDK_KEY_Tab || key == GDK_KEY_ISO_Left_Tab;
     struct desk *d = data;
     struct page *p = current(d, d->active);
-    gboolean sort = p && (p->type == files || p->type == usage) && (state & GDK_CONTROL_MASK) &&
-                    !(state & GDK_ALT_MASK) &&
+    gboolean reverse = p && p->type == search && gdk_keyval_to_lower(key) == GDK_KEY_s &&
+                       (state & GDK_SHIFT_MASK);
+    gboolean sort = p && (p->type == files || p->type == usage || reverse) &&
+                    (state & GDK_CONTROL_MASK) && !(state & GDK_ALT_MASK) &&
                     (gdk_keyval_to_lower(key) == GDK_KEY_s || key == GDK_KEY_t);
     gboolean custom = (state & GDK_CONTROL_MASK) &&
         (key == GDK_KEY_Page_Down || key == GDK_KEY_Page_Up || key == GDK_KEY_F3 ||
@@ -273,7 +275,8 @@ static gboolean workspace_key(GtkEventControllerKey *keys, guint key, guint code
                      (p->table && gtk_widget_is_ancestor(focus, p->table)));
     if (!pan && !move && !(inspect && key == GDK_KEY_Escape) && !custom && (state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SHIFT_MASK)) !=
             (GDK_CONTROL_MASK | GDK_ALT_MASK) &&
-        key != GDK_KEY_F10 && key != GDK_KEY_F1 && key != GDK_KEY_F2 && key != GDK_KEY_F9 &&
+        key != GDK_KEY_F10 && key != GDK_KEY_F1 && key != GDK_KEY_F2 &&
+        key != GDK_KEY_F8 && key != GDK_KEY_F9 &&
         !tab && !sort) {
         return FALSE;
     }
@@ -3611,16 +3614,24 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
             return FALSE;
         }
     }
-    /* Do not route a tree navigation key to a file in the background. */
-    if (focus && gtk_widget_is_ancestor(focus, d->tree_scroll) &&
-        !(state & (GDK_CONTROL_MASK | GDK_ALT_MASK))) {
-        if (key == GDK_KEY_Escape) {
-            gtk_widget_grab_focus(d->books[d->active]);
-            return TRUE;
+    /* Explorer owns navigation. File actions must never modify or launch
+     * an earlier selection while the user is moving through the tree. */
+    if (focus && gtk_widget_is_ancestor(focus, d->tree_scroll)) {
+        if (!(state & (GDK_CONTROL_MASK | GDK_ALT_MASK))) {
+            if (key == GDK_KEY_Escape) {
+                gtk_widget_grab_focus(d->books[d->active]);
+                return TRUE;
+            }
+            if (key >= GDK_KEY_F3 && key <= GDK_KEY_F8)
+                return TRUE;
+            if (key != GDK_KEY_F2 && key != GDK_KEY_F9)
+                return FALSE;
         }
-        if (key < GDK_KEY_F1 || key > GDK_KEY_F12) {
+        if ((state & GDK_CONTROL_MASK) && !(state & GDK_ALT_MASK) &&
+            (key == GDK_KEY_Return || key == GDK_KEY_KP_Enter || key == GDK_KEY_Delete ||
+             key == GDK_KEY_F5 || key == GDK_KEY_F8 ||
+             gdk_keyval_to_lower(key) == GDK_KEY_p || gdk_keyval_to_lower(key) == GDK_KEY_x))
             return FALSE;
-        }
     }
     struct page *p = current(d, d->active);
     gboolean editing = GTK_IS_EDITABLE(focus) || GTK_IS_TEXT_VIEW(focus);
@@ -3776,29 +3787,21 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
             review_action(p, "reject", state & GDK_SHIFT_MASK ? "off" : "on");
             return TRUE;
         }
-        if ((p->type == preview || p->type == file_details) &&
-            gdk_keyval_to_lower(key) == GDK_KEY_x && (state & GDK_CONTROL_MASK) &&
-            !(state & (GDK_SHIFT_MASK | GDK_ALT_MASK)) &&
-            !GTK_IS_EDITABLE(gtk_root_get_focus(gtk_widget_get_root(p->box)))) {
-            toggle_hex_view(p);
-            return TRUE;
-        }
         if (key == GDK_KEY_F3) {
             preview_selected(p);
             return TRUE;
         }
+    }
+    if (p && (p->type == files || p->type == search) && lower == GDK_KEY_s &&
+        modifiers == (GDK_CONTROL_MASK | GDK_SHIFT_MASK)) {
+        cc_reverse_sort(p);
+        return TRUE;
     }
     if (p && p->type == files) {
         GtkWidget *focused = gtk_root_get_focus(gtk_widget_get_root(p->box));
         if (key == GDK_KEY_slash && !(state & (GDK_CONTROL_MASK | GDK_ALT_MASK)) &&
             !GTK_IS_EDITABLE(focused)) {
             focus_folder_filter(p);
-            return TRUE;
-        }
-        if (gdk_keyval_to_lower(key) == GDK_KEY_s && (state & GDK_CONTROL_MASK) &&
-            (state & GDK_SHIFT_MASK) && !(state & GDK_ALT_MASK)) {
-            p->sort_key = p->sort_key ? -p->sort_key : -1;
-            cc_reorder_page(p);
             return TRUE;
         }
         if (key == GDK_KEY_g && (state & GDK_CONTROL_MASK)) {

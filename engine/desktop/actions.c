@@ -258,14 +258,9 @@ static void run_action(GtkListBox *box, GtkListBoxRow *line, gpointer data)
     } else if (p && !strcmp(name, "preview")) {
         preview_selected(p);
     } else if (p && !strcmp(name, "hex")) {
-        preview_selected(p);
-        struct page *viewer = p->type == preview ? p : show_preview(d, TRUE);
-        if (viewer) {
-            toggle_hex_view(viewer);
-        }
+        cc_hex_selected(p);
     } else if (p && !strcmp(name, "reverse")) {
-        p->sort_key = p->sort_key ? -p->sort_key : -1;
-        cc_reorder_page(p);
+        cc_reverse_sort(p);
     } else if (p && !strcmp(name, "resetcolumns")) {
         memset(p->widths, 0, sizeof(p->widths));
         render(p);

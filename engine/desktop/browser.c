@@ -651,17 +651,37 @@ void open_selected(struct page *p)
     open_path(p->desk, (p->type == preview || p->type == file_details) ? p->path : p->selection_id, p->selection);
 }
 
-void preview_selected(struct page *p)
+static void focus_preview(struct page *p, gboolean hex)
 {
     if (!selection_ready(p))
         return;
     struct desk *d = p->desk;
+    if (p->type == file_details && (!p->selection || !*p->selection)) {
+        message(d, "Select a file first.");
+        return;
+    }
     if (p->type != preview && p->selection && *p->selection) {
         replace(&d->selected, p->selection);
         replace(&d->selected_id, p->type == file_details ? p->path : p->selection_id);
     }
     struct page *view = p->type == preview ? p : show_preview(d, TRUE);
+    /* From a list, request hex even if the following viewer already shows
+     * it. Only a command in Preview itself switches back to formatted data. */
+    if (hex && (p == view || !view->hex_view)) {
+        view->hex_view = !view->hex_view;
+        render(view);
+    }
     gtk_widget_child_focus(view->header, GTK_DIR_TAB_FORWARD);
+}
+
+void preview_selected(struct page *p)
+{
+    focus_preview(p, FALSE);
+}
+
+void cc_hex_selected(struct page *p)
+{
+    focus_preview(p, TRUE);
 }
 
 static void twice(GtkGestureClick *gesture, int count, double x, double y, gpointer data)
@@ -788,6 +808,14 @@ static gboolean query_ready(struct page *p)
     message(p->desk, "Press Enter to apply the edited search first.");
     gtk_widget_grab_focus(query);
     return FALSE;
+}
+
+void cc_reverse_sort(struct page *p)
+{
+    if (!query_ready(p))
+        return;
+    p->sort_key = p->sort_key ? -p->sort_key : -1;
+    cc_reorder_page(p);
 }
 
 static void review_results(GtkWidget *button, gpointer data);
@@ -1957,13 +1985,8 @@ gboolean browser_key(struct page *p, guint key, GdkModifierType state)
             toggle_pending(NULL, p);
             return TRUE;
         }
-        if (key == GDK_KEY_x && p->type == file_details) {
-            replace(&p->desk->selected, p->selection);
-            replace(&p->desk->selected_id, p->path);
-            struct page *view = show_preview(p->desk, TRUE);
-            if (view && view->type == preview && !view->hex_view) {
-                toggle_hex_view(view);
-            }
+        if (gdk_keyval_to_lower(key) == GDK_KEY_x) {
+            cc_hex_selected(p);
             return TRUE;
         }
         return FALSE;
@@ -2560,16 +2583,10 @@ void cc_decode_file(struct desk *d, struct page *p, char **lines, gboolean open_
     }
 }
 
-void toggle_hex_view(struct page *p)
-{
-    p->hex_view = !p->hex_view;
-    render(p);
-}
-
 static void switch_preview(GtkWidget *button, gpointer data)
 {
     (void)button;
-    toggle_hex_view(data);
+    cc_hex_selected(data);
 }
 
 static void hex_step(GtkWidget *button, gpointer data)

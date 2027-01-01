@@ -373,6 +373,17 @@ def exercise_navigation(root, bin_dir):
         key("Right")
         assert path() == b"Travel"
         key("Home")
+        # Tree shortcuts must not change the file selected in the background.
+        rows = command(engine, "search", project, "landscape", "0", "10")
+        key("ctrl+alt+j")
+        key("F5")
+        key("F8")
+        key("ctrl+p")
+        key("ctrl+x")
+        assert state()["ui"].getint("active") == 0
+        assert command(engine, "search", project, "landscape", "0", "10") == rows
+        assert not command(engine, "plan", project)
+        key("Escape")
         key("alt+Right")
         tab = state()["tab0.0"]
         assert tab.getfloat("scroll-x") > 0, dict(tab)
@@ -392,10 +403,22 @@ def exercise_navigation(root, bin_dir):
         assert path() == b"Travel"
         key("alt+shift+Left")
         assert path() == b""
+        key("ctrl+k")
+        command("xdotool", "type", "discard")
+        key("ctrl+a")
+        key("ctrl+x")
+        command("xdotool", "type", "landscape")
+        key("ctrl+shift+s")  # Do not discard an unapplied query.
+        key("Return")
+        for expected in (-1, 1):
+            key("ctrl+shift+s")
+            tab = state()["tab0.1"]
+            assert base64.b64decode(tab["path"]) == b"landscape", dict(tab)
+            assert tab.getint("sort") == expected, dict(tab)
         assert not command(engine, "plan", project)
         key("F10")
         assert proc.wait(timeout=10) == 0
-        print("Folder keyboard navigation, horizontal panning and inspector return passed.")
+        print("Folder navigation, Explorer focus, inspector return, Cut and Find sorting passed.")
     finally:
         if proc.poll() is None:
             proc.terminate()
@@ -505,6 +528,24 @@ def exercise_launch(root, bin_dir):
                 wait_for(lambda: logged("Cannot confirm this regular file"))
                 second.unlink()
                 (root / "held").rename(second)
+                # The list requests hex even when the viewer is already in hex.
+                # Inside Preview the same shortcut toggles back to normal.
+                for shortcut in ("ctrl+x", "F2"):
+                    key(shortcut)
+                    if shortcut == "F2":
+                        command("xdotool", "type", "Hex view")
+                        key("Return")
+                    key("ctrl+alt+s")
+                    saved = workspace(engine, project)
+                    assert saved["ui"].getint("active") == 2
+                    viewer = saved["tab2.0"]
+                    assert viewer.getboolean("hex-view"), dict(viewer)
+                    assert base64.b64decode(viewer["selection"]) == second.name.encode()
+                    if shortcut == "ctrl+x":
+                        key("Escape")
+                key("ctrl+x")
+                key("ctrl+alt+s")
+                assert not workspace(engine, project)["tab2.0"].getboolean("hex-view")
             key("F10")
             assert proc.wait(timeout=12) == 0
             assert opened(first, first, second), calls.read_bytes()
@@ -515,7 +556,7 @@ def exercise_launch(root, bin_dir):
                 proc.wait(timeout=5)
     assert first.read_bytes() == b"first" and second.read_bytes() == b"second"
     assert unknown.read_bytes() == b"decoy"
-    print("Private application handler, selection, preview, double click and offline guards passed.")
+    print("Private application handler, selection, hex preview, double click and offline guards passed.")
 
 
 def exercise_commands(root, bin_dir):
