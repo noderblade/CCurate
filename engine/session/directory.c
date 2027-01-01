@@ -580,7 +580,7 @@ int cc_directory_scope(struct cc_project *p, int id, bool eligible, const char *
         }
     }
     const char *focus = cc_active_job ? cc_active_job->focus : NULL;
-    if (limit && focus && *focus && index->count &&
+    if (limit && focus && cc_valid_path(focus) && index->count &&
         focus_page(source->catalog, index, focus, reverse, limit, &offset, err)) {
         if (!cache)
             release_index(index);
@@ -588,11 +588,28 @@ int cc_directory_scope(struct cc_project *p, int id, bool eligible, const char *
     }
     if (limit && offset >= index->count)
         offset = index->count ? (index->count - 1) / limit * limit : 0;
-    fprintf(cc_output(), "page\t%u\t%u\t%" PRIu64, index->count, index->total, offset);
-    if (target)
-        fprintf(cc_output(), "\tunsecured\t%s\t%" PRIu64 "\t%" PRIu64 "\t%s", check.state,
-                check.verified, check.uncertain, *check.token ? check.token : "none");
-    fputc('\n', cc_output());
+    if (cc_active_job && cc_active_job->listing) {
+        struct cc_listing *list = cc_active_job->listing;
+        list->matches = index->count;
+        list->total = index->total;
+        list->offset = offset;
+        list->partial = p->missing != 0;
+        list->ready = true;
+        if (target) {
+            list->proof = !strcmp(check.state, "checked")       ? CC_LIST_CHECKED
+                          : !strcmp(check.state, "unavailable") ? CC_LIST_UNAVAILABLE
+                                                               : CC_LIST_UNCHECKED;
+            list->hidden = check.verified;
+            list->uncertain = check.uncertain;
+            memcpy(list->token, check.token, sizeof(list->token));
+        }
+    } else {
+        fprintf(cc_output(), "page\t%u\t%u\t%" PRIu64, index->count, index->total, offset);
+        if (target)
+            fprintf(cc_output(), "\tunsecured\t%s\t%" PRIu64 "\t%" PRIu64 "\t%s", check.state,
+                    check.verified, check.uncertain, *check.token ? check.token : "none");
+        fputc('\n', cc_output());
+    }
     for (uint64_t i = offset; i < index->count && i - offset < limit; ++i) {
         if (cc_cancelled) {
             rc = cancelled(err);

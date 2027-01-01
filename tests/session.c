@@ -206,6 +206,40 @@ static void check_visible_sources(char *a, char *b)
     job.context = NULL;
 }
 
+static void check_listing_page(char *source)
+{
+    struct cc_listing_item rows[3];
+    struct cc_listing page = {.capacity = 3, .items = rows};
+    job.listing = &page;
+    check(!run("directory", "p", source, "files", "name", "a", "10", "1"));
+    check(!*output && page.ready && page.matches == 1 && page.offset == 0 && page.total == 3);
+    check(page.length == 1 && !page.partial && page.proof == CC_LIST_ALL);
+    check(!strcmp(rows->uuid, source) && !strcmp(rows->path, "files/a"));
+    check(rows->kind == CC_FILE && rows->key.size == 3 && rows->verified && !rows->planned &&
+          rows->paths == 2 && rows->sources == 2);
+
+    check(!run("search", "p", "? kind:file", "-size", "0", "1"));
+    check(!*output && page.ready && page.length == 1 && rows->paths == 2 && rows->sources == 2);
+    check(!strcmp(rows->path, "files/a") && !strcmp(rows->uuid, source));
+    job.focus = "files/b";
+    job.focus_source = source;
+    check(!run("search", "p", "? kind:file", "name", "0", "1"));
+    check(page.offset > 0 && page.length == 1 && !strcmp(rows->path, "files/b"));
+    check(!run("content", "p", "-size", "0", "1"));
+    check(page.offset > 0 && page.length == 1 && !strcmp(rows->path, "files/b"));
+    job.focus = "../bad";
+    check(!run("directory", "p", source, "files", "name", "", "0", "1"));
+    check(!page.offset && !strcmp(rows->path, "files/a"));
+    job.focus = job.focus_source = NULL;
+    cc_listing_clear(&page);
+    check(!page.ready && !page.length && !rows->path && page.items == rows);
+    page.capacity = 1;
+    check(run("directory", "p", source, "files", "name", "", "0", "3") < 0);
+    check(!page.ready && !page.length && !rows->path);
+    cc_listing_clear(&page);
+    job.listing = NULL;
+}
+
 static void test_directory_cache(void)
 {
     struct cc_directory_cache cache = {0};
@@ -221,6 +255,7 @@ static void test_directory_cache(void)
     scan(a, "a.cci", "a");
     scan(b, "b.cci", "b");
     check_visible_sources(a, b);
+    check_listing_page(a);
 
     check_directory(&cache, a, "files", "name", "", "0", false);
     check_directory(&cache, a, "files", "-name", "", "0", true);

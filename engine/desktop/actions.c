@@ -265,8 +265,7 @@ static void run_action(GtkListBox *box, GtkListBoxRow *line, gpointer data)
         }
     } else if (p && !strcmp(name, "reverse")) {
         p->sort_key = p->sort_key ? -p->sort_key : -1;
-        p->offset = 0;
-        render(p);
+        cc_reorder_page(p);
     } else if (p && !strcmp(name, "resetcolumns")) {
         memset(p->widths, 0, sizeof(p->widths));
         render(p);

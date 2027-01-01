@@ -61,15 +61,15 @@ static void status_clicked(GtkGestureClick *gesture, int count, double x, double
         gtk_menu_button_popup(GTK_MENU_BUTTON(data));
 }
 
-GtkWidget *cc_file_status(struct page *p, GtkWidget *line, const char *type, gboolean verified,
+GtkWidget *cc_file_status(struct page *p, GtkWidget *line, enum cc_kind type, gboolean verified,
                           gboolean empty, gboolean partial)
 {
-    enum status_type state = !strcmp(type, "dir")     ? directory
-                             : !strcmp(type, "link")  ? symlink_entry
-                             : strcmp(type, "file")   ? special
-                             : !verified              ? unknown
-                             : empty                  ? zero_size
-                                                      : regular;
+    enum status_type state = type == CC_DIR  ? directory
+                             : type == CC_LINK ? symlink_entry
+                             : type != CC_FILE ? special
+                             : !verified       ? unknown
+                             : empty           ? zero_size
+                                               : regular;
     GtkWidget *cell = caption(line, partial ? "gold" : statuses[state].style, "%s%s",
                                partial ? "* " : "", statuses[state].name);
     g_autofree char *tip = g_strdup_printf(

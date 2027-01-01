@@ -651,12 +651,70 @@ static int emit(const struct build *b, const struct result *r, struct cc_error *
     if (labels) {
         cc_active_job->visible_sources(cc_active_job->context, &row);
     }
+    if (cc_active_job && cc_active_job->listing) {
+        rc = cc_listing_add(cc_active_job->listing, b->p, r->id, &e, occurrences, disks,
+                                false, err);
+        cc_entry_clear(&e);
+        return rc;
+    }
     fprintf(cc_output(), "match\t%s\t", s->uuid);
     escaped(e.path);
     fprintf(cc_output(), "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%d\t%d\t%s\t%" PRId64 "\n",
             e.key.size, occurrences, disks, cc_covered(b->p, &e, r->id), e.verified, kinds[e.kind],
             e.mtime_ns);
     cc_entry_clear(&e);
+    return 0;
+}
+
+/* Only an explicit reorder asks for the selected row. Match its exact
+ * source and path, never a basename or another alias of the same bytes.
+ * Search the compact references without decoding unrelated rows. */
+static int retain_result(const struct build *b, uint64_t limit, uint64_t *start,
+                         struct cc_error *err)
+{
+    const struct cc_job *job = cc_active_job;
+    if (!limit || !job || !job->focus_source || !job->focus || !cc_valid_path(job->focus))
+        return 0;
+    int id = cc_source_id(b->p, job->focus_source);
+    if (id < 0 || !b->p->sources[id].catalog)
+        return 0;
+    struct cc_catalog *catalog = b->p->sources[id].catalog;
+    struct cc_entry entry;
+    int rc = cc_lookup(catalog, job->focus, &entry, err);
+    if (rc)
+        return rc < 0 ? rc : 0;
+    uint64_t at = entry.row;
+    if (!b->search) {
+        struct cc_group group;
+        rc = entry.verified && entry.key.size ? cc_find(catalog, &entry.key, &group, err) : 1;
+        if (!rc) {
+            uint64_t first;
+            rc = cc_occurrence(catalog, &group, 0, &first, err);
+            if (!rc && first != at)
+                rc = 1;
+            at = group.index;
+        }
+    }
+    cc_entry_clear(&entry);
+    if (rc)
+        return rc < 0 ? rc : 0;
+    uint64_t total = b->index->count;
+    if (b->index->rows) {
+        uint64_t i = 0;
+        for (; i < total; ++i) {
+            if (!(i % 4096) && cc_cancelled)
+                return cancelled(err);
+            const struct result *ref = b->index->rows + i;
+            if (ref->id == (uint32_t)id && ref->at == at)
+                break;
+        }
+        at = i;
+    }
+    if (at < total) {
+        if (b->column == natural && b->reverse)
+            at = total - 1 - at;
+        *start = at - at % limit;
+    }
     return 0;
 }
 
@@ -714,10 +772,20 @@ int cc_ordered(struct cc_project *p, const char *op, int n, char **args, struct 
         }
     }
     uint64_t total = b.index->count;
+    if (retain_result(&b, limit, &start, err))
+        goto done;
     if (limit && start >= total)
         start = total ? (total - 1) / limit * limit : 0;
-    fprintf(cc_output(), "page\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "%s\n", total, total, start,
-            b.partial ? "\tpartial-coverage" : "");
+    if (cc_active_job && cc_active_job->listing) {
+        struct cc_listing *list = cc_active_job->listing;
+        list->matches = list->total = total;
+        list->offset = start;
+        list->partial = b.partial;
+        list->ready = true;
+    } else {
+        fprintf(cc_output(), "page\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "%s\n", total, total, start,
+                b.partial ? "\tpartial-coverage" : "");
+    }
     for (uint64_t i = start; i < total && i - start < limit; ++i) {
         if (cc_cancelled) {
             cancelled(err);

@@ -39,10 +39,11 @@ struct operation {
     char snapshot[65];
     struct cc_review *target;
     struct cc_directory_cache *directory;
+    struct cc_listing listing;
     GMutex mutex;
     char *progress;
     guint timer;
-    char *focus;
+    char *focus, *focus_source;
 };
 
 #ifdef G_OS_UNIX
@@ -558,12 +559,22 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
             g_object_set_data_full(widget, "source-rows", g_steal_pointer(&op->source_rows),
                                    (GDestroyNotify)g_array_unref);
         }
+        /* Only the current request may present its borrowed page. The view
+         * retains the cells it needs and no worker or catalog pointers. */
+        if (current && p && op->listing.items && !op->error)
+            g_object_set_data(widget, "listing-page", &op->listing);
         if (op->tag)
             scan_finished(op, lines);
         else
             op->done(d, current ? p : NULL, lines, op->error);
+        if (current && p && op->listing.items)
+            g_object_set_data(widget, "listing-page", NULL);
     }
 cleanup:
+#ifdef G_OS_UNIX
+    cc_listing_clear(&op->listing);
+    g_free(op->listing.items);
+#endif
     cc_attempt_release(op->attempt);
     g_clear_pointer(&op->source_rows, g_array_unref);
     g_clear_pointer(&op->mask, g_bytes_unref);
@@ -586,6 +597,7 @@ cleanup:
         fclose(op->exposure);
     g_free(op->report);
     g_free(op->focus);
+    g_free(op->focus_source);
     g_free(op->text);
     g_free(op->error);
     g_strfreev(op->args);
@@ -664,6 +676,7 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                                  .project_cache = &project_cache,
                                  .directory = op->directory,
                                  .focus = op->focus,
+                                 .focus_source = op->focus_source,
                                  .output = out,
                                  .expected = op->snapshot,
                                  .progress = record_progress,
@@ -674,6 +687,11 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                 job.save_mask = &saved;
             else if (op->mask)
                 job.mask = g_bytes_get_data(op->mask, NULL);
+            if (op->directory) {
+                op->listing.capacity = CC_VISIBLE_ROWS;
+                op->listing.items = g_new0(struct cc_listing_item, CC_VISIBLE_ROWS);
+                job.listing = &op->listing;
+            }
             if (op->directory || op->origin == preview || op->origin == file_details) {
                 job.visible_sources = record_sources;
             }
@@ -911,6 +929,10 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
             !g_strcmp0(p->id, p->selection_id) &&
             !g_object_get_data(G_OBJECT(p->header), "advance-target"))
             op->focus = g_strdup(p->selection);
+        if (p->type == search && p->reordering && p->selection && *p->selection) {
+            op->focus = g_strdup(p->selection);
+            op->focus_source = g_strdup(p->selection_id);
+        }
         op->directory = g_object_steal_data(G_OBJECT(p->box), "directory-cache");
         if (!op->directory)
             op->directory = g_new0(struct cc_directory_cache, 1);

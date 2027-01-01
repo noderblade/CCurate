@@ -3,6 +3,8 @@
 
 #include <gtk/gtk.h>
 
+#define CC_VISIBLE_ROWS 100
+
 enum pane { main_group, side_group, lower_group, base_groups, max_groups = 64 };
 enum split_edge { split_left, split_right, split_above, split_below };
 
@@ -152,7 +154,7 @@ struct page {
     GtkWidget *stop, *job_label, *activity_text, *log_filter;
     guint stop_token, activity_level;
     gboolean activity_paused;
-    gboolean show_created, output_details, advance;
+    gboolean show_created, output_details, advance, reordering;
     guint usage_mode, usage_measure;
     guint usage_depth, usage_scope;
     gboolean usage_treemap;
@@ -179,6 +181,7 @@ void cc_usage_follow(struct page *p);
 gboolean cc_usage_key(struct page *p, guint key, GdkModifierType state);
 void cc_usage_button(GtkWidget *box, struct page *p);
 void stop_directory(struct page *p);
+void cc_reorder_page(struct page *p);
 void toggle_file_date(struct page *p);
 void focus_folder_filter(struct page *p);
 void open_selected(struct page *p);

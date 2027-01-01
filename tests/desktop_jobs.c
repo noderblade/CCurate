@@ -935,8 +935,16 @@ static void check_search(struct desk *d)
     click(p, "NAME");
     await_widget(p, "private-000", TRUE);
     g_assert_null(find_widget(p->content, "private-100", TRUE));
+    g_assert_cmpstr(p->selection, ==, "private-000");
     click(p, "NAME");
+    GtkWidget *retained = await_widget(p, "private-000", TRUE);
+    g_assert_cmpuint(p->offset, ==, 100);
+    g_assert_cmpstr(p->selection, ==, "private-000");
+    g_assert_null(find_widget(p->content, "private-100", TRUE));
+    gtk_widget_grab_focus(retained);
+    g_assert_true(browser_key(p, GDK_KEY_Home, 0));
     await_widget(p, "private-100", TRUE);
+    g_assert_cmpuint(p->offset, ==, 0);
     g_assert_null(find_widget(p->content, "private-000", TRUE));
     g_assert_cmpstr(g_object_get_data(G_OBJECT(gtk_widget_get_first_child(p->table)), "mark-path"),
                     ==, "private-100");

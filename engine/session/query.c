@@ -103,6 +103,46 @@ static int plan_details(struct cc_project *p, const struct cc_selection *a, stru
     return 0;
 }
 
+void cc_listing_clear(struct cc_listing *list)
+{
+    if (!list)
+        return;
+    for (size_t i = 0; i < list->length; ++i) {
+        free(list->items[i].path);
+        list->items[i] = (struct cc_listing_item){0};
+    }
+    *list = (struct cc_listing){.items = list->items, .capacity = list->capacity};
+}
+
+int cc_listing_add(struct cc_listing *list, struct cc_project *p, size_t id,
+                   const struct cc_entry *entry, uint64_t paths, uint64_t sources, bool decisions,
+                   struct cc_error *err)
+{
+    if (!list->items || list->length >= list->capacity)
+        return cc_fail(err, "The requested result exceeds the supplied page");
+    char *path = strdup(entry->path);
+    if (!path)
+        return cc_fail(err, "Cannot retain the displayed path");
+    struct cc_listing_item *item = list->items + list->length++;
+    *item = (struct cc_listing_item){.path = path,
+                                     .key = entry->key,
+                                     .paths = paths,
+                                     .sources = sources,
+                                     .modified = entry->mtime_ns,
+                                     .created = entry->btime_ns,
+                                     .mode = entry->mode,
+                                     .uid = entry->uid,
+                                     .gid = entry->gid,
+                                     .kind = entry->kind,
+                                     .verified = entry->verified,
+                                     .incomplete = (entry->meta_flags & CC_META_INCOMPLETE) != 0,
+                                     .planned = cc_covered(p, entry, id),
+                                     .reviewed = decisions && cc_reviewed(p, id, path),
+                                     .rejected = decisions && cc_rejected(p, id, path)};
+    memcpy(item->uuid, p->sources[id].uuid, sizeof(item->uuid));
+    return 0;
+}
+
 static int row_fields(struct cc_project *p, int id, struct cc_entry *e, bool details,
                       struct cc_error *err)
 {
@@ -112,7 +152,6 @@ static int row_fields(struct cc_project *p, int id, struct cc_entry *e, bool det
     struct cc_row_sources row = {0};
     bool labels = details && cc_active_job && cc_active_job->visible_sources;
     if (e->verified) {
-        cc_hex(e->key.sha512, 64, hash);
         if (e->key.size) {
             if (cc_matching_sources(p, &e->key, &paths, &sources, labels ? &row : NULL, err)) {
                 return -1;
@@ -124,6 +163,10 @@ static int row_fields(struct cc_project *p, int id, struct cc_entry *e, bool det
     if (labels) {
         cc_active_job->visible_sources(cc_active_job->context, &row);
     }
+    if (details && cc_active_job && cc_active_job->listing)
+        return cc_listing_add(cc_active_job->listing, p, id, e, paths, sources, true, err);
+    if (e->verified)
+        cc_hex(e->key.sha512, 64, hash);
     fprintf(cc_output(), "row\t%s\t", names[e->kind]);
     escaped(e->path);
     fprintf(cc_output(), "\t%" PRIu64 "\t%d\t%" PRIu64 "\t%" PRIu64 "\t%d\t%" PRId64 "\t%s",

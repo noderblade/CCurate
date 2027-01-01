@@ -915,9 +915,12 @@ int cc_run(struct cc_job *job, int argc, char **argv, struct cc_error *err)
 {
     if (!job || cc_active_job)
         return cc_fail(err, "Invalid nested job");
+    cc_listing_clear(job->listing);
     cc_active_job = job;
     cc_stop_token = job->cancel;
     int rc = dispatch(argc, argv, err);
+    if (rc)
+        cc_listing_clear(job->listing);
     for (size_t i = 0; i < locks.len; ++i)
         close(locks.fds[i]);
     free(locks.fds);

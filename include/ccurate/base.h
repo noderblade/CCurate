@@ -135,14 +135,48 @@ struct cc_directory_mask {
     uint64_t rows;
     uint8_t hidden[];
 };
+/* Supply zero-initialized storage with items and capacity set. Returned
+ * paths belong to this page until cc_listing_clear or the next cc_run.
+ * A failed request releases partial rows. No catalog handles are retained. */
+struct cc_listing_item {
+    char *path;
+    char uuid[37];
+    struct cc_key key;
+    uint64_t paths, sources;
+    int64_t modified, created;
+    uint32_t mode, uid, gid;
+    enum cc_kind kind;
+    bool verified, incomplete, planned, reviewed, rejected;
+};
+enum cc_listing_proof {
+    CC_LIST_ALL,
+    CC_LIST_UNCHECKED,
+    CC_LIST_UNAVAILABLE,
+    CC_LIST_CHECKED
+};
+struct cc_listing {
+    struct cc_listing_item *items;
+    size_t capacity, length;
+    uint64_t matches, total, offset;
+    bool ready, partial;
+    enum cc_listing_proof proof;
+    uint64_t hidden, uncertain;
+    char token[65];
+};
+
+/* Release all paths and reset the header. The caller owns the item array. */
+void cc_listing_clear(struct cc_listing *list);
+
 struct cc_job {
     const char *focus; /* optional catalog path to retain when reordering a directory */
+    const char *focus_source; /* exact source UUID for an explicit result reorder */
     const struct cc_directory_mask *mask;
     struct cc_directory_mask **save_mask; /* optional caller-owned output, free after use */
     struct cc_scan_batch *scan_batch;
     struct cc_project_cache *project_cache;
     struct cc_directory_cache *directory;
     struct cc_compare_cache *comparisons;
+    struct cc_listing *listing; /* optional output for directory and ordered views */
     struct cc_review *target;
     const char *review_token; /* CLI cross-process review, empty until supplied */
     FILE *output;

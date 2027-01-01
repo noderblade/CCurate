@@ -3172,8 +3172,7 @@ static void apply_order(GtkWidget *button, gpointer data)
         return;
     }
     p->sort_key = key;
-    p->offset = 0;
-    render(p);
+    cc_reorder_page(p);
 }
 
 static void sort_menu(GtkWidget *popover, gpointer data)
@@ -3799,8 +3798,7 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
         if (gdk_keyval_to_lower(key) == GDK_KEY_s && (state & GDK_CONTROL_MASK) &&
             (state & GDK_SHIFT_MASK) && !(state & GDK_ALT_MASK)) {
             p->sort_key = p->sort_key ? -p->sort_key : -1;
-            p->offset = 0;
-            render(p);
+            cc_reorder_page(p);
             return TRUE;
         }
         if (key == GDK_KEY_g && (state & GDK_CONTROL_MASK)) {
