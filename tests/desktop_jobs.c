@@ -1593,8 +1593,19 @@ static void check_appearance_open(struct desk *d)
 {
     GtkMenuButton *menu = g_object_get_data(G_OBJECT(d->window), "appearance");
     GtkPopover *popup = gtk_menu_button_get_popover(menu);
+    gboolean pointer = g_getenv("CC_TEST_APPEARANCE_POINTER") != NULL;
+    if (pointer)
+        first_paint(d->window);
     gint64 start = g_get_monotonic_time();
-    gtk_menu_button_popup(menu);
+    if (pointer) {
+        graphene_rect_t bounds;
+        g_assert_true(gtk_widget_compute_bounds(GTK_WIDGET(menu), d->window, &bounds));
+        g_print("Appearance target %d %d\n", (int)(bounds.origin.x + bounds.size.width / 2),
+                (int)(bounds.origin.y + bounds.size.height / 2));
+        fflush(stdout);
+    } else {
+        gtk_menu_button_popup(menu);
+    }
     while (!gtk_widget_get_mapped(GTK_WIDGET(popup)))
         pump("appearance");
     GObject *list = g_object_get_data(G_OBJECT(popup), "typefaces");
@@ -1639,7 +1650,10 @@ static void check_appearance_open(struct desk *d)
     g_assert_null(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), defaults->len));
     g_signal_emit_by_name(prev, "clicked");
     g_assert_nonnull(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), 23));
-    gtk_menu_button_popdown(menu);
+    /* Wayland requires a fresh input serial for each popup grab. Use
+     * the open menu for the cancellation check there. X11 also reopens. */
+    if (!pointer)
+        gtk_menu_button_popdown(menu);
     cc_open_appearance(d, "font");
     list = g_object_get_data(G_OBJECT(popup), "typefaces");
     g_autoptr(GCancellable) lookup = g_object_ref(g_object_get_data(list, "lookup"));

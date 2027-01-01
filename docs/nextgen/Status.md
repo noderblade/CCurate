@@ -23,11 +23,15 @@ The workspace, approval and archive operations below are integrated on `nextgen`
 
 - [Folder refresh and initial scan recovery](Refresh.md) distinguish restarting from a saved draft and explicitly resuming from validated records. A changed input is checked again. The initial scan journal requires a trustworthy root, private storage and locking.
 - Coverage can compare the approved intent, decisions and live archive evidence for the project, a source or a folder. Select a count to inspect paths and independent metadata gaps. Capacity Planner accepts GB, GiB, TB and TiB. Restore points to the specific invalid field.
-- Appearance builds a small initial list. Installed styles load in a worker on request. Five isolated Linux Xvfb starts with 1,600 additional local typefaces found 6,429 styles. Median time from opening the menu to GTK mapping it was 66 ms (range 58–154 ms). Two concurrent workloads produced 557 and 806 ms. Mapping excludes subsequent font discovery and does not measure paint latency on a physical monitor. See the [workspace controls](Workspace.md).
+- Appearance builds a small initial list. Installed styles load in a worker on request. Five isolated Linux Xvfb starts with 1,600 additional local typefaces found 6,429 styles. Median time from opening the menu to GTK mapping it was 66 ms (range 58–154 ms). Two concurrent workloads produced 557 and 806 ms. Mapping excludes subsequent font discovery and does not measure paint latency on a physical monitor. The X11 exercise also repeated opening and cancelling the menu 32 times with the expanded font collection. The Wayland pointer test uses Weston on an isolated virtual X display to supply a real input event to the native GTK client. See the [workspace controls](Workspace.md).
 - Overview and Capacity Planner consume one typed record per available source. Above 128 sources they skip the pair matrix and multiplicity histogram. The dedicated matrix and CLI comparison still collect those results.
 - Catalog extraction samples up to 1 MiB from supported file headers and records at most 256 fields in 65,535 bytes. The manual embedded-date check has its own smaller live input budget. Neither limit applies to full SHA-512.
 - Each native package includes offline manuals and illustrations. Packaging checks relative links in its staging directory. Links to the source code use the CI commit when available.
 - The retired renderer snapshot was removed. The [bundled font and license](../../assets/roboto-mono/LICENSE) remain in the distribution. Archived measurements below describe the revisions on which they were collected.
+
+### Linux workspace exercise
+
+Ten independent synthetic catalogs with 170,000 paths each yielded 935,000 distinct payloads, 850,000 exclusive keys and all 45 checked pairs. With 25 tabs under Xvfb, the visible groups finished painting in 2.197, 1.753 and 1.058 seconds across three restarts. Peak RSS during those restarts was 131,364 KiB. The ten catalogs occupied 156,794,880 bytes. This fixture covers 1.7 million paths in total. See the separate [large-catalog measurements](CatalogMeasurements.md) for other scales.
 
 ### Earlier integration work
 
