@@ -845,8 +845,8 @@ static void review_details(struct desk *d, struct page *p, char **lines, const c
         }
     }
     char **s = lookup(d, p->id);
-    if (s && (atoi(s[pending]) || (g_strv_length(s) > partial_metadata &&
-                                atoi(s[partial_metadata])))) {
+    if (s && (strcmp(s[pending], "0") || (g_strv_length(s) > partial_metadata &&
+                                          strcmp(s[partial_metadata], "0")))) {
         load_pending(NULL, p);
     }
 }
@@ -1343,10 +1343,15 @@ static void source_information(struct page *p, char **s)
     caption(summary, "mono", "Logical size    %s", all);
     caption(summary, "mono", "Verified distinct content    %s", unique);
     caption(summary, "mono", "Catalog size    %s", db);
-    if (g_ascii_strtoull(s[pending], NULL, 10)) {
+    gboolean unresolved = strcmp(s[pending], "0") != 0;
+    gboolean partial = fields_count > partial_metadata && strcmp(s[partial_metadata], "0");
+    if (unresolved)
         caption(summary, "gold", "%s unverified files", s[pending]);
-        link_view(summary, d, scan, p->id, "Review unverified paths", "link");
-    }
+    if (partial)
+        caption(summary, "gold", "%s incomplete metadata records", s[partial_metadata]);
+    if (unresolved || partial)
+        link_view(summary, d, scan, p->id,
+                  partial ? "Review scan issues" : "Review unverified paths", "link");
 }
 
 void edit_source(struct page *p)
@@ -1435,7 +1440,7 @@ void edit_source(struct page *p)
                 "File contents    /    %" G_GUINT64_FORMAT " verified    /    %s unverified",
                 regular - MIN(regular, unverified), s[pending]);
         if (g_strv_length(s) > partial_metadata) {
-            caption(box, atoi(s[partial_metadata]) ? "gold" : "sub",
+            caption(box, strcmp(s[partial_metadata], "0") ? "gold" : "sub",
                     "Metadata coverage    /    %s incomplete records", s[partial_metadata]);
         }
         p->table = column(box, 4);

@@ -201,6 +201,58 @@ def reconcile(reader, *args):
             [r[1:] for r in rows if r[0] == "entry"])
 
 
+def check_payload_scope(reader, ledger, root, publication):
+    archive = ["archive-payloads", ledger, root]
+    chosen = [*archive, "--folder", "Pictures/Chosen"]
+    for folder in ("Pictures/Cho", "Pictures/Chosen/photo-000", "Blank", "marker", ".ccurate",
+                   "Pictures/%2E%2E", "", "%00", ".", "pictures"):
+        assert not run(reader, *archive, "--folder", folder, "--details", fail=True)
+    for malformed in (["--folder"], ["--details", "--details"], ["Pictures/Chosen"]):
+        assert not run(reader, *archive, *malformed, fail=True)
+
+    def details(*args, fail):
+        rows = run(reader, "--publication", publication, *args, "--details", fail=fail)
+        summary = dict(row for row in rows if row[0] != "file")
+        outcomes = {r[3]: r[1:3] for r in rows if r[0] == "file"}
+        assert len(outcomes) + len(summary) == len(rows)
+        assert len(outcomes) == int(summary["matched"]) + int(summary["failed"])
+        return summary, outcomes
+
+    item = root / "Pictures" / "100%.jpg"
+    item.write_bytes(b"!" + payload[1:])
+    # A same-length mismatch in a sibling must not affect the nested scope.
+    summary, outcomes = details(*chosen, fail=False)
+    assert summary["matched"] == "300" and summary["folder"] == "Pictures/Chosen"
+    assert outcomes["Pictures/Chosen/renamed-photo"] == ["matched", "3"]
+    assert "Pictures/Chosen/photo-299" not in outcomes
+    missing = item.parent / "Chosen" / "photo-001"
+    shorter = item.parent / "Chosen" / "photo-002"
+    missing.unlink()
+    shorter.write_bytes(b"")
+    summary, outcomes = details(*archive, "--folder", "%50ictures", fail=True)
+    assert summary["matched"] == "298" and summary["failed"] == "3"
+    assert summary["folder"] == "Pictures" and outcomes[summary["first_failure"]][0] != "matched"
+    assert outcomes["Pictures/100%25.jpg"] == ["different", str(len(payload))]
+    assert outcomes["Pictures/Chosen/photo-001"] == ["unavailable", "1"]
+    assert outcomes["Pictures/Chosen/photo-002"] == ["length", "1"]
+    assert not missing.exists() and not shorter.read_bytes()
+    missing.write_bytes(b"1")
+    shorter.write_bytes(b"2")
+    item.write_bytes(payload)
+    if os.name == "nt":
+        with item.open("r+b"):
+            summary, outcomes = details(*chosen, fail=False)
+            assert summary["matched"] == "300"
+            summary, outcomes = details(*archive, "--folder", "Pictures", fail=True)
+            assert summary["failed"] == "1"
+            assert outcomes["Pictures/100%25.jpg"] == ["unavailable", str(len(payload))]
+    summary, outcomes = details(*archive, fail=True)
+    assert "folder" not in summary and summary["matched"] == "302"
+    assert outcomes["marker"] == ["matched", "0"]
+    assert unquote_to_bytes(summary["first_failure"]) == raw_path
+    assert outcomes[summary["first_failure"]] == ["unavailable", "10"]
+
+
 def check_payloads(reader, directory):
     ledger = directory / "offline.ccr"
     info = dict(run(reader, "archive-info", ledger))
@@ -289,6 +341,7 @@ def check_payloads(reader, directory):
             name = "renamed-photo" if i == 299 else f"photo-{i:03d}"
             (chosen / name).write_bytes(str(i).encode("ascii"))
         run(reader, "archive-payload", ledger, "Pictures/Chosen/renamed-photo", root)
+        check_payload_scope(reader, ledger, root, info["publication"])
         all_files = ["archive-payloads", ledger, root]
         report = dict(run(reader, *all_files, fail=True))
         assert report["matched"] == "302" and report["failed"] == "1", report
@@ -313,7 +366,8 @@ def check_payloads(reader, directory):
         active.write_bytes(damaged)
         run(reader, *live, fail=True)
         run(reader, *one, fail=True)
-    print("Explicit live-root payload checks, exact ledger, remaps and link refusal passed.")
+        assert not run(reader, *all_files, "--folder", "Pictures", "--details", fail=True)
+    print("Live payload checks, subtrees, individual outcomes, exact ledger and links passed.")
 
 
 def check_native_retry(reader):

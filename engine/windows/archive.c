@@ -271,10 +271,26 @@ static int query(const struct cc_book *book, const char *token, const char *op, 
     if (!strcmp(op, "payload") && n == 2) {
         if (cc_reader_path(args[0], err) || !cc_safe_dest(args[0]))
             return cc_fail(err, "Choose a recorded archive file");
-        return cc_read_payloads(book, args[0], args[1], err);
+        struct cc_payload_scope scope = {.file = args[0]};
+        return cc_read_payloads(book, args[1], &scope, err);
     }
-    if (!strcmp(op, "payloads") && n == 1)
-        return cc_read_payloads(book, NULL, args[0], err);
+    if (!strcmp(op, "payloads") && n) {
+        struct cc_payload_scope scope = {0};
+        int i = 1;
+        if (i + 1 < n && !strcmp(args[i], "--folder")) {
+            scope.folder = args[++i];
+            if (cc_reader_path(args[i], err) || !cc_safe_dest(scope.folder))
+                return cc_fail(err, "Choose a recorded archive folder");
+            ++i;
+        }
+        if (i < n && !strcmp(args[i], "--details")) {
+            scope.details = true;
+            ++i;
+        }
+        if (i != n)
+            return cc_fail(err, "Expected ARCHIVE_ROOT [--folder DIRECTORY] [--details]");
+        return cc_read_payloads(book, args[0], &scope, err);
+    }
     const char *folder = NULL, *text = NULL;
     bool show = !strcmp(op, "show"), aliases = !strcmp(op, "origins");
     if (show || aliases || !strcmp(op, "list")) {

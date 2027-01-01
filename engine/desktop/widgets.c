@@ -263,7 +263,7 @@ static void display_records(struct page *p)
     if (!p->activity_text || !p->log_filter) {
         return;
     }
-    const char *records = g_object_get_data(G_OBJECT(p->activity_text), "snapshot");
+    const char *records = g_object_get_data(G_OBJECT(p->box), "activity-snapshot");
     if (!records) {
         records = p->desk->log->str;
     }
@@ -290,6 +290,10 @@ static void display_records(struct page *p)
 
 void display_log(struct page *p)
 {
+    if (p->activity_text) {
+        GtkWidget *warning = g_object_get_data(G_OBJECT(p->activity_text), "log-warning");
+        gtk_widget_set_visible(warning, p->desk->log_failed);
+    }
     if (!p->activity_paused) {
         display_records(p);
     }
@@ -306,9 +310,15 @@ static void follow_log(GtkCheckButton *toggle, gpointer data)
 {
     struct page *p = data;
     p->activity_paused = !gtk_check_button_get_active(toggle);
-    g_object_set_data_full(G_OBJECT(p->activity_text), "snapshot",
-                           p->activity_paused ? g_strdup(p->desk->log->str) : NULL, g_free);
-    if (!p->activity_paused) {
+    /* Refreshing Jobs replaces its controls. Keep the frozen records with
+     * the tab until the user explicitly resumes following this log. */
+    GObject *page_box = G_OBJECT(p->box);
+    if (p->activity_paused) {
+        if (!g_object_get_data(page_box, "activity-snapshot"))
+            g_object_set_data_full(page_box, "activity-snapshot", g_strdup(p->desk->log->str),
+                                   g_free);
+    } else {
+        g_object_set_data(page_box, "activity-snapshot", NULL);
         GtkAdjustment *vertical = g_object_get_data(G_OBJECT(toggle), "vertical");
         gtk_adjustment_set_value(vertical, 0);
         display_records(p);
@@ -349,9 +359,15 @@ void cc_activity_controls(struct page *p, GtkWidget *box)
     }
     GtkWidget *toggle = put(filters, gtk_check_button_new_with_label("Follow latest"), NULL);
     gtk_widget_set_tooltip_text(toggle, "Scroll down to pause. Ctrl+Shift+End resumes updates.");
-    GtkWidget *file = caption(box, "sub", "%s", p->desk->log_failed || !p->desk->log_path
-        ? "Persistent activity unavailable. Showing session messages." : p->desk->log_path);
-    gtk_label_set_selectable(GTK_LABEL(file), TRUE);
+    GtkWidget *warning = caption(box, "gold",
+        "Activity log unavailable. Check free space and permissions, then reopen the project.");
+    gtk_widget_set_visible(warning, p->desk->log_failed);
+    if (p->desk->log_path) {
+        GtkWidget *file = caption(box, "sub", "%s", p->desk->log_path);
+        gtk_label_set_selectable(GTK_LABEL(file), TRUE);
+    } else if (!p->desk->log_failed) {
+        caption(box, "sub", "Showing session messages only.");
+    }
     GtkWidget *log = p->activity_text = caption(NULL, "mono", "%s", "");
     gtk_label_set_selectable(GTK_LABEL(log), TRUE);
     gtk_label_set_ellipsize(GTK_LABEL(log), PANGO_ELLIPSIZE_NONE);
@@ -363,6 +379,7 @@ void cc_activity_controls(struct page *p, GtkWidget *box)
     GtkWidget *window = scroll(box, log);
     gtk_widget_set_size_request(window, 280, 190);
     GtkAdjustment *vertical = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(window));
+    g_object_set_data(G_OBJECT(log), "log-warning", warning);
     g_object_set_data(G_OBJECT(log), "follow", toggle);
     g_object_set_data(G_OBJECT(toggle), "vertical", vertical);
     gtk_check_button_set_active(GTK_CHECK_BUTTON(toggle), !p->activity_paused);

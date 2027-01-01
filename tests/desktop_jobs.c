@@ -628,6 +628,13 @@ static void check_scan_exclusion(struct desk *d)
     g_assert_cmpstr(lookup(d, id)[scan_timestamp], ==, "0");
     GtkWidget *attention = g_object_get_data(G_OBJECT(d->window), "attention");
     g_assert_true(gtk_widget_get_visible(attention));
+    struct page *activity = show(d, jobs, NULL, main_group);
+    GtkWidget *notice = find_widget(activity->content, "Scan required", FALSE);
+    g_assert_nonnull(notice);
+    GtkWidget *open = find_widget(gtk_widget_get_parent(notice), "Open Scan", TRUE);
+    g_assert_nonnull(open);
+    g_signal_emit_by_name(open, "clicked");
+    g_assert_true(current(d, d->active) == tab);
     click(tab, "Incremental");
     settle();
     g_assert_cmpstr(lookup(d, id)[scan_timestamp], !=, "0");
@@ -643,6 +650,27 @@ static void check_scan_exclusion(struct desk *d)
     click(tab, "Retry file");
     settle();
     g_assert_cmpstr(lookup(d, id)[pending], ==, "0");
+    g_assert_false(gtk_widget_get_visible(attention));
+
+    /* Exercise metadata-only warnings without depending on the test
+     * filesystem's support for extended attributes or ACLs. */
+    char **record = lookup(d, id);
+    g_assert_cmpuint(g_strv_length(record), >, partial_metadata);
+    char *saved = record[partial_metadata];
+    record[partial_metadata] = "2";
+    source_attention(d);
+    g_assert_true(gtk_widget_get_visible(attention));
+    GtkWidget *menu = GTK_WIDGET(gtk_menu_button_get_popover(GTK_MENU_BUTTON(attention)));
+    g_assert_nonnull(find_widget(menu, "2 incomplete metadata records", FALSE));
+    g_autofree char *review = g_strdup_printf("%s    /    Review metadata", record[label]);
+    g_assert_nonnull(find_widget(menu, review, TRUE));
+    struct page *info = show(d, source_details, id, main_group);
+    g_assert_nonnull(find_widget(info->content, "2 incomplete metadata records", FALSE));
+    click(info, "Review scan issues");
+    g_assert_true(current(d, d->active) == tab);
+    close_tab(NULL, info);
+    record[partial_metadata] = saved;
+    source_attention(d);
     g_assert_false(gtk_widget_get_visible(attention));
 #endif
 }
@@ -1686,15 +1714,31 @@ static gboolean exercise(gpointer data)
     GtkCheckButton *follow = g_object_get_data(G_OBJECT(queue->activity_text), "follow");
     gtk_check_button_set_active(follow, FALSE);
     message(d, "New event while reading older entries");
+    render(queue);
     g_assert_true(queue->activity_paused);
     g_assert_null(strstr(gtk_label_get_text(GTK_LABEL(queue->activity_text)), "New event while"));
+    /* A failed append must surface even when the displayed log is paused. */
+    GtkWidget *warning = find_widget(queue->content, "Activity log unavailable", FALSE);
+    g_assert_nonnull(warning);
+    g_assert_false(gtk_widget_get_visible(warning));
+    char *saved_log = d->log_path;
+    d->log_path = ".";
+    diagnostic(d, "WARN", "Session-only event");
+    d->log_path = saved_log;
+    g_assert_true(d->log_failed);
+    g_assert_true(gtk_widget_get_visible(warning));
+    g_assert_null(strstr(gtk_label_get_text(GTK_LABEL(queue->activity_text)), "Session-only"));
     cc_activity_focus(queue, GDK_KEY_End);
     g_assert_false(queue->activity_paused);
+    g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(queue->activity_text)), "Session-only"));
     g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(queue->activity_text)), "New event while"));
     gtk_drop_down_set_selected(GTK_DROP_DOWN(queue->log_filter), 1);
     g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(queue->activity_text)),
                             "Migration incomplete or unconfirmed"));
     load_diagnostics(d);
+    g_assert_false(d->log_failed);
+    g_assert_nonnull(strstr(d->log->str, "New event while"));
+    g_assert_null(strstr(d->log->str, "Session-only"));
     g_assert_nonnull(strstr(d->log->str, "All approved placements verified"));
     check_unsecured_archive(d, target);
     struct page *loss = show(d, analysis, NULL, main_group);

@@ -100,7 +100,7 @@ static void free_catalog_view(gpointer data)
     g_free(v);
 }
 
-static void read_catalog(struct catalog_view *v, enum reader_op op);
+static void read_catalog(struct catalog_view *v, enum reader_op op, const char *folder);
 static void invalidate_scan(GtkWidget *widget, gpointer data);
 static void launch_reader(struct catalog_view *v, const char *const *args, enum reader_op op);
 
@@ -189,7 +189,7 @@ static void reader_clicked(GtkWidget *button, gpointer data)
         }
         v->offset = offset ? *offset : 0;
     }
-    read_catalog(v, op);
+    read_catalog(v, op, op == reader_payloads ? path : NULL);
 }
 
 static GtkWidget *reader_button(struct catalog_view *v, GtkWidget *box, const char *name,
@@ -248,11 +248,20 @@ static void invalidate_payload(GtkEditable *entry, gpointer data)
     }
 }
 
+static void payload_hint(GtkWidget *box, const char *text)
+{
+    GtkLabel *hint = GTK_LABEL(caption(box, "sub", "%s", text));
+    gtk_label_set_ellipsize(hint, PANGO_ELLIPSIZE_NONE);
+    gtk_label_set_wrap(hint, TRUE);
+    gtk_label_set_max_width_chars(hint, 40);
+}
+
 static void payload_report(struct catalog_view *v, const char *response, gboolean success)
 {
     if (!v->payload_result || !response || !*response)
         return;
     GtkWidget *box = v->payload_result;
+    gboolean folder = FALSE;
     caption(box, success ? "strong" : "gold",
             success ? "Last byte check" : "Last byte check needs attention");
     g_auto(GStrv) lines = g_strsplit(response, "\n", -1);
@@ -263,6 +272,11 @@ static void payload_report(struct catalog_view *v, const char *response, gboolea
         g_auto(GStrv) part = fields(lines[i], 2);
         if (!part)
             continue;
+        if (!strcmp(part[0], "folder")) {
+            folder = TRUE;
+            property(box, "Folder and subfolders", part[1]);
+            continue;
+        }
         property(box, part[0], part[1]);
         if (!strcmp(part[0], "first_failure")) {
             const char *raw = strchr(lines[i], '\t');
@@ -270,6 +284,8 @@ static void payload_report(struct catalog_view *v, const char *response, gboolea
                 reader_button(v, box, "Inspect first failure", reader_show, raw + 1);
         }
     }
+    if (v->op == reader_payloads && !folder)
+        property(box, "Scope", "Entire archive");
 }
 
 static void draft_continue(GtkWidget *button, gpointer data);
@@ -292,7 +308,8 @@ static void show_summary(struct catalog_view *v, char **lines)
         v->archive_root = input(line, "Local archive root", "");
         choose(line, v->archive_root, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
         reader_button(v, box, "Check all file bytes", reader_payloads, NULL);
-        caption(box, "sub", "Requires this exact active ledger. No metadata checks.");
+        payload_hint(box, "Checks every recorded file in the archive. Requires this exact "
+                          "active ledger. No metadata checks.");
         v->payload_result = column(box, 4);
         g_signal_connect(v->archive_root, "changed", G_CALLBACK(invalidate_payload), v);
         caption(box, "strong", "Compare an approved project");
@@ -399,7 +416,7 @@ static void draft_continue(GtkWidget *button, gpointer data)
         gtk_editable_set_text(GTK_EDITABLE(v->draft_name), v->base_title);
     draft_rows(v);
     v->offset = 0;
-    read_catalog(v, reader_sources);
+    read_catalog(v, reader_sources, NULL);
 }
 
 static void draft_edit(GtkWidget *button, gpointer data)
@@ -1360,6 +1377,11 @@ static void show_page(struct catalog_view *v, char **lines)
         if (slash)
             *slash = 0;
         reader_button(v, nav, "Up", reader_list, slash ? parent : ".");
+        if (v->ledger && count) {
+            reader_button(v, box, "Check folder bytes", reader_payloads, v->directory);
+            payload_hint(box, "Includes all pages and subfolders. Choose the archive root "
+                              "under Optional live check.");
+        }
     }
     stretch(caption(nav, "sub", "%s entries    /    Page %" G_GUINT64_FORMAT, h[1],
                     v->offset / 100 + 1));
@@ -1573,7 +1595,7 @@ static void reader_complete(GObject *source, GAsyncResult *result, gpointer data
         reader_button(v, filter, "Repeated files", reader_repeats, NULL);
         g_signal_connect_swapped(v->term, "activate", G_CALLBACK(gtk_widget_activate), find);
         gtk_widget_set_sensitive(v->controls, TRUE);
-        read_catalog(v, reader_list);
+        read_catalog(v, reader_list, NULL);
         return;
     }
     if (v->op == reader_show)
@@ -1645,7 +1667,7 @@ static void launch_reader(struct catalog_view *v, const char *const *args, enum 
     }
 }
 
-static void read_catalog(struct catalog_view *v, enum reader_op op)
+static void read_catalog(struct catalog_view *v, enum reader_op op, const char *folder)
 {
     if (op == reader_matches) {
         if (!active_base(v) || !v->item)
@@ -1732,6 +1754,12 @@ static void read_catalog(struct catalog_view *v, enum reader_op op)
         if (op == reader_payload)
             args[i++] = v->item;
         args[i++] = base;
+        if (folder) {
+            /* The listing owns the escaped path. Never derive it from a
+             * displayed label or the last file selected in Properties. */
+            args[i++] = "--folder";
+            args[i++] = folder;
+        }
         launch_reader(v, args, op);
         return;
     }

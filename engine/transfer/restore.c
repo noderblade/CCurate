@@ -19,13 +19,13 @@ struct restore_summary {
     uint64_t bytes;
 };
 
-static void display_path(const char *text)
+static void display_path(FILE *out, const char *text)
 {
     for (const unsigned char *p = (const unsigned char *)text; *p; ++p) {
         if (*p == '%' || *p < 32 || *p >= 127)
-            fprintf(cc_output(), "%%%02X", *p);
+            fprintf(out, "%%%02X", *p);
         else
-            fputc(*p, cc_output());
+            fputc(*p, out);
     }
 }
 
@@ -35,9 +35,9 @@ static void issue(struct restore_summary *t, const struct restore_entry *item, c
         return;
     ++t->samples;
     fprintf(cc_output(), "restore-issue\t%s\t", why);
-    display_path(item->entry->path);
+    display_path(cc_output(), item->entry->path);
     fputc('\t', cc_output());
-    display_path(item->archive_path);
+    display_path(cc_output(), item->archive_path);
     fputc('\n', cc_output());
 }
 
@@ -56,6 +56,8 @@ static int inspect_original(struct restore_summary *t, int dest, const struct re
     } else {
         ++t->directories;
     }
+    size_t conflicts = t->conflicts, unsupported = t->unsupported;
+    size_t recorded = t->recorded_only;
     if (item->unavailable) {
         ++t->missing;
         issue(t, item, item->unavailable);
@@ -80,6 +82,24 @@ static int inspect_original(struct restore_summary *t, int dest, const struct re
         issue(t, item, "Metadata or ownership needs review");
     } else if (cc_log_only(e) || e->meta_flags & CC_META_LOCAL_OWNER) {
         ++t->recorded_only;
+    }
+    /* A private review stream carries every original, even when the
+     * summary only retains a bounded sample of problems. */
+    FILE *details = cc_active_job ? cc_active_job->links : NULL;
+    if (details) {
+        fprintf(details, "restore-path\t%s\t", e->kind == CC_FILE ? "file" : "folder");
+        display_path(details, e->path);
+        fputc('\t', details);
+        display_path(details, item->archive_path);
+        fprintf(details, "\t%" PRIu64 "\t%04o\t%u\t%u\t%" PRId64 "\t%s\t%s\t%s\n",
+                e->kind == CC_FILE ? e->key.size : 0, e->mode & 07777, e->uid, e->gid,
+                e->mtime_ns, item->unavailable ? item->unavailable : "available",
+                t->conflicts != conflicts ? "conflict" : "clear",
+                t->unsupported != unsupported ? "unsupported"
+                : t->recorded_only != recorded ? "recorded-only"
+                                                : "supported");
+        if (ferror(details))
+            return cc_fail(err, "Cannot write restore path details");
     }
     return 0;
 }
@@ -190,6 +210,8 @@ static int plan_restore(struct cc_book *book, const char *uuid, const char *subt
         }
         free(parent);
     }
+    if (cc_active_job && cc_active_job->links && fflush(cc_active_job->links))
+        return cc_fail(err, "Cannot finish restore path details");
     if (cc_book_check(book, err) || !cc_bound(dest, to))
         return cc_fail(err, "Archive or restore destination changed during review");
     if (cc_active_job)

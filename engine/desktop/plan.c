@@ -584,11 +584,36 @@ static void release_restore(GtkWidget *button, gpointer data)
     clear_box(g_object_get_data(G_OBJECT(p->box), "report"));
 }
 
+/* Only invalidate a restore check. The same panel can also contain
+ * unrelated audit results, and those stay valid when editing these fields. */
+static void restore_edited(GtkEditable *entry, gpointer data)
+{
+    (void)entry;
+    struct page *p = data;
+    GObject *obj = G_OBJECT(p->box);
+    GtkWidget *report = g_object_get_data(obj, "report");
+    GtkWidget *first = gtk_widget_get_first_child(report);
+    if (!first)
+        return;
+    if (g_object_get_data(G_OBJECT(first), "check-progress")) {
+        ++p->serial;
+        stop_directory(p);
+    } else if (!g_object_get_data(G_OBJECT(first), "restore-review")) {
+        return;
+    }
+    g_object_set_data(obj, "checked-target", NULL);
+    clear_box(report);
+    caption(report, "sub", "Restore selection changed. Check the original paths again.");
+}
+
 static void restore_ready(struct desk *d, struct page *p, char **lines, const char *error)
 {
     (void)d;
-    GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
-    clear_box(box);
+    GtkWidget *report = g_object_get_data(G_OBJECT(p->box), "report");
+    clear_box(report);
+    GtkWidget *box = column(report, 6);
+    g_object_set_data(G_OBJECT(box), "restore-review", GINT_TO_POINTER(1));
+    guint64 paths = 0;
     gboolean complete = FALSE;
     for (char **s = lines; s && *s; ++s) {
         g_auto(GStrv) f = fields(*s, 1);
@@ -607,7 +632,8 @@ static void restore_ready(struct desk *d, struct page *p, char **lines, const ch
                         f[8]);
             if (strcmp(f[9], "0"))
                 caption(box, "small", "ISSUES    /    %s EXAMPLES    /    ORIGINAL → ARCHIVE", f[9]);
-            complete = TRUE;
+            paths = g_ascii_strtoull(f[1], NULL, 10) + g_ascii_strtoull(f[2], NULL, 10);
+            complete = paths > 0;
         } else if (g_str_has_prefix(f[0], "Available bytes    ")) {
             caption(box, "sub", "%s. Allow extra space for metadata and rounding.", f[0]);
         }
@@ -620,6 +646,14 @@ static void restore_ready(struct desk *d, struct page *p, char **lines, const ch
         g_autofree char *recorded = cc_display_path(f[3]);
         caption(box, "gold", "%s    /    %s → %s", f[1], path, recorded);
     }
+#ifdef G_OS_UNIX
+    if (complete && !cc_restore_mappings(p, box, paths)) {
+        g_object_set_data(G_OBJECT(p->box), "checked-target", NULL);
+        if (!error)
+            error = "Restore path details are incomplete. Check the destination again.";
+    }
+    g_object_set_data(G_OBJECT(p->box), "restore-paths", NULL);
+#endif
     if (error || !complete || !g_object_get_data(G_OBJECT(p->box), "checked-target")) {
         caption(box, "gold", "%s", error ? error : "Check the restore destination again.");
         return;
@@ -1095,6 +1129,9 @@ void transfer(struct page *p)
         choose(line, to, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
         g_object_set_data(G_OBJECT(p->box), "source", source);
         g_object_set_data(G_OBJECT(p->box), "to", to);
+        g_signal_connect(source, "changed", G_CALLBACK(restore_edited), p);
+        g_signal_connect(subtree, "changed", G_CALLBACK(restore_edited), p);
+        g_signal_connect(to, "changed", G_CALLBACK(restore_edited), p);
         action(line, "Check restore", "border", G_CALLBACK(restore_check), p);
         return;
     } else {

@@ -2,6 +2,7 @@
  * opened publication as its active ledger. Names are relative to pinned
  * directory handles. Never fall back to a recorded supplier or old mapping. */
 #include "reader.h"
+#include "ccurate/project.h"
 #include "../catalog/private.h"
 #include "../transfer/internal.h"
 
@@ -219,27 +220,45 @@ static bool matches_ledger(int fd, const struct cc_book *book, struct cc_error *
     return true;
 }
 
-static int check_one(int root, uint64_t volume, const struct cc_operation *op,
-                     struct cc_error *err)
+enum outcome { outside, matched, pending, unavailable, length, unreadable, different, replaced };
+
+static const char *const labels[] = {
+    "outside", "matched", "pending", "unavailable", "length", "unreadable", "different", "replaced"
+};
+
+static enum outcome check_one(int root, uint64_t volume, const struct cc_operation *op,
+                              struct cc_error *err)
 {
     const char *dest = op->item.dest;
-    if (op->state != CC_COMPLETE || !cc_safe_dest(dest))
-        return cc_fail(err, "Placement is not complete");
+    if (op->state != CC_COMPLETE || !cc_safe_dest(dest)) {
+        cc_fail(err, "Placement is not complete");
+        return pending;
+    }
     struct snapshot before;
     int fd = open_relative(root, volume, dest, false, &before);
-    if (fd < 0)
-        return cc_fail(err, "Expected an available regular file on this volume without links");
+    if (fd < 0) {
+        cc_fail(err, "Expected an available regular file on this volume without links");
+        return unavailable;
+    }
     const struct cc_key *expected = &op->item.origins->entry.key;
     struct cc_key read_key;
-    int rc = before.bytes != expected->size ? cc_fail(err, "Different length")
-                                           : cc_hash_fd(fd, &read_key, err);
-    if (!rc && (read_key.size != expected->size ||
-                (expected->size && cc_key_cmp(&read_key, expected))))
-        rc = cc_fail(err, "Different SHA-512 or length");
-    if (!rc && (!unchanged(fd, false, &before) || !still_named(root, dest, &before)))
-        rc = cc_fail(err, "File changed or was replaced during verification");
+    enum outcome result = matched;
+    if (before.bytes != expected->size) {
+        cc_fail(err, "Different length");
+        result = length;
+    } else if (cc_hash_fd(fd, &read_key, err)) {
+        result = unreadable;
+    } else if (read_key.size != expected->size ||
+               (expected->size && cc_key_cmp(&read_key, expected))) {
+        cc_fail(err, "Different SHA-512 or length");
+        result = different;
+    }
+    if (!unchanged(fd, false, &before) || !still_named(root, dest, &before)) {
+        cc_fail(err, "File changed or was replaced during verification");
+        result = replaced;
+    }
     close(fd);
-    return rc;
+    return result;
 }
 
 struct folder {
@@ -388,11 +407,13 @@ static int inventory(int root, const struct snapshot *base, cc_live_member visit
     return rc;
 }
 
-static int read_archive(const struct cc_book *book, const char *path, const char *root,
-                        cc_live_member visit, void *context, struct cc_error *err)
+static int read_archive(const struct cc_book *book, const char *root,
+                        const struct cc_payload_scope *scope, cc_live_member visit,
+                        void *context, struct cc_error *err)
 {
     static const char active[] = CC_CONTROL "/" CC_LEDGER;
     struct snapshot base, ledger, source;
+    unsigned char *results = NULL;
     int dir = open_root(root, visit != NULL), fd = -1;
     int rc = -1;
     if (dir < 0 || !observe(dir, true, &base)) {
@@ -405,6 +426,15 @@ static int read_archive(const struct cc_book *book, const char *path, const char
         cc_fail(err, "The active ledger is unavailable or differs. Reopen the current archive.");
         goto done;
     }
+    /* Keep one byte per placement only on request. Do not emit file claims
+     * until we have rechecked the root and both ledger handles. */
+    if (scope && scope->details && book->count) {
+        results = calloc(book->count, sizeof(*results));
+        if (!results) {
+            cc_fail(err, "Cannot retain file results");
+            goto done;
+        }
+    }
     size_t verified = 0, failed = 0;
     const char *first = NULL;
     struct cc_error reason = {0};
@@ -412,10 +442,16 @@ static int read_archive(const struct cc_book *book, const char *path, const char
         goto done;
     for (size_t i = 0; !visit && i < book->count && !cc_cancelled; ++i) {
         const struct cc_operation *op = book->ops + i;
-        if ((path && strcmp(path, op->item.dest)) || op->item.origins->entry.kind != CC_FILE)
+        const char *dest = op->item.dest;
+        if (op->item.origins->entry.kind != CC_FILE ||
+            (scope->file && strcmp(scope->file, dest)) ||
+            (scope->folder && (!cc_under(scope->folder, dest) || !strcmp(scope->folder, dest))))
             continue;
         struct cc_error issue = {0};
-        if (check_one(dir, base.volume, op, &issue)) {
+        enum outcome result = check_one(dir, base.volume, op, &issue);
+        if (results)
+            results[i] = (unsigned char)result;
+        if (result != matched) {
             if (!failed++) {
                 first = op->item.dest;
                 reason = issue;
@@ -423,7 +459,7 @@ static int read_archive(const struct cc_book *book, const char *path, const char
         } else {
             ++verified;
         }
-        if (path)
+        if (scope->file)
             break;
     }
     int current = open_root(root, false);
@@ -440,15 +476,28 @@ static int read_archive(const struct cc_book *book, const char *path, const char
         goto done;
     }
     if (!verified && !failed) {
-        cc_fail(err, "Choose a recorded file");
+        cc_fail(err, "%s", scope->folder ? "Choose a folder containing recorded files"
+                                        : "Choose a recorded file");
         goto done;
     }
     cc_reader_field("archive", book->uuid);
     cc_reader_field("root", root);
-    if (path)
-        cc_reader_field("destination", path);
+    if (scope->file)
+        cc_reader_field("destination", scope->file);
+    if (scope->folder)
+        cc_reader_field("folder", scope->folder);
     printf("matched\t%zu\nfailed\t%zu\n", verified, failed);
     cc_reader_field("evidence", "File bytes only. Metadata and original files were not checked.");
+    if (results) {
+        for (size_t i = 0; i < book->count; ++i) {
+            if (results[i] == outside)
+                continue;
+            const struct cc_placement *p = &book->ops[i].item;
+            printf("file\t%s\t%" PRIu64 "\t", labels[results[i]], p->origins->entry.key.size);
+            cc_reader_escape(p->dest);
+            putchar('\n');
+        }
+    }
     if (first) {
         cc_reader_field("first_failure", first);
         cc_fail(err, "%llu matching files, %llu failed. First issue: %s",
@@ -457,6 +506,7 @@ static int read_archive(const struct cc_book *book, const char *path, const char
     }
     rc = 0;
 done:
+    free(results);
     if (fd >= 0)
         close(fd);
     if (dir >= 0)
@@ -464,14 +514,14 @@ done:
     return rc;
 }
 
-int cc_read_payloads(const struct cc_book *book, const char *path, const char *root,
-                     struct cc_error *err)
+int cc_read_payloads(const struct cc_book *book, const char *root,
+                     const struct cc_payload_scope *scope, struct cc_error *err)
 {
-    return read_archive(book, path, root, NULL, NULL, err);
+    return read_archive(book, root, scope, NULL, NULL, err);
 }
 
 int cc_archive_inventory(const struct cc_book *book, const char *root, cc_live_member visit,
                          void *context, struct cc_error *err)
 {
-    return read_archive(book, NULL, root, visit, context, err);
+    return read_archive(book, root, NULL, visit, context, err);
 }

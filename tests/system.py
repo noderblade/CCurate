@@ -394,7 +394,87 @@ def path_coverage():
     print('Independent path coverage of directories and repeated empty placements passed')
 
 
+def restore_working_folder():
+    """Reconstruct 28 project files when the only manual is filed elsewhere."""
+    for name in ('drive/Work', 'archive', 'restore'):
+        Path(name).mkdir(parents=True)
+    manual = b'one shared manual'
+    Path('drive/reference').write_bytes(manual)
+    originals = {f'Work/part-{i:02d}': f'Part {i}'.encode() for i in range(27)}
+    originals['Work/manual'] = manual
+    for name, data in originals.items():
+        path = Path('drive', name)
+        path.write_bytes(data)
+        path.chmod(0o640)
+        os.utime(path, (1700000000, 1700000000))
+    run('init', 'session', 'Working folder')
+    uid = scan('session', 'drive')
+    run('add', 'session', uid, 'reference', 'Manuals/guide', 'Work', 'Project')
+    run('approve', 'session')
+    first_copy('session', 'archive')
+    run('restore-preview', 'archive', uid, 'drive/Work', 'Work', expected=1)
+    run('restore', 'archive', uid, 'drive/Work', 'Work', expected=1)
+    assert not Path('drive/Work/Work').exists()
+    Path('drive').rename('offline')
+    Path('session').unlink()
+    Path('drive.ccs').unlink()
+    guide = Path('archive/Manuals/guide')
+    assert guide.read_bytes() == manual and not Path('archive/Project/manual').exists()
+    assert len(list(Path('archive/Project').iterdir())) == 27
+    ledger = Path('archive/.ccurate/archive.ccr')
+    original = ledger.read_bytes()
+
+    def preview(expected=0):
+        result = run('restore-preview', 'archive', uid, 'restore', 'Work', expected=expected)
+        records = [row.split('\t') for row in result.splitlines()]
+        summary, = [r for r in records if r[0] == 'restore-summary']
+        paths = {r[2]: r for r in records if r[0] == 'restore-path' and r[1] == 'file'}
+        assert set(paths) == set(originals) and summary[1] == '28', summary
+        assert int(summary[4]) == sum(map(len, originals.values()))
+        assert paths['Work/manual'][3] == 'Manuals/guide'
+        for name, data in originals.items():
+            r = paths[name]
+            assert len(r) == 12 and int(r[4]) == len(data) and r[5] == '0640', r
+            assert int(r[8]) == 1700000000000000000
+        return paths
+
+    assert all(r[9:11] == ['available', 'clear'] for r in preview().values())
+    assert not list(Path('restore').iterdir())
+    run('restore-preview', 'archive', uid, 'archive/Project', 'Work', expected=1)
+    run('restore', 'archive', uid, 'archive/Project', 'Work', expected=1)
+    assert not Path('archive/Project/Work').exists()
+    guide.rename('held')
+    assert preview(1)['Work/manual'][9] != 'available'
+    run('restore', 'archive', uid, 'restore', 'Work', expected=1)
+    assert not list(Path('restore').iterdir())
+    Path('held').rename(guide)
+    Path('restore/Work').mkdir()
+    collision = Path('restore/Work/part-26')
+    collision.write_bytes(b'keep this')
+    assert preview(1)['Work/part-26'][10] == 'conflict'
+    run('restore', 'archive', uid, 'restore', 'Work', expected=1)
+    assert list(Path('restore/Work').iterdir()) == [collision]
+    assert collision.read_bytes() == b'keep this'
+    collision.unlink()
+    Path('restore/Work').rmdir()
+    run('restore', 'archive', uid, 'restore', 'Work')
+    assert set(os.listdir('restore')) == {'Work'}
+    assert len(os.listdir('restore/Work')) == 28
+    for name, data in originals.items():
+        path = Path('restore', name)
+        assert path.read_bytes() == data and path.stat().st_mode & 0o777 == 0o640
+        assert path.stat().st_mtime_ns == 1700000000000000000
+    assert ledger.read_bytes() == original and guide.read_bytes() == manual
+    assert not Path('archive/Project/manual').exists()
+    run('audit', 'archive')
+    print('Independent 28-file restore with a relocated manual, missing payload and collision passed')
+
+
 if __name__ == '__main__':
+    with tempfile.TemporaryDirectory() as work:
+        os.chdir(work)
+        restore_working_folder()
+
     with tempfile.TemporaryDirectory() as work:
         os.chdir(work)
         workflow()

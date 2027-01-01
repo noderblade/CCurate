@@ -373,3 +373,29 @@ python3 tests/desktop_jobs.py out --workspace-only
 Each generator, lookup probe and desktop process has an independent peak resident set measurement from wait4. Every 25 ms the driver samples allocated bytes for open unlinked regular files and staged catalog outputs in that worker, counting an inode once. The sample is a lower bound. It excludes anonymous memory files, the display server, other processes, closed files and spikes between observations. A worker without readable samples reports unavailable. The measurements do not give a simultaneous machine-wide high-water mark. Persistent bytes are file lengths for the ten catalogs, project including layout, and private configuration and state files. They exclude system libraries, application binaries and original source data.
 
 In a separate three-restart run on the above data, the project occupied 7,132 bytes and its private desktop state 899 bytes. Total persistent size was 1,565,888,351 bytes. The highest desktop peak was 125,384 KiB. Lookup probes peaked at 13,440 KiB. No open scratch allocation was observed during those desktop or lookup samples.
+
+### Ten catalogs of 17 million paths after desktop changes
+
+The next Linux run used ten freshly built independent catalogs, 170,000,000 current paths in total. The GTK workspace in [c74c280](https://github.com/noderblade/CCurate/commit/c74c280bd53bd82414016a47cc28094ad470a253) used bounded typed pages, deferred hidden charts and a single Explorer rebuild. This was the same partial-overlap workload as above. Tests ran under Xvfb at 1600 × 900 with Cairo. Compilation and additional tests shared the host. The five 25-tab restarts retained approval through splitting and rearrangement. The final plan and full comparison matched their initial output exactly.
+
+| Restart | Active folder ready | Folder painted | All visible groups painted | Peak desktop RSS |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1.755 s | 1.886 s | 1.888 s | 142,028 KiB |
+| 2 | 4.747 s | 5.135 s | 5.142 s | 153,012 KiB |
+| 3 | 1.768 s | 2.127 s | 2.141 s | 144,960 KiB |
+| 4 | 1.181 s | 1.256 s | 1.262 s | 141,328 KiB |
+| 5 | 1.732 s | 2.497 s | 2.590 s | 144,612 KiB |
+| Median | 1.755 s | 2.127 s | 2.141 s | 144,612 KiB |
+
+Four of five first page paints met the 3 s target. One took over 5 s. The previous five-run median was 3.686 s. Filesystem caches were uncontrolled in both runs. These are observations under varying load, with no inference about cold or warm device latency.
+
+| Independent probes | Median | p95 | p99 |
+| --- | ---: | ---: | ---: |
+| Digest hit, 800 | 4.370 ms | 16.053 ms | 29.757 ms |
+| Digest miss, 200 | 1.966 ms | 8.152 ms | 20.323 ms |
+| Path hit, 800 | 0.689 ms | 1.757 ms | 3.760 ms |
+| Path miss, 200 | 1.339 ms | 4.041 ms | 19.608 ms |
+
+All ten routing tables opened in 0.978 s. Digest lookups exceeded the 5 ms warm target at p95 under these conditions. Lookup peak RSS was 48,400 KiB. No open scratch allocation was observed during lookup or desktop sampling. The highest generator RSS was 212,064 KiB and the largest sampled scratch allocation for a generator was 2,934,226,944 bytes. The catalogs occupied 15,656,652,800 bytes, about 92.1 bytes per path on these synthetic inputs. The project occupied 7,114 bytes and private desktop state 1,227 bytes. Total persistent size was 15,656,661,141 bytes.
+
+The initial plan and full comparison took 137.35 s. The independent oracle checked 93,500,000 distinct keys including 85,000,000 exclusive keys, 45 source pairs, all multiplicity buckets, bytes and plan coverage. Separate CLI calls reached the final pages in 0.060–0.412 s and the shared locations in 0.011–0.077 s. To reproduce, use the resource check with 17,000,000 rows per catalog and five rounds. This generator creates records directly. It does not read a physical collection or measure copy throughput.

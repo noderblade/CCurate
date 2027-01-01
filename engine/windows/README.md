@@ -178,14 +178,19 @@ Path arguments use the escaped values printed by the reader. A literal percent s
 
 ### Compare live file bytes
 
-Supply a separate local drive path under **Optional live check**. Choose **Check all file bytes**, or select a recorded file and choose **Check this file's bytes**. **Cancel** stops a pending read. **Inspect first failure** opens the recorded placement when a file fails. Editing the root clears the previous result.
+Supply a separate local drive path under **Optional live check**. Choose **Check all file bytes** for the whole ledger. In a recorded folder choose **Check folder bytes** for this branch, including files beyond the visible page. Select a recorded file and choose **Check this file's bytes** for one file. **Cancel** stops a pending read. **Inspect first failure** opens the recorded placement when a file fails. Editing the root clears the previous result.
 
 ~~~powershell
 .\out\ccurate-reader.exe archive-payload offline.ccr 'Pictures/100%25.jpg' E:\Archive
 .\out\ccurate-reader.exe archive-payloads offline.ccr E:\Archive
+.\out\ccurate-reader.exe archive-payloads offline.ccr E:\Archive --folder Pictures/Chosen --details
 ~~~
 
-The active ledger under the selected folder must match the open index exactly. The reader opens current destinations one component at a time under that folder. It rejects reparse points, alternate streams, additional hard links, short aliases, changed files and names the volume cannot represent. A successful result covers the byte count and SHA-512 of each selected file at read time. It does not certify metadata, untracked files or migration completeness. See [Archive](../../docs/nextgen/Archive.md) for the full check scope.
+Pass the exact escaped folder name shown by **archive-list**. The reader checks files under the current mapping, including renamed outputs. An implicit folder such as **Pictures** can be checked even without its own placement. A partial name, a file in place of a folder or a folder with no recorded files fails. A successful folder check says nothing about files elsewhere in the archive.
+
+**--details** appends a tab-separated **file** row for each selected placement with the outcome, expected bytes and escaped output path. The reader retains one byte per ledger placement for this report, and publishes results only after rechecking the root and ledgers. **matched** confirms a full read with the recorded length and, for nonempty content, the recorded digest. **pending** lacks a completed placement. **unavailable** means the file could not be opened safely. **length** indicates a size mismatch before reading. **unreadable** means the read or digest operation failed. **different** means the data read disagrees with the record. **replaced** means the name or file could no longer be confirmed after opening. Any failure returns a nonzero exit code. The report is specific to this run and does not update a verification schedule.
+
+The active ledger under the selected folder must match the open index exactly. The reader opens current destinations one component at a time under that folder. It rejects reparse points, alternate streams, additional hard links, short aliases, changed files and names the volume cannot represent. A successful result covers the byte count of each selected file and SHA-512 for nonempty files at read time. It does not certify metadata, untracked files or migration completeness. See [Archive](../../docs/nextgen/Archive.md) for the full check scope.
 
 ### Reconcile the saved plan with an archive
 

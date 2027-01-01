@@ -27,8 +27,12 @@ typedef int (*cc_live_member)(void *context, const char *path, enum cc_kind kind
 int cc_archive_inventory(const struct cc_book *book, const char *root, cc_live_member visit,
                          void *context, struct cc_error *err);
 int cc_archive_reconcile(const struct cc_book *book, int n, char **args, struct cc_error *err);
-int cc_read_payloads(const struct cc_book *book, const char *path, const char *root,
-                     struct cc_error *err);
+struct cc_payload_scope {
+    const char *file, *folder;
+    bool details;
+};
+int cc_read_payloads(const struct cc_book *book, const char *root,
+                     const struct cc_payload_scope *scope, struct cc_error *err);
 int cc_read_archive(const char *file, const char *publication, const char *op, int n,
                     char **args, struct cc_error *err);
 int cc_read_project(const char *file, const char *publication, const char *op, int n,

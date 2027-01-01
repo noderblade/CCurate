@@ -42,6 +42,62 @@ static void reader_click(struct catalog_view *v, const char *text)
     wait_reader(v);
 }
 
+static void open_reader_folder(struct catalog_view *v, const char *name)
+{
+    GtkWidget *folder = find_control(v->table, name, TRUE);
+    g_assert_nonnull(folder);
+    GtkWidget *open = find_control(gtk_widget_get_parent(folder), "Open folder", TRUE);
+    g_assert_nonnull(open);
+    g_signal_emit_by_name(open, "clicked");
+    wait_reader(v);
+}
+
+static void check_folder_payloads(struct catalog_view *v, const char *chosen)
+{
+    /* The fixture moved photo-299 to renamed-photo. Supply the rest of the
+     * folder so only placements outside it fail the full archive check. */
+    g_autoptr(GPtrArray) written = g_ptr_array_new_with_free_func(g_free);
+    for (int i = 0; i < 299; ++i) {
+        g_autofree char *leaf = g_strdup_printf("photo-%03d", i);
+        g_autofree char *bytes = g_strdup_printf("%d", i);
+        char *path = g_build_filename(chosen, leaf, NULL);
+        g_ptr_array_add(written, path);
+        g_assert_true(g_file_set_contents(path, bytes, -1, NULL));
+    }
+
+    reader_click(v, "Archive index");
+    g_assert_null(find_control(v->body, "Check folder bytes", TRUE));
+    open_reader_folder(v, "Blank");
+    g_assert_null(find_control(v->body, "Check folder bytes", TRUE));
+    reader_click(v, "Up");
+    reader_click(v, "Pictures");
+    open_reader_folder(v, "Chosen");
+    reader_click(v, "Next");
+    reader_click(v, "photo-125");
+    reader_click(v, "Check folder bytes");
+    g_assert_cmpuint(v->offset, ==, 100);
+    g_assert_nonnull(find_control(v->payload_result, "Last byte check", FALSE));
+    g_assert_nonnull(find_control(v->payload_result, "Pictures/Chosen", FALSE));
+    g_assert_nonnull(find_control(v->payload_result, "300", FALSE));
+    g_assert_null(find_control(v->payload_result, "Entire archive", FALSE));
+
+    reader_click(v, "Check all file bytes");
+    g_assert_nonnull(find_control(v->payload_result, "Entire archive", FALSE));
+    g_assert_nonnull(find_control(v->payload_result, "3", FALSE));
+    g_assert_null(find_control(v->payload_result, "Pictures/Chosen", FALSE));
+    reader_click(v, "Up");
+    reader_click(v, "Check folder bytes");
+    g_assert_nonnull(find_control(v->payload_result, "Last byte check needs attention", FALSE));
+    g_assert_nonnull(find_control(v->payload_result, "Pictures", FALSE));
+    g_assert_nonnull(find_control(v->payload_result, "300", FALSE));
+    g_assert_nonnull(find_control(v->payload_result, "1", FALSE));
+    reader_click(v, "Inspect first failure");
+    g_assert_cmpstr(v->item, ==, "Pictures/100%25.jpg");
+    g_assert_nonnull(find_control(v->properties, "Pictures/100%.jpg", FALSE));
+    for (guint i = 0; i < written->len; ++i)
+        g_assert_cmpint(g_remove(written->pdata[i]), ==, 0);
+}
+
 static void check_live_payload(struct catalog_view *v, const char *ledger)
 {
     reader_click(v, "Check this file's bytes");
@@ -73,6 +129,8 @@ static void check_live_payload(struct catalog_view *v, const char *ledger)
     g_assert_nonnull(find_control(v->payload_result, "303", FALSE));
     reader_click(v, "Inspect first failure");
     g_assert_nonnull(find_control(v->properties, "Recorded archive placement", FALSE));
+    g_assert_true(g_file_set_contents(item, "299", 3, NULL));
+    check_folder_payloads(v, chosen);
     reader_click(v, "Recheck plan bytes");
     g_assert_nonnull(find_control(v->table, "Live comparison", FALSE));
     g_assert_nonnull(find_control(v->properties, "Live bytes and names only. Metadata not checked.", FALSE));
@@ -405,12 +463,7 @@ int main(int argc, char **argv)
     reader_click(v, "Open catalog");
     reader_click(v, "Linux-%FF-%09-%0A-%25");
     g_assert_nonnull(find_control(v->properties, "Linux-%FF-%09-%0A-%25", FALSE));
-    GtkWidget *dir = find_control(v->table, "dir", TRUE);
-    g_assert_nonnull(dir);
-    GtkWidget *open = find_control(gtk_widget_get_parent(dir), "Open folder", TRUE);
-    g_assert_nonnull(open);
-    g_signal_emit_by_name(open, "clicked");
-    wait_reader(v);
+    open_reader_folder(v, "dir");
     reader_click(v, "Next");
     reader_click(v, "photo-125");
     g_assert_nonnull(find_control(v->properties, "dir/photo-125", FALSE));
@@ -437,18 +490,14 @@ int main(int argc, char **argv)
     g_assert_nonnull(find_control(v->table, "Pictures/100%.jpg", TRUE));
     reader_click(v, "Virtual output");
     reader_click(v, "Pictures");
+    g_assert_null(find_control(v->body, "Check folder bytes", TRUE));
     reader_click(v, "100%.jpg");
     g_assert_nonnull(find_control(v->properties, "Family/Żaba:2026.jpg", FALSE));
     reader_click(v, "Recorded originals");
     g_assert_nonnull(find_control(v->table, "Alias.bin", FALSE));
     g_assert_nonnull(find_control(v->table, "other", FALSE));
     reader_click(v, "Back to folder");
-    GtkWidget *chosen = find_control(v->table, "Chosen", TRUE);
-    g_assert_nonnull(chosen);
-    open = find_control(gtk_widget_get_parent(chosen), "Open folder", TRUE);
-    g_assert_nonnull(open);
-    g_signal_emit_by_name(open, "clicked");
-    wait_reader(v);
+    open_reader_folder(v, "Chosen");
     reader_click(v, "Next");
     reader_click(v, "photo-125");
     g_assert_nonnull(find_control(v->properties, "Pictures/Chosen/photo-125", FALSE));
@@ -485,6 +534,8 @@ int main(int argc, char **argv)
     g_assert_nonnull(find_control(v->properties, "Recorded archive placement", FALSE));
     reader_click(v, "Archive index");
     reader_click(v, "Pictures");
+    reader_click(v, "Check folder bytes");
+    g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(v->status)), "archive root first"));
     reader_click(v, "100%.jpg");
     g_assert_nonnull(find_control(v->properties, "Recorded archive placement", FALSE));
     g_assert_nonnull(find_control(v->properties, "SHA-512", FALSE));
@@ -497,6 +548,7 @@ int main(int argc, char **argv)
     g_assert_nonnull(find_control(v->table, "Pictures/Chosen/renamed-photo", FALSE));
     gtk_editable_set_text(GTK_EDITABLE(v->term), "renamed-photo");
     reader_click(v, "Find paths");
+    g_assert_null(find_control(v->body, "Check folder bytes", TRUE));
     reader_click(v, "Pictures/Chosen/renamed-photo");
     check_live_payload(v, ledger);
     reader_click(v, "Repeated files");

@@ -154,6 +154,7 @@ static void incomplete_links(struct page *p)
 struct mapping_pages {
     struct page *owner;
     GArray *offsets;
+    FILE *restore;
     guint64 count;
     guint index;
     GtkWidget *text, *scope, *previous, *next;
@@ -163,13 +164,16 @@ static void free_pages(gpointer data)
 {
     struct mapping_pages *pages = data;
     g_array_unref(pages->offsets);
+    if (pages->restore)
+        fclose(pages->restore);
     g_free(pages);
 }
 
 static gboolean show_mappings(struct mapping_pages *pages, guint index)
 {
     enum { batch = 25 };
-    FILE *stream = g_object_get_data(G_OBJECT(pages->owner->box), "management-links");
+    FILE *stream = pages->restore ? pages->restore
+                                  : g_object_get_data(G_OBJECT(pages->owner->box), "management-links");
     guint64 start = (guint64)index * batch;
     guint64 end = MIN(start + batch, pages->count);
     if (!stream || index >= pages->offsets->len || start >= end ||
@@ -183,12 +187,25 @@ static gboolean show_mappings(struct mapping_pages *pages, guint index)
         if (n <= 0 || line[n - 1] != '\n')
             return FALSE;
         line[n - 1] = 0;
-        g_auto(GStrv) entry = fields(line, 4);
-        if (!entry || strcmp(entry[0], "link"))
+        g_auto(GStrv) entry = fields(line, pages->restore ? 12 : 4);
+        if (!entry || strcmp(entry[0], pages->restore ? "restore-path" : "link"))
             return FALSE;
         g_autofree char *path = cc_display_path(entry[2]);
         g_autofree char *target = cc_display_path(entry[3]);
-        g_string_append_printf(text, "%s    %s → %s\n", entry[1], path, target);
+        if (pages->restore) {
+            gint64 ns = g_ascii_strtoll(entry[8], NULL, 10);
+            gint64 seconds = ns / 1000000000 - (ns % 1000000000 < 0);
+            g_autoptr(GDateTime) time = g_date_time_new_from_unix_local(seconds);
+            g_autofree char *date = g_date_time_format(time, "%Y-%m-%d %H:%M:%S %z");
+            g_string_append_printf(text,
+                "%s    %s → %s    /    %s bytes\n"
+                "    Mode %s    UID %s    GID %s    Modified %s (%s ns)\n"
+                "    Archive %s    Destination %s    Metadata %s\n",
+                entry[1], target, path, entry[4], entry[5], entry[6], entry[7], date, entry[8],
+                entry[9], entry[10], entry[11]);
+        } else {
+            g_string_append_printf(text, "%s    %s → %s\n", entry[1], path, target);
+        }
     }
     off_t next = ftello(stream);
     if (next < 0 || ferror(stream))
@@ -213,8 +230,42 @@ static void page_mappings(GtkWidget *button, gpointer data)
 {
     struct mapping_pages *pages = data;
     guint index = button == pages->next ? pages->index + 1 : pages->index - 1;
-    if (!show_mappings(pages, index))
+    if (show_mappings(pages, index))
+        return;
+    if (pages->restore) {
+        GObject *obj = G_OBJECT(pages->owner->box);
+        GtkWidget *report = g_object_get_data(obj, "report");
+        g_object_set_data(obj, "checked-target", NULL);
+        clear_box(report);
+        caption(report, "gold", "Cannot read the restore preview. Check the destination again.");
+    } else {
         incomplete_links(pages->owner);
+    }
+}
+
+static gboolean mapping_pages_new(struct page *p, GtkWidget *panel, GtkWidget *body,
+                                  guint64 count, FILE *restore)
+{
+    struct mapping_pages *pages = g_new0(struct mapping_pages, 1);
+    g_object_set_data_full(G_OBJECT(panel), "mapping-pages", pages, free_pages);
+    pages->owner = p;
+    pages->restore = restore;
+    pages->count = count;
+    pages->offsets = g_array_new(FALSE, FALSE, sizeof(off_t));
+    off_t start = 0;
+    g_array_append_val(pages->offsets, start);
+    caption(body, "small", "%s", restore ? "RESTORE PATHS    /    ARCHIVE → ORIGINAL"
+                                          : "AFFECTED ORIGINALS    /    SOURCE AND ARCHIVE PATH");
+    pages->text = caption(body, "mono", "%s", "");
+    gtk_label_set_selectable(GTK_LABEL(pages->text), TRUE);
+    gtk_label_set_ellipsize(GTK_LABEL(pages->text), PANGO_ELLIPSIZE_NONE);
+    GtkWidget *nav = row(panel, 6);
+    pages->scope = stretch(caption(nav, "sub", "%s", ""));
+    pages->previous = action(nav, restore ? "Previous restore paths" : "Previous originals",
+                             "border", G_CALLBACK(page_mappings), pages);
+    pages->next = action(nav, restore ? "Next restore paths" : "Next originals",
+                         "border", G_CALLBACK(page_mappings), pages);
+    return show_mappings(pages, 0);
 }
 
 static gboolean mapping_list(struct page *p, GtkWidget *panel, GtkWidget *body, char **lines)
@@ -230,20 +281,24 @@ static gboolean mapping_list(struct page *p, GtkWidget *panel, GtkWidget *body, 
         g_object_set_data(G_OBJECT(p->box), "management-links", NULL);
         return !strcmp(lines[1], "recovery\tuntracked");
     }
-    struct mapping_pages *pages = g_new0(struct mapping_pages, 1);
-    g_object_set_data_full(G_OBJECT(panel), "mapping-pages", pages, free_pages);
-    pages->owner = p;
-    pages->count = count;
-    pages->offsets = g_array_new(FALSE, FALSE, sizeof(off_t));
-    off_t start = 0;
-    g_array_append_val(pages->offsets, start);
-    caption(body, "small", "AFFECTED ORIGINALS    /    SOURCE AND ARCHIVE PATH");
-    pages->text = caption(body, "mono", "%s", "");
-    GtkWidget *nav = row(panel, 6);
-    pages->scope = stretch(caption(nav, "sub", "%s", ""));
-    pages->previous = action(nav, "Previous originals", "border", G_CALLBACK(page_mappings), pages);
-    pages->next = action(nav, "Next originals", "border", G_CALLBACK(page_mappings), pages);
-    return show_mappings(pages, 0);
+    return mapping_pages_new(p, panel, body, count, NULL);
+}
+
+gboolean cc_restore_mappings(struct page *p, GtkWidget *box, guint64 count)
+{
+    FILE *stream = g_object_steal_data(G_OBJECT(p->box), "restore-paths");
+    if (!stream)
+        return FALSE;
+    GtkWidget *expander = put(box, gtk_expander_new("Review restore paths and metadata"), NULL);
+    GtkWidget *panel = column(NULL, 6);
+    gtk_expander_set_child(GTK_EXPANDER(expander), panel);
+    GtkWidget *frame = put(panel, gtk_scrolled_window_new(), NULL);
+    gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(frame), 120);
+    gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(frame), 230);
+    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(frame), TRUE);
+    GtkWidget *body = column(NULL, 6);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(frame), body);
+    return mapping_pages_new(p, panel, body, count, stream);
 }
 #endif
 

@@ -260,7 +260,8 @@ void cc_job_attention(struct page *p)
         const char *partial = g_strv_length(s) > partial_metadata ? s[partial_metadata] : "0";
         gboolean missing = !g_strcmp0(s[field_count], "missing");
         gboolean stale = !g_strcmp0(s[field_count], "changed");
-        if (!missing && !stale && !binding_conflict(s) &&
+        gboolean needs_scan = g_strv_length(s) > scan_timestamp && !strcmp(s[scan_timestamp], "0");
+        if (!missing && !stale && !needs_scan && !binding_conflict(s) &&
             !strcmp(s[pending], "0") && !strcmp(partial, "0")) {
             continue;
         }
@@ -270,6 +271,8 @@ void cc_job_attention(struct page *p)
             caption(line, "gold", "%s", missing ? "Locate the missing catalog"
                                        : stale ? "Review the changed catalog"
                                                  : "Reconnect the expected source");
+        } else if (needs_scan) {
+            caption(line, "gold", "Scan required");
         } else {
             caption(line, "gold", "%s unverified files    /    %s incomplete metadata records",
                     s[pending], partial);
@@ -545,9 +548,12 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
             g_object_set_data_full(widget, "exposure", g_steal_pointer(&op->exposure),
                                    release_inventory);
         }
-        if (p && current && op->links && !op->error)
-            g_object_set_data_full(widget, "management-links", g_steal_pointer(&op->links),
-                                   release_inventory);
+        if (p && current && op->links && !atomic_load(&op->cancelled)) {
+            gboolean restore = !strcmp(op->args[1], "restore-check");
+            if (restore || !op->error)
+                g_object_set_data_full(widget, restore ? "restore-paths" : "management-links",
+                                       g_steal_pointer(&op->links), release_inventory);
+        }
         if (p && current && op->inventory)
             g_object_set_data_full(G_OBJECT(p->box), "inventory", g_steal_pointer(&op->inventory),
                                    release_inventory);
@@ -661,6 +667,8 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
             out = open_memstream(&buffer, &length);
         gboolean links = !strcmp(op->args[1], "archive-manage") &&
                          g_strv_length(op->args) > 4 && g_str_has_prefix(op->args[4], "review-");
+        if (!strcmp(op->args[1], "restore-check"))
+            links = TRUE;
         if (out && ((links && !(op->links = tmpfile())) ||
                     (!strcmp(op->args[1], "exposure") && !(op->exposure = tmpfile())))) {
             fclose(out);

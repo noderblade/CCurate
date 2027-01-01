@@ -46,7 +46,7 @@ static const char help[] =
     "ccurate-reader archive-repeats|archive-sources|archive-events LEDGER [OFFSET LIMIT]\n"
     "ccurate-reader archive-show LEDGER DESTINATION\n"
     "ccurate-reader archive-payload LEDGER DESTINATION ARCHIVE_ROOT\n"
-    "ccurate-reader archive-payloads LEDGER ARCHIVE_ROOT\n"
+    "ccurate-reader archive-payloads LEDGER ARCHIVE_ROOT [--folder DIRECTORY] [--details]\n"
     "ccurate-reader archive-reconcile LEDGER PROJECT [--project-publication TOKEN] "
     "[--live ARCHIVE_ROOT] [--all] [OFFSET LIMIT]\n"
     "ccurate-reader archive-origins LEDGER DESTINATION [OFFSET LIMIT]\n"

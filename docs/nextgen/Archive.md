@@ -145,6 +145,7 @@ Suppose the archive stores a single output under **Photos/Summer**, with two ori
 ~~~sh
 ccurate audit TARGET Photos/Summer
 ccurate restore-check TARGET SOURCE_UUID NEW_ROOT Camera/2016
+ccurate restore-preview TARGET SOURCE_UUID NEW_ROOT Camera/2016
 ccurate restore TARGET SOURCE_UUID NEW_ROOT Camera/2016
 ~~~
 
@@ -154,7 +155,11 @@ The complete ledger is still validated. Only selected payloads are read. A scope
 
 The restore preview counts original files, folders, empty files, total payload bytes, unavailable archive items, destination conflicts, unsupported metadata, paths with recorded-only attributes or local ownership and the number of examples shown. The CLI reports those fields in order after `restore-summary`. Up to 32 `restore-issue` rows identify the reason, original path and archive path. A single missing archive file can affect several original names. An original can have several problems. Existing names, unavailable data or unsupported metadata block the entire selection before writing.
 
-**Cancel check** stops a pending destination or restore review and discards any confirmation. **Check restore** keeps the checked working directory open until confirmation or cancellation. **Write original paths** verifies the directory, original source, scope and archive ledger again. For a CLI check that returns a `review` row, append `--review TOKEN` to the corresponding `restore` command for the same selection. The token requires a high-resolution creation time. Direct CLI restore remains available without a token and checks the current locations before writing. It cannot detect a change since a previous command.
+Expand **Review restore paths and metadata** to inspect every mapping from the archive to the working folder, including originals whose content is filed elsewhere. Pages contain up to 25 paths. Moving between pages reads a private temporary file and does not start another check. Each path includes logical bytes, mode, owner and group IDs, modification time, archive availability, name conflicts and metadata support. A blocked review can still show the full list. A failed read of the list invalidates confirmation.
+
+The equivalent CLI command `restore-preview` adds a tab-separated `restore-path` row for each original. Fields after the tag are kind, escaped original path, escaped archive path, bytes, octal mode, numeric UID, numeric GID, Unix modification time in nanoseconds, archive availability, destination status and metadata status. Require the final `restore-summary` and check the exit code. The program can report paths before discovering a blocker. Neither review command restores any files.
+
+**Cancel check** stops a pending destination or restore review and discards any confirmation. **Check restore** keeps the checked working directory open until confirmation or cancellation. Editing the source UUID, original scope or working directory discards a pending or completed review immediately. Returning to the earlier value requires another check. **Write original paths** verifies the directory, original source, scope and archive ledger again. For a CLI check that returns a `review` row, append `--review TOKEN` to the corresponding `restore` command for the same selection. The token requires a high-resolution creation time. Direct CLI restore remains available without a token and checks the current locations before writing. It cannot detect a change since a previous command.
 
 After interruption, inspect all published files and private directories before trying again. A new restore refuses to overwrite a previously restored path. Select a fresh working folder for a complete retry or select individual missing names. A replacement directory cannot inherit the original folder's metadata during finalization.
 
@@ -215,12 +220,15 @@ Use the publication value from **archive-info** with **ccurate-reader --publicat
 
 ## Compare live file bytes in the portable reader
 
-Open a portable index, enter an absolute path under **Optional live check** and select **Check all file bytes**. For one file, open its recorded placement and select **Check this file's bytes**. The first failing name links back to its ledger details. **Cancel** stops the read. A changed root clears the displayed results.
+Open a portable index, enter an absolute path under **Optional live check** and select **Check all file bytes**. Inside a recorded folder, select **Check folder bytes** for its entire subtree, including files beyond the visible page. This excludes siblings with a similar name. For one file, open its recorded placement and select **Check this file's bytes**. The first failing name links back to its ledger details. **Cancel** stops the read. A changed root clears the displayed results.
 
 ~~~powershell
 ccurate-reader archive-payload offline.ccr 'Pictures/100%25.jpg' E:\Archive
 ccurate-reader archive-payloads offline.ccr E:\Archive
+ccurate-reader archive-payloads offline.ccr E:\Archive --folder Pictures/Chosen --details
 ~~~
+
+The folder argument takes the escaped archive path. Add **--details** to the multi-file command to list each outcome, expected bytes and escaped current path as a tab-separated **file** row.
 
 Both commands first compare the active <code>.ccurate/archive.ccr</code> with the open publication byte for byte. An unchecked import, a different revision or a missing ledger cannot authorize the read. The check uses each current destination relative to the selected root. A file must be complete, regular, unlinked to other names and on the same volume. A link, reparse point or inaccessible name fails the check. Windows requires a local drive-letter path and exact long names.
 

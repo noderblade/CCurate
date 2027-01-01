@@ -170,6 +170,7 @@ static const char *const help[] = {
     "  Keep audit state outside all source and destination trees. Run checks explicitly.\n",
     "ccurate export TARGET [jsonl|csv|html]\n",
     "ccurate restore-check TARGET UUID NEW_ROOT [SUBTREE]\n",
+    "ccurate restore-preview TARGET UUID NEW_ROOT [SUBTREE]\n",
     "ccurate restore TARGET UUID NEW_ROOT [SUBTREE] [--review TOKEN]\n",
     NULL,
 };
@@ -220,6 +221,10 @@ static int command_help(const char *name, struct cc_error *err)
               "A scan interrupts the analysis. Review the same scope before resuming.\n", stdout);
     } else if (!strcmp(name, "remove") || !strcmp(name, "move") || !strcmp(name, "add")) {
         fputs("\nChanges the virtual output. Review impact before editing an approved plan.\n",
+              stdout);
+    } else if (!strcmp(name, "restore-preview")) {
+        fputs("\nList every original and archive path, size, mode, owner, modification time and "
+              "check result. A complete preview ends with a summary. No paths are written.\n",
               stdout);
     } else if (!strcmp(name, "restore-check") || !strcmp(name, "restore")) {
         fputs("\nRestore-check previews original names. Restore writes into a separate new root.\n",
@@ -282,6 +287,12 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
         return cc_fail(err, "Cannot launch media helper");
     }
     struct cc_job job = {.output = stdout, .review_token = ""};
+    if (!strcmp(argv[1], "restore-preview")) {
+        if (argc != 5 && argc != 6)
+            return cc_fail(err, "Expected TARGET UUID NEW_ROOT [SUBTREE]");
+        argv[1] = "restore-check";
+        job.links = stdout;
+    }
     if (!strcmp(argv[1], "restore") && (argc == 7 || argc == 8) &&
         !strcmp(argv[argc - 2], "--review")) {
         if (strlen(argv[argc - 1]) != 64)

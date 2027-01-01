@@ -1221,6 +1221,8 @@ static void source_attention(struct desk *d)
     guint count = 0;
     for (guint i = 0; i < d->sources->len; ++i) {
         char **s = g_ptr_array_index(d->sources, i);
+        guint n = g_strv_length(s);
+        const char *partial = n > partial_metadata ? s[partial_metadata] : "0";
         const char *reason = NULL;
         if (s[field_count] && !strcmp(s[field_count], "missing")) {
             reason = "Locate catalog";
@@ -1228,10 +1230,12 @@ static void source_attention(struct desk *d)
             reason = "Check mount";
         } else if (s[field_count] && !strcmp(s[field_count], "changed")) {
             reason = "Catalog changed";
-        } else if (g_strv_length(s) > scan_timestamp && !strcmp(s[scan_timestamp], "0")) {
+        } else if (n > scan_timestamp && !strcmp(s[scan_timestamp], "0")) {
             reason = "Scan required";
         } else if (strcmp(s[pending], "0")) {
             reason = "Retry files";
+        } else if (strcmp(partial, "0")) {
+            reason = "Review metadata";
         }
         if (!reason) {
             continue;
@@ -1244,6 +1248,10 @@ static void source_attention(struct desk *d)
         if (strcmp(s[pending], "0")) {
             caption(list, "gold", "%s unverified files%s", s[pending],
                     *s[root] ? "" : "    /    Offline");
+        }
+        if (strcmp(partial, "0")) {
+            caption(list, "gold", "%s incomplete metadata records%s", partial,
+                    *s[root] || strcmp(s[pending], "0") ? "" : "    /    Offline");
         }
     }
     GtkWidget *popover = gtk_popover_new();

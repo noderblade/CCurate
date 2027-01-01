@@ -14,7 +14,9 @@ Choose **File** to return Home. Use **Reopen project** for the last project or c
 - **Open catalog** links a nextgen catalog in a new project file you choose. Files opens offline. To use an existing project instead, choose **Add source** there.
 - **Open archive** accepts an archive root without a project. Verify the archive database, inspect recorded outputs or choose a separate restoration folder. Opening the archive leaves the last project available from Home.
 
-The **Attention** menu in the status bar lists missing or changed catalogs, conflicting mounts, scopes awaiting a scan and unverified files. Open a row to resolve it in the source's Scan tab.
+The **Attention** menu in the status bar lists missing or changed catalogs, conflicting mounts, scopes awaiting a scan, unverified files and incomplete metadata. The last two figures count separate issues that can affect the same path. Open a row to inspect paths and reasons in **Scan**. **Jobs** also links to the affected source, including when a removed exclusion requires a new scan.
+
+Press **Ctrl+L** to open Activity. Scrolling down pauses the visible records. Filtering or refreshing Jobs preserves that snapshot while new messages continue to reach the log. Press **Ctrl+Shift+End** to follow the latest messages. If the private log becomes unavailable, a warning appears even while paused. Check the indicated directory and disk space, then reopen the project to resume saving new messages. Messages recorded only in memory will be lost on close.
 
 ## Arrange views around your work
 
