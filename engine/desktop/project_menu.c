@@ -102,7 +102,7 @@ gboolean cc_notes_pending(struct desk *d)
         return FALSE;
     }
     gtk_label_set_text(GTK_LABEL(p->summary), "Save the notes or reload to discard changes.");
-    gtk_popover_popup(GTK_POPOVER(d->project_menu));
+    cc_toolbar_popup(g_object_get_data(G_OBJECT(d->window), "tool-project"));
     return TRUE;
 }
 

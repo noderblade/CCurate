@@ -12,6 +12,19 @@ First launch opens **Home**. Create a named project, open an existing one or ins
 
 The focused view owns its commands. Show the project name, focused tab, short source label, readable name, view type and path. Highlight the matching tree node. Keep the scope of any comparison visible. Text editors keep normal editing keys. Escape closes an open control first. Escape cannot cancel a hidden job.
 
+## Customize keyboard shortcuts
+
+![Recording and resetting GTK keyboard shortcuts](images/shortcuts-gtk.png)
+
+Open **Appearance → Shortcuts** or type `shortcuts` in the command palette. Search by command name, category, current binding or original shortcut. The list includes workspace, tab, layout, Files, source, inspection, output, activity, archive and Home actions. You can also assign keys to commands that start unbound, such as **Compare sources** and **Capacity Planner**.
+
+1. Select the command and choose **Record shortcut**. Press the combination once. Escape cancels recording without discarding other changes.
+2. Use a function key, a combination with Ctrl or Alt, or the supported single keys `Tab`, `Insert`, `/` and `*`. Shift can modify a combination or function key. Escape stays available for dismissal. The desktop environment can intercept its own shortcuts before CCurate receives them.
+3. If another action uses that combination, the editor identifies it and preserves both bindings. **Clear** the first binding before assigning it elsewhere. **Reset** restores the selected built-in binding. **Reset all shortcuts** restores the complete built-in map.
+4. Preview the changes in other tabs. **Apply** keeps them. **Cancel** or closing the Appearance tab restores the accepted bindings. Saving the workspace during preview keeps the accepted configuration. Appearance export includes the preview, and import checks for unknown actions, duplicate assignments and invalid combinations before applying any changes.
+
+The keys shown below describe the built-in layout or, in the historical appendix, the original commands. **Actions** and **Help** show current bindings. A shortcut retains its context when moved. For example, the default `Ctrl+S` sorts a folder and saves the workspace in other views. Moving it changes both uses. The dedicated **Save workspace** command has its own binding. A recorded key never bypasses a review, confirmation or source check. Text fields retain editing keys such as Select all, Cut, Copy and Paste.
+
 ## New project controls
 
 | Control | Expected result |

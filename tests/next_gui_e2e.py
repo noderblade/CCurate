@@ -45,8 +45,9 @@ def workspace(engine, project):
 def exercise_layouts(engine, project):
     plan = command(engine, "plan", project)
     position = workspace(engine, project)["group0"].getint("pos")
-    command("xdotool", "mousemove", "321", "180", "mousedown", "1", "sleep", "0.2",
-            "mousemove", "373", "180", "sleep", "0.2", "mousemove", "411", "180",
+    grip = position + 51
+    command("xdotool", "mousemove", str(grip), "180", "mousedown", "1", "sleep", "0.2",
+            "mousemove", str(grip + 52), "180", "sleep", "0.2", "mousemove", str(grip + 90), "180",
             "sleep", "0.2", "mouseup", "1")
     key("ctrl+alt+s")
     wait_for(lambda: workspace(engine, project)["group0"].getint("pos") > position)
@@ -201,7 +202,7 @@ def exercise_group_lock(engine, project):
     assert command(engine, "plan", project) == plan
 
 
-def exercise_folder(engine, project):
+def exercise_folder(engine, project, split):
     plan = command(engine, "plan", project)
     key("slash")
     command("xdotool", "type", "--delay", "60", "story")
@@ -211,7 +212,7 @@ def exercise_folder(engine, project):
     # Wait for the worker to replace the original three rows and GTK to lay
     # out the filtered row before addressing its checkbox by screen position.
     time.sleep(0.65)
-    click(349, 199)
+    click(split + 79, 199)
     key("ctrl+alt+s")
     def saved_story():
         tab = workspace(engine, project)["tab0.1"]
@@ -684,12 +685,17 @@ def exercise(root, bin_dir):
     proc = subprocess.Popen([gui, project], env=env)
     try:
         focus_app(proc)
-        click(400, 642)
-        click(400, 642)
+        # Locate the content area from the saved Explorer split. The rail
+        # and divider occupy the same space for every Explorer width.
+        key("ctrl+alt+s")
+        wait_for(lambda: workspace(engine, project).has_option("group0", "pos"))
+        split = workspace(engine, project)["group0"].getint("pos")
+        click(split + 130, 642)
+        click(split + 130, 642)
         key("ctrl+alt+s")
         wait_for(lambda: workspace(engine, project).get("tab0.1", "id", fallback="") == source_id)
         for y in [199, 228, 257]:
-            click(349, y)
+            click(split + 79, y)
         key("ctrl+alt+s")
         def all_marked():
             paths = base64.b64decode(workspace(engine, project)["tab0.1"].get("marks", ""))
@@ -717,13 +723,13 @@ def exercise(root, bin_dir):
         assert state["group0"].getint("active") == 1
         if "--layouts" in sys.argv[2:]:
             time.sleep(0.6)
-            exercise_folder(engine, project)
+            exercise_folder(engine, project, split)
             proc.terminate()
             proc.wait(timeout=5)
             proc = subprocess.Popen([gui, project], env=env)
             focus_app(proc)
             # One toggle clears the single mark only if the tab actually restored it.
-            click(349, 199)
+            click(split + 79, 199)
             key("ctrl+alt+s")
             wait_for(lambda: "marks" not in workspace(engine, project)["tab0.1"])
             assert workspace(engine, project)["tab0.1"].get("filter") == "story"

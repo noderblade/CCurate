@@ -87,7 +87,12 @@ The project file now uses [CCPROJ revision 3](engine/project/FORMAT.md). Start a
 
 ## Appearance and text
 
-Open **Appearance** with **Ctrl+,**. Preview ten palettes, accent colors, panel borders, divider width, alternating rows, spacing and text scale. **Apply** accepts the preview. On Home this sets local defaults for new projects. In a project it changes the saved workspace. **Cancel** or closing the tab discards the preview. **Browse fonts** or F5 loads installed monospace styles in the background. Typing in the filter starts the same lookup. Ctrl+Alt+F opens the font filter directly. Use Previous or Next to move through pages, the arrow keys to preview and Escape to discard the preview.
+Open **Appearance** with **Ctrl+,**. Changes preview immediately. **Apply** saves local defaults for new workspaces from Home, or saves the open project's preferences. **Cancel**, Escape or closing the tab discards the preview.
+
+- **General** sets [text and icon sizes](docs/nextgen/Workspace.md#text-sizes-and-icons). Set the interface, Explorer and file lists independently, then adjust text zoom (50–400%) and icon scale (50–250%). Toggle file type icons, panel borders, row stripes and compact spacing. **Browse fonts** or F5 loads installed monospace styles in the background.
+- **Toolbar** controls the [integrated title bar](docs/nextgen/Workspace.md#toolbar-and-title-bar), button labels and command order. Unpinned commands stay available under **More**.
+- **Shortcuts** lets you [record or clear key combinations](docs/nextgen/Actions.md#customize-keyboard-shortcuts) and identifies conflicts.
+- **Theme editor** builds a custom palette from one of ten presets and checks contrast. **Import & export** [moves preferences between workspaces](docs/nextgen/Themes.md) without copying project data.
 
 ## Working in Files
 

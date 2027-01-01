@@ -77,13 +77,35 @@ Click **Appearance** or press `Ctrl+,` to open a settings tab. Opening it again 
 - **Colors and layout** offers ten themes. Use the theme's accent or choose Blue, Deep red, Teal or Amber. Adjust **Divider width** from 8 to 20 pixels (default 12). Turn on stronger panel borders, alternating file rows or compact spacing independently. The sample rows show how the colors work together.
 - **Text and fonts** offers text scale and a searchable typeface picker. It starts with the built-in choices and the active family. Use **Browse fonts**, press `F5` or type in the filter to load installed monospace styles in the background. **Previous** and **Next** page through 24 results at a time. `Ctrl+U` clears the filter. Arrow keys preview a face. Double-clicking a face applies the entire preview.
 
+Use **Toolbar** to arrange commands, **Shortcuts** to [remap the keyboard](Actions.md#customize-keyboard-shortcuts) and **Theme editor** to [create a palette](Themes.md). **Import & export** transfers the complete preview, including keyboard and toolbar settings, in a separate file.
+
 From Home or a standalone archive, **Apply** saves defaults for Home and new projects in the local configuration directory (`$XDG_CONFIG_HOME/ccurate/appearance.ini` on Linux, normally `~/.config/ccurate/appearance.ini`). Within a project, accepted changes travel with its saved workspace. **Restore defaults** previews the local defaults in a project and factory settings on Home or in a standalone archive.
 
 Choose **Monospace** for the system default. The packaged desktop includes the Roboto Mono subset and its OFL license. On Linux the application registers the font with Fontconfig for its own process. Other hosts use the font map when supported. A missing named family falls back to Roboto Mono when available, then to the system monospace family. The bundled subset does not cover every script.
 
-Use **Ctrl++** or **Ctrl+−** to adjust the text from 50% to 400%. **Ctrl+0** resets it to 100%. Files and Find keep their column widths in units at 100%. Zooming changes the displayed width, including in inactive tabs. It leaves the stored proportions, current query, focus and marks intact. Drag a column edge or double-click to fit the visible rows at the current scale.
+### Text sizes and icons
+
+In **Text and fonts**, set **Interface**, **Explorer** and **File lists** independently from 9 to 28 pixels. All three start at 14 pixels. **Text scale** multiplies all three sizes. Use **Ctrl++** or **Ctrl+−** to zoom from 50% to 400%. **Ctrl+0** restores 100% and keeps your three base sizes.
+
+In **Colors and layout**, use **Icon scale** to make icons smaller or larger without changing text. Set it from 50% to 250% with the slider or number field. **Reset** next to this field returns icons to 100%. Icons follow their area's text size and the global zoom. The desktop limits regular icons to 8–96 pixels, window controls to 8–32 pixels and menu arrows to 8–40 pixels.
+
+[See larger icons at 100% text zoom](images/icon-scale-gtk.png) in the same workspace.
+
+**Show file type icons** starts enabled in Files, Find and the virtual output folder tree. Folder icons use the recorded entry kind. File icons use the filename extension as a visual hint. This works offline and never reads file contents. Unknown types use a plain page. Hiding these icons leaves navigation, sort indicators and action icons in place.
+
+Files and Find store column widths at 100% zoom with a 14-pixel file font. Changing **File lists** or the global zoom resizes visible and inactive tables while keeping the saved proportions, current query and marks. Drag a column edge or double-click to fit the visible rows at the current size.
 
 At high magnification use the scrollbars on the top and status bars, folder tools and action rows to reach commands beyond the edge. Menus scroll independently when their contents exceed the available space. Use **Ctrl+Alt+Space** to maximize the current group.
+
+### Toolbar and title bar
+
+![Toolbar editor showing pinned commands and the More menu list](images/toolbar-gtk.png)
+
+The GTK workspace opens with commands and window controls on one line. Drag the project name to move the window. Double-click it to toggle maximization where supported by your window manager. Fullscreen moves commands into the workspace until the title bar returns.
+
+Open **Appearance → Toolbar** or choose **Customize toolbar** under **More** (the three dots). Clear **Integrate toolbar into title bar** to put commands on a separate row. Clear **Show labels beside toolbar icons** for compact buttons. The **CCurate**, **File** and **Appearance** controls always keep their labels.
+
+Use **+** to pin a command and the up and down arrows to move it. **−** returns it to **More**. All 14 configurable commands keep their keyboard assignments wherever they appear. **Reset toolbar** restores the original six pinned commands, labels and integrated title bar. Use **Apply** to keep the new arrangement.
 
 ## Source status and coverage
 

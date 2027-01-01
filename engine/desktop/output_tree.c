@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "typography.h"
 
 static void enter_folder(GtkWidget *button, gpointer data)
 {
@@ -307,6 +308,7 @@ static void tree_rows(struct desk *d, struct page *p, char **lines, const char *
         g_object_set_data(G_OBJECT(next), "next", GINT_TO_POINTER(1));
     }
     GtkWidget *rows = column(box, 2);
+    gtk_widget_add_css_class(rows, "file-tree");
     for (guint i = 1; lines[i]; ++i) {
         g_auto(GStrv) entry = fields(lines[i], 7);
         if (!entry || strcmp(entry[0], "child"))
@@ -318,6 +320,7 @@ static void tree_rows(struct desk *d, struct page *p, char **lines, const char *
         GtkWidget *open =
             stretch(action(line, title, folder ? "gold" : "mono",
                            folder ? G_CALLBACK(enter_folder) : G_CALLBACK(inspect_original), p));
+        cc_file_button_icon(open, entry[2], folder);
         g_object_set_data_full(G_OBJECT(open), "path", g_strdup(entry[2]), g_free);
         if (folder)
             caption(line, "sub", "%s items", entry[4]);

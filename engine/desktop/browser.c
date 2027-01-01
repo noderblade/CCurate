@@ -3,8 +3,37 @@
 #include "marks.h"
 #include "file_evidence.h"
 #include "file_legend.h"
+#include "icons.h"
+#include "typography.h"
+#include <math.h>
 
 #define visible_count CC_VISIBLE_ROWS
+
+static GtkWidget *icon_action(GtkWidget *box, const char *icon, const char *style, GCallback fn,
+                              struct page *p)
+{
+    GtkWidget *button = action(box, "", style, fn, p);
+    gtk_button_set_child(GTK_BUTTON(button), cc_icon(icon));
+    return button;
+}
+
+static GtkWidget *file_action(GtkWidget *box, const char *title, const char *shortcut,
+                              const char *style, GCallback fn, struct page *p)
+{
+    GtkWidget *button = action(box, title, style, fn, p);
+    return cc_shortcut_hint(p->desk, button, title, shortcut, CC_HINT_SUFFIX);
+}
+
+static void plan_action(struct page *p, const char *title)
+{
+    cc_shortcut_hint(p->desk, p->apply, title, "F5", CC_HINT_PREFIX);
+}
+
+static GtkLabel *button_text(GtkWidget *button)
+{
+    GtkWidget *child = gtk_button_get_child(GTK_BUTTON(button));
+    return GTK_LABEL(GTK_IS_BOX(child) ? gtk_widget_get_last_child(child) : child);
+}
 
 static char *display_path(const char *path)
 {
@@ -155,12 +184,12 @@ static void mark_state(struct page *p)
             total, total - on_page);
         gtk_label_set_text(GTK_LABEL(p->summary), msg);
         gtk_widget_set_tooltip_text(p->summary, msg);
-        gtk_button_set_label(GTK_BUTTON(p->apply), "F5    Review all matches");
+        plan_action(p, "Review all matches");
         gtk_widget_set_sensitive(p->entry, FALSE);
         gtk_widget_set_visible(g_object_get_data(G_OBJECT(p->review), "marked-paths"), FALSE);
         return;
     }
-    gtk_button_set_label(GTK_BUTTON(p->apply), n ? "F5    Review marked" : "F5    Add to plan");
+    plan_action(p, n ? "Review marked" : "Add to plan");
     if (n) {
         g_autofree char *count = mark_count(p);
         g_autofree char *msg = g_strdup_printf("%s    /    Enter an output folder below", count);
@@ -318,8 +347,7 @@ static void impact_ready(struct desk *d, struct page *p, char **lines, const cha
             }
         }
         p->impact_valid = TRUE;
-        gtk_button_set_label(GTK_BUTTON(p->apply), cc_hidden_marks(p) ? "F5    Confirm all marked"
-                                                                      : "F5    Confirm additions");
+        plan_action(p, cc_hidden_marks(p) ? "Confirm all marked" : "Confirm additions");
     }
     gtk_label_set_text(GTK_LABEL(p->summary), msg);
     gtk_widget_set_tooltip_text(p->summary, msg);
@@ -390,7 +418,7 @@ static void picked(GtkWidget *button, gpointer data)
     int active = d->active;
     /* At high magnification a new bottom split would displace the file
      * being marked. Follow existing previews, and let F3 open a new one. */
-    if (d->scale < 250) {
+    if (d->scale < 250 && cc_file_scale(d) < 250) {
         show(d, preview, NULL, lower_group);
     } else {
         for (int i = 0; i < d->n_groups; ++i) {
@@ -1033,8 +1061,9 @@ static void folder_pager(struct page *p, guint64 matches, guint64 total)
     guint64 end = MIN(matches, p->offset + visible_count);
     guint64 first = matches ? p->offset + 1 : 0;
     if (multiple) {
-        GtkWidget *prev = action(pager, "‹", "border", G_CALLBACK(paginate), p);
-        cc_control_name(prev, "Previous page");
+        GtkWidget *prev =
+            icon_action(pager, "go-previous-symbolic", "border", G_CALLBACK(paginate), p);
+        cc_shortcut_hint(p->desk, prev, "Previous page", "Ctrl+PgUp", CC_HINT_TOOLTIP);
         gtk_widget_set_sensitive(prev, p->offset != 0);
         g_object_set_data(G_OBJECT(prev), "back", GINT_TO_POINTER(1));
     }
@@ -1054,8 +1083,8 @@ static void folder_pager(struct page *p, guint64 matches, guint64 total)
     gtk_widget_set_tooltip_text(info, detail);
     if (!multiple)
         return;
-    GtkWidget *next = action(pager, "›", "border", G_CALLBACK(paginate), p);
-    cc_control_name(next, "Next page    Ctrl+PgDn");
+    GtkWidget *next = icon_action(pager, "go-next-symbolic", "border", G_CALLBACK(paginate), p);
+    cc_shortcut_hint(p->desk, next, "Next page", "Ctrl+PgDn", CC_HINT_TOOLTIP);
     g_object_set_data(G_OBJECT(next), "page-next", GINT_TO_POINTER(1));
     gtk_widget_set_sensitive(next, end < matches);
     GtkWidget *footer = row(p->content, 8);
@@ -1137,8 +1166,8 @@ void toggle_file_date(struct page *p)
          w = gtk_widget_get_next_sibling(w)) {
         GObject *header = g_object_get_data(G_OBJECT(w), "header");
         if (header && GPOINTER_TO_INT(g_object_get_data(header, "column")) == 2) {
-            GtkWidget *text = gtk_button_get_child(GTK_BUTTON(header));
-            gtk_label_set_text(GTK_LABEL(text), p->show_created ? "CREATED" : "MODIFIED");
+            gtk_label_set_text(button_text(GTK_WIDGET(header)),
+                               p->show_created ? "CREATED" : "MODIFIED");
             break;
         }
     }
@@ -1179,16 +1208,11 @@ static void resize_begin(GtkGestureDrag *drag, double x, double y, gpointer data
     g_object_set_data(G_OBJECT(drag), "start", GINT_TO_POINTER(gtk_widget_get_width(header)));
 }
 
-/* Keep saved widths in pixels at 100%. Scaling is a presentation change,
+/* Keep saved widths in pixels at 100% and a 14px file font. Scaling is a presentation change,
  * including for inactive tabs and for windows on a different monitor. */
-static double column_scale(const struct page *p)
-{
-    return p->desk->scale ? p->desk->scale : 100;
-}
-
 static int column_pixels(const struct page *p, int i)
 {
-    return (p->widths[i] * column_scale(p) + 50) / 100;
+    return (p->widths[i] * cc_file_scale(p->desk) + 50) / 100;
 }
 
 static void apply_width(struct page *p, GtkWidget *header, int i)
@@ -1253,10 +1277,9 @@ void cc_scale_columns(struct desk *d)
 
 static void set_width(struct page *p, GtkWidget *header, int i, int pixels, gboolean fit)
 {
-    int scale = (int)(column_scale(p) * 2);
     /* Round a drag to the nearest logical pixel. Fit must always round up. */
-    int width = (CLAMP(pixels, 0, 3200) * 200 + (fit ? scale - 1 : scale / 2)) / scale;
-    p->widths[i] = CLAMP(width, 52, 800);
+    double width = CLAMP(pixels * 100. / cc_file_scale(p->desk), 52, 800);
+    p->widths[i] = fit ? (int)ceil(width) : (int)(width + .5);
     apply_width(p, header, i);
 }
 
@@ -1285,8 +1308,17 @@ static int measured_width(GtkWidget *widget)
     int total = GTK_IS_BUTTON(widget) ? 22 : 0;
     if (GTK_IS_CHECK_BUTTON(widget))
         return 26;
-    for (GtkWidget *w = gtk_widget_get_first_child(widget); w; w = gtk_widget_get_next_sibling(w))
-        total += 4 + measured_width(w);
+    for (GtkWidget *w = gtk_widget_get_first_child(widget); w; w = gtk_widget_get_next_sibling(w)) {
+        if (gtk_widget_has_css_class(w, "cc-icon")) {
+            int width;
+            gtk_widget_measure(w, GTK_ORIENTATION_HORIZONTAL, -1, &width, NULL, NULL, NULL);
+            total += width;
+            if (GTK_IS_BOX(widget))
+                total += gtk_box_get_spacing(GTK_BOX(widget));
+        } else {
+            total += 4 + measured_width(w);
+        }
+    }
     return total;
 }
 
@@ -1322,12 +1354,14 @@ static void heading(struct page *p, int i, const char *title, int width)
     GtkWidget *cell = row(p->headings, 2);
     gtk_widget_set_hexpand(cell, i == 0);
     gtk_widget_set_hexpand_set(cell, TRUE);
-    g_autofree char *name = g_strconcat(title,
-                                        p->sort_key == i + 1      ? " ↑"
-                                        : p->sort_key == -(i + 1) ? " ↓"
-                                                                  : "",
-                                        NULL);
-    GtkWidget *btn = stretch(action(cell, name, "small", G_CALLBACK(reordered), p));
+    GtkWidget *btn = stretch(action(cell, title, "small", G_CALLBACK(reordered), p));
+    if (ABS(p->sort_key) == i + 1) {
+        gboolean ascending = p->sort_key > 0;
+        cc_button_icon(btn, ascending ? "go-up-symbolic" : "go-down-symbolic");
+        g_autofree char *sorted =
+            g_strdup_printf("%s, sorted %s", title, ascending ? "ascending" : "descending");
+        cc_control_name(btn, sorted);
+    }
     const char *how = p->type == files
                           ? "Sort the whole folder. Click again to reverse. Folders stay first."
                           : "Sort all matching results. Click again to reverse.";
@@ -1338,8 +1372,9 @@ static void heading(struct page *p, int i, const char *title, int width)
     g_autofree char *tip = meaning ? g_strdup_printf("%s\n%s", meaning, how) : g_strdup(how);
     gtk_widget_set_tooltip_text(btn, tip);
     if (p->type == files && i == 1) {
-        GtkWidget *switcher = action(cell, "⇄", "link", G_CALLBACK(swap_date), p);
-        gtk_widget_set_tooltip_text(switcher, "Switch between modified and created time · Ctrl+T");
+        GtkWidget *switcher = icon_action(cell, "cc-compare", "link", G_CALLBACK(swap_date), p);
+        cc_shortcut_hint(p->desk, switcher, "Switch between modified and created time", "Ctrl+T",
+                         CC_HINT_TOOLTIP);
     }
     g_object_set_data(G_OBJECT(cell), "default", GINT_TO_POINTER(width));
     g_object_set_data(G_OBJECT(cell), "header", btn);
@@ -1442,7 +1477,8 @@ static gboolean compact_hint(GtkWidget *widget, int x, int y, gboolean keyboard,
     (void)keyboard;
     struct page *p = data;
     GtkRoot *window = gtk_widget_get_root(widget);
-    if (!window || p->desk->scale < 150)
+    double scale = MAX(cc_file_scale(p->desk), p->desk->scale);
+    if (!window || scale < 150)
         return FALSE;
     GtkWidget *parent = gtk_widget_get_parent(widget);
     if (GTK_IS_BUTTON(widget))
@@ -1451,7 +1487,7 @@ static gboolean compact_hint(GtkWidget *widget, int x, int y, gboolean keyboard,
     if (!item)
         return FALSE;
     int width = gtk_widget_get_width(GTK_WIDGET(window));
-    int columns = CLAMP((int)(width * 7 / p->desk->scale), 8, 64);
+    int columns = CLAMP((int)(width * 7 / scale), 8, 64);
     g_auto(GStrv) sources = NULL;
     g_autofree char *summary = NULL;
     const char *lines[3] = {NULL};
@@ -1461,7 +1497,7 @@ static gboolean compact_hint(GtkWidget *widget, int x, int y, gboolean keyboard,
             lines[i] = sources[i];
     } else {
         GtkWidget *button = g_object_get_data(G_OBJECT(parent), "name-button");
-        lines[0] = gtk_button_get_label(GTK_BUTTON(button));
+        lines[0] = gtk_label_get_text(button_text(button));
         summary = g_strdup_printf("%s · %s", gtk_label_get_text(GTK_LABEL(item->cells[2])),
                                    gtk_label_get_text(GTK_LABEL(item->cells[6])));
         lines[1] = summary;
@@ -1783,7 +1819,7 @@ static void widths_menu(GtkWidget *menu, gpointer data)
     struct page *p = data;
     GtkWidget *box = column(NULL, 5);
     cc_menu_content(menu, box);
-    caption(box, "strong", "Column widths    /    pixels at 100%%");
+    caption(box, "strong", "Column widths    /    pixels at 100%% and 14 px");
     if (!p->headings || !p->table || p->directory_request) {
         caption(box, "gold", "Wait for a complete page of files.");
         return;
@@ -1793,7 +1829,7 @@ static void widths_menu(GtkWidget *menu, gpointer data)
         GObject *btn = g_object_get_data(G_OBJECT(w), "header");
         int i = GPOINTER_TO_INT(g_object_get_data(btn, "column")) - 1;
         GtkWidget *line = row(box, 6);
-        stretch(caption(line, "mono", "%s", gtk_button_get_label(GTK_BUTTON(btn))));
+        stretch(caption(line, "mono", "%s", gtk_label_get_text(button_text(GTK_WIDGET(btn)))));
         GtkWidget *spin = put(line, gtk_spin_button_new_with_range(52, 800, 1), NULL);
         gtk_spin_button_set_value(GTK_SPIN_BUTTON(spin), p->widths[i]);
         g_object_set_data_full(G_OBJECT(spin), "heading", g_object_ref(w), g_object_unref);
@@ -1802,8 +1838,8 @@ static void widths_menu(GtkWidget *menu, gpointer data)
         GtkWidget *fit = action(line, "Auto", "border", G_CALLBACK(columns_clicked), p);
         g_object_set_data(G_OBJECT(fit), "which", GINT_TO_POINTER(i + 1));
     }
-    action(box, "Fit visible rows    Ctrl+Alt+W", "link", G_CALLBACK(columns_clicked), p);
-    GtkWidget *reset = action(box, "Reset widths    Ctrl+Alt+X", "link",
+    file_action(box, "Fit visible rows", "Ctrl+Alt+W", "link", G_CALLBACK(columns_clicked), p);
+    GtkWidget *reset = file_action(box, "Reset widths", "Ctrl+Alt+X", "link",
                               G_CALLBACK(columns_clicked), p);
     g_object_set_data(G_OBJECT(reset), "reset", GINT_TO_POINTER(1));
 }
@@ -1853,7 +1889,7 @@ void cc_review_selection(struct page *p, gboolean on)
     if (!cc_marks_ready(p))
         return;
     if (!p->table || !query_ready(p) || !g_hash_table_size(p->marks)) {
-        message(p->desk, "Mark the paths in this tab first. Ctrl+P toggles only the focused item.");
+        message(p->desk, "Mark the paths in this tab first. Toggle reviewed affects only the focused item.");
         return;
     }
     GtkMenuButton *menu = g_object_get_data(G_OBJECT(p->actions), "selection");
@@ -1938,8 +1974,8 @@ static void selection_menu(struct page *p)
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);
     GtkWidget *items = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
     cc_menu_content(popover, items);
-    action(items, "Statistics    Ctrl+Alt+B", "link", G_CALLBACK(open_statistics), p);
-    action(items, "Details    Ctrl+D", "link", G_CALLBACK(details_clicked), p);
+    file_action(items, "Statistics", "Ctrl+Alt+B", "link", G_CALLBACK(open_statistics), p);
+    file_action(items, "Details", "Ctrl+D", "link", G_CALLBACK(details_clicked), p);
     action(items, "Mark page", "link", G_CALLBACK(mark_page), p);
     action(items, "Mark all matching results", "link", G_CALLBACK(cc_mark_matches), p);
     GtkWidget *invert = action(items, "Invert page", "link", G_CALLBACK(mark_page), p);
@@ -1948,16 +1984,16 @@ static void selection_menu(struct page *p)
         action(items, "Review files on all pages", "link", G_CALLBACK(review_results), p);
     }
     action(items, "Clear marks", "link", G_CALLBACK(clear_marks), p);
-    action(items, "Mark reviewed…", "link", G_CALLBACK(request_review), p);
-    GtkWidget *off = action(items, "Mark unreviewed…", "link", G_CALLBACK(request_review), p);
+    file_action(items, "Mark reviewed…", "review", "link", G_CALLBACK(request_review), p);
+    GtkWidget *off = file_action(items, "Mark unreviewed…", "unreview", "link", G_CALLBACK(request_review), p);
     g_object_set_data(G_OBJECT(off), "off", GINT_TO_POINTER(1));
     GtkWidget *form = column(items, 5);
     g_object_set_data(G_OBJECT(items), "confirmation", form);
     g_signal_connect_object(popover, "closed", G_CALLBACK(clear_box), form, G_CONNECT_SWAPPED);
-    action(items, "Review eligible tree    Ctrl+F5", "link", G_CALLBACK(review_tree), p);
+    file_action(items, "Review eligible tree", "Ctrl+F5", "link", G_CALLBACK(review_tree), p);
     if (p->type == files) {
         gboolean enabled = g_object_get_data(G_OBJECT(p->box), "pending-only") != NULL;
-        action(items, "Original archive paths    Ctrl+H", "link", G_CALLBACK(source_history), p);
+        file_action(items, "Original archive paths", "Ctrl+H", "link", G_CALLBACK(source_history), p);
         GtkWidget *advance =
             put(items, gtk_check_button_new_with_label("Advance after adding"), NULL);
         gtk_check_button_set_active(GTK_CHECK_BUTTON(advance), p->advance);
@@ -1966,8 +2002,8 @@ static void selection_menu(struct page *p)
             "Select the next row after adding one item. Conflicts and batches stay in place.");
         g_signal_connect(advance, "toggled", G_CALLBACK(toggle_advance), p);
         g_object_set_data(G_OBJECT(p->actions), "advance", advance);
-        action(items, enabled ? "Show all    Ctrl+F" : "Unsecured only    Ctrl+F", "link",
-               G_CALLBACK(toggle_pending), p);
+        file_action(items, enabled ? "Show all" : "Unsecured only", "Ctrl+F", "link",
+                    G_CALLBACK(toggle_pending), p);
         if (enabled)
             destination_menu(p, items);
     }
@@ -2350,7 +2386,8 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
             g_signal_connect(check, "toggled", G_CALLBACK(mark_toggled), p);
         }
         if (folder) {
-            GtkWidget *open = action(name_box, "›", "gold", G_CALLBACK(navigate), p);
+            GtkWidget *open = icon_action(name_box, "go-next-symbolic", "gold",
+                                          G_CALLBACK(navigate), p);
             g_object_set_data_full(G_OBJECT(open), "uuid", g_strdup(id), g_free);
             g_object_set_data_full(G_OBJECT(open), "path", g_strdup(path), g_free);
             g_autofree char *open_text = g_strdup_printf("Open folder    %s", name);
@@ -2358,6 +2395,7 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
         }
         GtkWidget *b =
             stretch(action(name_box, name, folder ? "gold" : "mono", G_CALLBACK(picked), p));
+        cc_file_button_icon(b, path, folder);
         g_object_set_data_full(G_OBJECT(b), "uuid", g_strdup(id), g_free);
         g_object_set_data_full(G_OBJECT(b), "path", g_strdup(path), g_free);
         g_object_set_data(G_OBJECT(b), "folder", GINT_TO_POINTER(folder));
@@ -2478,8 +2516,8 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
         if (!n) {
             gboolean eligible = g_object_get_data(G_OBJECT(p->box), "pending-only") != NULL;
             const char *reason =
-                eligible ? "No matching eligible entries in Unsecured only. Press Ctrl+F to include "
-                           "all statuses."
+                eligible ? "No matching eligible entries in Unsecured only. Choose Show all "
+                           "in Selection to include all statuses."
                 : *folder_filter(p)
                     ? "No names match in this folder. Clear the filter to see all entries."
                     : "This folder is empty.";
@@ -2686,7 +2724,7 @@ static void hex_ready(struct desk *d, struct page *p, char **lines, const char *
     GtkWidget *panel = g_object_get_data(G_OBJECT(p->box), "preview-panel");
     clear_box(panel);
     GtkWidget *bar = row(panel, 4);
-    GtkWidget *back = action(bar, "‹", "border", G_CALLBACK(hex_step), p);
+    GtkWidget *back = icon_action(bar, "go-previous-symbolic", "border", G_CALLBACK(hex_step), p);
     g_object_set_data(G_OBJECT(back), "back", GINT_TO_POINTER(1));
     cc_control_name(back, "Previous 256 bytes");
     gtk_widget_set_sensitive(back, p->byte_offset > 0);
@@ -2695,7 +2733,7 @@ static void hex_ready(struct desk *d, struct page *p, char **lines, const char *
     gtk_widget_set_tooltip_text(field,
                                 "Byte offset in decimal or 0x hexadecimal. Press Enter to jump.");
     g_signal_connect(field, "activate", G_CALLBACK(hex_jump), p);
-    GtkWidget *next = action(bar, "›", "border", G_CALLBACK(hex_step), p);
+    GtkWidget *next = icon_action(bar, "go-next-symbolic", "border", G_CALLBACK(hex_step), p);
     gtk_widget_set_sensitive(next, FALSE);
     cc_control_name(next, "Next 256 bytes");
     g_auto(GStrv) entry = !error && lines[0] ? fields(lines[0], 5) : NULL;
@@ -2861,8 +2899,8 @@ static void locations(struct desk *d, struct page *p, char **lines, const char *
             gtk_widget_set_hexpand(preview_box, FALSE);
             gtk_widget_set_hexpand_set(preview_box, TRUE);
             GtkWidget *switcher =
-                action(preview_box, p->hex_view ? "Show preview    Ctrl+X" : "Show hex    Ctrl+X",
-                       "border", G_CALLBACK(switch_preview), p);
+                file_action(preview_box, p->hex_view ? "Show preview" : "Show hex", "Ctrl+X",
+                            "border", G_CALLBACK(switch_preview), p);
             gtk_widget_set_halign(switcher, GTK_ALIGN_START);
             GtkWidget *panel = column(preview_box, 4);
             g_object_set_data(G_OBJECT(p->box), "preview-panel", panel);
@@ -3041,8 +3079,8 @@ void browse(struct page *p)
         g_autofree char *display = display_path(p->selection ? p->selection : "");
         stretch(caption(bar, "strong", "%s    /    %s", s[label], display));
         if (*s[root] && !binding_conflict(s)) {
-            GtkWidget *open = action(bar, "Open original    Ctrl+Enter", "border",
-                                     G_CALLBACK(open_preview), p);
+            GtkWidget *open = action(bar, "Open original", "border", G_CALLBACK(open_preview), p);
+            cc_shortcut_hint(d, open, "Open original", "Ctrl+Enter", CC_HINT_TEXT);
             g_autofree char *absolute = g_build_filename(s[root], p->selection, NULL);
             g_autofree char *original = display_path(absolute);
             g_autofree char *warning = g_strdup_printf(
@@ -3052,7 +3090,7 @@ void browse(struct page *p)
             link_view(bar, d, scan, p->path, "Locate source", "link");
         }
         if (p->type == preview) {
-            action(bar, "Details    Ctrl+D", "link", G_CALLBACK(details_clicked), p);
+            file_action(bar, "Details", "Ctrl+D", "link", G_CALLBACK(details_clicked), p);
         }
         action(bar, p->pinned ? "Pinned    /    Follow selection" : "Pin", "border",
                G_CALLBACK(toggle_pin), p);
@@ -3065,17 +3103,18 @@ void browse(struct page *p)
     g_autofree char *sort = p->type == search ? result_order(p) : NULL;
     if (p->type == files) {
         char **s = lookup(d, p->id);
-        if (p->back->len)
-            cc_control_name(action(bar, "←", "border", G_CALLBACK(step), p),
-                            "Back    Alt+Shift+Left");
+        if (p->back->len) {
+            GtkWidget *back = icon_action(bar, "go-previous-symbolic", "border", G_CALLBACK(step), p);
+            cc_shortcut_hint(d, back, "Back", "Alt+Shift+Left", CC_HINT_TOOLTIP);
+        }
         if (p->forward->len) {
-            GtkWidget *forward = action(bar, "→", "border", G_CALLBACK(step), p);
-            cc_control_name(forward, "Forward    Alt+Shift+Right");
+            GtkWidget *forward = icon_action(bar, "go-next-symbolic", "border", G_CALLBACK(step), p);
+            cc_shortcut_hint(d, forward, "Forward", "Alt+Shift+Right", CC_HINT_TOOLTIP);
             g_object_set_data(G_OBJECT(forward), "forward", GINT_TO_POINTER(1));
         }
         if (*p->path) {
             g_autofree char *parent = g_path_get_dirname(p->path);
-            GtkWidget *up = action(bar, "↑", "border", G_CALLBACK(navigate), p);
+            GtkWidget *up = icon_action(bar, "go-up-symbolic", "border", G_CALLBACK(navigate), p);
             cc_control_name(up, "Parent folder    Backspace");
             g_object_set_data_full(G_OBJECT(up), "path",
                                    g_strdup(!strcmp(parent, ".") ? "" : parent), g_free);
@@ -3232,7 +3271,8 @@ void browse(struct page *p)
     selection_menu(p);
     cc_legend_menu(p);
     action(p->actions, "Decisions", "border", G_CALLBACK(inspect_decisions), p);
-    p->apply = action(p->actions, "F5    Add to plan", "primary", G_CALLBACK(add_clicked), p);
+    p->apply = action(p->actions, "Add to plan", "primary", G_CALLBACK(add_clicked), p);
+    plan_action(p, "Add to plan");
     if (p->type == files || p->type == search) {
         GtkWidget *menu = put(p->review, gtk_menu_button_new(), NULL);
         gtk_menu_button_set_label(GTK_MENU_BUTTON(menu), "Marked paths");

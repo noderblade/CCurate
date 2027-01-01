@@ -1,4 +1,5 @@
 #include "icons.h"
+#include "shortcuts.h"
 #include "marks.h"
 #include <math.h>
 
@@ -122,6 +123,8 @@ static const struct command actions[] = {
      anywhere, view_count},
     {"appearance", "preferences-desktop-appearance-symbolic", "Appearance", "Ctrl+,",
      "Customize this workspace", anywhere, view_count},
+    {"shortcuts", "input-keyboard-symbolic", "Keyboard shortcuts", "",
+     "Record, clear or restore shortcuts", anywhere, view_count},
     {"scale", "zoom-in-symbolic", "Text scale", "Ctrl+,", "Enter scale 50 to scale 400", anywhere,
      view_count},
     {"themes", "color-select-symbolic", "Color theme", "Ctrl+Alt+T", "Preview before applying",
@@ -246,6 +249,95 @@ static void open_page(const struct command *op, struct desk *d, const char *id)
     }
 }
 
+static void run_command(struct desk *d, const struct command *op, struct page *p)
+{
+    const char *name = op->name;
+    if (p && !strcmp(name, "history")) {
+        cc_archive_history(p);
+        return;
+    }
+    if (op->page != view_count) {
+        open_page(op, d, op->need == source_view ? p->id : NULL);
+        return;
+    }
+    if (!strcmp(name, "file")) {
+        cc_file_page(cc_file_tab(d));
+    } else if (!strcmp(name, "shortcuts")) {
+        cc_open_appearance(d, "shortcuts");
+    } else if (!strcmp(name, "appearance") || !strcmp(name, "scale") || !strcmp(name, "themes") ||
+               !strcmp(name, "fonts")) {
+        cc_open_appearance(d, !strcmp(name, "themes")  ? "palette"
+                              : !strcmp(name, "fonts") ? "font"
+                                                       : "scale");
+    } else if (!strcmp(name, "help") || !strcmp(name, "legend")) {
+        if (!strcmp(name, "legend") && p && p->table && (p->type == files || p->type == search))
+            gtk_menu_button_popup(g_object_get_data(G_OBJECT(p->actions), "legend-button"));
+        else
+            g_signal_emit_by_name(d->help_button, "clicked");
+    } else if (!strcmp(name, "explorer")) {
+        cc_toggle_explorer(d);
+    } else if (!strcmp(name, "layout") || !strcmp(name, "sort")) {
+        const char *role = !strcmp(name, "sort") ? "folder-sort" : "layout-button";
+        cc_toolbar_popup(g_object_get_data(G_OBJECT(d->window), role));
+    } else if (p && !strcmp(name, "refresh")) {
+        GtkWidget *menu = find_target(p->header, "folder-watch");
+        if (menu) {
+            gtk_menu_button_popup(GTK_MENU_BUTTON(menu));
+        }
+    } else if (p && !strcmp(name, "usage")) {
+        cc_inspect_usage(p);
+    } else if (p && !strcmp(name, "stats")) {
+        cc_statistics_open(p);
+    } else if (p && !strcmp(name, "add")) {
+        add_selected(p);
+    } else if (p && (!strcmp(name, "review") || !strcmp(name, "unreview"))) {
+        cc_review_selection(p, !strcmp(name, "review"));
+    } else if (p && (!strcmp(name, "reject") || !strcmp(name, "restore"))) {
+        inspect_decisions(NULL, p);
+    } else if (p && !strcmp(name, "filter")) {
+        browser_key(p, GDK_KEY_f, GDK_CONTROL_MASK);
+    } else if (p && !strcmp(name, "name")) {
+        focus_folder_filter(p);
+    } else if (p && !strcmp(name, "path")) {
+        gtk_menu_button_popup(g_object_get_data(G_OBJECT(p->header), "location"));
+    } else if (p && !strcmp(name, "open")) {
+        open_selected(p);
+    } else if (p && !strcmp(name, "details")) {
+        browser_key(p, GDK_KEY_d, GDK_CONTROL_MASK);
+    } else if (p && !strcmp(name, "preview")) {
+        preview_selected(p);
+    } else if (p && !strcmp(name, "hex")) {
+        cc_hex_selected(p);
+    } else if (p && !strcmp(name, "reverse")) {
+        cc_reverse_sort(p);
+    } else if (p && !strcmp(name, "resetcolumns")) {
+        memset(p->widths, 0, sizeof(p->widths));
+        render(p);
+    } else if (p && (!strcmp(name, "columns") || !strcmp(name, "autofit"))) {
+        cc_columns(p, !strcmp(name, "autofit"));
+    }
+}
+
+gboolean cc_shortcut_command(struct desk *d, struct page *origin, const char *command)
+{
+    if ((!d->project || !*d->project) && strcmp(command, "shortcuts"))
+        return FALSE;
+    for (guint i = 0; i < G_N_ELEMENTS(actions); ++i) {
+        const struct command *op = actions + i;
+        if (strcmp(op->name, command))
+            continue;
+        if (origin && origin->type == commands)
+            origin = cc_subject(origin, FALSE);
+        const char *why = reason(op, origin);
+        if (why)
+            message(d, why);
+        else
+            run_command(d, op, origin);
+        return TRUE;
+    }
+    return FALSE;
+}
+
 static void run_action(GtkListBox *box, GtkListBoxRow *line, gpointer data)
 {
     (void)box;
@@ -290,69 +382,9 @@ static void run_action(GtkListBox *box, GtkListBoxRow *line, gpointer data)
             return;
         }
     }
-    if (p && !strcmp(name, "history")) {
-        cc_archive_history(p);
-        return;
-    }
-    if (op->page != view_count) {
-        open_page(op, d, op->need == source_view ? p->id : NULL);
-        return;
-    }
-    p = cc_subject(owner, TRUE);
-    if (!strcmp(name, "file")) {
-        cc_file_page(cc_file_tab(d));
-    } else if (!strcmp(name, "appearance") || !strcmp(name, "scale") || !strcmp(name, "themes") ||
-               !strcmp(name, "fonts")) {
-        cc_open_appearance(d, !strcmp(name, "themes")  ? "palette"
-                              : !strcmp(name, "fonts") ? "font"
-                                                       : "scale");
-    } else if (!strcmp(name, "help") || !strcmp(name, "legend")) {
-        if (!strcmp(name, "legend") && p && p->table && (p->type == files || p->type == search))
-            gtk_menu_button_popup(g_object_get_data(G_OBJECT(p->actions), "legend-button"));
-        else
-            g_signal_emit_by_name(d->help_button, "clicked");
-    } else if (!strcmp(name, "explorer")) {
-        cc_toggle_explorer(d);
-    } else if (!strcmp(name, "layout") || !strcmp(name, "sort")) {
-        const char *role = !strcmp(name, "sort") ? "folder-sort" : "layout-button";
-        gtk_menu_button_popup(g_object_get_data(G_OBJECT(d->window), role));
-    } else if (p && !strcmp(name, "refresh")) {
-        GtkWidget *menu = find_target(p->header, "folder-watch");
-        if (menu) {
-            gtk_menu_button_popup(GTK_MENU_BUTTON(menu));
-        }
-    } else if (p && !strcmp(name, "usage")) {
-        cc_inspect_usage(p);
-    } else if (p && !strcmp(name, "stats")) {
-        cc_statistics_open(p);
-    } else if (p && !strcmp(name, "add")) {
-        add_selected(p);
-    } else if (p && (!strcmp(name, "review") || !strcmp(name, "unreview"))) {
-        cc_review_selection(p, !strcmp(name, "review"));
-    } else if (p && (!strcmp(name, "reject") || !strcmp(name, "restore"))) {
-        inspect_decisions(NULL, p);
-    } else if (p && !strcmp(name, "filter")) {
-        browser_key(p, GDK_KEY_f, GDK_CONTROL_MASK);
-    } else if (p && !strcmp(name, "name")) {
-        focus_folder_filter(p);
-    } else if (p && !strcmp(name, "path")) {
-        gtk_menu_button_popup(g_object_get_data(G_OBJECT(p->header), "location"));
-    } else if (p && !strcmp(name, "open")) {
-        open_selected(p);
-    } else if (p && !strcmp(name, "details")) {
-        browser_key(p, GDK_KEY_d, GDK_CONTROL_MASK);
-    } else if (p && !strcmp(name, "preview")) {
-        preview_selected(p);
-    } else if (p && !strcmp(name, "hex")) {
-        cc_hex_selected(p);
-    } else if (p && !strcmp(name, "reverse")) {
-        cc_reverse_sort(p);
-    } else if (p && !strcmp(name, "resetcolumns")) {
-        memset(p->widths, 0, sizeof(p->widths));
-        render(p);
-    } else if (p && (!strcmp(name, "columns") || !strcmp(name, "autofit"))) {
-        cc_columns(p, !strcmp(name, "autofit"));
-    }
+    if (op->page == view_count)
+        p = cc_subject(owner, TRUE);
+    run_command(d, op, p);
 }
 
 static void append_command(struct page *p, const char *why, const struct command *op,
@@ -371,8 +403,9 @@ static void append_command(struct page *p, const char *why, const struct command
      * below wraps independently, even with large text in a narrow split. */
     gtk_label_set_single_line_mode(GTK_LABEL(heading), TRUE);
     if (op) {
-        if (*op->shortcut)
-            gtk_widget_set_valign(caption(line, "shortcut", "%s", op->shortcut), GTK_ALIGN_CENTER);
+        const char *shortcut = cc_shortcut_label(p->desk, *op->shortcut ? op->shortcut : op->name);
+        if (*shortcut)
+            gtk_widget_set_valign(caption(line, "shortcut", "%s", shortcut), GTK_ALIGN_CENTER);
         caption(line, "mono", "%s", op->name);
         g_object_set_data(G_OBJECT(item), "command", (gpointer)op);
     } else {
@@ -418,7 +451,9 @@ static void filter(GtkEditable *entry, gpointer data)
                 (!strcmp(op->name, "scale") && g_str_has_prefix(query, "scale "))) {
                 continue;
             }
-            g_autofree char *line = g_strjoin(" ", op->label_text, op->shortcut, op->effect, NULL);
+            const char *shortcut =
+                cc_shortcut_label(p->desk, *op->shortcut ? op->shortcut : op->name);
+            g_autofree char *line = g_strjoin(" ", op->label_text, shortcut, op->effect, NULL);
             g_autofree char *lower = g_utf8_casefold(line, -1);
             if (strstr(op->name, query) || (!typed && strstr(lower, query))) {
                 deferred[i] = reason(op, origin);

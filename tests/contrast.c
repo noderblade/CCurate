@@ -1,20 +1,9 @@
 /* Exercise actual GTK style resolution and rasterized control boundaries.
  * Relative luminance is evaluated on opaque sRGB, without rounding ratios. */
-#include "../engine/desktop/ui.h"
+#define main desktop_entry
+#include "../engine/desktop/main.c"
+#undef main
 #include <math.h>
-
-/* The contrast fixture only builds widgets, without a desktop session. */
-struct page *cc_settings_tab(struct desk *d)
-{
-    (void)d;
-    g_assert_not_reached();
-}
-
-void cc_close_settings(struct page *p)
-{
-    (void)p;
-    g_assert_not_reached();
-}
 
 struct measurements {
     double text, controls;

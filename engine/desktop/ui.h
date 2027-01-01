@@ -2,6 +2,9 @@
 #define CCURATE_UI_H
 
 #include <gtk/gtk.h>
+#include "shortcuts.h"
+#include "palette.h"
+#include "toolbar.h"
 
 #define CC_VISIBLE_ROWS 100
 
@@ -133,12 +136,17 @@ struct desk {
     guint64 planned, placements, project_bytes;
     unsigned generation, revision, busy, loading;
     int active;
+    struct cc_binding shortcuts[CC_BINDING_LIMIT];
     guint palette, family, font_weight, grip, accent;
     gboolean high_edges, stripes;
     PangoStyle font_style;
     double scale;
+    guint ui_size, tree_size, file_size, icon_scale;
+    gboolean hide_file_icons;
     void (*rescale)(struct desk *d);
     char *custom_font;
+    struct cc_custom_palette custom_palette;
+    struct cc_toolbar_config toolbar;
     GtkWidget *project_menu;
     char *next_project;
     GtkWidget *destination_hint, *help_button, *tree_scroll;
@@ -153,7 +161,8 @@ static inline void cc_update_destination(struct desk *d)
         return;
     }
     g_autofree char *path = g_utf8_make_valid(d->dest && *d->dest ? d->dest : "/", -1);
-    g_autofree char *title = g_strdup_printf("F5   →   %s", path);
+    const char *shortcut = cc_shortcut_label(d, "F5");
+    g_autofree char *title = g_strdup_printf("%s   →   %s", *shortcut ? shortcut : "Plan", path);
     gtk_label_set_text(GTK_LABEL(d->destination_hint), title);
     gtk_widget_set_tooltip_text(d->destination_hint, title);
 }

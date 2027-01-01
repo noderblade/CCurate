@@ -1,5 +1,6 @@
 #include "ui.h"
 #include "icons.h"
+#include "typography.h"
 #include <fcntl.h>
 #include <glib/gstdio.h>
 #ifdef G_OS_UNIX
@@ -505,18 +506,6 @@ void theme(struct desk *d)
 {
     /* Keep panel separators quiet. Interactive borders use a separate
      * color with at least 3:1 contrast even on selected and hovered rows. */
-    const char *dark =
-        "@define-color bg #1b1f25; @define-color surf #20252d; @define-color line #363e49;"
-        "@define-color edge #75859a; @define-color rose #ff879d;"
-        "@define-color fg #f2f4f7; @define-color sub #acbacb; @define-color panel #161a20;"
-        "@define-color tab #101319; @define-color blue #8fc4ff; @define-color mint #71daba;"
-        "@define-color gold #ffce75; @define-color hover #263545;";
-    const char *light =
-        "@define-color bg #f6f7fa; @define-color surf #ffffff; @define-color line #d0d5df;"
-        "@define-color edge #707988; @define-color rose #9c2047;"
-        "@define-color fg #192434; @define-color sub #465569; @define-color panel #edf0f5;"
-        "@define-color tab #e0e5ed; @define-color blue #195ea5; @define-color mint #006c55;"
-        "@define-color gold #8b5200; @define-color hover #d8e7fa;";
     const char *style =
         "window.cc, .cc notebook, .cc stack {background:@bg;color:@fg;font:14px Sans;}"
         ".cc * {border-radius:0;box-shadow:none;text-shadow:none;}"
@@ -581,6 +570,25 @@ void theme(struct desk *d)
         ".cc expander title {padding:6px 2px;} .cc .welcome {padding:55px;}"
         ".cc .branch button, .cc button.branch,.cc expander.branch title {padding:2px 4px;}"
         ".cc .welcome button {font-size:16px;padding:8px 12px;}";
+    const char *settings =
+        "window.cc.solid-csd {border:1px solid @frame;box-shadow:none;}"
+        "window.cc .work-header {padding:0;background:@tab;border-bottom:1px solid @frame;}"
+        "window.cc .work-header .top {border-bottom:0;}"
+        "window.cc .work-header .window-name {font-size:13px;font-weight:600;"
+        "color:@sub;padding:4px 10px;}"
+        "window.cc .work-header .window-name:hover {color:@fg;}"
+        "window.cc .work-header windowcontrols button {padding:2px 6px;min-width:22px;}"
+        "window.cc .work-header windowcontrols button.close:hover {background:#ae2145;color:white;}"
+        ".cc .more-tools button {padding:5px 8px;}"
+        ".cc .preferences {background:@surf;border:1px solid @frame;}"
+        ".cc .preferences > header {background:@panel;}"
+        ".cc .preferences tab {padding:4px 12px;border-top-width:2px;}"
+        ".cc .preferences tab:checked {background:@surf;}"
+        ".cc .preferences > stack {background:@surf;padding:12px;}"
+        ".cc .tool-row {padding:2px 6px;border-bottom:1px solid @line;}"
+        ".cc .tool-row:hover {background:@hover;}"
+        ".cc button.tool-edit {padding:2px 5px;color:@blue;}"
+        ".cc button.tool-edit:hover {border-color:@edge;background:@panel;}";
     const char *chrome =
         "window.cc headerbar, window.cc .titlebar {background:@tab;color:@fg;"
         "min-height:28px;padding:1px 6px;border-bottom:1px solid @line;}"
@@ -597,7 +605,6 @@ void theme(struct desk *d)
         ".cc .side button {padding:4px 6px;}"
         ".cc .rail {background:@tab;padding:7px 4px;}"
         ".cc .rail button {padding:7px;min-width:20px;min-height:20px;color:@sub;}"
-        ".cc .rail button image {-gtk-icon-size:18px;}"
         ".cc .rail button.selected {color:@fg;box-shadow:inset 3px 0 @rose;}"
         ".cc button.navigate,.cc .band button:not(.primary),.cc .welcome button.navigate "
         "{background:@panel;border:1px solid @frame;color:@fg;}"
@@ -631,92 +638,7 @@ void theme(struct desk *d)
         ".cc paned > separator:hover,.cc paned > separator:active "
         "{background-color:@blue;background-image:linear-gradient(@tab,@tab);}";
 
-    const char *tango =
-        "@define-color bg #2e3436; @define-color surf #373e40; @define-color line #687174;"
-        "@define-color edge #96a0a4; @define-color rose #ffb1c1;"
-        "@define-color fg #eeeeec; @define-color sub #c8d0d2; @define-color panel #252a2c;"
-        "@define-color tab #212526; @define-color blue #a5c5ee; @define-color mint #8ae234;"
-        "@define-color gold #fce94f; @define-color hover #3f4e62;";
-    const char *contrast =
-        "@define-color bg #000; @define-color surf #111; @define-color line #ccc;"
-        "@define-color edge #ccc; @define-color rose #ff9ab0;"
-        "@define-color fg #fff; @define-color sub #eee; @define-color panel #000;"
-        "@define-color tab #121212; @define-color blue #79dfff; @define-color mint #72ffa1;"
-        "@define-color gold #ffe344; @define-color hover #36365a;";
-    const char *carbon = "@define-color bg #100e10;"
-                         "@define-color surf #1c1719;"
-                         "@define-color line #65414b;"
-                         "@define-color edge #aa7787; @define-color rose #ff879d;"
-                         "@define-color fg #fdf5f6;"
-                         "@define-color sub #cfbfc2;"
-                         "@define-color panel #130f11;"
-                         "@define-color tab #090709;"
-                         "@define-color blue #ffa9bc;"
-                         "@define-color mint #7cdac0;"
-                         "@define-color gold #ffc785;"
-                         "@define-color hover #4c1b2b;";
-    const char *nord = "@define-color bg #2e3440;"
-                       "@define-color surf #343d4c;"
-                       "@define-color line #67768f;"
-                       "@define-color edge #92a4bf; @define-color rose #ffb9c9;"
-                       "@define-color fg #eceff4;"
-                       "@define-color sub #d4deeb;"
-                       "@define-color panel #292e3a;"
-                       "@define-color tab #202532;"
-                       "@define-color blue #aedaf7;"
-                       "@define-color mint #a3dfbc;"
-                       "@define-color gold #ffd892;"
-                       "@define-color hover #405271;";
-    const char *solar_dark = "@define-color bg #002b36;"
-                             "@define-color surf #073642;"
-                             "@define-color line #50777f;"
-                             "@define-color edge #75a4ad; @define-color rose #ffb1c1;"
-                             "@define-color fg #fdf6e3;"
-                             "@define-color sub #b3c8c8;"
-                             "@define-color panel #032831;"
-                             "@define-color tab #00212b;"
-                             "@define-color blue #80c6ff;"
-                             "@define-color mint #81d5c9;"
-                             "@define-color gold #f7c446;"
-                             "@define-color hover #164b5c;";
-    const char *solar_light = "@define-color bg #fdf6e3;"
-                              "@define-color surf #fffaf0;"
-                              "@define-color line #ada79b;"
-                              "@define-color edge #777365; @define-color rose #9c2047;"
-                              "@define-color fg #073642;"
-                              "@define-color sub #435f69;"
-                              "@define-color panel #eee8d5;"
-                              "@define-color tab #e4deca;"
-                              "@define-color blue #0a5792;"
-                              "@define-color mint #006849;"
-                              "@define-color gold #824300;"
-                              "@define-color hover #d5e6db;";
-    const char *forest = "@define-color bg #101f1c;"
-                         "@define-color surf #192c26;"
-                         "@define-color line #476a5c;"
-                         "@define-color edge #7aab93; @define-color rose #ffb1c1;"
-                         "@define-color fg #eaf7ed;"
-                         "@define-color sub #b4ccbe;"
-                         "@define-color panel #12251f;"
-                         "@define-color tab #0a1714;"
-                         "@define-color blue #95d3ff;"
-                         "@define-color mint #89e7a9;"
-                         "@define-color gold #ffce88;"
-                         "@define-color hover #275042;";
-    const char *paper = "@define-color bg #faf8f3;"
-                        "@define-color surf #fffefa;"
-                        "@define-color line #c3bdaf;"
-                        "@define-color edge #746e62; @define-color rose #9c2047;"
-                        "@define-color fg #252422;"
-                        "@define-color sub #55524a;"
-                        "@define-color panel #eeece5;"
-                        "@define-color tab #e4e0d9;"
-                        "@define-color blue #184684;"
-                        "@define-color mint #00624a;"
-                        "@define-color gold #863c14;"
-                        "@define-color hover #e5d8bb;";
-    const char *palettes[] = {dark, light,      tango,       contrast, carbon,
-                              nord, solar_dark, solar_light, forest,   paper};
+    g_autofree char *palette = cc_palette_css(d);
     g_autofree char *overrides = appearance_css(d);
     g_autofree char *dividers = g_strdup_printf(
         "@define-color frame %s;"
@@ -725,8 +647,9 @@ void theme(struct desk *d)
         d->high_edges ? "@edge" : "mix(@line,@edge,0.33)", d->grip, d->grip);
     const char *stripes = d->stripes ?
         ".cc .file-rows > box:nth-child(even):not(.selected):not(:hover) {background:@surf;}" : "";
-    g_autofree char *css = g_strconcat(palettes[d->palette], dividers, style, chrome, stripes,
-                                      overrides, NULL);
+    g_autofree char *type = cc_typography_css(d);
+    g_autofree char *css = g_strconcat(palette, dividers, style, chrome, settings, stripes,
+                                      overrides, type, NULL);
 #if GTK_CHECK_VERSION(4, 12, 0)
     gtk_css_provider_load_from_string(d->style, css);
 #else

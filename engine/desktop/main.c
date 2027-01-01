@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "shortcuts.h"
 #include "icons.h"
 #include "ccurate/status.h"
 #include "folder_picker.h"
@@ -7,6 +8,8 @@
 #include "links.h"
 #include "statistics.h"
 #include "usage.h"
+
+enum { default_explorer_width = 320 };
 
 static const char *titles[] = {"Overview",         "Files",
                                "Disk Usage",       "Scan",
@@ -234,7 +237,8 @@ static void set_tab_pin(struct page *p, gboolean pinned)
     GtkWidget *close = gtk_widget_get_last_child(tab);
     gtk_button_set_child(GTK_BUTTON(close),
                          cc_icon(pinned ? "view-pin-symbolic" : "window-close-symbolic"));
-    cc_control_name(close, pinned ? "Unpin tab    Ctrl+Alt+P" : "Close tab    Ctrl+W");
+    cc_shortcut_hint(p->desk, close, pinned ? "Unpin tab" : "Close tab",
+                     pinned ? "Ctrl+Alt+P" : "Ctrl+W", CC_HINT_TOOLTIP);
 }
 
 static void home_clicked(GtkWidget *button, gpointer data);
@@ -255,7 +259,7 @@ static void close_tab(GtkWidget *button, gpointer data)
         if (button) {
             set_tab_pin(p, FALSE);
         } else {
-            message(p->desk, "This tab is pinned. Press Ctrl+Alt+P to unpin it before closing.");
+            message(p->desk, "This tab is pinned. Use its pin button to unpin it before closing.");
         }
         return;
     }
@@ -281,9 +285,18 @@ static gboolean workspace_key(GtkEventControllerKey *keys, guint key, guint code
     if (focus && gtk_widget_get_ancestor(focus, GTK_TYPE_POPOVER)) {
         return FALSE;
     }
+    if (cc_shortcut_record(focus, key, state))
+        return TRUE;
     gboolean tab = key == GDK_KEY_Tab || key == GDK_KEY_ISO_Left_Tab;
     struct desk *d = data;
     struct page *p = current(d, d->active);
+    /* Let the settings form keep its fixed confirmation key. */
+    if (p && p->type == appearance_view &&
+        (key == GDK_KEY_Return || key == GDK_KEY_KP_Enter) &&
+        (state & gtk_accelerator_get_default_mod_mask()) == GDK_CONTROL_MASK)
+        return FALSE;
+    if (cc_shortcut_custom(d, key, state))
+        return key_pressed(keys, key, code, state, data);
     gboolean reverse = p && p->type == search && gdk_keyval_to_lower(key) == GDK_KEY_s &&
                        (state & GDK_SHIFT_MASK);
     gboolean sort = p && (p->type == files || p->type == usage || reverse) &&
@@ -843,10 +856,10 @@ static struct page *new_tab(struct desk *d, enum view type, const char *id, int 
     GtkWidget *move = action(tab, "", "tab-action", G_CALLBACK(move_tab), p);
     gtk_button_set_child(GTK_BUTTON(move), cc_icon("go-next-symbolic"));
     gtk_widget_set_visible(move, *d->project != 0);
-    cc_control_name(move, "Move to the next group · Ctrl+M");
+    cc_shortcut_hint(d, move, "Move to the next group", "Ctrl+M", CC_HINT_TOOLTIP);
     GtkWidget *close = action(tab, "", "tab-action", G_CALLBACK(close_tab), p);
     gtk_button_set_child(GTK_BUTTON(close), cc_icon("window-close-symbolic"));
-    cc_control_name(close, "Close tab    Ctrl+W");
+    cc_shortcut_hint(d, close, "Close tab", "Ctrl+W", CC_HINT_TOOLTIP);
     int n = gtk_notebook_append_page(book, p->box, tab);
     gtk_notebook_set_tab_reorderable(book, p->box, TRUE);
     gtk_notebook_set_tab_detachable(book, p->box, TRUE);
@@ -1593,7 +1606,7 @@ static void place_explorer(struct desk *d, gboolean right)
     int width = gtk_widget_get_width(tree);
     int span = gtk_widget_get_width(d->panes[0]);
     if (width <= 0) {
-        width = 270;
+        width = default_explorer_width;
     }
     gtk_window_set_focus(GTK_WINDOW(d->window), NULL);
     gtk_paned_set_start_child(pane, NULL);
@@ -1613,7 +1626,7 @@ static void move_explorer(struct desk *d)
     remember_layout(d);
     place_explorer(d, !d->explorer_right);
     gtk_widget_set_visible(d->tree_scroll, TRUE);
-    message(d, "Project Explorer moved. Ctrl+Alt+Z undoes this change.");
+    message(d, "Project Explorer moved. Use Undo layout change to move it back.");
 }
 
 static void close_views(struct desk *d)
@@ -1701,10 +1714,13 @@ void cc_switch_project(struct desk *d, const char *path, const char *name, GtkWi
     g_object_set_data_full(G_OBJECT(d->window), "switch-warning", g_object_ref(warning),
                            g_object_unref);
     d->restoring = TRUE;
+    gtk_window_set_focus(GTK_WINDOW(d->window), NULL);
     gtk_widget_set_sensitive(d->body, FALSE);
     for (int i = 1; i < d->n_groups; ++i)
-        if (d->floating[i])
+        if (d->floating[i]) {
+            gtk_window_set_focus(GTK_WINDOW(d->floating[i]), NULL);
             gtk_widget_set_sensitive(d->floating[i], FALSE);
+        }
     save_layout(d);
 }
 
@@ -2294,7 +2310,7 @@ static void set_group_lock(struct desk *d, int index, gboolean locked)
     GtkWidget *badge = NULL;
     if (locked) {
         badge = action(NULL, "Locked", "gold", G_CALLBACK(lock_clicked), d);
-        gtk_widget_set_tooltip_text(badge, "Unlock this group for new tabs    /    Ctrl+Alt+G");
+        cc_shortcut_hint(d, badge, "Unlock this group for new tabs", "Ctrl+Alt+G", CC_HINT_TOOLTIP);
         g_object_set_data(G_OBJECT(badge), "lock-group", GINT_TO_POINTER(index));
     }
     gtk_notebook_set_action_widget(GTK_NOTEBOOK(d->books[index]), badge, GTK_PACK_END);
@@ -2455,7 +2471,7 @@ static void reset_arrangement(struct desk *d)
     remember_layout(d);
     restore_tree(d, base_groups, NULL);
     place_explorer(d, FALSE);
-    const int positions[] = {270, 680, 490};
+    const int positions[] = {default_explorer_width, 680, 490};
     for (int i = 0; i < d->n_groups; ++i) {
         set_group_lock(d, i, FALSE);
         reattach(d, i);
@@ -2855,7 +2871,7 @@ static gboolean split_at(struct desk *d, int anchor, enum split_edge edge, struc
         return FALSE;
     }
     if (!moving && utility_tab(p->type)) {
-        message(d, "Move this tab with Ctrl+M or drag it to another group.");
+        message(d, "Use the tab arrow or drag the tab to another group.");
         return FALSE;
     }
     int slot = base_groups;
@@ -2887,10 +2903,10 @@ static gboolean split_at(struct desk *d, int anchor, enum split_edge edge, struc
     refresh_docks(d);
     if (moving) {
         transfer_tab(moving, slot, TRUE);
-        message(d, "Tab moved to a new group. Ctrl+Alt+Z restores the previous layout.");
+        message(d, "Tab moved to a new group. Use Undo layout change to restore it.");
     } else {
         copy_view(p, slot);
-        message(d, "Independent view opened. Drag a tab here or use Ctrl+M to move it.");
+        message(d, "Independent view opened. Drag a tab here or use its arrow button.");
     }
     finish_layout(d);
     return TRUE;
@@ -2935,7 +2951,7 @@ static void maximize_group(struct desk *d)
     d->maximized = d->maximized < 0 ? active : -1;
     refresh_docks(d);
     d->active = active;
-    message(d, d->maximized >= 0 ? "Group maximized. Ctrl+Alt+Space restores the workspace."
+    message(d, d->maximized >= 0 ? "Group maximized. Choose Restore in Layout to show the other groups."
                                  : "Workspace restored.");
 }
 
@@ -2977,7 +2993,7 @@ static void group_action(GtkWidget *button, gpointer data)
 static void split_controls(struct desk *d, GtkWidget *box)
 {
     put(box, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
-    caption(box, "small", "GROUP %d    /    SPLIT    Ctrl+Alt+Arrow", d->active + 1);
+    caption(box, "small", "GROUP %d    /    SPLIT", d->active + 1);
     GtkWidget *edges = row(box, 4);
     GtkWidget *actions = row(box, 4);
     const char *names[] = {"←   Left",
@@ -2993,16 +3009,19 @@ static void split_controls(struct desk *d, GtkWidget *box)
                           "Split right",
                           "Split above",
                           "Split below",
-                          "Maximize or restore the active group    Ctrl+Alt+Space",
-                          "Merge nested tabs into their parent group    Ctrl+Alt+Return",
-                          "Float or dock the active group    Ctrl+Shift+M",
-                          "Lock or unlock the active group    Ctrl+Alt+G",
-                          "Focus the next group    Ctrl+Alt+Page Down"};
+                          "Maximize or restore the active group",
+                          "Merge nested tabs into their parent group",
+                          "Float or dock the active group",
+                          "Lock or unlock the active group",
+                          "Focus the next group"};
+    const char *keys[] = {"Ctrl+Alt+Left", "Ctrl+Alt+Right", "Ctrl+Alt+Up", "Ctrl+Alt+Down",
+                          "Ctrl+Alt+Space", "Ctrl+Alt+Return", "Ctrl+Shift+M", "Ctrl+Alt+G",
+                          "Ctrl+Alt+PgDn"};
     for (int i = 0; i < (int)G_N_ELEMENTS(names); ++i) {
         GtkWidget *b = stretch(
             action(i < 4 ? edges : actions, names[i], "border", G_CALLBACK(group_action), d));
         g_object_set_data(G_OBJECT(b), "group-action", GINT_TO_POINTER(i));
-        gtk_widget_set_tooltip_text(b, tips[i]);
+        cc_shortcut_hint(d, b, tips[i], keys[i], CC_HINT_TOOLTIP);
         if (i <= 4)
             gtk_widget_set_sensitive(b, !d->floating[d->active] && current(d, d->active));
         if (i == 5)
@@ -3018,8 +3037,8 @@ void cc_toggle_explorer(struct desk *d)
     gboolean visible = !gtk_widget_get_visible(d->tree_scroll);
     gtk_widget_set_visible(d->tree_scroll, visible);
     finish_layout(d);
-    message(d, visible ? "Explorer visible. Ctrl+Alt+J focuses the project tree."
-                       : "Explorer hidden. Ctrl+Alt+H shows it again.");
+    message(d, visible ? "Explorer visible. Select a source in the project tree."
+                       : "Explorer hidden. Choose Toggle Explorer in Layout to show it again.");
 }
 
 static void explorer_clicked(GtkWidget *button, gpointer data)
@@ -3063,7 +3082,7 @@ static void workspace_layout(GtkWidget *button, gpointer data)
         if (!p)
             return;
         if (utility_tab(p->type)) {
-            message(d, "Move this tab with Ctrl+M or drag it to another group.");
+            message(d, "Use the tab arrow or drag the tab to another group.");
             return;
         }
         remember_layout(d);
@@ -3255,12 +3274,13 @@ static void reset_proportions(struct desk *d)
     remember_layout(d);
     for (int i = 0; i < d->n_groups; i++) {
         int span = split_span(d->panes[i]);
-        int pos = i == 0 ? (d->explorer_right ? MAX(span - 270, 1) : 270)
+        int pos = i == 0 ? (d->explorer_right ? MAX(span - default_explorer_width, 1)
+                                              : default_explorer_width)
                          : (span > 0 ? span / 2 : -1);
         gtk_paned_set_position(GTK_PANED(d->panes[i]), pos);
     }
     finish_layout(d);
-    message(d, "Pane proportions reset. Ctrl+Alt+Z restores the previous sizes.");
+    message(d, "Pane proportions reset. Use Undo layout change to restore the previous sizes.");
 }
 
 static void size_clicked(GtkWidget *button, gpointer data)
@@ -3290,9 +3310,16 @@ static void size_clicked(GtkWidget *button, gpointer data)
     gtk_popover_popdown(menu);
 }
 
+static GtkWidget *layout_action(GtkWidget *box, const char *title, const char *shortcut,
+                                const char *style, GCallback fn, struct desk *d)
+{
+    return cc_shortcut_hint(d, action(box, title, style, fn, d), title, shortcut, CC_HINT_SUFFIX);
+}
+
 static void pane_controls(GtkWidget *box, struct desk *d)
 {
-    GtkWidget *details = put(box, gtk_expander_new("Pane proportions    Ctrl+Alt+L"), NULL);
+    g_autofree char *hint = g_strconcat("Pane proportions    ", cc_shortcut_label(d, "Ctrl+Alt+L"), NULL);
+    GtkWidget *details = put(box, gtk_expander_new(hint), NULL);
     GtkWidget *list = column(NULL, 4);
     gtk_expander_set_child(GTK_EXPANDER(details), list);
     caption(list, "sub", "Percentage assigned to the left or top pane of each visible split.");
@@ -3322,7 +3349,7 @@ static void pane_controls(GtkWidget *box, struct desk *d)
     GtkWidget *buttons = row(list, 6);
     GtkWidget *apply = action(buttons, "Apply sizes", "primary", G_CALLBACK(size_clicked), d);
     g_object_set_data(G_OBJECT(apply), "list", list);
-    action(buttons, "Reset sizes    Ctrl+Alt+0", "border", G_CALLBACK(size_clicked), d);
+    layout_action(buttons, "Reset sizes", "Ctrl+Alt+0", "border", G_CALLBACK(size_clicked), d);
     g_object_set_data(G_OBJECT(box), "sizes", details);
 }
 
@@ -3364,7 +3391,7 @@ static void layout_menu(GtkWidget *popover, gpointer data)
         g_object_set_data(G_OBJECT(b), "mode", GUINT_TO_POINTER(i));
     }
     GtkWidget *group_controls = row(options, 4);
-    action(group_controls, "Save workspace    Ctrl+Alt+S", NULL, G_CALLBACK(save_clicked), d);
+    layout_action(group_controls, "Save workspace", "Ctrl+Alt+S", NULL, G_CALLBACK(save_clicked), d);
     for (int i = 1; i < base_groups; i++) {
         g_autofree char *title = g_strdup_printf("%s %s", d->floating[i] ? "Dock" : "Float",
                                                  i == side_group ? "side group" : "lower group");
@@ -3379,7 +3406,7 @@ static void layout_menu(GtkWidget *popover, gpointer data)
     GtkWidget *save = action(line, "Save as", "primary", G_CALLBACK(save_as), d);
     g_object_set_data(G_OBJECT(save), "entry", entry);
     g_object_set_data(G_OBJECT(popover), "layout-name", entry);
-    gtk_widget_set_tooltip_text(entry, "Save a named layout    Ctrl+Alt+N");
+    cc_shortcut_hint(d, entry, "Save a named layout", "Ctrl+Alt+N", CC_HINT_TOOLTIP);
     g_signal_connect_object(entry, "activate", G_CALLBACK(submit_layout_name), save, 0);
     g_autoptr(GList) names_sorted =
         g_list_sort(g_hash_table_get_keys(d->layouts), (GCompareFunc)g_strcmp0);
@@ -3398,9 +3425,9 @@ static void layout_menu(GtkWidget *popover, gpointer data)
         }
     }
     caption(options, "sub",
-            "Presets restore tabs and pane sizes. Ctrl+Alt+S keeps presets intact.");
+            "Presets restore tabs and pane sizes. Saving the workspace keeps presets intact.");
     put(options, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
-    caption(options, "small", "LOCK GROUPS    /    Ctrl+Alt+G locks the active group");
+    caption(options, "small", "LOCK GROUPS");
     GtkWidget *locks = row(options, 4);
     const char *group_names[] = {"main", "side", "lower"};
     for (int i = 0; i < base_groups; ++i) {
@@ -3412,8 +3439,8 @@ static void layout_menu(GtkWidget *popover, gpointer data)
                                     "Keep new tabs out. Explicit moves and splits still work.");
     }
     GtkWidget *arrangement = row(options, 4);
-    GtkWidget *undo = stretch(action(arrangement, "Undo layout change    Ctrl+Alt+Z", "border",
-                                     G_CALLBACK(workspace_layout), d));
+    GtkWidget *undo = stretch(layout_action(arrangement, "Undo layout change", "Ctrl+Alt+Z",
+                                            "border", G_CALLBACK(workspace_layout), d));
     gtk_widget_set_sensitive(undo, d->layout_undo != NULL);
     g_object_set_data(G_OBJECT(undo), "mode", GINT_TO_POINTER(6));
     GtkWidget *reset =
@@ -3422,15 +3449,15 @@ static void layout_menu(GtkWidget *popover, gpointer data)
     split_controls(d, options);
     GtkWidget *tabs = row(options, 4);
     struct page *p = current(d, d->active);
-    action(tabs, p && p->tab_pinned ? "Unpin tab    Ctrl+Alt+P" : "Pin tab    Ctrl+Alt+P", "border",
-           G_CALLBACK(pin_clicked), d);
-    GtkWidget *move = action(
-        tabs, d->explorer_right ? "Explorer left    Ctrl+Alt+E" : "Explorer right    Ctrl+Alt+E",
-        "border", G_CALLBACK(workspace_layout), d);
+    layout_action(tabs, p && p->tab_pinned ? "Unpin tab" : "Pin tab", "Ctrl+Alt+P", "border",
+                  G_CALLBACK(pin_clicked), d);
+    GtkWidget *move = layout_action(tabs, d->explorer_right ? "Explorer left" : "Explorer right",
+                                     "Ctrl+Alt+E", "border", G_CALLBACK(workspace_layout), d);
     g_object_set_data(G_OBJECT(move), "mode", GINT_TO_POINTER(8));
     pane_controls(options, d);
     if (has_closed_tab(d)) {
-        action(options, "Reopen closed tab    Ctrl+Shift+T", "border", G_CALLBACK(reopen_tab), d);
+        layout_action(options, "Reopen closed tab", "Ctrl+Shift+T", "border",
+                      G_CALLBACK(reopen_tab), d);
     }
     for (int i = 1; i < d->n_groups; i++) {
         if (d->monitor_restore[i]) {
@@ -3504,8 +3531,10 @@ static void sort_menu(GtkWidget *popover, gpointer data)
         caption(box, "sub", "Select a Files tab to sort a folder.");
         return;
     }
-    caption(box, "strong", "Sort this folder    /    Ctrl+S");
-    caption(box, "sub", "Ctrl+Shift+S reverses the current order.");
+    caption(box, "strong", "Sort this folder    %s", cc_shortcut_label(d, "Ctrl+S"));
+    const char *reverse = cc_shortcut_label(d, "Ctrl+Shift+S");
+    if (*reverse)
+        caption(box, "sub", "%s reverses the current order.", reverse);
     const char *names[] = {"Name",    p->show_created ? "Created" : "Modified",
                            "Size",    "Paths",
                            "Sources", "Plan",
@@ -3526,77 +3555,94 @@ static void sort_menu(GtkWidget *popover, gpointer data)
     }
 }
 
+static void shortcut_help(const struct desk *d, GtkWidget *box, const char *style, const char *text)
+{
+    GString *line = g_string_new(NULL);
+    const char *start, *end;
+    while ((start = strchr(text, '{')) && (end = strchr(start, '}'))) {
+        g_autofree char *standard = g_strndup(start + 1, end - start - 1);
+        const char *shortcut = cc_shortcut_label(d, standard);
+        g_string_append_len(line, text, start - text);
+        g_string_append(line, *shortcut ? shortcut : "Unassigned");
+        text = end + 1;
+    }
+    g_string_append(line, text);
+    caption(box, style, "%s", line->str);
+    g_string_free(line, TRUE);
+}
+
 static GtkWidget *context_help(struct desk *d)
 {
     struct page *p = current(d, d->active);
     GtkWidget *box = column(NULL, 8);
+    caption(box, "sub", "Change bindings in Appearance  →  Shortcuts.");
     if (gtk_widget_get_visible(d->home)) {
         caption(box, "strong", "Home    /    Keyboard help");
-        caption(box, "sub", "Ctrl+N    New project   ·   Ctrl+O    Open project");
-        caption(box, "sub",
-                "Ctrl+1    Index source   ·   Ctrl+2    Open catalog   ·   Ctrl+3    Open archive");
-        caption(box, "sub",
-                "Enter    Next field or submit   ·   Esc    Dismiss form   ·   F10    Exit");
+        shortcut_help(d, box, "sub", "{Ctrl+N}    New project   ·   {Ctrl+O}    Open project");
+        shortcut_help(d, box, "sub",
+                "{Ctrl+1}    Index source   ·   {Ctrl+2}    Open catalog   ·   {Ctrl+3}    Open archive");
+        shortcut_help(d, box, "sub",
+                "Enter    Next field or submit   ·   Esc    Dismiss form   ·   {F10}    Exit");
         caption(box, "sub", "Only a new project needs a name and a save location.");
         return box;
     }
     caption(box, "strong", "%s    /    Keyboard help", p ? titles[p->type] : "Workspace");
     if (!*d->project) {
-        caption(box, "sub", "Esc    Stop an active task   ·   Ctrl+W    Home   ·   F10    Exit");
+        shortcut_help(d, box, "sub", "Esc    Stop an active task   ·   {Ctrl+W}    Home   ·   {F10}    Exit");
         caption(box, "sub",
                 "Audit verifies recorded archive files. Open a project to compare plans.");
         return box;
     }
     if (p && (p->type == files || p->type == search)) {
-        caption(box, "sub", "Tab    Switch to output   ·   Ctrl+G    Jump to a folder");
-        caption(box, "sub",
-                "F3    Preview   ·   Ctrl+D    Details   ·   Ctrl+Enter    Open live file");
-        caption(box, "sub", "F5    Add to plan   ·   Ctrl+P    Mark reviewed   ·   F8    Reject");
-        caption(box, "sub",
-                "Ctrl+S    Sort   ·   Ctrl+Shift+S    Reverse   ·   Ctrl+Alt+X    Reset columns");
+        shortcut_help(d, box, "sub", "{Tab}    Switch to output   ·   {Ctrl+G}    Jump to a folder");
+        shortcut_help(d, box, "sub",
+                "{F3}    Preview   ·   {Ctrl+D}    Details   ·   {Ctrl+Enter}    Open live file");
+        shortcut_help(d, box, "sub", "{F5}    Add to plan   ·   {Ctrl+P}    Mark reviewed   ·   {F8}    Reject");
+        shortcut_help(d, box, "sub",
+                "{Ctrl+S}    Sort   ·   {Ctrl+Shift+S}    Reverse   ·   {Ctrl+Alt+X}    Reset columns");
     } else if (p && p->type == usage) {
-        caption(box, "sub", "R / T    Rings or treemap   ·   [ / ]    Depth   ·   Ctrl+F    Eligible");
-        caption(box, "sub", "Backspace    Parent   ·   Ctrl+Home    Root   ·   F3    Reveal");
-        caption(box, "sub", "Space / Right    Expand   ·   Left    Collapse   ·   Alt+Left    Back");
-        caption(box, "sub", "Ctrl+D    Details   ·   Tab    Tree or details   ·   Ctrl+Enter    Reveal");
-        caption(box, "sub", "Ctrl+S    Sort   ·   Ctrl+Shift+S    Reverse   ·   Ctrl+PgUp / PgDn    Page");
-        caption(box, "sub", "Ctrl+Alt+C    Columns   ·   Ctrl+Alt+W    Fit   ·   Ctrl+Alt+L    Layout");
+        shortcut_help(d, box, "sub", "R / T    Rings or treemap   ·   [ / ]    Depth   ·   {Ctrl+F}    Eligible");
+        shortcut_help(d, box, "sub", "Backspace    Parent   ·   {Ctrl+Home}    Root   ·   {F3}    Reveal");
+        shortcut_help(d, box, "sub", "Space / Right    Expand   ·   Left    Collapse   ·   {Alt+Left}    Back");
+        shortcut_help(d, box, "sub", "{Ctrl+D}    Details   ·   {Tab}    Tree or details   ·   {Ctrl+Enter}    Reveal");
+        shortcut_help(d, box, "sub", "{Ctrl+S}    Sort   ·   {Ctrl+Shift+S}    Reverse   ·   {Ctrl+PgUp} / {Ctrl+PgDn}    Page");
+        shortcut_help(d, box, "sub", "{Ctrl+Alt+C}    Columns   ·   {Ctrl+Alt+W}    Fit   ·   {Ctrl+Alt+L}    Layout");
     } else if (p && p->type == output) {
-        caption(box, "sub",
-                "Tab    Return to source   ·   F6    Rename or move   ·   F7    New folder");
+        shortcut_help(d, box, "sub",
+                "{Tab}    Return to source   ·   {F6}    Rename or move   ·   {F7}    New folder");
         caption(box, "sub", "Plan changes take effect on disk only after approval and Start copy.");
     } else if (p && (p->type == preview || p->type == file_details)) {
-        caption(box, "sub", "Ctrl+X    Live bytes   ·   Ctrl+D    Details   ·   F3    Preview");
+        shortcut_help(d, box, "sub", "{Ctrl+X}    Live bytes   ·   {Ctrl+D}    Details   ·   {F3}    Preview");
         caption(box, "sub", "Pin the original to keep the view on this file while browsing.");
     } else if (p && (p->type == jobs || p->type == scan || p->type == archive)) {
         caption(box, "sub", "Esc    Request a safe stop for the current operation");
         caption(box, "sub",
                 "Verify migration checks the plan. Audit checks recorded archive files.");
     } else {
-        caption(box, "sub",
-                "Ctrl+B    Overview   ·   Ctrl+K    Find files   ·   Ctrl+L    Activity");
+        shortcut_help(d, box, "sub",
+                "{Ctrl+B}    Overview   ·   {Ctrl+K}    Find files   ·   {Ctrl+L}    Activity");
     }
     if (p && p->type == files) {
         caption(box, "sub", "Selection    /    Advance after adding a single item to the plan");
     }
     if (p && (p->type == files || p->type == scan)) {
-        caption(box, "sub",
-                "Ctrl+R    Incremental source scan   ·   Ctrl+Shift+R    Rehash source");
+        shortcut_help(d, box, "sub",
+                "{Ctrl+R}    Incremental source scan   ·   {Ctrl+Shift+R}    Rehash source");
     }
-    caption(box, "sub", "Alt+S    Choose source folder    ·    Alt+D    Archive or copy target");
-    caption(box, "small", "WORKSPACE    /    Ctrl+Alt+N   Save a named layout");
-    caption(box, "sub", "Ctrl+Tab    Recent tab   ·   Ctrl+Alt+P    Pin tab   ·   Ctrl+W    Close");
-    caption(box, "sub", "Ctrl+Shift+T    Reopen a closed tab   ·   F9    Type a command");
-    caption(box, "sub", "Alt+Left / Right    Pan files   ·   Alt+Shift+Left / Right    History");
-    caption(box, "sub", "Ctrl+Alt+I    Show project and catalog sizes");
-    caption(box, "sub", "Ctrl+Alt+H    Show or hide Explorer   ·   Ctrl+Alt+J    Focus Explorer");
-    caption(box, "sub", "Ctrl+Alt+Arrow    Split   ·   Ctrl+Alt+Z    Undo layout change");
-    caption(box, "sub",
-            "Ctrl+Alt+S    Save workspace   ·   F10    Save and exit   ·   F2    Actions");
-    caption(box, "small", "ACTIVITY    /    Ctrl+L");
-    caption(box, "sub", "Ctrl+Shift+L    Level   ·   Ctrl+Shift+D    Focus   ·   Ctrl+Shift+End    Follow");
-    caption(box, "sub", "Ctrl+,    Appearance    ·    Ctrl+Alt+L    Group sizes");
-    caption(box, "small", "STATUS    /    F2    Search actions   ·   F9    Type a command");
+    shortcut_help(d, box, "sub", "{Alt+S}    Choose source folder    ·    {Alt+D}    Archive or copy target");
+    shortcut_help(d, box, "small", "WORKSPACE    /    {Ctrl+Alt+N}   Save a named layout");
+    shortcut_help(d, box, "sub", "{Ctrl+Tab}    Recent tab   ·   {Ctrl+Alt+P}    Pin tab   ·   {Ctrl+W}    Close");
+    shortcut_help(d, box, "sub", "{Ctrl+Shift+T}    Reopen a closed tab   ·   {F9}    Type a command");
+    shortcut_help(d, box, "sub", "{Alt+Left} / {Alt+Right}    Pan files   ·   {Alt+Shift+Left} / {Alt+Shift+Right}    History");
+    shortcut_help(d, box, "sub", "{Ctrl+Alt+I}    Show project and catalog sizes");
+    shortcut_help(d, box, "sub", "{Ctrl+Alt+H}    Show or hide Explorer   ·   {Ctrl+Alt+J}    Focus Explorer");
+    shortcut_help(d, box, "sub", "{Ctrl+Alt+Left} / {Ctrl+Alt+Right}    Split left or right   ·   {Ctrl+Alt+Z}    Undo layout change");
+    shortcut_help(d, box, "sub",
+            "{Ctrl+Alt+S}    Save workspace   ·   {F10}    Save and exit   ·   {F2}    Actions");
+    shortcut_help(d, box, "small", "ACTIVITY    /    {Ctrl+L}");
+    shortcut_help(d, box, "sub", "{Ctrl+Shift+L}    Level   ·   {Ctrl+Shift+D}    Focus   ·   {Ctrl+Shift+End}    Follow");
+    shortcut_help(d, box, "sub", "{Ctrl+,}    Appearance    ·    {Ctrl+Alt+L}    Group sizes");
+    shortcut_help(d, box, "small", "STATUS    /    {F2}    Search actions   ·   {F9}    Type a command");
     if (p && (p->type == files || p->type == search)) {
         cc_file_legend(box);
     } else {
@@ -3606,7 +3652,7 @@ static GtkWidget *context_help(struct desk *d)
         caption(box, "sub", "≥    Partial counts   ·   *    Incomplete metadata");
         caption(box, "sub", "Planned    Included in the virtual output. Verify the copy separately.");
     }
-    caption(box, "sub", "F5 edits the virtual output. Only Start copy writes planned files.");
+    caption(box, "sub", "Add to plan edits the virtual output. Only Start copy writes planned files.");
     caption(box, "sub", "Physical removal requires a live original and explicit confirmation.");
     caption(box, "sub", "Offline    Browse the saved catalog   ·   Missing    Locate the catalog");
     return box;
@@ -3770,6 +3816,10 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
     if (d->restoring || (focus && gtk_widget_get_ancestor(focus, GTK_TYPE_POPOVER))) {
         return FALSE;
     }
+    gboolean editing = GTK_IS_EDITABLE(focus) || GTK_IS_TEXT_VIEW(focus);
+    const char *command;
+    if (!cc_shortcut_resolve(d, &key, &state, editing, &command))
+        return FALSE;
     if (key == GDK_KEY_F10 && !(state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_ALT_MASK))) {
         gtk_window_close(GTK_WINDOW(d->window));
         return TRUE;
@@ -3787,6 +3837,11 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
         return TRUE;
     }
     struct page *settings = current(d, d->active);
+    if (command) {
+        if (focus && d->tree_scroll && gtk_widget_is_ancestor(focus, d->tree_scroll))
+            return FALSE;
+        return cc_shortcut_command(d, settings, command);
+    }
     if (settings && settings->type == appearance_view) {
         if (key == GDK_KEY_Escape)
             return cc_appearance_escape(d);
@@ -3837,7 +3892,7 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
             return TRUE;
         case GDK_KEY_l: {
             GtkMenuButton *menu = g_object_get_data(G_OBJECT(d->window), "layout-button");
-            gtk_menu_button_popup(menu);
+            cc_toolbar_popup(menu);
             GtkWidget *body = cc_menu_get_content(GTK_WIDGET(gtk_menu_button_get_popover(menu)));
             GtkExpander *sizes = g_object_get_data(G_OBJECT(body), "sizes");
             gtk_expander_set_expanded(sizes, TRUE);
@@ -3862,7 +3917,7 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
         }
         case GDK_KEY_n: {
             GtkMenuButton *menu = g_object_get_data(G_OBJECT(d->window), "layout-button");
-            gtk_menu_button_popup(menu);
+            cc_toolbar_popup(menu);
             GtkPopover *popup = gtk_menu_button_get_popover(menu);
             GtkWidget *entry = g_object_get_data(G_OBJECT(popup), "layout-name");
             if (entry) {
@@ -3959,7 +4014,6 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
             return FALSE;
     }
     struct page *p = current(d, d->active);
-    gboolean editing = GTK_IS_EDITABLE(focus) || GTK_IS_TEXT_VIEW(focus);
     guint lower = gdk_keyval_to_lower(key);
     GdkModifierType modifiers = state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SHIFT_MASK);
     if (p && p->type == file_menu_view) {
@@ -4183,7 +4237,7 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
             break;
         }
         case GDK_KEY_o:
-            gtk_popover_popup(GTK_POPOVER(d->project_menu));
+            cc_toolbar_popup(g_object_get_data(G_OBJECT(d->window), "tool-project"));
             break;
         case GDK_KEY_k:
             show(d, search, NULL, main_group);
@@ -4206,7 +4260,7 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
         case GDK_KEY_s:
             if (p && p->type == files) {
                 GtkMenuButton *sort = g_object_get_data(G_OBJECT(d->window), "folder-sort");
-                gtk_menu_button_popup(sort);
+                cc_toolbar_popup(sort);
             } else {
                 save_clicked(NULL, d);
             }
@@ -4371,6 +4425,7 @@ static void activate(GtkApplication *app, gpointer data)
     return;
 #endif
     GtkWidget *top = command_strip(d->body, 3);
+    GtkWidget *strip = gtk_widget_get_last_child(d->body);
     gtk_widget_add_css_class(top, "top");
     GtkWidget *brand = action(top, "CCurate", "app-name", G_CALLBACK(home_clicked), d);
     cc_button_icon(brand, "drive-harddisk-symbolic");
@@ -4383,37 +4438,40 @@ static void activate(GtkApplication *app, gpointer data)
     appearance_button(top, d);
     cc_button_icon(g_object_get_data(G_OBJECT(win), "appearance"),
                    "preferences-desktop-appearance-symbolic");
-    GtkWidget *tools = row(top, 3);
+    GtkWidget *tools = stretch(row(top, 3));
     g_object_set_data(G_OBJECT(win), "tools", tools);
-    cc_button_icon(link_view(tools, d, commands, NULL, "Actions   F2", NULL),
-                   "utilities-terminal-symbolic");
+    GtkWidget *actions = link_view(tools, d, commands, NULL, "Actions   F2", NULL);
+    g_object_set_data(G_OBJECT(win), "tool-actions", actions);
+    g_object_set_data(G_OBJECT(win), "actions-button", actions);
     GtkWidget *layout = put(tools, gtk_menu_button_new(), NULL);
-    gtk_menu_button_set_label(GTK_MENU_BUTTON(layout), "Layout");
     g_object_set_data(G_OBJECT(win), "layout-button", layout);
-    gtk_widget_set_tooltip_text(layout, "Manage groups and layouts    /    Ctrl+Alt+N to save as");
+    g_object_set_data(G_OBJECT(win), "tool-layout", layout);
     GtkWidget *popover = gtk_popover_new();
     g_signal_connect(popover, "show", G_CALLBACK(layout_menu), d);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(layout), popover);
-    put(tools, gtk_separator_new(GTK_ORIENTATION_VERTICAL), NULL);
-    GtkWidget *find = stretch(link_view(stretch(tools), d, search, NULL, "Find files    Ctrl+K",
-                                        "border"));
-    cc_button_icon(find, "system-search-symbolic");
-    put(tools, gtk_separator_new(GTK_ORIENTATION_VERTICAL), NULL);
-    cc_button_icon(link_view(tools, d, jobs, NULL, "Activity", NULL), "document-open-recent-symbolic");
+    GtkWidget *find = stretch(link_view(tools, d, search, NULL, "Find files    Ctrl+K", "border"));
+    g_object_set_data(G_OBJECT(win), "tool-find", find);
+    g_object_set_data(G_OBJECT(win), "find-button", find);
     cc_project_menu(tools, d);
+    g_object_set_data(G_OBJECT(win), "tool-project", gtk_widget_get_last_child(tools));
     GtkWidget *sort = put(tools, gtk_menu_button_new(), NULL);
-    gtk_menu_button_set_label(GTK_MENU_BUTTON(sort), "Sort");
     GtkWidget *choices = gtk_popover_new();
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(sort), choices);
     g_signal_connect(choices, "show", G_CALLBACK(sort_menu), d);
     g_object_set_data(G_OBJECT(win), "folder-sort", sort);
+    g_object_set_data(G_OBJECT(win), "tool-sort", sort);
     d->activity = put(top, gtk_spinner_new(), NULL);
 
     d->home = column(d->body, 0);
     gtk_widget_set_vexpand(d->home, TRUE);
     d->workspace = row(d->body, 0);
     gtk_widget_set_vexpand(d->workspace, TRUE);
-    GtkWidget *rail = column(d->workspace, 6);
+    GtkWidget *rail = column(NULL, 6);
+    GtkWidget *icons = put(d->workspace, gtk_scrolled_window_new(), NULL);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(icons), GTK_POLICY_NEVER,
+                                   GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(icons), rail);
+    g_object_bind_property(rail, "visible", icons, "visible", G_BINDING_SYNC_CREATE);
     g_object_set_data(G_OBJECT(win), "rail", rail);
     gtk_widget_add_css_class(rail, "side");
     gtk_widget_add_css_class(rail, "rail");
@@ -4442,7 +4500,7 @@ static void activate(GtkApplication *app, gpointer data)
         create_group(d, i);
     d->panes[1] = split(d->docks[0], d->docks[1], GTK_ORIENTATION_HORIZONTAL, 680);
     d->panes[2] = split(d->panes[1], d->docks[2], GTK_ORIENTATION_VERTICAL, 490);
-    d->panes[0] = split(tree, d->panes[2], GTK_ORIENTATION_HORIZONTAL, 270);
+    d->panes[0] = split(tree, d->panes[2], GTK_ORIENTATION_HORIZONTAL, default_explorer_width);
     for (int i = 0; i < d->n_groups; ++i) {
         watch_layout(d, d->panes[i]);
     }
@@ -4470,6 +4528,8 @@ static void activate(GtkApplication *app, gpointer data)
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(storage), sizes);
     g_signal_connect(sizes, "show", G_CALLBACK(storage_menu), d);
     g_object_bind_property(d->destination_hint, "visible", storage, "visible", G_BINDING_SYNC_CREATE);
+    cc_toolbar_attach(d, strip);
+    cc_shortcuts_refresh(d);
     d->rescale = rescale_workspace;
     install_keys(d, win);
     g_signal_connect(win, "close-request", G_CALLBACK(closing), d);

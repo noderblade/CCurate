@@ -1031,6 +1031,8 @@ static void check_table_columns(struct page *p)
     g_assert_null(cell);
 }
 
+#include "typography_ui.h"
+
 static void check_search(struct desk *d)
 {
     struct page *p = show(d, search, NULL, main_group);
@@ -1054,6 +1056,7 @@ static void check_search(struct desk *d)
     await_widget(p, "private-000", TRUE);
     await_widget(p, "Verified", FALSE);
     check_table_columns(p);
+    check_typography(p);
     check_reports(p);
     await_widget(p, "private-000", TRUE);
     GtkWidget *all = find_widget(p->actions, "Review files on all pages", TRUE);
@@ -1310,6 +1313,7 @@ static void check_folder_updates(struct desk *d, const char *id)
     g_signal_emit_by_name(gtk_widget_get_prev_sibling(folder), "clicked");
     await_widget(source, "anchor", TRUE);
     g_assert_cmpstr(source->path, ==, "refresh-test");
+    check_typography(source);
     check_workspace_scale(source);
     g_assert_true(g_file_set_contents("two/refresh-test/arrival", "new arrival", -1, NULL));
     g_autofree char *snapshot = g_strdup(d->snapshot);
@@ -1481,7 +1485,7 @@ static void check_drained(GObject *source, GAsyncResult *result, gpointer data)
 
 static void check_accessible_controls(struct desk *d)
 {
-    GtkWidget *rail = gtk_widget_get_first_child(d->workspace);
+    GtkWidget *rail = g_object_get_data(G_OBJECT(d->window), "rail");
     GtkWidget *find = g_object_get_data(G_OBJECT(rail), "find");
     g_assert_nonnull(find);
     gtk_test_accessible_assert_property(find, GTK_ACCESSIBLE_PROPERTY_LABEL, "Find");
@@ -1525,8 +1529,11 @@ static void check_restored_hints(struct desk *d)
     g_assert_true(gtk_widget_get_mapped(name));
     g_assert_true(gtk_widget_get_visible(mark));
     g_assert_nonnull(strstr(gtk_widget_get_tooltip_text(name), "SHA-512"));
-    g_assert_nonnull(
-        strstr(gtk_widget_get_tooltip_text(mark), gtk_button_get_label(GTK_BUTTON(name))));
+    GtkWidget *name_label = gtk_button_get_child(GTK_BUTTON(name));
+    if (GTK_IS_BOX(name_label))
+        name_label = gtk_widget_get_last_child(name_label);
+    g_assert_nonnull(strstr(gtk_widget_get_tooltip_text(mark),
+                            gtk_label_get_text(GTK_LABEL(name_label))));
     unsigned changes = 0;
     gulong signal =
         g_signal_connect(name, "notify::visible", G_CALLBACK(tooltip_visibility), &changes);
@@ -1693,6 +1700,10 @@ static void check_utility_undo(struct desk *d)
     settle();
 }
 
+#include "toolbar_ui.h"
+#include "appearance_ui.h"
+#include "shortcuts_ui.h"
+
 static void check_appearance_open(struct desk *d)
 {
     GtkWidget *menu = g_object_get_data(G_OBJECT(d->window), "appearance");
@@ -1817,6 +1828,9 @@ static gboolean exercise(gpointer data)
     settle();
     if (g_getenv("CC_TEST_APPEARANCE")) {
         check_appearance_open(d);
+        check_toolbar(d);
+        check_custom_appearance(d);
+        check_shortcuts(d);
         check_utility_undo(d);
         gtk_window_destroy(GTK_WINDOW(d->window));
         return G_SOURCE_REMOVE;
@@ -2146,6 +2160,9 @@ static gboolean exercise(gpointer data)
     check_floating_group(d);
     check_pinned_previews(d);
     check_appearance_open(d);
+    check_toolbar(d);
+    check_custom_appearance(d);
+    check_shortcuts(d);
     check_preferences(d);
     check_unallocated_dock();
     check_explorer(d);

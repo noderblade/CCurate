@@ -243,7 +243,7 @@ check-headers: $(OUT)/gtk-configuration
 	        $(CC) $(CPPFLAGS) $(CFLAGS) $(warnings) -std=c11 -x c -fsyntax-only $$flags -; \
 	done
 .PHONY: check-contrast
-$(OUT)/contrast: tests/contrast.c $(OUT)/engine/desktop/widgets.o $(OUT)/engine/desktop/appearance.o $(OUT)/engine/desktop/icons.o
-	$(compile) $(shell $(PKG_CONFIG) --cflags $(gtk_pkgs)) $^ $(LDFLAGS) -o $@ $(shell $(PKG_CONFIG) --libs $(gtk_pkgs)) -lm
+$(OUT)/contrast: tests/contrast.c $(desktop_test_objects) $(lib) $(bundle_runtime)
+	$(compile) $(shell $(PKG_CONFIG) --cflags $(gtk_pkgs)) $< $(desktop_test_objects) $(lib) $(bundle_runtime) $(LDFLAGS) -o $@ $(shell $(PKG_CONFIG) --libs $(gtk_pkgs)) -lm -lcrypto -lzstd $(LDLIBS)
 check-contrast: $(OUT)/contrast
 	GSK_RENDERER=cairo GTK_A11Y=none G_DEBUG=fatal-criticals $(OUT)/contrast
