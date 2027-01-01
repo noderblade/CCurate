@@ -9,6 +9,32 @@
 #include <wchar.h>
 #include <winternl.h>
 
+wchar_t *cc_win_resolved(HANDLE handle, DWORD flags)
+{
+    DWORD n = GetFinalPathNameByHandleW(handle, NULL, 0, flags);
+    wchar_t *name = n && n < 32768 ? calloc(n, sizeof(*name)) : NULL;
+    DWORD length = name ? GetFinalPathNameByHandleW(handle, name, n, flags) : 0;
+    if (length && length < n)
+        return name;
+    free(name);
+    return NULL;
+}
+
+bool cc_win_overlaps(const wchar_t *a, const wchar_t *b)
+{
+    if (!a || !b)
+        return true;
+    size_t left = wcslen(a), right = wcslen(b);
+    while (left && a[left - 1] == L'\\')
+        --left;
+    while (right && b[right - 1] == L'\\')
+        --right;
+    int n = (int)(left < right ? left : right);
+    int order = CompareStringOrdinal(a, n, b, n, TRUE);
+    return !order || (order == CSTR_EQUAL &&
+                      (left == right || (left < right ? b[n] : a[n]) == L'\\'));
+}
+
 static bool valid_component(const wchar_t *name)
 {
     size_t n = wcslen(name);
@@ -29,6 +55,81 @@ static bool valid_component(const wchar_t *name)
         return false;
     return !(stem == 6 && !_wcsnicmp(name, L"CONIN$", 6)) &&
            !(stem == 7 && !_wcsnicmp(name, L"CONOUT$", 7));
+}
+
+/* Compare one component at a time so each parent precedes its entire
+ * subtree. A different case spelling anywhere in a shared prefix is unsafe. */
+int cc_win_compare_names(const struct cc_win_name *x, const struct cc_win_name *y, bool *conflict)
+{
+    const wchar_t *a = x->path, *b = y->path;
+    for (;;) {
+        int n = (int)wcscspn(a, L"/"), m = (int)wcscspn(b, L"/");
+        int order = CompareStringOrdinal(a, n, b, m, TRUE);
+        if (order != CSTR_EQUAL)
+            return order - CSTR_EQUAL;
+        if (conflict && (n != m || wmemcmp(a, b, n)))
+            *conflict = true;
+        if (!a[n] || !b[m]) {
+            if (conflict && ((!a[n] && b[m] && x->record->kind == CC_FILE) ||
+                             (!b[m] && a[n] && y->record->kind == CC_FILE)))
+                *conflict = true;
+            return !!a[n] - !!b[m];
+        }
+        a += n + 1;
+        b += m + 1;
+    }
+}
+
+int cc_win_name_order(const void *x, const void *y)
+{
+    return cc_win_compare_names(x, y, NULL);
+}
+
+/* A parent that does not exist yet cannot reveal case aliases during
+ * traversal. Compare every planned spelling before creating any paths. */
+int cc_win_check_names(const struct cc_placement **items, size_t count, struct cc_error *err)
+{
+    if (!count)
+        return 0;
+    struct cc_win_name *names = calloc(count, sizeof(*names));
+    if (!names)
+        return cc_fail(err, "Cannot check Windows output names");
+    int rc = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const char *path = items[i]->dest;
+        names[i] = (struct cc_win_name){&items[i]->origins->entry, path, cc_windows_path(path)};
+        if (!names[i].path) {
+            rc = cc_fail(err, "Unsupported Windows name %s", path);
+            goto done;
+        }
+        for (wchar_t *part = names[i].path; part;) {
+            wchar_t *slash = wcschr(part, L'/');
+            if (slash)
+                *slash = 0;
+            if (!valid_component(part) ||
+                (part == names[i].path && !_wcsicmp(part, L".ccurate"))) {
+                rc = cc_fail(err, "Unsupported or reserved Windows name %s", path);
+                goto done;
+            }
+            if (slash)
+                *slash++ = L'/';
+            part = slash;
+        }
+    }
+    qsort(names, count, sizeof(*names), cc_win_name_order);
+    for (size_t i = 1; i < count; ++i) {
+        bool conflict = false;
+        if (!cc_win_compare_names(names + i - 1, names + i, &conflict) || conflict) {
+            rc = cc_fail(err, "Conflicting Windows names %s and %s", names[i - 1].from,
+                         names[i].from);
+            break;
+        }
+    }
+done:
+    for (size_t i = 0; i < count; ++i)
+        free(names[i].path);
+    free(names);
+    return rc;
 }
 
 static bool suitable(HANDLE handle, bool folder)
@@ -363,7 +464,8 @@ done:
 static FILETIME timestamp(int64_t ns)
 {
     ULARGE_INTEGER value;
-    value.QuadPart = (ULONGLONG)(ns / 100 + INT64_C(116444736000000000));
+    int64_t ticks = ns / 100 - (ns % 100 < 0);
+    value.QuadPart = (ULONGLONG)(ticks + INT64_C(116444736000000000));
     return (FILETIME){value.LowPart, value.HighPart};
 }
 
@@ -431,6 +533,12 @@ static int publish(HANDLE parent, const wchar_t *leaf, HANDLE input,
     }
     if (rc)
         disposition(output, TRUE);
+    /* NTFS may restore a previous occupant's creation time on rename.
+     * Reapply the recorded times while the output is still exclusive. */
+    else if (!SetFileTime(output, expected->btime_ns ? &created : NULL,
+                          expected->atime_ns ? &accessed : NULL, &modified) ||
+             cc_win_check_times(output, expected, err))
+        rc = cc_fail(err, "File published. Verify its creation and modification times");
     else if (!FlushFileBuffers(output))
         rc = cc_fail(err, "File published. Synchronization needs verification");
     free(rename);

@@ -28,7 +28,7 @@ The scanner checks the primary stream with SHA-512 under a read handle that excl
 
 Open the original Windows catalog. Expand **Scan or refresh a source into a new catalog**, check **Refresh open catalog**, select the current source folder and enter a different, unused catalog filename. The default rehashes every regular file. The optional incremental mode reuses verified hashes when the available volume evidence matches and the stable file observations agree. Unverified or incomplete files are retried. **Review refresh** checks the original publication and displays the saved and selected roots, source UUID, scope, exclusions and output path. Confirm only after checking those details.
 
-Each refresh keeps the source UUID, name, comment and exact exclusions. It creates a new publication in a separate catalog. The original file and projects stay unchanged. Inspect the new file before using **Locate catalog** in each linked project on Linux. An invalid original catalog, mismatched root creation time or conflicting volume evidence prevents refresh. When a volume GUID is unavailable, the original path and full rehash are required. A previously populated root that now appears empty cannot be published using this operation.
+Each refresh keeps the source UUID, name, comment and exact exclusions. It creates a new publication in a separate catalog. The original file and projects stay unchanged. Inspect the new file before using **Locate catalog** in each linked project on Linux. The source must match the saved path on the volume and the root creation time. A matching volume GUID permits a different drive letter. When a volume GUID is unavailable, the original path and full rehash are required. A previously populated root that now appears empty cannot be published using this operation.
 
 For the CLI, read the publication from the first command. Substitute it for TOKEN in both following commands and use the exact review value from the second command for REVIEW. To request incremental processing, use <code>--incremental</code> in both commands.
 
@@ -122,8 +122,8 @@ The new project keeps the planned byte hashes and destinations. It clears that s
 Continue the updated draft, confirm the saved publications, and choose a new project filename. Select the affected placement under **Virtual output** and choose **Review changed file**. Compare the old and new SHA-512, file size, metadata and effect on total planned bytes. **Replace in new draft** explicitly adopts the verified current content for this placement. The resulting draft can be undone and needs fresh approval. The operation is blocked if another approved donor still supplies the original, the new content already has a placement, or the chosen path is unavailable, unverified, rejected or missing required metadata.
 
 ~~~powershell
-.\out\ccurate-reader.exe review-replacement C:\Plans\updated.ccp BASE C:\Plans\changed.ccp Photos/river.jpg --catalog C:\Catalogs\photos-new.cci NEW_TOKEN
-.\out\ccurate-reader.exe replace-draft C:\Plans\updated.ccp BASE C:\Plans\changed.ccp Photos/river.jpg REVIEW --catalog C:\Catalogs\photos-new.cci NEW_TOKEN
+.\out\ccurate-reader.exe review-replacement C:\Plans\updated.ccp BASE C:\Plans\changed.ccp Photos/Family/river.jpg --catalog C:\Catalogs\photos-new.cci NEW_TOKEN
+.\out\ccurate-reader.exe replace-draft C:\Plans\updated.ccp BASE C:\Plans\changed.ccp Photos/Family/river.jpg REVIEW --catalog C:\Catalogs\photos-new.cci NEW_TOKEN
 ~~~
 
 For each review, use BASE from that draft's **project-info** and REVIEW from the corresponding review command. Repeat <code>--catalog</code> for every source, including unchanged ones. The old draft, source files and existing catalogs remain untouched. Replace a placement in a bound archive only through the main workspace, which also checks its execution history.
@@ -133,8 +133,8 @@ For each review, use BASE from that draft's **project-info** and REVIEW from the
 Continue the saved draft and confirm its original catalogs. Open a nonempty file under **Virtual output** and choose **Compare metadata origins**. The paged view compares verified occurrences of the same bytes across the confirmed catalogs. It identifies the saved choice, rejected paths and entries missing required attributes. **Use this metadata** queues a preference for the new version. Review the draft, then save it to an unused filename. The output path and planned size stay the same. Approval is separate.
 
 ~~~powershell
-.\out\ccurate-reader.exe draft-origins C:\Plans\trip.ccp BASE Photos/river.jpg 0 100 --catalog C:\Catalogs\photos.cci TOKEN
-.\out\ccurate-reader.exe preview-draft C:\Plans\choice.ccp "Trips" --from C:\Plans\trip.ccp BASE --prefer Photos/river.jpg UUID Family/river.jpg --catalog C:\Catalogs\photos.cci TOKEN
+.\out\ccurate-reader.exe draft-origins C:\Plans\trip.ccp BASE Photos/Family/river.jpg 0 100 --catalog C:\Catalogs\photos.cci TOKEN
+.\out\ccurate-reader.exe preview-draft C:\Plans\choice.ccp "Trips" --from C:\Plans\trip.ccp BASE --prefer Photos/Family/river.jpg UUID Family/river.jpg --catalog C:\Catalogs\photos.cci TOKEN
 ~~~
 
 Use the source UUID and exact reader path from an eligible row. Repeat <code>--prefer</code> for other placements as needed. The saved batch can be undone as one action.
@@ -154,9 +154,9 @@ Approval records the planned paths, chosen metadata and eligible source occurren
 
 ## Copy or resume an approved plan
 
-Open each linked catalog and select **Attach open catalog** in the draft panel. Reopen the approved project after attaching the full set. Expand **Copy approved plan** and choose an existing local archive folder outside the sources. Enter an unused **New bound project (.ccp)** filename. Keep this file for future rounds. The approved input stays unchanged.
+Open each linked catalog and select **Attach open catalog** in the draft panel. Reopen the approved project after attaching the full set. Expand **Copy approved plan** and choose an existing local archive folder outside the sources. Enter an unused **New bound project (.ccp)** filename outside both the sources and archive. Keep this file for future rounds. The approved input stays unchanged.
 
-For each attached catalog, choose its current root or leave it blank for an offline source. Live roots must match their Windows volume and source evidence. Review the selected inputs, remaining bytes and ledger allowance with **Review copy**. **Start copy** repeats the checks and starts writing. Changes to the target, inputs or archive state require a fresh review.
+For each attached catalog, choose its current root or leave it blank for an offline source. Live roots must match their Windows volume, creation time and exact path on that volume. A drive letter may change. The review also checks that the same live directories remain selected until execution. Review the selected inputs, remaining bytes and ledger allowance with **Review copy**. **Start copy** repeats the checks and starts writing. Changes to the target, inputs or archive state require a fresh review.
 
 Each new regular file uses temporary storage in the destination folder. The writer checks the input, reads back the staged bytes, applies the preferred original's file times and publishes without overwriting an existing name. It verifies the final path before recording completion. A missing supplier can leave files waiting while other placements complete. Reopen the new bound project, reconnect the available sources and use **Resume approved copy** with a fresh review.
 
@@ -173,7 +173,7 @@ A nonzero exit can mean some placements are waiting. Inspect the reported **boun
 
 ### Windows output limits
 
-Choose local fixed or removable drives and use exact component spelling. Reparse points, stream names, aliases, reserved names and conflicting files block these writes. File modification and known creation times are verified at Windows 100 ns precision. A lower-precision target may reject a copy. Reading can change access times. Directory times, permissions, ownership and extended attributes are outside this check. Windows ACLs and alternate streams are excluded. Use Linux for original POSIX names or metadata that Windows cannot reproduce.
+Choose local fixed or removable drives and use exact component spelling. Reparse points, stream names, aliases, reserved names and conflicting files block these writes. Review checks for conflicting case spellings even under folders that have yet to be created. File modification and known creation times are verified at Windows 100 ns precision. A lower-precision target may reject a copy. Reading can change access times. Directory times, permissions, ownership and extended attributes are outside this check. Windows ACLs and alternate streams are excluded. Use Linux for original POSIX names or metadata that Windows cannot reproduce.
 
 ## Preview and manual review
 

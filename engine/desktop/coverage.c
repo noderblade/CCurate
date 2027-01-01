@@ -162,7 +162,7 @@ static void calculate(GtkWidget *button, gpointer data)
     gboolean live = gtk_check_button_get_active(GTK_CHECK_BUTTON(c->check));
     const char *target = gtk_editable_get_text(GTK_EDITABLE(c->target));
     int category = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "category"));
-    const char *args[12] = {p->desk->cli, "coverage", p->desk->project};
+    const char *args[13] = {p->desk->cli, "coverage", p->desk->project};
     int n = 3;
     if (source && source != GTK_INVALID_LIST_POSITION) {
         args[n++] = "--source";
@@ -195,6 +195,7 @@ static void calculate(GtkWidget *button, gpointer data)
     GtkWidget *progress = stretch(caption(bar, "sub", "Calculating coverage…"));
     g_object_set_data(G_OBJECT(p->header), "directory-progress", progress);
     action(bar, "Cancel", "border", G_CALLBACK(cancel), p);
+    args[n] = NULL;
     submit(p->desk, p, results, args);
 }
 

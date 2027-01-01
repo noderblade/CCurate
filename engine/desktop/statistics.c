@@ -495,7 +495,7 @@ static void source_link(GtkWidget *parent, struct desk *d, const char *id, const
     display_units(button, GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(d->tree), "source-units")));
 }
 
-void cc_statistics_overlap(struct desk *d, char **s, char **shared)
+void cc_statistics_overlap(struct desk *d, char **s, const struct cc_overlap_row *shared)
 {
     GtkWidget *box = g_hash_table_lookup(d->stats, s[uuid]);
     if (!box || g_strv_length(s) <= empty_files) {
@@ -511,24 +511,23 @@ void cc_statistics_overlap(struct desk *d, char **s, char **shared)
     guint64 sets = g_ascii_strtoull(s[groups], NULL, 10);
     guint64 empties = g_ascii_strtoull(s[empty_files], NULL, 10);
     guint64 unresolved = g_ascii_strtoull(s[pending], NULL, 10);
-    guint64 unknown = shared && shared[4] ? g_ascii_strtoull(shared[4], NULL, 10) : 0;
-    gboolean known = !unresolved || (shared && shared[4]);
+    guint64 unknown = shared ? shared->unresolved : 0;
+    gboolean known = !unresolved || shared;
     if (unique > bytes || unknown > bytes - unique || sets > paths || empties > paths - sets ||
         unresolved > paths - sets - empties ||
-        (shared && (g_ascii_strtoull(shared[2], NULL, 10) > sets ||
-                    g_ascii_strtoull(shared[3], NULL, 10) > unique))) {
+        (shared && (shared->groups > sets || shared->bytes > unique))) {
         caption(box, "gold", "Inconsistent source inventory");
         return;
     }
     g_autofree char *n = g_strdup_printf("%" G_GUINT64_FORMAT, paths - sets - empties - unresolved);
     g_autofree char *only =
-        shared ? g_strdup_printf("%" G_GUINT64_FORMAT, sets - g_ascii_strtoull(shared[2], NULL, 10))
-               : NULL;
+        shared ? g_strdup_printf("%" G_GUINT64_FORMAT, sets - shared->groups) : NULL;
     g_autofree char *local =
-        shared ? g_format_size_full(unique - g_ascii_strtoull(shared[3], NULL, 10),
-                                    G_FORMAT_SIZE_IEC_UNITS)
-               : NULL;
-    g_autofree char *common = shared ? size_text(shared[3]) : NULL;
+        shared ? g_format_size_full(unique - shared->bytes, G_FORMAT_SIZE_IEC_UNITS) : NULL;
+    g_autofree char *common =
+        shared ? g_format_size_full(shared->bytes, G_FORMAT_SIZE_IEC_UNITS) : NULL;
+    g_autofree char *overlap =
+        shared ? g_strdup_printf("%" G_GUINT64_FORMAT, shared->groups) : NULL;
     g_autofree char *distinct_size = size_text(s[distinct]);
     g_autofree char *repeat_size =
         g_format_size_full(bytes - unique - unknown, G_FORMAT_SIZE_IEC_UNITS);
@@ -546,7 +545,7 @@ void cc_statistics_overlap(struct desk *d, char **s, char **shared)
     source_link(box, d, s[uuid], "summary", "Statistics", s[n_files], all);
     source_link(box, d, s[uuid], "distinct", "Distinct", s[groups], distinct_size);
     source_link(box, d, s[uuid], "repeats", "Extra paths", n, known ? repeat_size : NULL);
-    source_link(box, d, s[uuid], "shared", "Shared", shared ? shared[2] : NULL, common);
+    source_link(box, d, s[uuid], "shared", "Shared", overlap, common);
     if (g_object_get_data(G_OBJECT(d->tree), "partial"))
         caption(box, "gold", "Exclusive coverage unknown");
     else
@@ -557,17 +556,15 @@ void cc_statistics_overlap(struct desk *d, char **s, char **shared)
 static void overlaps_ready(struct desk *d, struct page *p, char **lines, const char *error)
 {
     (void)p;
-    if (error || d->closing) {
+    (void)lines;
+    const struct cc_overview *result = d->overview_reply;
+    if (error || d->closing || !result)
         return;
-    }
-    for (char **line = lines; *line; ++line) {
-        if (g_str_has_prefix(*line, "shared\t")) {
-            g_auto(GStrv) result = fields(*line, 5);
-            char **source = result ? lookup(d, result[1]) : NULL;
-            if (source) {
-                cc_statistics_overlap(d, source, result);
-            }
-        }
+    for (size_t i = 0; i < result->count; ++i) {
+        const struct cc_overlap_row *row = result->sources + i;
+        char **source = lookup(d, row->uuid);
+        if (source)
+            cc_statistics_overlap(d, source, row);
     }
 }
 

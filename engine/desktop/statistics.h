@@ -1,6 +1,7 @@
 #ifndef CC_DESKTOP_STATISTICS_H
 #define CC_DESKTOP_STATISTICS_H
 #include "ui.h"
+#include "ccurate/base.h"
 
 enum subject {
     PROJECT,
@@ -17,7 +18,7 @@ enum subject {
 };
 
 void cc_statistics_units(struct desk *d, GtkWidget *line);
-void cc_statistics_overlap(struct desk *d, char **source, char **shared);
+void cc_statistics_overlap(struct desk *d, char **source, const struct cc_overlap_row *shared);
 void cc_statistics_display(struct desk *d, struct page *p, char **lines, const char *error);
 void cc_statistics_entry(GtkWidget *button, gpointer data);
 void cc_statistics_drill(GtkWidget *button, gpointer data);

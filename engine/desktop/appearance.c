@@ -205,22 +205,36 @@ static void font_confirm(GtkListBox *list, GtkListBoxRow *item, gpointer data)
     }
 }
 
-static gboolean font_key(GtkEventControllerKey *keys, guint key, guint code, GdkModifierType state,
-                         gpointer data)
+static gboolean appearance_key(GtkEventControllerKey *keys, guint key, guint code,
+                               GdkModifierType state, gpointer data)
 {
-    (void)keys;
     (void)code;
     GtkListBox *list = data;
+    GtkWidget *form = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(keys));
+    GtkRoot *focus_root = gtk_widget_get_root(form);
+    GtkWidget *focus = focus_root ? gtk_root_get_focus(focus_root) : NULL;
+    GtkWidget *popup = gtk_widget_get_ancestor(form, GTK_TYPE_POPOVER);
+    if (!focus || !popup || gtk_widget_get_ancestor(focus, GTK_TYPE_POPOVER) != popup)
+        return FALSE;
     GtkEditable *entry = g_object_get_data(G_OBJECT(list), "entry");
-    if (key == GDK_KEY_F5) {
+    GdkModifierType mods = state & gtk_accelerator_get_default_mod_mask();
+    if (!mods && key == GDK_KEY_F5) {
         refresh_fonts(NULL, list);
         return TRUE;
     }
-    if ((state & GDK_CONTROL_MASK) && gdk_keyval_to_lower(key) == GDK_KEY_u) {
+    if (mods == GDK_CONTROL_MASK && (key == GDK_KEY_0 || key == GDK_KEY_KP_0)) {
+        gtk_spin_button_set_value(g_object_get_data(G_OBJECT(popup), "scale"), 100);
+        return TRUE;
+    }
+    if (mods == GDK_CONTROL_MASK && gdk_keyval_to_lower(key) == GDK_KEY_u) {
         gtk_editable_set_text(entry, "");
         gtk_widget_grab_focus(GTK_WIDGET(entry));
         return TRUE;
     }
+    /* Only the filter needs help navigating its results. Let the list, page
+     * buttons, palette and scale keep their native activation and cursor keys. */
+    if (mods || (focus != GTK_WIDGET(entry) && !gtk_widget_is_ancestor(focus, GTK_WIDGET(entry))))
+        return FALSE;
     if (key != GDK_KEY_Down && key != GDK_KEY_Up && key != GDK_KEY_Return &&
         key != GDK_KEY_KP_Enter) {
         return FALSE;
@@ -291,8 +305,8 @@ static GtkWidget *font_menu(GtkWidget *box, struct desk *d)
     g_signal_connect_object(entry, "changed", G_CALLBACK(font_filter), list, 0);
     GtkEventController *keys = gtk_event_controller_key_new();
     gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
-    g_signal_connect(keys, "key-pressed", G_CALLBACK(font_key), list);
-    gtk_widget_add_controller(section, keys);
+    g_signal_connect_object(keys, "key-pressed", G_CALLBACK(appearance_key), list, 0);
+    gtk_widget_add_controller(box, keys);
     return list;
 }
 

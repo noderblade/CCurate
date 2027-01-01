@@ -9,52 +9,20 @@
 #include <io.h>
 #include <wchar.h>
 
-struct entry {
-    const struct cc_entry *record;
-    const char *from;
-    wchar_t *path;
-};
-
 struct restore {
-    struct entry *entries;
+    struct cc_win_name *entries;
     size_t count, capacity, files, folders, empty, missing, conflicts;
     uint64_t bytes, free_bytes;
     HANDLE archive, target;
 };
 
-static wchar_t *resolved(HANDLE handle, DWORD flags)
-{
-    DWORD n = GetFinalPathNameByHandleW(handle, NULL, 0, flags);
-    wchar_t *name = n && n < 32768 ? calloc(n, sizeof(*name)) : NULL;
-    DWORD length = name ? GetFinalPathNameByHandleW(handle, name, n, flags) : 0;
-    if (length && length < n)
-        return name;
-    free(name);
-    return NULL;
-}
-
-static bool overlaps(const wchar_t *a, const wchar_t *b)
-{
-    if (!a || !b)
-        return true;
-    size_t left = wcslen(a), right = wcslen(b);
-    while (left && a[left - 1] == L'\\')
-        --left;
-    while (right && b[right - 1] == L'\\')
-        --right;
-    int n = (int)(left < right ? left : right);
-    int order = CompareStringOrdinal(a, n, b, n, TRUE);
-    return !order || (order == CSTR_EQUAL &&
-                      (left == right || (left < right ? b[n] : a[n]) == L'\\'));
-}
-
 static int check_roots(const struct cc_book *book, struct restore *plan, struct cc_error *err)
 {
-    wchar_t *archive = resolved(plan->archive, VOLUME_NAME_NT);
-    wchar_t *target = resolved(plan->target, VOLUME_NAME_NT);
-    wchar_t *dos = resolved(plan->target, VOLUME_NAME_DOS);
+    wchar_t *archive = cc_win_resolved(plan->archive, VOLUME_NAME_NT);
+    wchar_t *target = cc_win_resolved(plan->target, VOLUME_NAME_NT);
+    wchar_t *dos = cc_win_resolved(plan->target, VOLUME_NAME_DOS);
     ULARGE_INTEGER available;
-    bool ok = !overlaps(archive, target) && dos && GetDiskFreeSpaceExW(dos, &available, NULL, NULL);
+    bool ok = !cc_win_overlaps(archive, target) && dos && GetDiskFreeSpaceExW(dos, &available, NULL, NULL);
     if (ok)
         plan->free_bytes = available.QuadPart;
     for (size_t i = 0; ok && i < book->nsources; i++) {
@@ -69,12 +37,12 @@ static int check_roots(const struct cc_book *book, struct restore *plan, struct 
             for (wchar_t *c = input; *c; ++c)
                 if (*c == L'/')
                     *c = L'\\';
-        ok = !overlaps(input, !wcsncmp(dos, L"\\\\?\\", 4) ? dos + 4 : dos);
+        ok = !cc_win_overlaps(input, !wcsncmp(dos, L"\\\\?\\", 4) ? dos + 4 : dos);
         free(input);
         HANDLE source = cc_win_output_root(path, NULL);
         if (source != INVALID_HANDLE_VALUE) {
-            wchar_t *actual = resolved(source, VOLUME_NAME_NT);
-            ok = ok && !overlaps(actual, target);
+            wchar_t *actual = cc_win_resolved(source, VOLUME_NAME_NT);
+            ok = ok && !cc_win_overlaps(actual, target);
             free(actual);
             CloseHandle(source);
         }
@@ -108,7 +76,7 @@ static int ticket(const struct cc_book *book, const char *publication, const str
     if (ledger == INVALID_HANDLE_VALUE)
         return -1;
     uint64_t saved[2];
-    wchar_t *name = resolved(plan->target, VOLUME_NAME_NT);
+    wchar_t *name = cc_win_resolved(plan->target, VOLUME_NAME_NT);
     bool ok = identify((HANDLE)_get_osfhandle(book->db), saved) && identify(ledger, review.ledger) &&
               !memcmp(review.ledger, saved, sizeof(saved)) && identify(plan->archive, review.archive) &&
               identify(plan->target, review.target) && name &&
@@ -132,7 +100,7 @@ static int add(struct restore *plan, const struct cc_entry *e, const char *from,
         size_t cap = plan->capacity ? plan->capacity * 2 : 64;
         if (cap < plan->capacity || cap > SIZE_MAX / sizeof(*plan->entries))
             return cc_fail(err, "Restore scope too large");
-        struct entry *items = realloc(plan->entries, cap * sizeof(*items));
+        struct cc_win_name *items = realloc(plan->entries, cap * sizeof(*items));
         if (!items)
             return cc_fail(err, "Cannot allocate restore entries");
         plan->entries = items;
@@ -143,36 +111,8 @@ static int add(struct restore *plan, const struct cc_entry *e, const char *from,
         free(path);
         return cc_fail(err, "Unsupported original path. Restore this scope on Linux");
     }
-    plan->entries[plan->count++] = (struct entry){e, from, path};
+    plan->entries[plan->count++] = (struct cc_win_name){e, from, path};
     return 0;
-}
-
-/* Compare one component at a time so each parent precedes its entire
- * subtree. A different case spelling anywhere in a shared prefix is unsafe. */
-static int compare_names(const struct entry *x, const struct entry *y, bool *conflict)
-{
-    const wchar_t *a = x->path, *b = y->path;
-    for (;;) {
-        int n = (int)wcscspn(a, L"/"), m = (int)wcscspn(b, L"/");
-        int order = CompareStringOrdinal(a, n, b, m, TRUE);
-        if (order != CSTR_EQUAL)
-            return order - CSTR_EQUAL;
-        if (conflict && (n != m || wmemcmp(a, b, n)))
-            *conflict = true;
-        if (!a[n] || !b[m]) {
-            if (conflict && ((!a[n] && b[m] && x->record->kind == CC_FILE) ||
-                             (!b[m] && a[n] && y->record->kind == CC_FILE)))
-                *conflict = true;
-            return !!a[n] - !!b[m];
-        }
-        a += n + 1;
-        b += m + 1;
-    }
-}
-
-static int order(const void *x, const void *y)
-{
-    return compare_names(x, y, NULL);
 }
 
 static void issue(const struct restore *plan, const char *why, const char *path)
@@ -209,12 +149,12 @@ static int inspect(struct restore *plan, const struct cc_book *book, const char 
     }
     if (!plan->count)
         return cc_fail(err, "No archived originals under that source and path");
-    qsort(plan->entries, plan->count, sizeof(*plan->entries), order);
+    qsort(plan->entries, plan->count, sizeof(*plan->entries), cc_win_name_order);
     for (size_t i = 0; i < plan->count; ++i) {
-        struct entry *item = &plan->entries[i];
+        struct cc_win_name *item = &plan->entries[i];
         const struct cc_entry *e = item->record;
         bool conflict = false;
-        if (i && !compare_names(&plan->entries[i - 1], item, &conflict)) {
+        if (i && !cc_win_compare_names(&plan->entries[i - 1], item, &conflict)) {
             const struct cc_entry *prior = plan->entries[i - 1].record;
             if (!(e->kind == CC_FILE && e->key.size) && cc_same_record(e, prior)) {
                 item->from = NULL;
@@ -250,7 +190,7 @@ static int inspect(struct restore *plan, const struct cc_book *book, const char 
 static int restore_tree(struct restore *plan, struct cc_error *err)
 {
     for (size_t i = 0; i < plan->count; ++i) {
-        const struct entry *item = &plan->entries[i];
+        const struct cc_win_name *item = &plan->entries[i];
         const struct cc_entry *e = item->record;
         if (!item->from)
             continue;

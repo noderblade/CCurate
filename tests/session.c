@@ -114,6 +114,25 @@ static void test_cache(char *uuid)
     memcpy(alternate, output, 36);
     alternate[36] = 0;
     check_compare(NULL, false);
+    for (int cached = 0; cached < 2; ++cached) {
+        struct cc_overview reply = {0};
+        job.comparisons = cached ? &summaries : NULL;
+        job.overview = &reply;
+        check(!run("compare", "project", "--explorer") && !*output);
+        check(reply.count == 2 && reply.requested == 2 && reply.groups == 1);
+        check(reply.bytes == 14 && reply.outside == 14 && !reply.single);
+        for (size_t i = 0; i < reply.count; ++i) {
+            check(reply.sources[i].groups == 1 && reply.sources[i].bytes == 14);
+            check(!strcmp(reply.sources[i].uuid, i ? alternate : uuid));
+        }
+        free(reply.sources);
+        reply = (struct cc_overview){0};
+        check(!run("capacity", "project") && !*output);
+        check(reply.bytes == 14 && !reply.unresolved && !reply.pending);
+        free(reply.sources);
+        job.comparisons = NULL;
+        job.overview = NULL;
+    }
     check_compare(alternate, false);
     check(!run("add", "project", uuid, "input", "same"));
     check_compare(alternate, true);

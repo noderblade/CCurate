@@ -75,6 +75,35 @@ static void check_intersection(struct page *graph, const char *title)
     g_assert_null(gtk_widget_get_next_sibling(row_widget));
 }
 
+/* Submit all optional arguments together, including a live archive and
+ * the category/offset pair. Changing the folder must drop its evidence. */
+static void check_folder_coverage(struct desk *d, const char *target)
+{
+    struct page *p = show(d, curation, NULL, main_group);
+    GtkWidget *heading = await_widget(p, "COVERAGE", FALSE);
+    GtkWidget *scope_line = gtk_widget_get_next_sibling(heading);
+    GtkWidget *scope = gtk_widget_get_first_child(scope_line);
+    GtkWidget *folder = gtk_widget_get_next_sibling(scope);
+    GtkWidget *live = gtk_widget_get_first_child(gtk_widget_get_next_sibling(scope_line));
+    GtkWidget *location = gtk_widget_get_next_sibling(live);
+    g_assert_false(gtk_widget_get_sensitive(folder));
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(scope), 2);
+    g_assert_true(gtk_widget_get_sensitive(folder));
+    gtk_editable_set_text(GTK_EDITABLE(folder), "refresh-test");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(live), TRUE);
+    gtk_editable_set_text(GTK_EDITABLE(location), target);
+    click(p, "Calculate coverage");
+    click(p, "Missing or unverified in archive");
+    await_widget(p, "Missing or unverified in archive   ·   1–2 of 2", FALSE);
+    g_assert_nonnull(find_widget(p->content, "refresh-test/arrival", TRUE));
+    g_assert_nonnull(find_widget(p->content, "refresh-test/anchor", TRUE));
+    g_assert_nonnull(g_object_get_data(G_OBJECT(p->box), "coverage-evidence"));
+    gtk_editable_set_text(GTK_EDITABLE(folder), "");
+    g_assert_null(g_object_get_data(G_OBJECT(p->box), "coverage-evidence"));
+    g_assert_null(find_widget(p->content, "Missing or unverified in archive", TRUE));
+    close_tab(NULL, p);
+}
+
 static void check_decisions(struct desk *d)
 {
     char **first = g_ptr_array_index(d->sources, 0);
@@ -1573,26 +1602,49 @@ static void check_appearance_open(struct desk *d)
     g_assert_null(g_object_get_data(list, "lookup"));
     g_assert_null(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), 6));
     gint64 opened = g_get_monotonic_time() - start;
+    double accepted_scale = d->scale;
+    GtkSpinButton *scale_control = g_object_get_data(G_OBJECT(popup), "scale");
+    gtk_spin_button_set_value(scale_control, accepted_scale == 125 ? 100 : 125);
+    g_assert_cmpfloat(d->scale, !=, accepted_scale);
+    g_autoptr(GKeyFile) session = capture_layout(d, TRUE);
+    g_assert_cmpfloat(g_key_file_get_double(session, "ui", "scale", NULL), ==, accepted_scale);
+    gtk_spin_button_set_value(scale_control, accepted_scale);
     GtkEditable *filter = g_object_get_data(G_OBJECT(popup), "font");
     gtk_editable_set_text(filter, "Mono");
     while (g_object_get_data(list, "lookup"))
         pump("installed typefaces");
     GPtrArray *index = g_object_get_data(list, "index");
     g_assert_nonnull(index);
-    gtk_editable_set_text(filter, "");
-    g_assert_null(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), 24));
-    if (index->len >= 24) {
-        GtkWidget *next = g_object_get_data(list, "next");
-        g_assert_true(gtk_widget_get_sensitive(next));
-        g_signal_emit_by_name(next, "clicked");
-        g_assert_nonnull(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), 0));
-        g_assert_null(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), 24));
-    }
     g_print("Appearance opened in %.2f ms before discovery of %u installed styles\n",
             opened / 1000., index->len);
+
+    /* Exercise paging even on a minimal runner. Borrow built-in entries
+     * from this list, which owns them for the lifetime of the fixture. */
+    GPtrArray *defaults = g_object_get_data(list, "defaults");
+    GPtrArray *fixture = g_ptr_array_new();
+    for (guint i = 0; i < 24; ++i)
+        g_ptr_array_add(fixture, defaults->pdata[i % defaults->len]);
+    g_object_set_data_full(list, "index", fixture, (GDestroyNotify)g_ptr_array_unref);
+    gtk_editable_set_text(filter, "");
+    GtkWidget *next = g_object_get_data(list, "next");
+    GtkWidget *prev = g_object_get_data(list, "prev");
+    g_assert_true(gtk_widget_get_sensitive(next));
+    g_assert_false(gtk_widget_get_sensitive(prev));
+    g_assert_nonnull(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), 23));
+    g_assert_null(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), 24));
+    g_signal_emit_by_name(next, "clicked");
+    g_assert_true(gtk_widget_get_sensitive(prev));
+    g_assert_false(gtk_widget_get_sensitive(next));
+    g_assert_nonnull(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), 0));
+    g_assert_null(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), defaults->len));
+    g_signal_emit_by_name(prev, "clicked");
+    g_assert_nonnull(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), 23));
     gtk_menu_button_popdown(menu);
     cc_open_appearance(d, "font");
+    list = g_object_get_data(G_OBJECT(popup), "typefaces");
+    g_autoptr(GCancellable) lookup = g_object_ref(g_object_get_data(list, "lookup"));
     gtk_menu_button_popdown(menu);
+    g_assert_true(g_cancellable_is_cancelled(lookup));
 }
 
 static gboolean exercise(gpointer data)
@@ -1912,6 +1964,7 @@ static gboolean exercise(gpointer data)
     g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(summary)), "101 verified"));
     check_integrity(schedule, target);
     close_tab(NULL, schedule);
+    check_folder_coverage(d, target);
     physical = show(d, archive, NULL, main_group);
     click(physical, "Compare archive");
     g_assert_true(gtk_widget_get_sensitive(physical->stop));

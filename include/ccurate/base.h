@@ -100,6 +100,18 @@ struct cc_compare_cache {
     uint64_t hits, merges;
 };
 void cc_compare_clear(struct cc_compare_cache *cache);
+/* The caller zeroes the reply and frees sources after consumption.
+ * Counts cover available catalogs only. A partial reply cannot establish
+ * that content is exclusive to a source. */
+struct cc_overlap_row {
+    char uuid[37];
+    uint64_t groups, bytes, unresolved;
+};
+struct cc_overview {
+    struct cc_overlap_row *sources;
+    size_t count, requested;
+    uint64_t groups, bytes, outside, single, unresolved, pending;
+};
 /* Owned by one results or directory worker at a time. No catalog handles. */
 struct cc_directory_cache {
     struct cc_directory_index *last;
@@ -182,6 +194,7 @@ struct cc_job {
     struct cc_project_cache *project_cache;
     struct cc_directory_cache *directory;
     struct cc_compare_cache *comparisons;
+    struct cc_overview *overview; /* Explorer and capacity, without CLI rows */
     struct cc_listing *listing; /* optional output for directory and ordered views */
     struct cc_coverage_page *coverage; /* optional output for scoped coverage */
     struct cc_status *status; /* optional caller-owned status response */

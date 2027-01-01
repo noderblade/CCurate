@@ -2,6 +2,7 @@
 #include "ccurate/embedded.h"
 #include "ccurate/project.h"
 #include "scan.h"
+#include "write.h"
 #include <fcntl.h>
 #include <io.h>
 #include <stddef.h>
@@ -48,21 +49,9 @@ wchar_t *cc_windows_join(const wchar_t *base, const wchar_t *leaf)
     return path;
 }
 
-static wchar_t *resolved(HANDLE directory, DWORD volume)
-{
-    DWORD n = GetFinalPathNameByHandleW(directory, NULL, 0, volume);
-    wchar_t *path = n && n < 32768 ? calloc(n, sizeof(*path)) : NULL;
-    DWORD used = path ? GetFinalPathNameByHandleW(directory, path, n, volume) : 0;
-    if (!used || used >= n) {
-        free(path);
-        return NULL;
-    }
-    return path;
-}
-
 static bool separate(HANDLE root, HANDLE parent)
 {
-    wchar_t *source = resolved(root, VOLUME_NAME_NT), *target = resolved(parent, VOLUME_NAME_NT);
+    wchar_t *source = cc_win_resolved(root, VOLUME_NAME_NT), *target = cc_win_resolved(parent, VOLUME_NAME_NT);
     bool safe = false;
     if (source && target) {
         int n = (int)wcslen(source);
@@ -80,7 +69,7 @@ static bool separate(HANDLE root, HANDLE parent)
 
 static bool still_resolved(HANDLE directory, const wchar_t *base)
 {
-    wchar_t *now = resolved(directory, VOLUME_NAME_DOS);
+    wchar_t *now = cc_win_resolved(directory, VOLUME_NAME_DOS);
     bool same = now && !wcscmp(now, base);
     free(now);
     return same;
@@ -177,7 +166,7 @@ static void root_hint(HANDLE root, const FILE_BASIC_INFO *basic, uint8_t *hint)
 {
     memcpy(hint, "WIN1", 4);
     cc_put64(hint + 4, (uint64_t)basic->CreationTime.QuadPart);
-    wchar_t *path = resolved(root, VOLUME_NAME_GUID);
+    wchar_t *path = cc_win_resolved(root, VOLUME_NAME_GUID);
     if (path && !wcsncmp(path, L"\\\\?\\Volume{", 11) && wcslen(path) >= 48 && path[47] == L'}' &&
         wcsspn(path + 11, L"0123456789abcdefABCDEF-") == 36) {
         for (size_t i = 0; i < 36; ++i) {
@@ -185,6 +174,21 @@ static void root_hint(HANDLE root, const FILE_BASIC_INFO *basic, uint8_t *hint)
         }
     }
     free(path);
+}
+
+/* Several sibling directories can have exactly the same creation time.
+ * Permit an identified volume to change drive letter, never the spelling
+ * of the selected root on that volume. */
+static bool same_root(const char *saved, const char *selected)
+{
+    if (!selected)
+        return false;
+    if (!strncmp(saved, "\\\\?\\", 4))
+        saved += 4;
+    if (!strncmp(selected, "\\\\?\\", 4))
+        selected += 4;
+    return *saved && *selected && saved[1] == ':' && selected[1] == ':' &&
+           saved[2] == '\\' && !strcmp(saved + 2, selected + 2);
 }
 
 int cc_windows_match_source(struct cc_catalog *catalog, HANDLE root, HANDLE target,
@@ -198,9 +202,42 @@ int cc_windows_match_source(struct cc_catalog *catalog, HANDLE root, HANDLE targ
         cc_read_at(catalog->fd, saved, sizeof(saved), CC_WIN_BINDING, err))
         return cc_fail(err, "Cannot verify the mounted source");
     root_hint(root, &basic, hint);
-    if (!saved[12] || !cc_get64(saved + 4) || memcmp(hint, saved, sizeof(saved)))
-        return cc_fail(err, "Copy requires a matching Windows volume and source creation time");
+    wchar_t *base = cc_win_resolved(root, VOLUME_NAME_DOS);
+    char *current = base ? cc_windows_utf8(base) : NULL;
+    bool match = same_root(catalog->info.root, current);
+    free(current);
+    free(base);
+    if (!match || !saved[12] || !cc_get64(saved + 4) || memcmp(hint, saved, sizeof(saved)))
+        return cc_fail(err, "Check the Windows volume, source folder path and creation time");
     return 0;
+}
+
+/* Never open a saved root just to compare it. Check the stored drive
+ * path in both directions. The volume hint also catches a changed drive
+ * letter when the volume is present but the source was marked offline. */
+int cc_windows_offline_target(struct cc_catalog *catalog, HANDLE target, struct cc_error *err)
+{
+    const char *name = catalog->info.root;
+    if (*name == '/')
+        return 0;
+    uint8_t saved[CC_WIN_BINDING_BYTES];
+    if (cc_read_at(catalog->fd, saved, sizeof(saved), CC_WIN_BINDING, err))
+        return -1;
+    wchar_t *source = cc_windows_path(name);
+    wchar_t *dest = cc_win_resolved(target, VOLUME_NAME_DOS);
+    const wchar_t *a = source && !wcsncmp(source, L"\\\\?\\", 4) ? source + 4 : source;
+    const wchar_t *b = dest && !wcsncmp(dest, L"\\\\?\\", 4) ? dest + 4 : dest;
+    bool overlap = cc_win_overlaps(a, b);
+    if (!overlap && saved[12] && a[0] && a[1] == L':' && b[0] && b[1] == L':') {
+        uint8_t hint[CC_WIN_BINDING_BYTES] = {0};
+        FILE_BASIC_INFO basic = {0};
+        root_hint(target, &basic, hint);
+        if (!memcmp(saved + 12, hint + 12, 36))
+            overlap = cc_win_overlaps(a + 2, b + 2);
+    }
+    free(source);
+    free(dest);
+    return overlap ? cc_fail(err, "Keep the archive separate from every recorded source") : 0;
 }
 
 /* An offline availability hint only. The actual operation checks the
@@ -228,7 +265,8 @@ static int refresh_review(struct request *request, HANDLE root, const struct cc_
         return cc_fail(err, "Root creation time missing or changed. Check the original source");
     }
     bool volume = saved[12] && hint[12];
-    if ((volume && memcmp(saved + 12, hint + 12, 36)) ||
+    if ((volume && (memcmp(saved + 12, hint + 12, 36) ||
+                    !same_root(prior->info.root, next->root))) ||
         (!volume && strcmp(prior->info.root, next->root))) {
         return cc_fail(err, "The selected root conflicts with this catalog");
     }
@@ -238,7 +276,10 @@ static int refresh_review(struct request *request, HANDLE root, const struct cc_
     }
     /* Bind the review to the checked header, exact chosen paths, observed
      * root state and requested hashing policy. The archive stays unrelated. */
-    uint8_t evidence[32 * 4 + CC_WIN_BINDING_BYTES + 17], digest[32];
+    BY_HANDLE_FILE_INFORMATION identity;
+    if (!GetFileInformationByHandle(root, &identity))
+        return cc_fail(err, "Cannot confirm the selected source directory");
+    uint8_t evidence[32 * 4 + CC_WIN_BINDING_BYTES + 29], digest[32];
     size_t length = sizeof(evidence) - 32;
     uint8_t header[CC_PAGE];
     if (cc_read_at(prior->fd, header, sizeof(header), 0, err) ||
@@ -251,9 +292,12 @@ static int refresh_review(struct request *request, HANDLE root, const struct cc_
     uint8_t *state = evidence + 96 + CC_WIN_BINDING_BYTES;
     cc_put64(state, (uint64_t)basic->ChangeTime.QuadPart);
     cc_put64(state + 8, (uint64_t)basic->LastWriteTime.QuadPart);
-    state[16] = request->retry ? 2 : request->incremental;
+    cc_put32(state + 16, identity.dwVolumeSerialNumber);
+    cc_put32(state + 20, identity.nFileIndexLow);
+    cc_put32(state + 24, identity.nFileIndexHigh);
+    state[28] = request->retry ? 2 : request->incremental;
     if (request->retry) {
-        if (cc_windows_retry_open(&request->pinned, root, request->retry, state + 17, err))
+        if (cc_windows_retry_open(&request->pinned, root, request->retry, state + 29, err))
             return -1;
         length += 32;
     }
@@ -273,7 +317,7 @@ static int refresh_review(struct request *request, HANDLE root, const struct cc_
     cc_reader_field("Prior root", prior->info.root);
     cc_reader_field("Selected root", next->root);
     cc_reader_field("Binding",
-                    volume ? "Volume and creation time match" : "Path and creation time match");
+                    volume ? "Volume, path and creation time match" : "Path and creation time match");
     if (request->retry) {
         cc_reader_field("Operation", "Retry one unverified file");
         cc_reader_field("File", request->retry->path);
@@ -383,8 +427,8 @@ static int create_catalog(struct request *request, struct cc_error *err)
     }
     folder = cc_windows_directory(full);
     if (root != INVALID_HANDLE_VALUE && folder != INVALID_HANDLE_VALUE && separate(root, folder)) {
-        base = resolved(root, VOLUME_NAME_DOS);
-        parent = resolved(folder, VOLUME_NAME_DOS);
+        base = cc_win_resolved(root, VOLUME_NAME_DOS);
+        parent = cc_win_resolved(folder, VOLUME_NAME_DOS);
     }
     destination = target && parent ? cc_windows_join(parent, target) : NULL;
     free(target);
@@ -517,7 +561,7 @@ int cc_windows_refresh(struct cc_catalog *catalog, bool review, int n, char **ar
  * leading double slash. Live source bindings remain empty. */
 char *cc_windows_link(struct cc_catalog *catalog)
 {
-    wchar_t *path = resolved((HANDLE)_get_osfhandle(catalog->fd), VOLUME_NAME_DOS);
+    wchar_t *path = cc_win_resolved((HANDLE)_get_osfhandle(catalog->fd), VOLUME_NAME_DOS);
     if (!path)
         return NULL;
     wchar_t *name = path;
@@ -555,8 +599,8 @@ static bool under_source(const wchar_t *target, const char *root)
     return match;
 }
 
-int cc_windows_save_draft(struct cc_project *p, const char *path, bool preview,
-                          struct cc_error *err)
+static int save_project(struct cc_project *p, const char *path, HANDLE archive,
+                        const HANDLE *sources, bool preview, struct cc_error *err)
 {
     wchar_t *input = cc_windows_path(path), *full = calloc(32768, sizeof(*full)), *leaf = NULL;
     DWORD length = input && full ? GetFullPathNameW(input, 32768, full, &leaf) : 0;
@@ -570,17 +614,22 @@ int cc_windows_save_draft(struct cc_project *p, const char *path, bool preview,
     *leaf = 0;
     if (leaf > full + 3 && leaf[-1] == L'\\')
         leaf[-1] = 0;
-    HANDLE parent = cc_windows_directory(full);
+    char *absolute = archive ? cc_windows_utf8(full) : NULL;
+    HANDLE parent = archive ? cc_win_output_root(absolute, err) : cc_windows_directory(full);
+    free(absolute);
     free(full);
-    wchar_t *base = parent != INVALID_HANDLE_VALUE ? resolved(parent, VOLUME_NAME_DOS) : NULL;
+    wchar_t *base = parent != INVALID_HANDLE_VALUE ? cc_win_resolved(parent, VOLUME_NAME_DOS) : NULL;
     wchar_t *target = name && base ? cc_windows_join(base, name) : NULL;
     free(name);
     int rc = 0;
     if (!target || GetFileAttributesW(target) != INVALID_FILE_ATTRIBUTES ||
         GetLastError() != ERROR_FILE_NOT_FOUND)
         rc = cc_fail(err, "Choose an unused project path in an available folder");
+    if (!rc && archive && !separate(archive, parent))
+        rc = cc_fail(err, "Keep the bound project outside the archive");
     for (size_t i = 0; !rc && i < p->count; ++i) {
-        if (under_source(target, p->sources[i].info->root))
+        if (under_source(target, p->sources[i].info->root) ||
+            (sources && sources[i] && !separate(sources[i], parent)))
             rc = cc_fail(err, "Keep the new project outside every recorded source root");
     }
     if (!rc && !preview) {
@@ -603,4 +652,16 @@ int cc_windows_save_draft(struct cc_project *p, const char *path, bool preview,
     free(base);
     free(target);
     return rc;
+}
+
+int cc_windows_save_draft(struct cc_project *p, const char *path, bool preview,
+                          struct cc_error *err)
+{
+    return save_project(p, path, NULL, NULL, preview, err);
+}
+
+int cc_windows_save_bound(struct cc_project *p, const char *path, HANDLE archive,
+                          const HANDLE *sources, bool preview, struct cc_error *err)
+{
+    return save_project(p, path, archive, sources, preview, err);
 }

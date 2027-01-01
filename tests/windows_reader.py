@@ -513,14 +513,31 @@ def check_native_copy(reader):
         run(reader, "approve-draft", *request, ticket, *link)
         first = [approved, dict(run(reader, "project-info", approved))["publication"], target, bound]
         live = ["--source", catalog, pub, source]
+        offline = live[:-1] + ["-"]
         run(reader, "review-copy", *first, *live[:-1], other, fail=True)
         run(reader, "review-copy", *first[:2], source, bound, *live, fail=True)
+        run(reader, "review-copy", *first[:2], source, bound, *offline, fail=True)
+        run(reader, "review-copy", *first[:3], target / "zero", *live, fail=True)
+        run(reader, "review-copy", *first[:3], source / "bound", *offline, fail=True)
+        assert not (source / "bound").exists() and not (source / ".ccurate").exists()
+        # The aliases are both absent until the first publication. Reject
+        # them during preview, including conflicts in an implicit folder.
+        for i, second in enumerate(("Żaba/FILE", "żaba/other", "Żaba/File/nested")):
+            collision = base / f"case-draft-{i}"
+            conflict = base / f"case-approved-{i}"
+            run(reader, "new-draft", collision, "Case", *link, "--place", "photo", "Żaba/file",
+                "--place", "blank", second)
+            step = [collision, dict(run(reader, "project-info", collision))["publication"], conflict]
+            ticket = run(reader, "review-approval", *step, *link)[-1][1]
+            run(reader, "approve-draft", *step, ticket, *link)
+            current = dict(run(reader, "project-info", conflict))["publication"]
+            run(reader, "review-copy", conflict, current, target, bound, *live, fail=True)
+            assert not list(target.iterdir()) and not bound.exists()
         ticket = dict(run(reader, "review-copy", *first, *live))["review"]
         assert not list(target.iterdir()) and not bound.exists()
         run(reader, "execute-copy", *first[:2], other, bound, ticket, *live, fail=True)
         run(reader, "execute-copy", *first, "wrong", *live, fail=True)
         assert not bound.exists() and not list(other.iterdir()) and not list(target.iterdir())
-        offline = live[:-1] + ["-"]
         ticket = dict(run(reader, "review-copy", *first, *offline))["review"]
         run(reader, "execute-copy", *first, ticket, *offline, fail=True)
         assert bound.is_file() and (target / "zero").read_bytes() == b""

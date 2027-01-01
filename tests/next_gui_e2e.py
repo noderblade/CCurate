@@ -599,6 +599,13 @@ def exercise_commands(root, bin_dir):
         assert save()["ui"].getint("font") == 0
         key("ctrl+alt+f")
         command("xdotool", "type", "--delay", "45", "Monospace")
+        # Enter on Browse fonts refreshes the list and keeps the form open.
+        key("Tab")
+        key("Return")
+        key("Escape")
+        assert save()["ui"].getint("font") == 0
+        key("ctrl+alt+f")
+        command("xdotool", "type", "--delay", "45", "Monospace")
         key("Return")
         assert save()["ui"].getint("font") == 1
         key("ctrl+alt+f")
@@ -610,7 +617,15 @@ def exercise_commands(root, bin_dir):
         execute("scale 405")
         key("Escape")
         assert save()["ui"].getfloat("scale") == 112.5
+        # The scale field has focus. Reset in the preview, then switch to
+        # the filter without closing the form and confirm the new scale.
+        key("ctrl+comma")
+        key("F5")
         key("ctrl+0")
+        key("ctrl+u")
+        command("xdotool", "type", "--delay", "45", "Sans")
+        key("Return")
+        assert save()["ui"].getfloat("scale") == 100
         for shortcut, expected in (("ctrl+F6", -3), ("ctrl+F3", 1)):
             key(shortcut)
             assert save()["tab0.0"].getint("sort") == expected

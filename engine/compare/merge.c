@@ -366,6 +366,12 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
     struct cursor *c = calloc(count + 1, sizeof(*c));
     struct cc_compare_cache *cache =
         cc_active_job && !listing && !totals ? cc_active_job->comparisons : NULL;
+    struct cc_overview *overview =
+        cc_active_job && (capacity || (filter && filter->explorer)) ? cc_active_job->overview : NULL;
+    /* Only small scopes are retained for reuse by a later matrix request.
+     * Wide overviews need one counter per source, never a full triangle. */
+    bool compact = overview && (!cache || count > 128);
+    size_t stride = compact ? 1 : count + 1;
     bool reused = false;
     struct total *pairs = NULL, *buckets = NULL, *sets = NULL;
     struct cc_sets *wide = NULL;
@@ -420,7 +426,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
         }
     }
     if (!listing && !totals) {
-        pairs = calloc(count * count + 1, sizeof(*pairs));
+        pairs = calloc((compact ? count : count * count) + 1, sizeof(*pairs));
         buckets = calloc(count + 1, sizeof(*buckets));
         if (count <= set_bits && (cache || limit)) {
             sets = calloc(1u << count, sizeof(*sets));
@@ -497,7 +503,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
                 c[i].remaining -= c[i].current.count * key.size;
             }
             occurrences += c[i].current.count;
-            if (!listing && !totals)
+            if (!listing && !totals && !compact)
                 for (size_t j = 0; j < k; j++)
                     add(pairs + members[j] * count + i, key.size);
             c[i].ordinal = c[i].current.index;
@@ -565,7 +571,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
         }
         /* Upper triangle holds every pair. The lower triangle holds
          * exact pairs, leaving the diagonal for per-source overlap. */
-        if (k == 2)
+        if (!compact && k == 2)
             add(&pairs[members[1] * count + members[0]], key.size);
         if (wide && cc_sets_add(wide, members, k, key.size, err))
             goto done;
@@ -577,7 +583,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
             add(sets + mask, key.size);
         }
         add(buckets + k, key.size);
-        if (record(&paths, &length, &cap, occurrences, key.size))
+        if (!compact && record(&paths, &length, &cap, occurrences, key.size))
             goto oom;
         struct cc_entry e = {.key = key, .verified = true, .kind = CC_FILE};
         if (!cc_covered(p, &e, 0)) {
@@ -587,7 +593,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
         }
         if (k > 1)
             for (size_t j = 0; j < k; j++)
-                add(&pairs[members[j] * (count + 1)], key.size);
+                add(&pairs[members[j] * stride], key.size);
     }
     if (totals) {
         *totals = (struct cc_totals){all.groups, all.bytes, all.groups - outside.groups,
@@ -638,6 +644,25 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
         }
     }
 emit:
+    if (overview) {
+        struct cc_overlap_row *rows = calloc(count + 1, sizeof(*rows));
+        if (!rows)
+            goto oom;
+        for (size_t i = 0; i < count; ++i) {
+            struct total shared = pairs[i * stride];
+            memcpy(rows[i].uuid, c[i].s->uuid, sizeof(rows[i].uuid));
+            rows[i].groups = shared.groups;
+            rows[i].bytes = shared.bytes;
+            rows[i].unresolved = c[i].s->info->unverified ? c[i].remaining : 0;
+        }
+        *overview = (struct cc_overview){.sources = rows, .count = count,
+                                        .requested = filter ? p->count : count,
+                                        .groups = all.groups, .bytes = all.bytes,
+                                        .outside = outside.bytes, .single = only.bytes,
+                                        .unresolved = unresolved, .pending = pending};
+        rc = 0;
+        goto done;
+    }
     fprintf(cc_output(), "total");
     print_total(all);
     if (emit_pairs(c, pairs, count, filter, limit != 0, err))
@@ -721,6 +746,8 @@ int cc_compare(struct cc_project *p, int n, char **ids, struct cc_error *err)
         int rc = 0;
         if (count)
             rc = merge(p, count, available, 0, 0, NULL, NULL, false, &filter, NULL, err);
+        else if (cc_active_job && cc_active_job->overview)
+            *cc_active_job->overview = (struct cc_overview){.requested = p->count};
         else
             fprintf(cc_output(), "partial\t0\t%zu\n", p->count);
         free(available);

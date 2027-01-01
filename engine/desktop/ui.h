@@ -115,6 +115,7 @@ struct desk {
     char source_revision[37];
     const char *verified_revision;
     const struct cc_status *status_reply;
+    const struct cc_overview *overview_reply;
     const struct cc_binding_report *binding_reply;
     guint mount_timer;
     GHashTable *stats, *expanded, *layouts, *searches;

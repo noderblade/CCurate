@@ -1764,7 +1764,20 @@ static GKeyFile *capture_layout(struct desk *d, gboolean session)
     dock_size(d->panes[2], width, height, &dock_width, &dock_height);
     g_key_file_set_integer(key, "ui", "dock-width", dock_width);
     g_key_file_set_integer(key, "ui", "dock-height", dock_height);
-    save_appearance(d, key);
+    /* A close or a layout save can arrive during an unconfirmed live
+     * preview. Persist the last accepted appearance until Apply. */
+    GtkMenuButton *menu = g_object_get_data(G_OBJECT(d->window), "appearance");
+    GtkPopover *popup = menu ? gtk_menu_button_get_popover(menu) : NULL;
+    GKeyFile *accepted = popup ? g_object_get_data(G_OBJECT(popup), "original-style") : NULL;
+    if (accepted) {
+        g_auto(GStrv) names = g_key_file_get_keys(accepted, "ui", NULL, NULL);
+        for (char **name = names; name && *name; ++name) {
+            g_autofree char *value = g_key_file_get_value(accepted, "ui", *name, NULL);
+            g_key_file_set_value(key, "ui", *name, value);
+        }
+    } else {
+        save_appearance(d, key);
+    }
     if (session) {
         store_searches(d, key);
         if (d->target && *d->target) {

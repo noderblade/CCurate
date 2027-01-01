@@ -140,8 +140,11 @@ static int links(struct run_copy *run, int n, char **args, struct cc_error *err)
         if (at == p->count)
             return cc_fail(err, "Missing source identity");
         struct cc_source *s = p->sources + at;
-        if (!strcmp(args[i + 3], "-"))
+        if (!strcmp(args[i + 3], "-")) {
+            if (cc_windows_offline_target(s->catalog, run->target, err))
+                return -1;
             continue;
+        }
         HANDLE root = cc_win_output_root(args[i + 3], err);
         run->sources[at] = root;
         if (root == INVALID_HANDLE_VALUE || cc_windows_match_source(s->catalog, root, run->target, err))
@@ -202,7 +205,8 @@ static int inspect_plan(struct run_copy *run, struct cc_error *err)
             run->ids[*hit - run->items] = i;
         }
     }
-    if (cc_check_unique(sorted, total, err) || cc_check_originals(sorted, total, err))
+    if (cc_check_unique(sorted, total, err) || cc_check_originals(sorted, total, err) ||
+        cc_win_check_names(sorted, total, err))
         goto done;
     for (size_t i = 0; i < p->n; ++i) {
         struct cc_selection *a = p->items + i;
@@ -252,23 +256,33 @@ done:
     return rc;
 }
 
+/* Live file indices only protect this review round. No directory ID is
+ * added to the catalog, project or ledger. An offline slot stays zero. */
+static bool bind_directory(EVP_MD_CTX *ctx, HANDLE directory)
+{
+    BY_HANDLE_FILE_INFORMATION info = {0};
+    if (directory && (!GetFileInformationByHandle(directory, &info) ||
+                      (!info.nFileIndexLow && !info.nFileIndexHigh)))
+        return false;
+    uint32_t identity[] = {info.dwVolumeSerialNumber, info.nFileIndexLow, info.nFileIndexHigh,
+                           info.ftCreationTime.dwLowDateTime, info.ftCreationTime.dwHighDateTime};
+    return EVP_DigestUpdate(ctx, identity, sizeof(identity)) == 1;
+}
+
 static int reviewed(struct run_copy *run, int n, char **args, bool preview,
                     char token[65], struct cc_error *err)
 {
-    BY_HANDLE_FILE_INFORMATION info;
     struct cc_book *b = &run->archive;
-    if (!GetFileInformationByHandle(run->target, &info))
-        return cc_fail(err, "The destination was disconnected");
-    uint32_t identity[] = {info.dwVolumeSerialNumber, info.nFileIndexLow, info.nFileIndexHigh,
-                           info.ftCreationTime.dwLowDateTime, info.ftCreationTime.dwHighDateTime};
     EVP_MD_CTX *ctx = EVP_MD_CTX_new();
     uint8_t digest[32];
     unsigned size;
     bool ok = ctx && EVP_DigestInit_ex(ctx, EVP_sha256(), NULL) == 1 &&
-              EVP_DigestUpdate(ctx, identity, sizeof(identity)) == 1 &&
+              bind_directory(ctx, run->target) &&
               EVP_DigestUpdate(ctx, run->project.prior, 32) == 1 &&
               EVP_DigestUpdate(ctx, b->digest, 32) == 1 &&
               (!run->project.n || EVP_DigestUpdate(ctx, run->exists, run->project.n) == 1);
+    for (size_t i = 0; ok && i < run->source_count; ++i)
+        ok = bind_directory(ctx, run->sources[i]);
     for (int i = 0; ok && i < n; ++i)
         if (preview || i != 4)
             ok = EVP_DigestUpdate(ctx, args[i], strlen(args[i]) + 1) == 1;
@@ -379,7 +393,7 @@ int cc_windows_execute(bool review, int n, char **args, struct cc_error *err)
             cc_fail(err, "Choose an unused target or reopen its bound project");
             goto done;
         }
-        if (cc_windows_save_draft(p, args[3], true, err))
+        if (cc_windows_save_bound(p, args[3], run.target, run.sources, true, err))
             goto done;
     } else if (ledger(&run, false, !review, err)) {
         goto done;
@@ -402,7 +416,7 @@ int cc_windows_execute(bool review, int n, char **args, struct cc_error *err)
         if (cc_uuid(run.archive.uuid, err) || ledger(&run, true, true, err))
             goto done;
         memcpy(p->archive, run.archive.uuid, sizeof(p->archive));
-        if (cc_windows_save_draft(p, args[3], false, err))
+        if (cc_windows_save_bound(p, args[3], run.target, run.sources, false, err))
             goto done;
         cc_reader_field("bound_project", args[3]);
     }
@@ -504,6 +518,17 @@ int cc_windows_move(bool review, int n, char **args, struct cc_error *err)
     run.project.prior[0] = (uint8_t)old;
     int bad = reviewed(&run, 4, args, true, token, err);
     if (bad || cc_map_event(b, from, to, (uint64_t)time(NULL), err))
+        goto done;
+    const struct cc_placement **mapped = calloc(b->count, sizeof(*mapped));
+    if (!mapped) {
+        cc_fail(err, "Cannot check the updated archive paths");
+        goto done;
+    }
+    for (size_t i = 0; i < b->count; ++i)
+        mapped[i] = &b->ops[i].item;
+    bad = cc_win_check_names(mapped, b->count, err);
+    free(mapped);
+    if (bad)
         goto done;
     cc_reader_field("action", old ? "recover" : "move");
     printf("bytes\t%" PRIu64 "\n", entry->key.size);

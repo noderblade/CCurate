@@ -42,6 +42,7 @@ struct operation {
     struct cc_directory_cache *directory;
     struct cc_listing listing;
     struct cc_status status_reply;
+    struct cc_overview overview;
     struct cc_verification verification;
     struct cc_binding_report binding_reply;
     struct cc_coverage_page *coverage;
@@ -587,6 +588,8 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
         }
         if (*op->verification.revision && !op->error)
             d->verified_revision = op->verification.revision;
+        if (op->overview.requested)
+            d->overview_reply = &op->overview;
         if (op->status_reply.name)
             d->status_reply = &op->status_reply;
         if (*op->binding_reply.token)
@@ -596,6 +599,7 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
         else
             op->done(d, current ? p : NULL, lines, op->error);
         d->verified_revision = NULL;
+        d->overview_reply = NULL;
         d->status_reply = NULL;
         d->binding_reply = NULL;
         if (current && p && op->listing.items)
@@ -610,6 +614,7 @@ cleanup:
     cc_listing_clear(&op->listing);
     g_free(op->listing.items);
 #endif
+    free(op->overview.sources);
     g_free(op->coverage);
     g_clear_pointer(&op->evidence, g_bytes_unref);
     cc_attempt_release(op->attempt);
@@ -747,6 +752,9 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
             if (!strcmp(op->args[1], "compare") || !strcmp(op->args[1], "capacity")) {
                 g_mutex_lock(&compare_lock);
                 job.comparisons = &last;
+                if (!strcmp(op->args[1], "capacity") ||
+                    (op->args[2] && op->args[3] && !strcmp(op->args[3], "--explorer")))
+                    job.overview = &op->overview;
             }
             int rc = cc_run(&job, g_strv_length(op->args), op->args, &err);
             if (job.comparisons)

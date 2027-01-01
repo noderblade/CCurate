@@ -1326,27 +1326,17 @@ static void change_unit(GtkDropDown *unit, GParamSpec *spec, gpointer data)
     estimate(GTK_WIDGET(unit), data);
 }
 
-static void capacity_form(struct page *p, guint64 verified, char **lines)
+static void capacity_form(struct page *p, const struct cc_overview *data)
 {
     GtkWidget *form =
         card(p->content, "Capacity Planner    /    Offline    /    All project catalogs");
     struct capacity_inputs *inputs = g_new0(struct capacity_inputs, 1);
     g_object_set_data_full(G_OBJECT(form), "capacity", inputs, g_free);
-    inputs->low = verified;
+    inputs->low = data->bytes;
     inputs->plan = p->desk->planned;
-    guint64 count = 0;
-    for (char **line = lines; *line; line++) {
-        if (!g_str_has_prefix(*line, "range\t"))
-            continue;
-        g_auto(GStrv) entry = fields(*line, 4);
-        if (entry) {
-            inputs->low = g_ascii_strtoull(entry[1], NULL, 10);
-            inputs->extra = g_ascii_strtoull(entry[2], NULL, 10);
-            count = g_ascii_strtoull(entry[3], NULL, 10);
-            inputs->known = TRUE;
-        }
-        break;
-    }
+    inputs->extra = data->unresolved;
+    inputs->known = data->requested == data->count;
+    guint64 count = data->pending;
     g_autofree char *minimum = units(inputs->low);
     g_autofree char *maximum =
         inputs->known ? units((long double)inputs->low + inputs->extra) : g_strdup("Unknown");
@@ -1426,7 +1416,8 @@ static GtkWidget *inventory_cell(struct plot *scope, const char *metric, const c
     return button;
 }
 
-static void inventory(struct desk *d, GtkWidget *parent, char **lines, gboolean partial)
+static void inventory(struct desk *d, GtkWidget *parent, const struct cc_overview *data,
+                      gboolean partial)
 {
     GtkWidget *box = card(parent, "Source inventory");
     GtkWidget *options = row(box, 12);
@@ -1445,15 +1436,9 @@ static void inventory(struct desk *d, GtkWidget *parent, char **lines, gboolean 
         if (!missing_catalog(s))
             g_ptr_array_add(ids, g_strdup(s[uuid]));
     }
-    g_autoptr(GHashTable) by_id =
-        g_hash_table_new_full(g_str_hash, g_str_equal, NULL, (GDestroyNotify)g_strfreev);
-    for (char **line = lines; *line; ++line) {
-        if (g_str_has_prefix(*line, "shared\t")) {
-            char **entry = fields(*line, 4);
-            if (entry)
-                g_hash_table_insert(by_id, entry[1], entry);
-        }
-    }
+    g_autoptr(GHashTable) by_id = g_hash_table_new(g_str_hash, g_str_equal);
+    for (size_t i = 0; i < data->count; ++i)
+        g_hash_table_insert(by_id, data->sources[i].uuid, data->sources + i);
     gtk_grid_set_column_spacing(GTK_GRID(grid), 16);
     gtk_grid_set_row_spacing(GTK_GRID(grid), 9);
     const char *head[] = {"SOURCE", "FILES",     "LOGICAL", "DISTINCT",
@@ -1476,21 +1461,20 @@ static void inventory(struct desk *d, GtkWidget *parent, char **lines, gboolean 
         g_autofree char *all = size_text(s[logical]);
         g_autofree char *unique = size_text(s[distinct]);
         g_autofree char *shared = NULL, *common = NULL, *local = NULL, *exclusive = NULL;
-        char **e = g_hash_table_lookup(by_id, s[uuid]);
+        const struct cc_overlap_row *e = g_hash_table_lookup(by_id, s[uuid]);
         if (e) {
             guint64 total = g_ascii_strtoull(s[distinct], NULL, 10);
-            guint64 part = g_ascii_strtoull(e[3], NULL, 10);
+            guint64 part = e->bytes;
             guint64 n = g_ascii_strtoull(s[groups], NULL, 10);
-            guint64 overlap = g_ascii_strtoull(e[2], NULL, 10);
+            guint64 overlap = e->groups;
             if (part <= total && overlap <= n) {
-                shared = size_text(e[3]);
-                common = g_strdup(e[2]);
+                shared = g_format_size_full(part, G_FORMAT_SIZE_IEC_UNITS);
+                common = g_strdup_printf("%" G_GUINT64_FORMAT, overlap);
                 if (!partial) {
                     local = g_format_size_full(total - part, G_FORMAT_SIZE_IEC_UNITS);
                     exclusive = g_strdup_printf("%" G_GUINT64_FORMAT, n - overlap);
                 }
-                if (e[4])
-                    cc_statistics_overlap(d, s, e);
+                cc_statistics_overlap(d, s, e);
             }
         }
         g_autofree char *unverified = g_strdup_printf("? source:%s status:unverified", s[uuid]);
@@ -1538,45 +1522,32 @@ static void overview_rows(struct desk *d, struct page *p, char **lines, const ch
         cc_compare_rows(d, p, lines);
         return;
     }
-    g_auto(GStrv) total = lines[0] ? fields(lines[0], 3) : NULL;
-    if (total && !strcmp(total[0], "partial")) {
-        caption(p->content, "title", "%s", d->name);
-        caption(p->content, "gold", "%s of %s catalogs available. Project totals unknown.",
-                total[1], total[2]);
-        inventory(d, p->content, lines, TRUE);
-        return;
-    }
-    if (!total || strcmp(total[0], "total")) {
+    const struct cc_overview *data = d->overview_reply;
+    if (!data) {
         caption(p->content, "gold", "No comparison result available");
         return;
     }
-    guint64 bytes = g_ascii_strtoull(total[2], NULL, 10), on_one = 0, unverified = 0;
-    guint64 outside = bytes;
-    guint available = d->sources->len;
-    for (char **item = lines; *item; item++) {
-        g_auto(GStrv) b = fields(*item, 3);
-        if (b && !strcmp(b[0], "partial"))
-            available = g_ascii_strtoull(b[1], NULL, 10);
-        if (b && !strcmp(b[0], "single-outside"))
-            on_one = g_ascii_strtoull(b[2], NULL, 10);
-        if (b && !strcmp(b[0], "outside"))
-            outside = g_ascii_strtoull(b[2], NULL, 10);
-    }
-    if (p->type == capacity) {
-        capacity_form(p, bytes, lines);
+    if (!data->count) {
+        caption(p->content, "title", "%s", d->name);
+        caption(p->content, "gold", "0 of %zu catalogs available. Project totals unknown.",
+                data->requested);
+        inventory(d, p->content, data, TRUE);
         return;
     }
-    for (guint i = 0; i < d->sources->len; i++) {
-        char **s = g_ptr_array_index(d->sources, i);
-        unverified += g_ascii_strtoull(s[pending], NULL, 10);
+    if (p->type == capacity) {
+        capacity_form(p, data);
+        return;
     }
+    guint64 bytes = data->bytes, on_one = data->single, unverified = data->pending;
+    guint64 outside = data->outside;
+    guint available = data->count;
     GtkWidget *box = p->content;
     GtkWidget *headline = row(box, 10);
     stretch(caption(headline, "title", "%s", d->name));
     link_view(headline, d, output, NULL, "Open virtual output", "primary");
-    caption(box, "sub", "%u %s    /    %s distinct verified %s    /    %s", d->sources->len,
-            d->sources->len == 1 ? "source" : "sources", total[1],
-            !strcmp(total[1], "1") ? "file" : "files", d->approved ? "Approved" : "Draft");
+    caption(box, "sub", "%u %s    /    %" G_GUINT64_FORMAT " distinct verified %s    /    %s",
+            d->sources->len, d->sources->len == 1 ? "source" : "sources", data->groups,
+            data->groups == 1 ? "file" : "files", d->approved ? "Approved" : "Draft");
     if (available < d->sources->len || unverified || d->unavailable) {
         caption(box, "gold",
                 "%u of %u catalogs available    /    %" G_GUINT64_FORMAT
@@ -1589,13 +1560,13 @@ static void overview_rows(struct desk *d, struct page *p, char **lines, const ch
         link_view(known, d, compare, NULL, "Inspect verified overlaps", "link");
         if (!d->unavailable)
             link_view(known, d, capacity, NULL, "Estimate capacity range", "link");
-        inventory(d, box, lines, TRUE);
+        inventory(d, box, data, TRUE);
         return;
     }
     GtkWidget *cards = row(box, 14);
     GtkWidget *chart_box = card(cards, "All distinct content");
     GtkWidget *line = row(chart_box, 16);
-    g_autofree char *size = size_text(total[2]);
+    g_autofree char *size = g_format_size_full(bytes, G_FORMAT_SIZE_IEC_UNITS);
     struct plot *plot = chart(line, FALSE, size);
     edge(plot, 0, 0, bytes - MIN(bytes, outside));
     edge(plot, 0, 0, on_one);
@@ -1614,7 +1585,7 @@ static void overview_rows(struct desk *d, struct page *p, char **lines, const ch
     caption(planning, "link", "≈ %.2f GB", bytes / 1e9);
     caption(planning, "sub", "Before overhead and free space.");
     link_view(planning, d, capacity, NULL, "Test a drive size", "primary");
-    inventory(d, box, lines, FALSE);
+    inventory(d, box, data, FALSE);
 }
 
 static void show_folder(GtkWidget *button, gpointer data)
