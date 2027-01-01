@@ -1,9 +1,13 @@
 #include "ccurate/embedded.h"
 #include "ledger.h"
 
-#ifndef _WIN32
-#include <sys/file.h>
 #include <time.h>
+#ifdef _WIN32
+#include <io.h>
+#include "../windows/execution.h"
+#else
+#include <sys/file.h>
+#endif
 
 static void put(uint8_t *p, uint64_t value, unsigned n)
 {
@@ -19,7 +23,13 @@ static int io_at(int fd, uint8_t *p, size_t len, uint64_t off, bool writing)
         return -1;
     }
     while (len) {
+#ifdef _WIN32
+        if (!writing || _lseeki64(fd, (int64_t)off, SEEK_SET) < 0 || len > INT_MAX)
+            return -1;
+        int n = _write(fd, p, (unsigned)len);
+#else
         ssize_t n = writing ? pwrite(fd, p, len, (off_t)off) : pread(fd, p, len, (off_t)off);
+#endif
         if (n < 0 && errno == EINTR) {
             continue;
         }
@@ -224,6 +234,21 @@ static int save_root(struct cc_book *book, unsigned slot)
     return io_at(book->db, data, SLOT, slot * SLOT, true);
 }
 
+#ifdef _WIN32
+static int cc_sync(int fd)
+{
+    return _commit(fd);
+}
+
+int cc_windows_initialize(struct cc_book *book, struct cc_error *err)
+{
+    book->end = HEADER;
+    book->block = malloc(OVERHEAD + PAYLOAD);
+    if (!book->block || save_root(book, 0) || save_root(book, 1) || cc_sync(book->db))
+        return cc_fail(err, "Cannot synchronize the new Windows archive");
+    return 0;
+}
+#else
 static int load(struct cc_book *book, struct cc_error *err)
 {
     struct stat s, after;
@@ -450,6 +475,8 @@ done:
     return rc ? cc_fail(err, "Archive update incomplete. Reopen and inspect the archive") : 0;
 }
 
+#endif
+
 static void encode_operation(struct cc_book *book, struct stream *b, size_t seen)
 {
     const struct cc_operation *op = book->ops + b->id;
@@ -485,8 +512,11 @@ static int commit(struct cc_book *book, unsigned kind, size_t id, struct cc_erro
     book->sequence++;
     book->end = b.offset;
     memcpy(book->digest, b.chain, CHECK);
-    if (save_root(book, book->sequence & 1) || cc_sync(book->db) ||
-        fstat(book->db, &book->publication)) {
+    bool failed = save_root(book, book->sequence & 1) || cc_sync(book->db);
+#ifndef _WIN32
+    failed = failed || fstat(book->db, &book->publication);
+#endif
+    if (failed) {
         return cc_fail(err, "Archive commit uncertain. Reopen and verify before resuming");
     }
     book->ops[id].state = kind;
@@ -528,4 +558,3 @@ int cc_complete(struct cc_book *book, size_t id, struct cc_error *err)
     book->ops[id].completed = now;
     return commit(book, CC_COMPLETE, id, err);
 }
-#endif

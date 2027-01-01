@@ -21,57 +21,51 @@ static gboolean safe_family(const char *name)
 
 static void apply_appearance(GtkWidget *button, gpointer data);
 
-static void append_font(GtkListBox *list, const char *family, const char *face, guint weight,
-                        PangoStyle style, PangoFontDescription *description, struct desk *d,
-                        GtkListBoxRow **active)
+/* Font discovery owns a private font map. The worker never borrows a GTK
+ * widget, a display font map or the lifetime of the open project. */
+struct face {
+    char *family, *title, *search;
+    guint weight, builtin;
+    PangoStyle style;
+};
+
+enum { page_size = 24 };
+
+static void free_face(gpointer data)
 {
-    GtkWidget *item = gtk_list_box_row_new();
-    g_autofree char *title = face ? g_strdup_printf("%s    %s", family, face) : g_strdup(family);
-    GtkWidget *text = gtk_label_new(title);
-    gtk_label_set_xalign(GTK_LABEL(text), 0);
-    gtk_label_set_ellipsize(GTK_LABEL(text), PANGO_ELLIPSIZE_END);
-    gtk_widget_set_tooltip_text(text, title);
-    g_autoptr(PangoAttrList) attrs = pango_attr_list_new();
-    if (description) {
-        pango_attr_list_insert(attrs, pango_attr_font_desc_new(description));
-    } else {
-        pango_attr_list_insert(attrs, pango_attr_family_new(family));
-    }
-    gtk_label_set_attributes(GTK_LABEL(text), attrs);
-    GObject *obj = G_OBJECT(item);
-    g_object_set_data_full(obj, "family", g_strdup(family), g_free);
-    g_object_set_data_full(obj, "search", g_utf8_casefold(title, -1), g_free);
-    g_object_set_data(obj, "weight", GUINT_TO_POINTER(weight));
-    g_object_set_data(obj, "style", GINT_TO_POINTER(style));
-    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(item), text);
-    gtk_list_box_append(list, item);
-    const char *current = d->custom_font ? d->custom_font : families[d->family];
-    if (!strcmp(family, current) &&
-        (!*active || (weight == d->font_weight && style == d->font_style))) {
-        *active = GTK_LIST_BOX_ROW(item);
-    }
+    struct face *f = data;
+    g_free(f->family);
+    g_free(f->title);
+    g_free(f->search);
+    g_free(f);
 }
 
-static void fill_fonts(GtkListBox *list, struct desk *d)
+static struct face *new_face(const char *family, const char *name, guint weight, PangoStyle style)
 {
-    PangoContext *context = gtk_widget_get_pango_context(d->window);
+    struct face *f = g_new0(struct face, 1);
+    f->family = g_strdup(family);
+    f->title = name ? g_strdup_printf("%s    %s", family, name) : g_strdup(family);
+    f->weight = weight;
+    f->style = style;
+    f->search = g_utf8_casefold(f->title, -1);
+    f->builtin = 1;
+    return f;
+}
+
+static void discover_fonts(GTask *task, gpointer source, gpointer state, GCancellable *cancel)
+{
+    (void)source;
+    (void)state;
+    GPtrArray *index = g_ptr_array_new_with_free_func(free_face);
+    PangoFontMap *map = pango_cairo_font_map_new();
     PangoFontFamily **fonts = NULL;
     int count = 0;
-    GtkListBoxRow *active = NULL;
-    g_object_set_data(G_OBJECT(list), "loading", GINT_TO_POINTER(1));
-    GtkWidget *child;
-    while ((child = GTK_WIDGET(gtk_list_box_get_row_at_index(list, 0)))) {
-        gtk_list_box_remove(list, child);
-    }
-    for (guint i = 0; families[i]; ++i) {
-        append_font(list, families[i], NULL, 0, PANGO_STYLE_NORMAL, NULL, d, &active);
-    }
-    pango_context_list_families(context, &fonts, &count);
-    for (int i = 0; i < count; ++i) {
+    if (map)
+        pango_font_map_list_families(map, &fonts, &count);
+    for (int i = 0; i < count && !g_cancellable_is_cancelled(cancel); ++i) {
         const char *name = pango_font_family_get_name(fonts[i]);
-        if (!pango_font_family_is_monospace(fonts[i]) || !safe_family(name)) {
+        if (!pango_font_family_is_monospace(fonts[i]) || !safe_family(name))
             continue;
-        }
         PangoFontFace **faces = NULL;
         int n = 0;
         pango_font_family_list_faces(fonts[i], &faces, &n);
@@ -80,41 +74,126 @@ static void fill_fonts(GtkListBox *list, struct desk *d)
             guint weight = pango_font_description_get_weight(desc);
             PangoStyle style = pango_font_description_get_style(desc);
             if (weight == PANGO_WEIGHT_NORMAL && style == PANGO_STYLE_NORMAL &&
-                g_strv_contains(families, name)) {
+                g_strv_contains(families, name))
                 continue;
-            }
-            append_font(list, name, pango_font_face_get_face_name(faces[j]), weight, style, desc, d,
-                        &active);
+            const char *face = pango_font_face_get_face_name(faces[j]);
+            g_ptr_array_add(index, new_face(name, face, weight, style));
         }
         g_free(faces);
     }
     g_free(fonts);
-    gtk_list_box_select_row(list, active ? active : gtk_list_box_get_row_at_index(list, 1));
-    g_object_set_data(G_OBJECT(list), "loading", NULL);
+    g_clear_object(&map);
+    g_task_return_pointer(task, index, (GDestroyNotify)g_ptr_array_unref);
 }
 
-static gboolean font_visible(GtkListBoxRow *item, gpointer data)
+/* Paint at most one page, using the current UI font. The sample and workspace
+ * preview only the selected face. Never shape every installed face on open. */
+static void show_fonts(GtkListBox *list)
 {
-    const char *term = g_object_get_data(G_OBJECT(data), "term");
-    return !term || strstr(g_object_get_data(G_OBJECT(item), "search"), term) != NULL;
+    GObject *obj = G_OBJECT(list);
+    struct desk *d = g_object_get_data(obj, "desk");
+    GPtrArray *defaults = g_object_get_data(obj, "defaults");
+    GPtrArray *index = g_object_get_data(obj, "index");
+    GtkListBoxRow *active = NULL;
+    const char *current = d->custom_font ? d->custom_font : families[d->family];
+    const char *term = g_object_get_data(obj, "term");
+    guint start = GPOINTER_TO_UINT(g_object_get_data(obj, "start"));
+    guint matches = 0;
+    g_object_set_data(obj, "loading", GINT_TO_POINTER(1));
+    GtkListBoxRow *child;
+    while ((child = gtk_list_box_get_row_at_index(list, 0)))
+        gtk_list_box_remove(list, GTK_WIDGET(child));
+    guint total = defaults->len + (index ? index->len : 0);
+    for (guint i = 0; i < total; ++i) {
+        struct face *f = i < defaults->len ? defaults->pdata[i] : index->pdata[i - defaults->len];
+        if (term && !strstr(f->search, term))
+            continue;
+        if (matches++ < start || matches > start + page_size)
+            continue;
+        GtkWidget *item = gtk_list_box_row_new();
+        GtkWidget *text = gtk_label_new(f->title);
+        gtk_label_set_xalign(GTK_LABEL(text), 0);
+        gtk_label_set_ellipsize(GTK_LABEL(text), PANGO_ELLIPSIZE_END);
+        gtk_widget_set_tooltip_text(text, f->title);
+        g_object_set_data_full(G_OBJECT(item), "family", g_strdup(f->family), g_free);
+        g_object_set_data(G_OBJECT(item), "weight", GUINT_TO_POINTER(f->weight));
+        g_object_set_data(G_OBJECT(item), "style", GINT_TO_POINTER(f->style));
+        g_object_set_data(G_OBJECT(item), "builtin", GUINT_TO_POINTER(f->builtin));
+        gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(item), text);
+        gtk_list_box_append(list, item);
+        if (!strcmp(f->family, current) && f->weight == d->font_weight &&
+            f->style == d->font_style)
+            active = GTK_LIST_BOX_ROW(item);
+    }
+    gtk_list_box_select_row(list, active);
+    gtk_widget_set_sensitive(g_object_get_data(obj, "prev"), start > 0);
+    gtk_widget_set_sensitive(g_object_get_data(obj, "next"), matches > start + page_size);
+    GtkLabel *status = g_object_get_data(obj, "status");
+    g_autofree char *range = g_strdup_printf("%u–%u / %u", matches ? start + 1 : 0,
+                                            MIN(matches, start + page_size), matches);
+    gtk_label_set_text(status, g_object_get_data(obj, "lookup") ? "Loading…" : range);
+    g_object_set_data(obj, "loading", NULL);
 }
 
-static void font_filter(GtkEditable *entry, gpointer data)
+static void fonts_done(GObject *source, GAsyncResult *result, gpointer data)
 {
-    GtkListBox *list = data;
-    g_object_set_data_full(G_OBJECT(list), "term",
-                           g_utf8_casefold(gtk_editable_get_text(entry), -1), g_free);
-    gtk_list_box_invalidate_filter(list);
+    (void)source;
+    GWeakRef *ref = data;
+    g_autoptr(GObject) obj = g_weak_ref_get(ref);
+    g_weak_ref_clear(ref);
+    g_free(ref);
+    GTask *task = G_TASK(result);
+    g_autoptr(GPtrArray) index = g_task_propagate_pointer(task, NULL);
+    if (!obj || !index || !gtk_widget_get_root(GTK_WIDGET(obj)) ||
+        g_object_get_data(obj, "lookup") != g_task_get_cancellable(task))
+        return;
+    g_object_set_data(obj, "lookup", NULL);
+    g_object_set_data_full(obj, "index", g_ptr_array_ref(index), (GDestroyNotify)g_ptr_array_unref);
+    g_object_set_data(obj, "start", NULL);
+    show_fonts(GTK_LIST_BOX(obj));
+}
+
+static void cancel_lookup(gpointer data)
+{
+    g_cancellable_cancel(data);
+    g_object_unref(data);
 }
 
 static void refresh_fonts(GtkWidget *button, gpointer data)
 {
     (void)button;
-    GtkListBox *list = data;
-    struct desk *d = g_object_get_data(G_OBJECT(list), "desk");
-    PangoContext *context = gtk_widget_get_pango_context(d->window);
-    pango_font_map_changed(pango_context_get_font_map(context));
-    fill_fonts(list, d);
+    GObject *obj = G_OBJECT(data);
+    if (g_object_get_data(obj, "lookup"))
+        return;
+    GCancellable *cancel = g_cancellable_new();
+    g_object_set_data_full(obj, "lookup", cancel, cancel_lookup);
+    GWeakRef *ref = g_new0(GWeakRef, 1);
+    g_weak_ref_init(ref, obj);
+    gtk_label_set_text(g_object_get_data(obj, "status"), "Loading…");
+    g_autoptr(GTask) task = g_task_new(NULL, cancel, fonts_done, ref);
+    g_task_run_in_thread(task, discover_fonts);
+}
+
+static void font_filter(GtkEditable *entry, gpointer data)
+{
+    GObject *obj = G_OBJECT(data);
+    g_object_set_data_full(obj, "term", g_utf8_casefold(gtk_editable_get_text(entry), -1), g_free);
+    g_object_set_data(obj, "start", NULL);
+    if (!g_object_get_data(obj, "index"))
+        refresh_fonts(NULL, data);
+    show_fonts(GTK_LIST_BOX(data));
+}
+
+static void turn_page(GtkWidget *button, gpointer data)
+{
+    GObject *obj = G_OBJECT(data);
+    guint start = GPOINTER_TO_UINT(g_object_get_data(obj, "start"));
+    if (button == g_object_get_data(obj, "prev"))
+        start -= MIN(start, (guint)page_size);
+    else
+        start += page_size;
+    g_object_set_data(obj, "start", GUINT_TO_POINTER(start));
+    show_fonts(GTK_LIST_BOX(data));
 }
 
 static void font_confirm(GtkListBox *list, GtkListBoxRow *item, gpointer data)
@@ -191,9 +270,24 @@ static GtkWidget *font_menu(GtkWidget *box, struct desk *d)
     g_object_set_data(G_OBJECT(list), "frame", frame);
     g_object_set_data(G_OBJECT(list), "entry", entry);
     g_object_set_data(G_OBJECT(list), "desk", d);
-    fill_fonts(GTK_LIST_BOX(list), d);
-    gtk_list_box_set_filter_func(GTK_LIST_BOX(list), font_visible, list, NULL);
-    action(bar, "Refresh    F5", "border", G_CALLBACK(refresh_fonts), list);
+    GPtrArray *defaults = g_ptr_array_new_with_free_func(free_face);
+    for (guint i = 0; families[i]; ++i) {
+        struct face *f = new_face(families[i], NULL, 0, PANGO_STYLE_NORMAL);
+        f->builtin = i;
+        g_ptr_array_add(defaults, f);
+    }
+    if (d->custom_font)
+        g_ptr_array_add(defaults, new_face(d->custom_font, "Current", d->font_weight, d->font_style));
+    g_object_set_data_full(G_OBJECT(list), "defaults", defaults, (GDestroyNotify)g_ptr_array_unref);
+    action(bar, "Browse fonts    F5", "border", G_CALLBACK(refresh_fonts), list);
+    GtkWidget *nav = row(section, 6);
+    GtkWidget *prev = action(nav, "Previous", "link", G_CALLBACK(turn_page), list);
+    GtkWidget *status = stretch(caption(nav, "sub", "%s", ""));
+    GtkWidget *next = action(nav, "Next", "link", G_CALLBACK(turn_page), list);
+    g_object_set_data(G_OBJECT(list), "prev", prev);
+    g_object_set_data(G_OBJECT(list), "status", status);
+    g_object_set_data(G_OBJECT(list), "next", next);
+    show_fonts(GTK_LIST_BOX(list));
     g_signal_connect_object(entry, "changed", G_CALLBACK(font_filter), list, 0);
     GtkEventController *keys = gtk_event_controller_key_new();
     gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
@@ -316,7 +410,7 @@ static void read_controls(GtkWidget *button, gpointer data)
         g_clear_pointer(&d->custom_font, g_free);
         d->family = 1;
         if (!d->font_weight) {
-            d->family = gtk_list_box_row_get_index(chosen);
+            d->family = GPOINTER_TO_UINT(g_object_get_data(item, "builtin"));
         } else {
             d->custom_font = g_strdup(name);
         }
@@ -347,6 +441,9 @@ static void font_preview(GtkListBox *list, GtkListBoxRow *item, gpointer data)
 static void discard_preview(GtkPopover *popover, gpointer data)
 {
     struct desk *d = data;
+    GObject *list = g_object_get_data(G_OBJECT(popover), "typefaces");
+    if (list)
+        g_object_set_data(list, "lookup", NULL);
     g_autoptr(GKeyFile) saved = g_object_steal_data(G_OBJECT(popover), "original-style");
     if (saved && !d->closing) {
         restore_appearance(d, saved);
@@ -445,5 +542,7 @@ void cc_open_appearance(struct desk *d, const char *control)
     GtkWidget *field = g_object_get_data(G_OBJECT(popover), control);
     if (field) {
         gtk_widget_grab_focus(field);
+        if (!strcmp(control, "font"))
+            refresh_fonts(NULL, g_object_get_data(G_OBJECT(popover), "typefaces"));
     }
 }

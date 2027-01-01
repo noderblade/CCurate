@@ -38,7 +38,7 @@ gtk_pkgs := gtk4
 ifeq ($(shell uname -s),Linux)
 gtk_pkgs += fontconfig
 endif
-fonts := vendor/Raven/third_party/roboto-mono
+fonts := assets/roboto-mono
 media_pkgs := gio-2.0 gdk-pixbuf-2.0 poppler-glib libarchive libavcodec libavformat libavutil libswscale
 programs := $(addprefix $(OUT)/,ccurate ccurate-gui ccurate-media)
 .PHONY: all gui cli media clean check check-gui check-fault bench install package

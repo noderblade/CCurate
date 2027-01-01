@@ -9,11 +9,20 @@ reader_sources := engine/base/base.c engine/base/path.c engine/base/hex.c engine
                   engine/session/query_core.c engine/session/search.c engine/session/usage_tree.c
 reader_program := $(OUT)/ccurate-reader
 ifeq ($(OS),Windows_NT)
-reader_sources += engine/windows/input.c engine/windows/scan.c engine/windows/publish.c \
+reader_sources += engine/windows/execution.c engine/transfer/book.c engine/windows/write.c engine/windows/restore.c engine/windows/input.c engine/windows/scan.c engine/windows/publish.c \
                   engine/catalog/build.c engine/catalog/sort.c engine/catalog/fields.c
 reader_program := $(reader_program).exe
 reader_flags := -municode
 reader_system := -lntdll
+endif
+# The native reader is also the short-lived media process. The portable
+# fixture build can opt in without requiring GTK for headless CLI builds.
+READER_MEDIA ?= $(if $(filter Windows_NT,$(OS)),1,0)
+ifeq ($(READER_MEDIA),1)
+reader_sources += engine/windows/win_media.c
+$(OUT)/engine/windows/reader.o: private CPPFLAGS += -DCC_READER_MEDIA
+$(OUT)/engine/windows/win_media.o: private CPPFLAGS += $(shell $(PKG_CONFIG) --cflags gdk-pixbuf-2.0)
+reader_system += $(shell $(PKG_CONFIG) --libs gdk-pixbuf-2.0)
 endif
 reader_objects := $(call objects,$(reader_sources))
 .PHONY: reader
@@ -28,8 +37,8 @@ ifeq ($(OS),Windows_NT)
 reader_gui_test := $(reader_gui_test).exe
 endif
 reader_gui_objects := $(filter-out $(OUT)/engine/desktop/win_catalog.o,$(desktop_test_objects))
-$(reader_gui_test): tests/windows_gui.c $(reader_gui_objects) $(gui_core)
-	$(compile) $(shell $(PKG_CONFIG) --cflags gtk4) $< $(reader_gui_objects) $(gui_core) $(LDFLAGS) -o $@ $(shell $(PKG_CONFIG) --libs gtk4) -lm $(gui_link) $(LDLIBS)
+$(reader_gui_test): tests/windows_gui.c $(reader_gui_objects) $(gui_core) $(bundle_runtime)
+	$(compile) $(shell $(PKG_CONFIG) --cflags $(gtk_pkgs)) $< $(reader_gui_objects) $(gui_core) $(bundle_runtime) $(LDFLAGS) -o $@ $(shell $(PKG_CONFIG) --libs $(gtk_pkgs)) -lm $(gui_link) $(LDLIBS)
 .PHONY: check-reader-gui
 READER_FIXTURE ?= fixture/offline.cci
 check-reader-gui: reader $(reader_gui_test)

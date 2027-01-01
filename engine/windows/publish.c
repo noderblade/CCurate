@@ -187,6 +187,22 @@ static void root_hint(HANDLE root, const FILE_BASIC_INFO *basic, uint8_t *hint)
     free(path);
 }
 
+int cc_windows_match_source(struct cc_catalog *catalog, HANDLE root, HANDLE target,
+                            struct cc_error *err)
+{
+    FILE_BASIC_INFO basic;
+    uint8_t saved[CC_WIN_BINDING_BYTES], hint[CC_WIN_BINDING_BYTES] = {0};
+    if (!separate(root, target) || !separate(target, root))
+        return cc_fail(err, "Keep source and destination trees separate");
+    if (!GetFileInformationByHandleEx(root, FileBasicInfo, &basic, sizeof(basic)) ||
+        cc_read_at(catalog->fd, saved, sizeof(saved), CC_WIN_BINDING, err))
+        return cc_fail(err, "Cannot verify the mounted source");
+    root_hint(root, &basic, hint);
+    if (!saved[12] || !cc_get64(saved + 4) || memcmp(hint, saved, sizeof(saved)))
+        return cc_fail(err, "Copy requires a matching Windows volume and source creation time");
+    return 0;
+}
+
 /* An offline availability hint only. The actual operation checks the
  * supplied root and both publication and review tokens again. */
 int cc_windows_refresh_mode(struct cc_catalog *catalog, struct cc_error *err)

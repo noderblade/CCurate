@@ -16,7 +16,7 @@ app="$stage/CCurate.app"
 bin="$app/Contents/MacOS"
 resources="$app/Contents/Resources"
 mkdir -p "$bin" "$resources/share/ccurate" "$(dirname "$archive")"
-install -m 644 vendor/Raven/third_party/roboto-mono/{RobotoMono-Regular-subset.ttf,LICENSE} "$resources/share/ccurate/"
+install -m 644 assets/roboto-mono/{RobotoMono-Regular-subset.ttf,LICENSE} "$resources/share/ccurate/"
 plutil -lint packaging/macos/Info.plist
 install -m 644 packaging/macos/Info.plist "$app/Contents/Info.plist"
 install -m 644 README.md THIRD_PARTY.md packaging/macos/fonts.conf "$resources/"

@@ -33,6 +33,10 @@ struct cc_payload_scope {
 };
 int cc_read_payloads(const struct cc_book *book, const char *root,
                      const struct cc_payload_scope *scope, struct cc_error *err);
+#ifdef _WIN32
+int cc_windows_restore(const struct cc_book *book, const char *publication, bool preview,
+                       int n, char **args, struct cc_error *err);
+#endif
 int cc_read_archive(const char *file, const char *publication, const char *op, int n,
                     char **args, struct cc_error *err);
 int cc_read_project(const char *file, const char *publication, const char *op, int n,

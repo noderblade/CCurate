@@ -253,6 +253,37 @@ def check_payload_scope(reader, ledger, root, publication):
     assert outcomes[summary["first_failure"]] == ["unavailable", "10"]
 
 
+def check_native_restore(reader, directory, ledger, active, root):
+    source = dict(run(reader, "info", directory / "offline.cci"))["source"]
+    working = root.parent / "Restored"
+    working.mkdir()
+    review = ["archive-restore-check", active, root, source, working]
+    execute = ["archive-restore", active, root, source, working]
+    run(reader, "archive-restore-check", ledger, root, source, working, alternate, fail=True)
+    run(reader, *review[:-1], root, alternate, fail=True)
+    run(reader, *review, "%2E%2E", fail=True)
+    run(reader, *review, "Family", fail=True)  # colon in a recorded POSIX name
+    checked = dict(run(reader, *review, alternate))
+    assert checked["files"] == "1" and checked["required_bytes"] == str(len(payload))
+    assert checked["conflicts"] == "0" and checked["missing"] == "0"
+    assert not list(working.iterdir())
+    run(reader, *execute, checked["review"], "empty", fail=True)
+    run(reader, *execute, "old", alternate, fail=True)
+    assert not list(working.iterdir())
+    existing = working / alternate
+    existing.write_bytes(b"untouched")
+    run(reader, *execute, checked["review"], alternate, fail=True)
+    assert existing.read_bytes() == b"untouched"
+    existing.unlink()
+    done = dict(run(reader, *execute, checked["review"], alternate))
+    assert existing.read_bytes() == payload and "verified" in done["result"]
+    checked = dict(run(reader, *review, "empty"))
+    assert checked["empty_files"] == "1"
+    run(reader, *execute, checked["review"], "empty")
+    assert (working / "empty").read_bytes() == b""
+    print("Native restore, alias data, empty file, preview and no-overwrite guards passed.")
+
+
 def check_payloads(reader, directory):
     ledger = directory / "offline.ccr"
     info = dict(run(reader, "archive-info", ledger))
@@ -292,6 +323,8 @@ def check_payloads(reader, directory):
         shutil.copyfile(ledger, control / "unchecked.ccr")
         run(reader, *one, fail=True)
         (control / "unchecked.ccr").rename(active)
+        if os.name == "nt":
+            check_native_restore(reader, directory, ledger, active, root)
         run(reader, "--publication", "0" * 64, *one, fail=True)
         result = dict(run(reader, "--publication", info["publication"], *one))
         assert result["archive"] == info["archive"] and result["matched"] == "1"
@@ -438,6 +471,64 @@ def check_native_retry(reader):
         run(reader, *preview, path, fail=True)
         assert not result.exists() and original_catalog.read_bytes() == pristine
     print("Reviewed exact-file retry, locked writers and preserved offline rows passed.")
+
+
+def check_native_copy(reader):
+    with tempfile.TemporaryDirectory() as work:
+        base = Path(work)
+        source = base / "Source"
+        target = base / "Archive"
+        other = base / "Other"
+        for root in (source, target, other):
+            root.mkdir()
+        (source / "photo").write_bytes(payload)
+        (source / "blank").touch()
+        catalog, draft, approved, bound = [base / f for f in ("one.cci", "draft", "approved", "bound")]
+        run(reader, "scan", catalog, source, "Primary", "", "--whole")
+        info = dict(run(reader, "info", catalog))
+        if info["windows_refresh"] != "incremental or rehash":
+            run(reader, "verify", catalog)
+            print("Volume identity unavailable for Windows physical copy.")
+            return
+        pub = info["publication"]
+        link = ["--catalog", catalog, pub]
+        run(reader, "new-draft", draft, "Export", *link, "--place", "photo", "Photos/file",
+            "--place", "blank", "zero")
+        request = [draft, dict(run(reader, "project-info", draft))["publication"], approved]
+        ticket = dict(run(reader, "review-approval", *request, *link))["review"]
+        run(reader, "approve-draft", *request, ticket, *link)
+        first = [approved, dict(run(reader, "project-info", approved))["publication"], target, bound]
+        live = ["--source", catalog, pub, source]
+        run(reader, "review-copy", *first, *live[:-1], other, fail=True)
+        run(reader, "review-copy", *first[:2], source, bound, *live, fail=True)
+        ticket = dict(run(reader, "review-copy", *first, *live))["review"]
+        assert not list(target.iterdir()) and not bound.exists()
+        run(reader, "execute-copy", *first[:2], other, bound, ticket, *live, fail=True)
+        run(reader, "execute-copy", *first, "wrong", *live, fail=True)
+        assert not bound.exists() and not list(other.iterdir()) and not list(target.iterdir())
+        offline = live[:-1] + ["-"]
+        ticket = dict(run(reader, "review-copy", *first, *offline))["review"]
+        run(reader, "execute-copy", *first, ticket, *offline, fail=True)
+        assert bound.is_file() and (target / "zero").read_bytes() == b""
+        assert not (target / "Photos/file").exists()
+        link_info = dict(run(reader, "project-info", bound))
+        assert link_info["archive"]
+        resume = [bound, link_info["publication"], target, "-"]
+        ticket = dict(run(reader, "review-copy", *resume, *live))["review"]
+        result = dict(run(reader, "execute-copy", *resume, ticket, *live))
+        assert result["completed"] == "2" and result["waiting"] == "0", result
+        assert (target / "Photos/file").read_bytes() == payload
+        ledger = target / ".ccurate/archive.ccr"
+        run(reader, "archive-verify", ledger)
+        run(reader, "archive-payloads", ledger, target)
+        before = ledger.read_bytes()
+        ticket = dict(run(reader, "review-copy", *resume, *offline))["review"]
+        run(reader, "execute-copy", *resume, ticket, *offline)
+        assert before == ledger.read_bytes()
+        (target / "Photos/file").write_bytes(b"changed")
+        run(reader, "review-copy", *resume, *live, fail=True)
+        assert (target / "Photos/file").read_bytes() == b"changed"
+    print("Native Windows review, wrong-target guards, ledger creation, resume and payload checks passed.")
 
 
 def check_native_scan(reader):
@@ -943,9 +1034,65 @@ def check_comparison(reader, directory):
     print("Offline source scopes, Disk Usage, matching files and checked locations passed.")
 
 
+def check_media(reader, cli=None):
+    """Use a fresh catalog so the transfer fixture retains its established totals."""
+    import base64
+    import struct
+    import zlib
+
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+    def solid(side):
+        header = struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)
+        rows = (b"\0" + b"\x44\x20\x80" * side) * side
+        return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) +
+                chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+    with tempfile.TemporaryDirectory() as work:
+        source = Path(work) / "media"
+        source.mkdir()
+        image, other, note = source / "image.png", source / "small.txt", source / "note"
+        image.write_bytes(solid(32))
+        other.write_bytes(solid(8))
+        note.write_text("text with a percent % and a tab\t", encoding="utf-8")
+        catalog = Path(work) / "scan.cci"
+        if os.name == "nt":
+            run(reader, "scan", catalog, source, "Images", "", "--whole")
+        else:
+            project = Path(work) / "test.ccp"
+            run(cli, "init", project, "Test")
+            run(cli, "scan", project, catalog, source, "Images", "")
+        raw = catalog.read_bytes()
+        token = dict(run(reader, "info", catalog))["publication"]
+        args = ["--publication", token]
+        rows = run(reader, *args, "media-preview", catalog, "image.png", image)
+        assert rows[0][:4] == ["pixels", "32", "32", "3"]
+        assert base64.b64decode(rows[0][4]) == b"\x44\x20\x80" * (32 * 32)
+        rows = run(reader, *args, "media-preview", catalog, "note", note)
+        assert unquote_to_bytes(rows[0][1]) == note.read_bytes()
+        run(reader, *args, "media-quality", catalog, "small.txt", "0", fail=True)
+        rows = run(reader, *args, "media-quality", catalog, "small.txt", "4")
+        assert any(k == "issue" and "png" in v for k, v in rows)
+        rows = run(reader, *args, "media-quality", catalog, "small.txt", "1")
+        assert all("extension" not in v for k, v in rows)
+        pair = [*args, "media-similarity", catalog, "image.png", image, catalog]
+        rows = run(reader, *pair, token, "small.txt", other)
+        assert "100%" in unquote_to_bytes(rows[0][1]).decode()
+        assert "distinct content" in rows[-1][1]
+        run(reader, *pair, "changed", "small.txt", other, fail=True)
+        run(reader, *args, "media-preview", catalog, "image.png", note, fail=True)
+        image.write_bytes(b"X" * image.stat().st_size)
+        run(reader, *args, "media-preview", catalog, "image.png", image, fail=True)
+        assert catalog.read_bytes() == raw
+    print("Explicit image and text preview, manual metadata checks and similarity passed.")
+
+
 def check(reader, directory):
     if os.name == "nt":
         check_native_scan(reader)
+        check_native_copy(reader)
+        check_media(reader)
         check_native_retry(reader)
     elif reader.with_name("ccurate").is_file():
         check_draft_facts(reader, reader.with_name("ccurate"), directory)

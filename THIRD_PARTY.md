@@ -1,18 +1,12 @@
-# Third-party code
+# Third-party software and assets
 
-Raven's source snapshot is preserved under `vendor/Raven`:
+The application packages the existing [Roboto Mono subset](assets/roboto-mono/RobotoMono-Regular-subset.ttf)
+with its [SIL Open Font License 1.1](assets/roboto-mono/LICENSE).
+The original bundled subset was supplied by [Raven at ede33eb](https://github.com/oscar-soirey/Raven/tree/ede33eb15f986766f063aadb109f3c379cd8f6ea/third_party/roboto-mono).
+The GTK application has no dependency on that toolkit.
 
-- Repository: https://github.com/oscar-soirey/Raven
-- Revision: `ede33eb15f986766f063aadb109f3c379cd8f6ea`
-- CMake project version: 0.2.1
-- Main license: Apache-2.0, see `vendor/Raven/LICENSE`.
-
-Keep Raven's bundled dependency notices/licenses with its source. Its existing
-third-party assets and libraries retain their respective original terms.
-
-Raven is preserved for evaluation only and is excluded from all build targets.
 The nextgen application links the system versions of OpenSSL libcrypto,
-libzstd and GTK 4 with its platform dependencies. The media reader uses
+libzstd, Fontconfig on Linux and GTK 4 with its platform dependencies. The media reader uses
 GdkPixbuf, Poppler GLib, FFmpeg and libarchive. Their licenses apply when redistributing
 software built with them. The repository does not contain copies of these libraries. The Windows CI
 artifact stages the UCRT64 runtime beside the executables. It includes

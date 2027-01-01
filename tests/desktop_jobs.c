@@ -112,7 +112,13 @@ static void check_decisions(struct desk *d)
     struct page *labels = current(d, main_group);
     g_assert_true(item != labels && labels->type == curation && !*labels->id);
     click(labels, "Calculate coverage");
-    await_widget(labels, "Planning decisions describe intent", FALSE);
+    await_widget(labels, "Plan only. No archive checked.", FALSE);
+    click(labels, "Planned");
+    await_widget(labels, "Planned   ·   1–100 of 101", FALSE);
+    click(labels, "Next");
+    await_widget(labels, "Planned   ·   101–101 of 101", FALSE);
+    click(labels, "Previous");
+    await_widget(labels, "Planned   ·   1–100 of 101", FALSE);
     click(labels, "Family");
     await_widget(labels, "original", TRUE);
     click(labels, "alias");
@@ -1554,6 +1560,41 @@ static void check_floating_group(struct desk *d)
     settle();
 }
 
+static void check_appearance_open(struct desk *d)
+{
+    GtkMenuButton *menu = g_object_get_data(G_OBJECT(d->window), "appearance");
+    GtkPopover *popup = gtk_menu_button_get_popover(menu);
+    gint64 start = g_get_monotonic_time();
+    gtk_menu_button_popup(menu);
+    while (!gtk_widget_get_mapped(GTK_WIDGET(popup)))
+        pump("appearance");
+    GObject *list = g_object_get_data(G_OBJECT(popup), "typefaces");
+    g_assert_null(g_object_get_data(list, "index"));
+    g_assert_null(g_object_get_data(list, "lookup"));
+    g_assert_null(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), 6));
+    gint64 opened = g_get_monotonic_time() - start;
+    GtkEditable *filter = g_object_get_data(G_OBJECT(popup), "font");
+    gtk_editable_set_text(filter, "Mono");
+    while (g_object_get_data(list, "lookup"))
+        pump("installed typefaces");
+    GPtrArray *index = g_object_get_data(list, "index");
+    g_assert_nonnull(index);
+    gtk_editable_set_text(filter, "");
+    g_assert_null(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), 24));
+    if (index->len >= 24) {
+        GtkWidget *next = g_object_get_data(list, "next");
+        g_assert_true(gtk_widget_get_sensitive(next));
+        g_signal_emit_by_name(next, "clicked");
+        g_assert_nonnull(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), 0));
+        g_assert_null(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), 24));
+    }
+    g_print("Appearance opened in %.2f ms before discovery of %u installed styles\n",
+            opened / 1000., index->len);
+    gtk_menu_button_popdown(menu);
+    cc_open_appearance(d, "font");
+    gtk_menu_button_popdown(menu);
+}
+
 static gboolean exercise(gpointer data)
 {
     (void)data;
@@ -1567,6 +1608,11 @@ static gboolean exercise(gpointer data)
     struct page *first = g_object_get_data(G_OBJECT(w), "page");
     struct desk *d = desktop = first->desk;
     settle();
+    if (g_getenv("CC_TEST_APPEARANCE")) {
+        check_appearance_open(d);
+        gtk_window_destroy(GTK_WINDOW(d->window));
+        return G_SOURCE_REMOVE;
+    }
     if (g_getenv("CC_TEST_DOCKS")) {
         check_floating_group(d);
         g_print("Detached, restored and redocked the output group after rendering each window.\n");
@@ -1882,6 +1928,7 @@ static gboolean exercise(gpointer data)
     await_widget(physical, "New content", FALSE);
     check_floating_group(d);
     check_pinned_previews(d);
+    check_appearance_open(d);
     check_preferences(d);
     check_unallocated_dock();
     check_explorer(d);

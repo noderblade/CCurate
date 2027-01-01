@@ -143,6 +143,16 @@ int __wrap_cc_discard(int dir, const char *name, int owned)
 
 int __wrap_linkat(int oldfd, const char *old, int newfd, const char *name, int flags)
 {
+    if (getenv("CC_TEST_DENY_ANON_LINK") && !strcmp(name, "fallback.cci")) {
+        errno = EPERM;
+        return -1;
+    }
+    if (getenv("CC_TEST_RACE_CATALOG") && !strcmp(name, "concurrent.cci")) {
+        int fd = openat(newfd, name, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        if ((fd < 0 && errno != EEXIST) ||
+            (fd >= 0 && (write(fd, "existing", 8) != 8 || close(fd))))
+            _exit(80);
+    }
     int rc = __real_linkat(oldfd, old, newfd, name, flags);
     if (!rc && !strcmp(name, "critical-payload") && getenv("CC_TEST_INTERRUPT_LINK"))
         kill(getpid(), SIGKILL);
@@ -250,6 +260,16 @@ def initial_resume(tool):
         project = Path('session').read_bytes()
         args[1] = 'second.cci'
         stopped('scan', abrupt=True)
+        anonymous = False
+        if hasattr(os, 'O_TMPFILE'):
+            try:
+                fd = os.open('.', os.O_TMPFILE | os.O_RDWR, 0o600)
+            except OSError:
+                pass
+            else:
+                os.close(fd)
+                anonymous = True
+                assert not list(Path().glob('second.cci.new.*'))
         recovered = subprocess.run([binary, 'scan-resume', *args], capture_output=True, timeout=60)
         assert recovered.returncode == 0 and b'reused=0 ' not in recovered.stderr, recovered
         assert not list(Path().glob('.ccurate-scan-*'))
@@ -270,6 +290,19 @@ def initial_resume(tool):
         assert b'Retained all checked' in full.stderr and before[4096:] == after[4096:]
         assert before[101:138] != after[101:138]
         run('verify', 'second.cci')
+        if anonymous:
+            args[1] = 'fallback.cci'
+            subprocess.run([tool, 'scan', *args], env={**os.environ, 'CC_TEST_DENY_ANON_LINK': '1'},
+                           capture_output=True, timeout=60, check=True)
+            run('verify', 'fallback.cci')
+            assert not list(Path().glob('fallback.cci.new.*'))
+            before = Path('session').read_bytes()
+            args[1] = 'concurrent.cci'
+            race = subprocess.run([tool, 'scan', *args],
+                                  env={**os.environ, 'CC_TEST_RACE_CATALOG': '1'},
+                                  capture_output=True, timeout=60)
+            assert race.returncode == 1 and Path(args[1]).read_bytes() == b'existing', race
+            assert Path('session').read_bytes() == before
     finally:
         os.chdir('..')
     print('Initial scan resumed after cancellation and crash. Altered inputs rechecked')

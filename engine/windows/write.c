@@ -1,0 +1,365 @@
+#ifdef _WIN32
+/* Local output on Windows. Every component is opened through a pinned
+ * parent. Never resolve a recorded name against the current directory. */
+#include "write.h"
+#include "input.h"
+#include <openssl/evp.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+#include <winternl.h>
+
+static bool valid_component(const wchar_t *name)
+{
+    size_t n = wcslen(name);
+    if (!n || n > 255 || name[n - 1] == L'.' || name[n - 1] == L' ' ||
+        wcspbrk(name, L"\\/:*?\"<>|"))
+        return false;
+    for (size_t i = 0; i < n; ++i)
+        if (name[i] < 32)
+            return false;
+    size_t stem = wcscspn(name, L".");
+    while (stem && name[stem - 1] == L' ')
+        --stem;
+    if (stem == 3 && (!_wcsnicmp(name, L"CON", 3) || !_wcsnicmp(name, L"NUL", 3) ||
+                      !_wcsnicmp(name, L"AUX", 3) || !_wcsnicmp(name, L"PRN", 3)))
+        return false;
+    if (stem == 4 && (!_wcsnicmp(name, L"COM", 3) || !_wcsnicmp(name, L"LPT", 3)) &&
+        wcschr(L"0123456789\u00b9\u00b2\u00b3", name[3]))
+        return false;
+    return !(stem == 6 && !_wcsnicmp(name, L"CONIN$", 6)) &&
+           !(stem == 7 && !_wcsnicmp(name, L"CONOUT$", 7));
+}
+
+static bool suitable(HANDLE handle, bool folder)
+{
+    BY_HANDLE_FILE_INFORMATION info;
+    return GetFileType(handle) == FILE_TYPE_DISK &&
+           GetFileInformationByHandle(handle, &info) &&
+           !(info.dwFileAttributes & (FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_REPARSE_POINT)) &&
+           !!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == folder &&
+           (folder || info.nNumberOfLinks == 1);
+}
+
+static bool exact_name(HANDLE handle, const wchar_t *name)
+{
+    FILE_NAME_INFO *full = malloc(65536);
+    DWORD bytes = (DWORD)(wcslen(name) * sizeof(*name));
+    bool ok = false;
+    if (full && GetFileInformationByHandleEx(handle, FileNameInfo, full, 65536) &&
+        full->FileNameLength >= bytes && !(full->FileNameLength % sizeof(*name))) {
+        size_t start = (full->FileNameLength - bytes) / sizeof(*name);
+        ok = (!start || full->FileName[start - 1] == L'\\') &&
+             !memcmp(full->FileName + start, name, bytes);
+    }
+    free(full);
+    return ok;
+}
+
+enum action { inspect, ensure, stage };
+
+/* 1 is reserved for an absent path, never a denied open or name collision.
+ * Reject folded and short aliases even on a case-insensitive filesystem. */
+static int component(HANDLE parent, const wchar_t *name, bool folder, enum action action,
+                     HANDLE *out)
+{
+    if (!valid_component(name))
+        return -1;
+    USHORT bytes = (USHORT)(wcslen(name) * sizeof(*name));
+    UNICODE_STRING leaf = {bytes, bytes, (wchar_t *)name};
+    OBJECT_ATTRIBUTES object;
+    InitializeObjectAttributes(&object, &leaf, OBJ_CASE_INSENSITIVE, parent, NULL);
+    IO_STATUS_BLOCK result;
+    ACCESS_MASK access = SYNCHRONIZE | FILE_READ_ATTRIBUTES |
+                         (folder ? FILE_TRAVERSE : FILE_READ_DATA);
+    ULONG share = FILE_SHARE_READ | (folder ? FILE_SHARE_WRITE : 0);
+    ULONG options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT |
+                    (folder ? FILE_DIRECTORY_FILE : FILE_NON_DIRECTORY_FILE);
+    if (action == stage) {
+        access |= FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES | DELETE;
+        share = 0;
+    }
+    HANDLE file;
+    NTSTATUS status = NtCreateFile(&file, access, &object, &result, NULL, FILE_ATTRIBUTE_NORMAL,
+                                   share, action == inspect ? FILE_OPEN
+                                          : action == ensure ? FILE_OPEN_IF : FILE_CREATE,
+                                   options, NULL, 0);
+    if (status < 0) {
+        ULONG code = RtlNtStatusToDosError(status);
+        return action == inspect && (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND)
+                   ? 1 : -1;
+    }
+    if (!suitable(file, folder) || !exact_name(file, name)) {
+        if (action == stage) {
+            FILE_DISPOSITION_INFO remove = {.DeleteFile = TRUE};
+            SetFileInformationByHandle(file, FileDispositionInfo, &remove, sizeof(remove));
+        }
+        CloseHandle(file);
+        return -1;
+    }
+    *out = file;
+    return 0;
+}
+
+/* Return a new owned handle. Validate even suffixes below missing parents
+ * during read-only preview, before any folders can be created. */
+static int walk(HANDLE root, const char *path, bool folder, bool create, HANDLE *out)
+{
+    if (!cc_valid_path(path))
+        return -1;
+    char *copy = strdup(path);
+    if (!copy)
+        return -1;
+    HANDLE parent = root;
+    int rc = 0;
+    for (char *name = copy; name;) {
+        char *next = strchr(name, '/');
+        if (next)
+            *next++ = 0;
+        wchar_t *wide = cc_windows_path(name);
+        if (!wide || !valid_component(wide)) {
+            free(wide);
+            rc = -1;
+            break;
+        }
+        if (!rc) {
+            HANDLE child;
+            rc = component(parent, wide, next || folder, create ? ensure : inspect, &child);
+            if (!rc) {
+                if (parent != root)
+                    CloseHandle(parent);
+                parent = child;
+            }
+        }
+        free(wide);
+        if (rc < 0)
+            break;
+        name = next;
+    }
+    if (!rc)
+        *out = parent;
+    else if (parent != root)
+        CloseHandle(parent);
+    free(copy);
+    return rc;
+}
+
+HANDLE cc_win_output_root(const char *absolute, struct cc_error *err)
+{
+    if (absolute && !strncmp(absolute, "\\\\?\\", 4))
+        absolute += 4;
+    if (!absolute || !*absolute || absolute[1] != ':' ||
+        (absolute[2] != '/' && absolute[2] != '\\') ||
+        !((absolute[0] >= 'a' && absolute[0] <= 'z') ||
+          (absolute[0] >= 'A' && absolute[0] <= 'Z')))
+        goto fail;
+    wchar_t drive[] = {(wchar_t)absolute[0], L':', L'\\', 0};
+    UINT type = GetDriveTypeW(drive);
+    if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE)
+        goto fail;
+    HANDLE base = CreateFileW(drive, FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+                              FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (base == INVALID_HANDLE_VALUE)
+        goto fail;
+    if (!suitable(base, true)) {
+        CloseHandle(base);
+        goto fail;
+    }
+    if (!absolute[3])
+        return base;
+    char *rel = strdup(absolute + 3);
+    if (!rel) {
+        CloseHandle(base);
+        goto fail;
+    }
+    for (char *c = rel; *c; ++c)
+        if (*c == '\\')
+            *c = '/';
+    size_t n = strlen(rel);
+    if (n && rel[n - 1] == '/')
+        rel[n - 1] = 0;
+    HANDLE root;
+    int rc = walk(base, rel, true, false, &root);
+    free(rel);
+    CloseHandle(base);
+    if (!rc)
+        return root;
+fail:
+    cc_fail(err, "Choose an existing local directory with exact spelling and no reparse points");
+    return INVALID_HANDLE_VALUE;
+}
+
+int cc_win_directory(HANDLE root, const char *path, struct cc_error *err)
+{
+    HANDLE folder;
+    if (walk(root, path, true, true, &folder))
+        return cc_fail(err, "Cannot safely create or open folder %s", path);
+    CloseHandle(folder);
+    return 0;
+}
+
+HANDLE cc_win_open_file(HANDLE root, const char *relative, struct cc_error *err)
+{
+    HANDLE file;
+    if (walk(root, relative, false, false, &file)) {
+        cc_fail(err, "Cannot safely read %s", relative);
+        return INVALID_HANDLE_VALUE;
+    }
+    return file;
+}
+
+static int read_verified(HANDLE input, HANDLE output, const struct cc_key *expected,
+                         struct cc_error *err)
+{
+    if (input == INVALID_HANDLE_VALUE)
+        return expected->size ? cc_fail(err, "Missing input") : 0;
+    LARGE_INTEGER zero = {0}, size;
+    FILE_BASIC_INFO before, after;
+    if (!suitable(input, false) || !GetFileSizeEx(input, &size) ||
+        (uint64_t)size.QuadPart != expected->size || !SetFilePointerEx(input, zero, NULL, FILE_BEGIN) ||
+        !GetFileInformationByHandleEx(input, FileBasicInfo, &before, sizeof(before)))
+        return cc_fail(err, "File size or identity changed");
+    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    DWORD chunk = 256 * 1024;
+    unsigned char *data = malloc(chunk);
+    uint64_t count = 0;
+    bool ok = ctx && data && EVP_DigestInit_ex(ctx, EVP_sha512(), NULL) == 1;
+    while (ok && !cc_cancelled) {
+        DWORD got = 0, sent = 0;
+        ok = ReadFile(input, data, chunk, &got, NULL) != FALSE;
+        if (!ok || !got)
+            break;
+        ok = got <= expected->size - count && EVP_DigestUpdate(ctx, data, got) == 1;
+        if (ok && output != INVALID_HANDLE_VALUE)
+            ok = WriteFile(output, data, got, &sent, NULL) && got == sent;
+        count += got;
+    }
+    unsigned char hash[64];
+    unsigned int length;
+    ok = ok && !cc_cancelled && count == expected->size &&
+         EVP_DigestFinal_ex(ctx, hash, &length) == 1 && length == sizeof(hash) &&
+         (!count || !memcmp(expected->sha512, hash, sizeof(hash))) &&
+         GetFileInformationByHandleEx(input, FileBasicInfo, &after, sizeof(after)) &&
+         after.ChangeTime.QuadPart == before.ChangeTime.QuadPart &&
+         after.LastWriteTime.QuadPart == before.LastWriteTime.QuadPart;
+    EVP_MD_CTX_free(ctx);
+    free(data);
+    return ok ? 0 : cc_fail(err, "File changed, interrupted or failed SHA-512 verification");
+}
+
+bool cc_win_vacant(HANDLE root, const char *path, bool folder)
+{
+    HANDLE current;
+    int rc = walk(root, path, folder, false, &current);
+    if (!rc)
+        CloseHandle(current);
+    return rc == 1;
+}
+
+int cc_win_check(HANDLE root, const char *relative, const struct cc_entry *expected,
+                 struct cc_error *err)
+{
+    if (!expected || (expected->kind != CC_DIR && expected->kind != CC_FILE))
+        return cc_fail(err, "Unsupported path type");
+    HANDLE current;
+    int rc = walk(root, relative, expected->kind == CC_DIR, false, &current);
+    if (rc < 0)
+        return cc_fail(err, "Unsafe or inaccessible path %s", relative);
+    if (rc)
+        return 1;
+    if (expected->kind == CC_FILE)
+        rc = read_verified(current, INVALID_HANDLE_VALUE, &expected->key, err);
+    CloseHandle(current);
+    return rc;
+}
+
+static FILETIME timestamp(int64_t ns)
+{
+    ULARGE_INTEGER value;
+    value.QuadPart = (ULONGLONG)(ns / 100 + INT64_C(116444736000000000));
+    return (FILETIME){value.LowPart, value.HighPart};
+}
+
+static BOOL disposition(HANDLE file, BOOL remove)
+{
+    FILE_DISPOSITION_INFO info = {.DeleteFile = remove};
+    return SetFileInformationByHandle(file, FileDispositionInfo, &info, sizeof(info));
+}
+
+static int publish(HANDLE parent, const wchar_t *leaf, HANDLE input,
+                   const struct cc_entry *expected, struct cc_error *err)
+{
+    char uuid[37];
+    if (cc_uuid(uuid, err))
+        return -1;
+    wchar_t *temp = cc_windows_path(uuid);
+    HANDLE output;
+    int rc = temp ? component(parent, temp, false, stage, &output) : -1;
+    free(temp);
+    if (rc)
+        return cc_fail(err, "Cannot stage a new file beside its destination");
+    DWORD n = (DWORD)(wcslen(leaf) * sizeof(wchar_t));
+    DWORD bytes = sizeof(FILE_RENAME_INFORMATION) + n;
+    FILE_RENAME_INFORMATION *rename = calloc(1, bytes);
+    IO_STATUS_BLOCK result;
+    FILETIME created = timestamp(expected->btime_ns), modified = timestamp(expected->mtime_ns);
+    FILETIME accessed = timestamp(expected->atime_ns);
+    rc = -1;
+    if (!rename || !disposition(output, TRUE))
+        cc_fail(err, "Cannot reserve a temporary output");
+    else if (read_verified(input, output, &expected->key, err) || !FlushFileBuffers(output) ||
+             read_verified(output, INVALID_HANDLE_VALUE, &expected->key, err))
+        cc_fail(err, "Temporary copy failed the independent read check");
+    else if (!SetFileTime(output, expected->btime_ns ? &created : NULL,
+                          expected->atime_ns ? &accessed : NULL, &modified))
+        cc_fail(err, "Cannot apply the recorded file times");
+    else {
+        rename->ReplaceIfExists = FALSE;
+        rename->RootDirectory = parent;
+        rename->FileNameLength = n;
+        memcpy(rename->FileName, leaf, n);
+        if (cc_cancelled || !disposition(output, FALSE) ||
+            NtSetInformationFile(output, &result, rename, bytes, FileRenameInformation) < 0)
+            cc_fail(err, "Cannot publish the file. Check for an existing name");
+        else
+            rc = 0;
+    }
+    if (rc)
+        disposition(output, TRUE);
+    else if (!FlushFileBuffers(output))
+        rc = cc_fail(err, "File published. Synchronization needs verification");
+    free(rename);
+    CloseHandle(output);
+    return rc;
+}
+
+int cc_win_copy(HANDLE root, const char *relative, HANDLE input, const struct cc_entry *expected,
+                struct cc_error *err)
+{
+    if (!expected || expected->kind != CC_FILE || !cc_valid_path(relative))
+        return cc_fail(err, "Choose a regular file and a relative output path");
+    const char *slash = strrchr(relative, '/');
+    wchar_t *leaf = cc_windows_path(slash ? slash + 1 : relative);
+    if (!leaf || !valid_component(leaf)) {
+        free(leaf);
+        return cc_fail(err, "Unsupported Windows output name");
+    }
+    HANDLE parent = root;
+    int rc = 0;
+    if (slash) {
+        char *prefix = strdup(relative);
+        if (prefix)
+            prefix[slash - relative] = 0;
+        if (!prefix || walk(root, prefix, true, true, &parent))
+            rc = cc_fail(err, "Cannot prepare the destination folder");
+        free(prefix);
+    }
+    if (!rc)
+        rc = publish(parent, leaf, input, expected, err);
+    free(leaf);
+    if (parent != root)
+        CloseHandle(parent);
+    return rc;
+}
+#endif

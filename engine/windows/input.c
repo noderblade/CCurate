@@ -7,6 +7,7 @@
 #include <io.h>
 #include <limits.h>
 #include <stdlib.h>
+#include <string.h>
 #include <wchar.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -38,7 +39,27 @@ int wmain(int argc, wchar_t **wide)
             goto done;
         }
     }
+    /* Each request is an isolated reader. A second desktop or CLI must
+     * not start analysis while a scan is already reading the source. */
+    int pos = argc > 3 && !strcmp(args[1], "--publication") ? 3 : 1;
+    const char *verb = pos < argc ? args[pos] : "";
+    HANDLE admission = NULL;
+    if (!strcmp(verb, "scan") || !strcmp(verb, "refresh") ||
+        !strcmp(verb, "media-quality") || !strcmp(verb, "media-similarity")) {
+        admission = CreateMutexW(NULL, FALSE, L"Local\\CCurateScanAndAnalysis");
+        DWORD state = admission ? WaitForSingleObject(admission, 0) : WAIT_FAILED;
+        if (state != WAIT_OBJECT_0 && state != WAIT_ABANDONED) {
+            if (admission)
+                CloseHandle(admission);
+            fputs("Scan or manual analysis is busy. Finish or cancel it first.\n", stderr);
+            goto done;
+        }
+    }
     rc = cc_reader_main(argc, args);
+    if (admission) {
+        ReleaseMutex(admission);
+        CloseHandle(admission);
+    }
 done:
     for (int i = 0; i < argc; ++i)
         free(args[i]);

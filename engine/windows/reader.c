@@ -1,6 +1,7 @@
 /* Offline queries shared by the Windows reader and the POSIX test harness.
  * Never open a root, relative path or symbolic link stored in a catalog. */
 #include "reader.h"
+#include "win_media.h"
 #include "ccurate/embedded.h"
 
 #include <errno.h>
@@ -10,6 +11,7 @@
 #include <unistd.h>
 #ifdef _WIN32
 #include "input.h"
+#include "execution.h"
 #else
 #include <fcntl.h>
 #include <sys/file.h>
@@ -32,7 +34,21 @@ static const char help[] =
     "ccurate-reader list CATALOG [DIRECTORY [OFFSET LIMIT]]\n"
     "ccurate-reader show CATALOG PATH\n"
     "ccurate-reader locations CATALOG PATH [OFFSET LIMIT]\n"
+#ifdef _WIN32
+    "ccurate-reader review-copy PROJECT PUBLICATION TARGET NEW_BOUND_PROJECT "
+    "[--source CATALOG TOKEN ROOT_OR_DASH] ...\n"
+    "ccurate-reader execute-copy PROJECT PUBLICATION TARGET NEW_BOUND_PROJECT REVIEW "
+    "[--source CATALOG TOKEN ROOT_OR_DASH] ...\n"
+    "  Use - instead of NEW_BOUND_PROJECT to resume an already bound project.\n"
+#endif
     "ccurate-reader check-file CATALOG PATH LOCAL_FILE\n"
+#ifdef CC_READER_MEDIA
+    "ccurate-reader --publication TOKEN media-preview CATALOG PATH LOCAL_FILE\n"
+    "ccurate-reader --publication TOKEN media-quality CATALOG PATH CHECKS\n"
+    "  Add 1 for dates, 2 for unavailable fields and 4 for extension checks.\n"
+    "ccurate-reader --publication TOKEN media-similarity CATALOG PATH LOCAL_FILE\n"
+    "  REFERENCE_CATALOG REFERENCE_TOKEN REFERENCE_PATH REFERENCE_LOCAL_FILE\n"
+#endif
     "ccurate-reader disk-usage [--plan PROJECT TOKEN] DEPTH ORDER CURSOR -|UUID|plan DIRECTORY "
     "[--catalog CATALOG TOKEN] ...\n"
     "ccurate-reader search-catalogs [--plan PROJECT TOKEN] QUERY OFFSET LIMIT "
@@ -45,6 +61,10 @@ static const char help[] =
     "ccurate-reader archive-find LEDGER TEXT [OFFSET LIMIT]\n"
     "ccurate-reader archive-repeats|archive-sources|archive-events LEDGER [OFFSET LIMIT]\n"
     "ccurate-reader archive-show LEDGER DESTINATION\n"
+#ifdef _WIN32
+    "ccurate-reader archive-restore-check LEDGER ARCHIVE_ROOT UUID TARGET [SUBTREE]\n"
+    "ccurate-reader archive-restore LEDGER ARCHIVE_ROOT UUID TARGET REVIEW_TOKEN [SUBTREE]\n"
+#endif
     "ccurate-reader archive-payload LEDGER DESTINATION ARCHIVE_ROOT\n"
     "ccurate-reader archive-payloads LEDGER ARCHIVE_ROOT [--folder DIRECTORY] [--details]\n"
     "ccurate-reader archive-reconcile LEDGER PROJECT [--project-publication TOKEN] "
@@ -457,7 +477,9 @@ int main(int argc, char **argv)
     struct cc_error err = {0};
     int rc;
 #ifdef _WIN32
-    if (!strcmp(argv[1], "scan") && !publication) {
+    if (!publication && (!strcmp(argv[1], "review-copy") || !strcmp(argv[1], "execute-copy"))) {
+        rc = cc_windows_execute(!strcmp(argv[1], "review-copy"), argc - 2, argv + 2, &err);
+    } else if (!strcmp(argv[1], "scan") && !publication) {
         rc = cc_windows_scan(argc - 2, argv + 2, &err);
     } else if (!strcmp(argv[1], "scope") && argc == 5 && !publication) {
         rc = cc_windows_scope(argv[2], argv[3], argv[4], &err);
@@ -495,6 +517,11 @@ int main(int argc, char **argv)
             (!strcmp(argv[1], "review-refresh") || !strcmp(argv[1], "refresh"))) {
             rc = cc_windows_refresh(catalog, !strcmp(argv[1], "review-refresh"), argc - 3,
                                     argv + 3, &err);
+        } else
+#endif
+#ifdef CC_READER_MEDIA
+        if (!rc && publication && !strncmp(argv[1], "media-", 6)) {
+            rc = cc_reader_media(catalog, argv[1], argc - 3, argv + 3, &err);
         } else
 #endif
         if (!rc) {

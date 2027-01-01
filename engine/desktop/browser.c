@@ -2162,8 +2162,11 @@ static void source_labels(struct page *p, GtkWidget *cell, guint index, const ch
             g_string_append_printf(text, "%s%s", i ? " " : "   ", code);
         }
         g_autofree char *name = display_path(s[label]);
-        const char *status = connection_label(s);
+        const char *status = *s[root] ? "Online" : "Offline";
+        const char *reason = connection_label(s);
         g_string_append_printf(tip, "\n%s    %s    /    %s", code, name, status);
+        if (strcmp(status, reason))
+            g_string_append_printf(tip, "    /    %s", reason);
     }
     if (expected > limit) {
         g_string_append(text, "…");

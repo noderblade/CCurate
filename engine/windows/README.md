@@ -152,6 +152,24 @@ For the CLI, take BASE from the draft's **project-info** output. Repeat the cata
 
 Approval records the planned paths, chosen metadata and eligible source occurrences. The same rules apply as in the main workspace. A different project publication, catalog publication, confirmed catalog location or output filename invalidates the review. Offline validation cannot confirm live files, free space or destination compatibility. Check the current sources and run preflight in the main workspace before starting a physical copy. A changed catalog cannot add donors to an approved placement. If the last eligible copy disappears from the current catalogs, review and approve the plan again.
 
+## Preview and manual review
+
+Select a file under **Open catalog**. The Windows desktop starts a separate reader process for each named action. A scan, refresh or manual analysis in the same Windows session blocks a competing scan or analysis. Nothing is queued. Use **Cancel** to stop the active operation. **Dismiss results** removes the current finding from the panel. These actions change no placement, source data or catalog records.
+
+- **Preview image or text** reads one explicitly chosen local file. It requires the catalog's full SHA-512 and byte count. JPEG and PNG previews fit within 640 pixels per side. Text previews show up to 16 KiB of valid UTF-8. Each local input must be nonempty and no larger than 64 MiB. Image limits are 16,384 pixels per side and 64 million pixels.
+- **Run metadata quality** checks one selected catalog entry offline. Choose recorded dates, unavailable or empty fields and filename extension compatibility. The signature rules cover JPEG, PNG, GIF, PDF, BMP and WebP. An unknown signature or unsupported container is reported separately. This check uses existing observations and never opens a recorded source root.
+- To compare two JPEG or PNG images, select a local copy for one catalog item and choose **Use as reference image**. Open a different item in the same or another catalog and choose its local copy. Select **Run similarity**. Both files must match their respective catalogs. The score compares mean absolute RGB differences in 16 × 16 samples composited over white. A score of 100% can occur for different files. Only a matching SHA-512 and length establishes content identity.
+
+Use the current publication from **info** and the escaped paths from **list**. Metadata check flags are additive. Use 1 for dates, 2 for field availability and 4 for file type. These commands start the selected check immediately.
+
+~~~powershell
+.\out\ccurate-reader.exe --publication TOKEN media-preview C:\Catalogs\photos.cci Album/red.png D:\Album\red.png
+.\out\ccurate-reader.exe --publication TOKEN media-quality C:\Catalogs\photos.cci Album/red.png 7
+.\out\ccurate-reader.exe --publication TOKEN media-similarity C:\Catalogs\photos.cci Album/red.png D:\Album\red.png C:\Catalogs\backup.cci OTHER_TOKEN Pictures/red.jpg E:\Pictures\red.jpg
+~~~
+
+For batch review, video or PDF samples, detailed embedded-date checks and resumable analysis, use the Linux desktop. Windows comparisons operate on the selected pair and do not save a review checkpoint.
+
 ## Browse in GTK
 
 Select **Browse** and choose a source catalog, then **Open catalog**. The first column shows source details, content totals and exclusions. Select **Open folder** to descend into a folder, **Up** to return or **Root** to start over. Pages contain up to 100 entries. Select a name to inspect metadata, permissions and a recorded SHA-512. **Known locations** lists occurrences within this catalog. **Verify catalog** checks the database offline. It cannot verify the current contents of a disconnected source.
@@ -214,7 +232,7 @@ The default view lists only issues. Choose **All placements** or add <code>--all
 In an MSYS2 UCRT64 terminal, from the repository root, run
 
 ```sh
-pacman -S --needed make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-zstd
+pacman -S --needed make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-zstd mingw-w64-ucrt-x86_64-gdk-pixbuf2 mingw-w64-ucrt-x86_64-pkgconf
 make -j4 reader
 out/ccurate-reader.exe --help
 pacman -S --needed mingw-w64-ucrt-x86_64-gtk4 mingw-w64-ucrt-x86_64-pkgconf
@@ -222,7 +240,7 @@ make -j4 all
 out/ccurate-gui.exe
 ```
 
-The executables use the UCRT64 runtime and shared libraries. Run them in that environment or put the runtime dependencies on the process search path. The CLI alone requires neither GTK nor the media helper.
+The executables use the UCRT64 runtime and shared libraries. Run them in that environment or put the runtime dependencies on the process search path. The default Windows build links GdkPixbuf into the reader for isolated image decoding. The headless reader can be built with `make READER_MEDIA=0 reader` to omit the three media commands and that dependency. The portable Linux reader fixture has these commands disabled by default. To exercise them, build with `READER_MEDIA=1`.
 
 ## Compare offline catalogs
 

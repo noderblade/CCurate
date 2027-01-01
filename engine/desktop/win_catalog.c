@@ -1,5 +1,8 @@
 #include "ui.h"
 #include "win_compare.h"
+#include "win_media.h"
+#include "win_restore.h"
+#include "win_copy.h"
 
 #if defined(G_OS_WIN32) || defined(CC_READER_GUI_TEST)
 #ifdef G_OS_WIN32
@@ -14,7 +17,8 @@ enum reader_op {
     reader_refresh_review, reader_payload, reader_payloads, reader_draft_review, reader_draft_create,
     reader_issues, reader_approval_review, reader_approval_create, reader_matches,
     reader_replacement_review, reader_replacement_create, reader_link_review, reader_link_create,
-    reader_reconcile, reader_reverify, reader_compare
+    reader_reconcile, reader_reverify, reader_restore_review, reader_restore_create,
+    reader_copy_review, reader_copy_create, reader_compare, reader_media
 };
 
 struct draft_link {
@@ -23,9 +27,10 @@ struct draft_link {
 
 struct catalog_view {
     struct cc_win_compare *comparison;
+    GtkWidget *copy;
     GtkWidget *body, *entry, *controls, *summary, *table, *properties;
     GtkWidget *status, *spinner, *cancel, *term;
-    GtkWidget *archive_root, *payload_result, *approved_project;
+    GtkWidget *archive_root, *payload_result, *approved_project, *restore;
     char *project_publication;
     gboolean all_placements, compared_live;
     char *reader, *file, *token, *directory, *item, *pattern;
@@ -104,6 +109,11 @@ static void read_catalog(struct catalog_view *v, enum reader_op op, const char *
 static void invalidate_scan(GtkWidget *widget, gpointer data);
 static void launch_reader(struct catalog_view *v, const char *const *args, enum reader_op op);
 
+static void launch_media(gpointer data, const char *const *args)
+{
+    launch_reader(data, args, reader_media);
+}
+
 static void launch_compare(gpointer data, const char *const *args)
 {
     launch_reader(data, args, reader_compare);
@@ -133,7 +143,7 @@ static void reset_catalog(GtkEditable *entry, gpointer data)
     gtk_widget_set_sensitive(v->refresh, FALSE);
     gtk_widget_set_sensitive(v->draft_attach, FALSE);
     g_clear_pointer(&v->project_publication, g_free);
-    v->archive_root = v->payload_result = v->approved_project = NULL;
+    v->archive_root = v->payload_result = v->approved_project = v->restore = v->copy = NULL;
     clear_box(v->summary);
     clear_box(v->table);
     clear_box(v->properties);
@@ -296,6 +306,30 @@ static gboolean active_base(const struct catalog_view *v)
            !g_strcmp0(v->token, v->base_token);
 }
 
+static void launch_copy(gpointer data, const char *const *args, gboolean reviewed)
+{
+    struct catalog_view *v = data;
+    if (v->project && v->token && !v->child)
+        launch_reader(v, args, reviewed ? reader_copy_create : reader_copy_review);
+}
+
+static void launch_restore(gpointer data, const char *archive_path, const char *id,
+                           const char *target, const char *scope, const char *ticket)
+{
+    struct catalog_view *v = data;
+    if (!v->ledger || !v->token || v->child)
+        return;
+    const char *args[12] = {v->reader, "--publication", v->token,
+                            ticket ? "archive-restore" : "archive-restore-check",
+                            v->file, archive_path, id, target};
+    size_t i = 8;
+    if (ticket)
+        args[i++] = ticket;
+    if (*scope)
+        args[i++] = scope;
+    launch_reader(v, args, ticket ? reader_restore_create : reader_restore_review);
+}
+
 static void show_summary(struct catalog_view *v, char **lines)
 {
     GtkWidget *box = v->summary;
@@ -312,6 +346,7 @@ static void show_summary(struct catalog_view *v, char **lines)
                           "active ledger. No metadata checks.");
         v->payload_result = column(box, 4);
         g_signal_connect(v->archive_root, "changed", G_CALLBACK(invalidate_payload), v);
+        v->restore = cc_win_restore_form(box, v->archive_root, launch_restore, v);
         caption(box, "strong", "Compare an approved project");
         GtkWidget *plan = row(box, 6);
         v->approved_project = input(plan, "Project bound to this archive", "");
@@ -354,6 +389,13 @@ static void show_summary(struct catalog_view *v, char **lines)
     }
     if (v->token && !v->ledger)
         cc_win_compare_offer(v->comparison, box, v->file, v->token, title, v->project);
+    if (v->project && !draft && v->token) {
+        v->copy = cc_win_copy_form(box, v->reader, v->file, v->token, unbound, launch_copy, v);
+        for (guint i = 0; i < v->draft_sources->len; ++i) {
+            struct draft_link *link = g_ptr_array_index(v->draft_sources, i);
+            cc_win_copy_source(v->copy, link->placements->pdata[0], link->placements->pdata[1]);
+        }
+    }
     if (v->project && draft && unbound) {
         GtkWidget *use = action(box, "Continue open draft", "border", G_CALLBACK(draft_continue), v);
         g_object_set_data_full(G_OBJECT(use), "title", g_steal_pointer(&title), g_free);
@@ -1025,6 +1067,9 @@ static void show_file(struct catalog_view *v, char **lines)
         reader_button(v, box, "Known locations", reader_locations, NULL);
     } else if (!strcmp(f[0], "file"))
         caption(box, "gold", "Content unverified");
+    if (!strcmp(f[0], "file"))
+        cc_win_media_offer(box, v->reader, v->file, v->token, v->item,
+                           atoi(f[3]) && strcmp(f[2], "0"), launch_media, v);
     for (guint i = 1; lines[i]; ++i) {
         g_auto(GStrv) entry = fields(lines[i], 2);
         if (!entry)
@@ -1488,6 +1533,28 @@ static void reader_complete(GObject *source, GAsyncResult *result, gpointer data
     gtk_spinner_stop(GTK_SPINNER(v->spinner));
     gtk_widget_set_sensitive(v->body, TRUE);
     gtk_widget_set_sensitive(v->cancel, FALSE);
+    if (v->op == reader_copy_review || v->op == reader_copy_create) {
+        gboolean success = ok && !v->stopped && g_subprocess_get_successful(child);
+        gboolean checking = v->op == reader_copy_review;
+        cc_win_copy_result(v->copy, response, checking, success);
+        if (success) {
+            gtk_label_set_text(GTK_LABEL(v->status),
+                               checking ? "Review the source roots, target and planned bytes."
+                                        : "Approved outputs verified. Keep the bound project.");
+            return;
+        }
+    }
+    if (v->op == reader_restore_review || v->op == reader_restore_create) {
+        gboolean success = ok && !v->stopped && g_subprocess_get_successful(child);
+        gboolean preview_restore = v->op == reader_restore_review;
+        cc_win_restore_result(v->restore, response, preview_restore, success);
+        if (success) {
+            gtk_label_set_text(GTK_LABEL(v->status),
+                               preview_restore ? "Review the original names and space requirements."
+                                               : "Restored files verified. Review metadata limits.");
+            return;
+        }
+    }
     if (!ok || v->stopped || !g_subprocess_get_successful(child)) {
         if (v->op == reader_compare)
             cc_win_compare_result(v->comparison, NULL);
@@ -1541,6 +1608,11 @@ static void reader_complete(GObject *source, GAsyncResult *result, gpointer data
         size_t n = strlen(lines[i]);
         if (n && lines[i][n - 1] == '\r')
             lines[i][n - 1] = 0;
+    }
+    if (v->op == reader_media) {
+        cc_win_media_result(v->properties, lines);
+        gtk_label_set_text(GTK_LABEL(v->status), "Results for this selection. No decisions changed.");
+        return;
     }
     if (v->op == reader_compare) {
         cc_win_compare_result(v->comparison, lines);
@@ -1652,7 +1724,11 @@ static void launch_reader(struct catalog_view *v, const char *const *args, enum 
     gtk_widget_set_sensitive(v->body, FALSE);
     gtk_spinner_start(GTK_SPINNER(v->spinner));
     gtk_label_set_text(GTK_LABEL(v->status),
-                       op == reader_reverify ? "Comparing approved paths and checking live bytes…"
+                       op == reader_copy_review ? "Checking the approved project and selected target…"
+                       : op == reader_copy_create ? "Copying approved outputs and verifying bytes…"
+                       : op == reader_restore_review ? "Checking restore paths and live bytes…"
+                       : op == reader_restore_create ? "Restoring original names and verifying bytes…"
+                       : op == reader_reverify ? "Comparing approved paths and checking live bytes…"
                        : op == reader_payload || op == reader_payloads ? "Checking live file bytes…"
                        : op == reader_verify ? "Checking the file…" : "Reading…");
     GWeakRef *ref = g_new(GWeakRef, 1);

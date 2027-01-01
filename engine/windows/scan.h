@@ -13,6 +13,8 @@ wchar_t *cc_windows_join(const wchar_t *base, const wchar_t *leaf);
 HANDLE cc_windows_directory(const wchar_t *path);
 HANDLE cc_windows_child(HANDLE parent, const char *name, bool directory, bool inventory);
 
+int cc_windows_match_source(struct cc_catalog *catalog, HANDLE root, HANDLE target,
+                            struct cc_error *err);
 struct cc_win_retry;
 int cc_windows_retry_open(struct cc_win_retry **out, HANDLE root, const struct cc_entry *prior,
                           uint8_t digest[32], struct cc_error *err);

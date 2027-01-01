@@ -1,5 +1,6 @@
 /* Ledger browsing never opens recorded names. Only the explicit payload
- * commands can use a separate user-selected root. No operation writes. */
+ * commands and restore can use a separate user-selected root. Restore
+ * writes only after a successful review to another local folder. */
 #include "reader.h"
 #include "../transfer/internal.h"
 #ifdef _WIN32
@@ -258,6 +259,10 @@ static int listing(const struct cc_operation **items, size_t count, const char *
 static int query(const struct cc_book *book, const char *token, const char *op, int n,
                  char **args, struct cc_error *err)
 {
+#ifdef _WIN32
+    if (!strcmp(op, "restore-check") || !strcmp(op, "restore"))
+        return cc_windows_restore(book, token, !strcmp(op, "restore-check"), n, args, err);
+#endif
     if (!strcmp(op, "verify") && !n) {
         puts("Archive ledger verified");
         return 0;

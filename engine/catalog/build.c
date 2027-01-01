@@ -60,14 +60,13 @@ static int compress_frame(struct cc_builder *b, struct cc_error *err)
 }
 
 #ifndef _WIN32
-static int copy_range(struct cc_builder *b, struct cc_catalog *old, uint64_t pos,
-                      uint64_t left, struct cc_error *err)
+static int copy_range(FILE *dest, int source, uint64_t pos, uint64_t left, struct cc_error *err)
 {
     uint8_t block[65536];
     while (left) {
         size_t n = left < sizeof(block) ? (size_t)left : sizeof(block);
-        if (cc_cancelled || cc_read_at(old->fd, block, n, pos, err) ||
-            fwrite(block, 1, n, b->dest) != n)
+        if (cc_cancelled || cc_read_at(source, block, n, pos, err) ||
+            fwrite(block, 1, n, dest) != n)
             return cc_fail(err, "Cannot copy catalog frames");
         pos += n;
         left -= n;
@@ -77,7 +76,7 @@ static int copy_range(struct cc_builder *b, struct cc_catalog *old, uint64_t pos
 
 static int flush_pending(struct cc_builder *b, struct cc_error *err)
 {
-    if (b->pending_length && copy_range(b, b->sort.retained, b->pending_offset,
+    if (b->pending_length && copy_range(b->dest, b->sort.retained->fd, b->pending_offset,
                                         b->pending_length, err))
         return -1;
     b->pending_length = 0;
@@ -335,7 +334,7 @@ static int repeat_inventory(struct cc_builder *b, struct cc_catalog *old, struct
     cloned = ioctl(fileno(b->dest), FICLONE, old->fd) == 0;
 #endif
     if (!cloned && (fseeko(b->dest, 0, SEEK_SET) ||
-                    copy_range(b, old, 0, (uint64_t)st.st_size, err)))
+                    copy_range(b->dest, old->fd, 0, (uint64_t)st.st_size, err)))
         return cc_fail(err, "Cannot retain the previous inventory");
     memcpy(header + 101, b->info.token, 37);
     cc_put64(header + 208, (uint64_t)b->info.scanned);
@@ -477,6 +476,58 @@ static int filter_rows(struct cc_builder *b, struct cc_catalog *old, const char 
     return next == b->n_updates ? 0 : cc_fail(err, "Correction references an unknown row");
 }
 
+#if defined(__linux__) && defined(O_TMPFILE)
+/* Verify the pinned anonymous file before giving it a name. A killed
+ * builder leaves only its resumable journal. Linking never replaces an
+ * existing file. Some filesystems allow O_TMPFILE but prohibit linking,
+ * so the caller can still fall back to a checked named sibling. */
+static int publish_initial(struct cc_builder *b, int dir, const char *base, const char *file,
+                           char *tmp, struct cc_error *err)
+{
+    int fd = fileno(b->dest);
+    struct cc_catalog pinned = {.fd = fd, .info = b->info};
+    if (cc_catalog_verify(&pinned, err) || cc_check_source(b, err))
+        return -1;
+    struct stat expected, current;
+    if (cc_cancelled || fstat(dir, &expected) || stat(base, &current) ||
+        current.st_dev != expected.st_dev || current.st_ino != expected.st_ino)
+        return cc_fail(err, "Scan cancelled or catalog directory changed");
+    const char *leaf = strrchr(file, '/');
+    leaf = leaf ? leaf + 1 : file;
+    if (!linkat(fd, "", dir, leaf, AT_EMPTY_PATH))
+        return 0;
+    if (errno == EEXIST)
+        return cc_fail(err, "Catalog replaced during scan. Refusing to publish");
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+    if (!linkat(AT_FDCWD, path, dir, leaf, AT_SYMLINK_FOLLOW))
+        return 0;
+    if (errno == EEXIST)
+        return cc_fail(err, "Catalog replaced during scan. Refusing to publish");
+    struct stat st;
+    if (fstat(fd, &st) || cc_cancelled)
+        return cc_fail(err, "Cannot read the staged catalog");
+    sprintf(tmp, "%s.new.XXXXXX", file);
+    int named = mkstemp(tmp);
+    if (named < 0) {
+        *tmp = 0;
+        return cc_fail(err, "Cannot reserve a catalog staging file");
+    }
+    FILE *dest = fdopen(named, "w+b");
+    if (!dest) {
+        close(named);
+        return cc_fail(err, "Cannot open the staged catalog");
+    }
+    if (copy_range(dest, fd, 0, (uint64_t)st.st_size, err) || fflush(dest) || fsync(named)) {
+        fclose(dest);
+        return cc_fail(err, "Cannot save the staged catalog");
+    }
+    fclose(b->dest);
+    b->dest = dest;
+    return 1;
+}
+#endif
+
 enum build_mode { build_scan, build_filter, build_description };
 
 static int publish(const char *file, struct cc_builder *b, struct cc_catalog *old,
@@ -513,8 +564,15 @@ static int publish(const char *file, struct cc_builder *b, struct cc_catalog *ol
         goto done;
     }
     memcpy(b->disk.tag, b->info.token, 16);
-    sprintf(tmp, "%s.new.XXXXXX", file);
-    int fd = mkstemp(tmp);
+    int fd = -1;
+#if defined(__linux__) && defined(O_TMPFILE)
+    if (b->initial_file)
+        fd = openat(dir, ".", O_RDWR | O_TMPFILE | O_CLOEXEC, 0600);
+#endif
+    if (fd < 0) {
+        sprintf(tmp, "%s.new.XXXXXX", file);
+        fd = mkstemp(tmp);
+    }
     if (fd < 0) {
         *tmp = 0;
         cc_fail(err, "Cannot create temporary catalog: %s", strerror(errno));
@@ -541,7 +599,7 @@ static int publish(const char *file, struct cc_builder *b, struct cc_catalog *ol
     }
     if (mode == build_description) {
         uint64_t start = CC_PAGE + old->disk.strings;
-        if (copy_range(b, old, start, old->disk.end_frames - start, err) ||
+        if (copy_range(b->dest, old->fd, start, old->disk.end_frames - start, err) ||
             cc_catalog_finish(b, header, old, err)) {
             goto done;
         }
@@ -583,18 +641,27 @@ static int publish(const char *file, struct cc_builder *b, struct cc_catalog *ol
             goto done;
         }
     }
-    int failed = fclose(b->dest);
-    b->dest = NULL;
-    if (failed || cc_cancelled) {
-        cc_fail(err, "Cannot publish catalog: %s", cc_cancelled ? "cancelled" : strerror(errno));
-        goto done;
-    }
     free(b->refs);
     b->refs = NULL;
     free(b->sort.positions);
     b->sort.positions = NULL;
     free(b->frame);
     b->frame = NULL;
+#if defined(__linux__) && defined(O_TMPFILE)
+    if (!*tmp) {
+        int initial = publish_initial(b, dir, base, file, tmp, err);
+        if (initial < 0)
+            goto done;
+        if (!initial)
+            goto published;
+    }
+#endif
+    int failed = fclose(b->dest);
+    b->dest = NULL;
+    if (failed || cc_cancelled) {
+        cc_fail(err, "Cannot publish catalog: %s", cc_cancelled ? "cancelled" : strerror(errno));
+        goto done;
+    }
     struct cc_catalog *candidate = NULL;
     if (cc_catalog_open(tmp, &candidate, err) || cc_catalog_verify(candidate, err)) {
         cc_catalog_close(candidate);
@@ -625,6 +692,9 @@ static int publish(const char *file, struct cc_builder *b, struct cc_catalog *ol
         goto done;
     }
     *tmp = 0;
+#if defined(__linux__) && defined(O_TMPFILE)
+published:
+#endif
     if (fsync(dir)) {
         cc_fail(err, "Catalog published but directory sync failed: %s", strerror(errno));
         goto done;

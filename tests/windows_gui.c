@@ -117,6 +117,17 @@ static void check_live_payload(struct catalog_view *v, const char *ledger)
     g_assert_true(g_file_set_contents(active, contents, length, NULL));
     g_assert_true(g_file_set_contents(item, "299", 3, NULL));
     gtk_editable_set_text(GTK_EDITABLE(v->archive_root), archive_dir);
+    g_assert_nonnull(v->restore);
+    GtkWidget *restore_form = gtk_expander_get_child(GTK_EXPANDER(v->restore));
+    GtkWidget *execute_restore = find_control(restore_form, "Restore and verify", TRUE);
+    g_assert_nonnull(execute_restore);
+    g_assert_false(gtk_widget_get_sensitive(execute_restore));
+    g_autofree char *restore_result = g_strdup_printf("files\t1\nreview\t%064d\n", 1);
+    cc_win_restore_result(v->restore, restore_result, TRUE, TRUE);
+    g_assert_true(gtk_widget_get_sensitive(execute_restore));
+    gtk_editable_set_text(GTK_EDITABLE(v->archive_root), "");
+    g_assert_false(gtk_widget_get_sensitive(execute_restore));
+    gtk_editable_set_text(GTK_EDITABLE(v->archive_root), archive_dir);
     reader_click(v, "Check this file's bytes");
     g_assert_nonnull(find_control(v->payload_result, "Last byte check", FALSE));
     g_assert_nonnull(find_control(v->payload_result, "Pictures/Chosen/renamed-photo", FALSE));
@@ -251,7 +262,8 @@ static void check_compare(struct catalog_view *v, const char *file)
     reader_click(v, "Remove source");
     g_assert_null(find_control(v->body, "Matching files", FALSE));
     reader_click(v, "Search catalogs");
-    g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(v->status)), "every linked catalog"));
+    g_assert_nonnull(find_control(v->body,
+        "Partial project. Counts and matches cover 1 of 2 sources.", FALSE));
     reader_click(v, "Compare sources");
     g_assert_nonnull(find_control(v->body, "Compare · 1 source    /    Saved approved project · 2 sources", FALSE));
     reader_click(v, "Remove plan");
@@ -335,6 +347,18 @@ int main(int argc, char **argv)
     reader_click(v, "Root");
     reader_click(v, "Alias.bin");
     g_assert_nonnull(find_control(v->properties, "SHA-512", FALSE));
+    g_assert_nonnull(find_control(v->properties, "Preview image or text", TRUE));
+    g_assert_null(find_control(v->properties, "Dismiss results", TRUE));
+    g_assert_null(find_control(v->properties, "Run similarity", TRUE));
+#ifndef G_OS_WIN32
+    if (g_getenv("CC_TEST_READER_MEDIA"))
+#endif
+    {
+        reader_click(v, "Run metadata quality");
+        g_assert_nonnull(find_control(v->properties, "Dismiss results", TRUE));
+        reader_click(v, "Dismiss results");
+        g_assert_null(find_control(v->properties, "Dismiss results", TRUE));
+    }
     reader_click(v, "Known locations");
     reader_click(v, "Family/Żaba:2026.jpg");
     g_assert_nonnull(find_control(v->properties, "Family/Żaba:2026.jpg", FALSE));
