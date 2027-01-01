@@ -202,6 +202,7 @@ static void check_nested_usage(struct desk *d)
     await_widget(tab, "alias", TRUE);
     g_assert_cmpstr(tab->selection, ==, "refresh-test");
     g_assert_cmpint(tab->sort_key, ==, 8);
+    g_assert_false(cc_usage_key(tab, GDK_KEY_f, GDK_CONTROL_MASK | GDK_ALT_MASK));
     g_assert_true(cc_usage_key(tab, GDK_KEY_w, GDK_CONTROL_MASK | GDK_ALT_MASK));
     g_assert_true(cc_usage_key(tab, GDK_KEY_l, GDK_CONTROL_MASK | GDK_ALT_MASK));
     g_assert_cmpuint(tab->usage_layout, ==, 1);
@@ -939,7 +940,8 @@ static void check_search(struct desk *d)
     g_assert_null(find_widget(p->content, "private-000", TRUE));
     g_assert_cmpstr(g_object_get_data(G_OBJECT(gtk_widget_get_first_child(p->table)), "mark-path"),
                     ==, "private-100");
-    click(p, "Next");
+    gtk_widget_grab_focus(await_widget(p, "private-100", TRUE));
+    g_assert_true(browser_key(p, GDK_KEY_Page_Down, GDK_CONTROL_MASK));
     await_widget(p, "private-000", TRUE);
     g_assert_null(find_widget(p->content, "private-100", TRUE));
     GtkEditable *entry = g_object_get_data(G_OBJECT(p->header), "query");
@@ -994,11 +996,54 @@ static void check_search(struct desk *d)
     close_tab(NULL, p);
 }
 
+static void filter_files(struct page *source, const char *name)
+{
+    GtkWidget *entry = gtk_widget_get_first_child(source->header);
+    while (entry && !GTK_IS_ENTRY(entry))
+        entry = gtk_widget_get_next_sibling(entry);
+    g_assert_nonnull(entry);
+    gtk_editable_set_text(GTK_EDITABLE(entry), name);
+    g_signal_emit_by_name(entry, "activate");
+}
+
+static void check_folder_focus(struct page *source)
+{
+    GtkWidget *first = await_widget(source, "future-000", TRUE);
+    gtk_widget_grab_focus(first);
+    g_assert_true(browser_key(source, GDK_KEY_Page_Down, GDK_CONTROL_MASK));
+    click(source, "future-100");
+    g_assert_cmpuint(source->offset, ==, 100);
+    g_assert_true(browser_key(source, GDK_KEY_F6, GDK_CONTROL_MASK));
+    await_widget(source, "future-100", TRUE);
+    g_assert_cmpuint(source->offset, ==, 0);
+    g_assert_cmpstr(source->selection, ==, "future-100");
+    g_assert_true(browser_key(source, GDK_KEY_F3, GDK_CONTROL_MASK));
+    await_widget(source, "future-100", TRUE);
+    g_assert_cmpuint(source->offset, ==, 100);
+    filter_files(source, "future-100");
+    await_widget(source, "future-100", TRUE);
+    g_assert_cmpuint(source->offset, ==, 0);
+    filter_files(source, "");
+    await_widget(source, "future-100", TRUE);
+    g_assert_cmpuint(source->offset, ==, 100);
+    g_assert_cmpstr(source->selection, ==, "future-100");
+    filter_files(source, "future-00");
+    g_assert_null(source->table);
+    guint busy = source->desk->busy;
+    review_action(source, "reject", "on");
+    g_assert_cmpuint(source->desk->busy, ==, busy);
+    await_widget(source, "future-000", TRUE);
+    g_assert_cmpstr(source->selection, ==, "");
+    g_assert_null(find_widget(source->content, "future-100", TRUE));
+    filter_files(source, "future-");
+}
+
 static void check_advance(struct desk *d, const char *id)
 {
     struct page *source = show(d, files, id, main_group);
     replace(&source->folder_filter, "future-");
     render(source);
+    check_folder_focus(source);
     click(source, "future-099");
     g_assert_nonnull(find_widget(source->content, "1   B", FALSE));
     GtkCheckButton *advance = g_object_get_data(G_OBJECT(source->actions), "advance");

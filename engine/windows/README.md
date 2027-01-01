@@ -22,7 +22,7 @@ The Windows command accepts the same scope choices.
 
 Use exact relative names with forward slashes. The source and catalog directory must support stable handle identity and directory observations. The writer refuses existing destinations, builds a private sibling, checks the complete catalog and publishes the verified handle without replacement. Failed or cancelled listings cannot replace an existing catalog. Keep sufficient free space on the catalog volume for the temporary index runs. A filesystem unable to support these operations requires another location.
 
-The scanner checks the primary stream with SHA-512 under a read handle that excludes writers and deletion. It records Windows file attributes, available timestamps at 100 ns precision, projected Linux modes, local destination ownership and bounded embedded fields. Numeric POSIX owners are unavailable. Windows ACLs and alternate streams are excluded. Reparse points and devices are recorded as special entries without following them. A locked or unreadable file stays unverified and shows its last cause in Details. Reconnect or close writers, then refresh to retry these observations. Native in-place updates, individual file retries, in-place project edits and transfer writes are unavailable.
+The scanner checks the primary stream with SHA-512 under a read handle that excludes writers and deletion. It records Windows file attributes, available timestamps at 100 ns precision, projected Linux modes, local destination ownership and bounded embedded fields. Numeric POSIX owners are unavailable. Windows ACLs and alternate streams are excluded. Reparse points and devices are recorded as special entries without following them. A locked or unreadable file stays unverified and shows its last cause in Details. Reconnect or close writers, then use **Needs attention** to retry. Native in-place updates, in-place project edits and transfer writes are unavailable.
 
 ## Refresh a Windows catalog
 
@@ -43,6 +43,15 @@ The scan result lists file count, logical bytes, unverified files and reused has
 ## Review incomplete observations
 
 **Needs attention** lists each affected path once. Read the separate content, attribute and embedded-field reasons, then select the path to inspect all recorded details. A malformed optional header can coexist with a verified primary file hash. **Prepare retry by refresh** opens the reviewed refresh form for a Windows catalog with recorded root evidence. It rechecks the saved scope and enables reuse when supported. Review the current root and a new filename before confirming. For other catalogs use the platform that made the scan.
+
+For a Windows catalog with volume evidence, choose **Retry this file** beside an unverified regular file. Select the original source root and an unused catalog filename. **Review file retry** shows the exact relative path, recorded problem, size and binding. **Confirm file retry** reads only that file and rebuilds the catalog index from the saved entries. The old catalog and projects stay unchanged. The new catalog preserves the full scan date and all other entries, including unrelated unresolved files. Use **Check full scope instead** to discover other changes or retry incomplete metadata.
+
+```powershell
+.\out\ccurate-reader.exe --publication TOKEN review-refresh C:\Catalogs\photos.cci D:\Photos C:\Catalogs\retry.cci --retry Album/100%25.jpg
+.\out\ccurate-reader.exe --publication TOKEN refresh C:\Catalogs\photos.cci D:\Photos C:\Catalogs\retry.cci --retry Album/100%25.jpg REVIEW
+```
+
+Pass the escaped path from **issues**. Both steps check the volume, root creation time, exact path components, size, creation time and modification time. The review also binds the current file number and change time. A locked, changed, missing or redirected file prevents publication. A successful retry establishes the current primary stream hash. It cannot establish the previous bytes of an unverified file.
 
 ~~~powershell
 .\out\ccurate-reader.exe issues C:\Catalogs\photos.cci 0 100

@@ -1,5 +1,20 @@
 #include "marks.h"
 
+/* A saved path is a navigation hint until the current table confirms
+ * both the source and the occurrence. Marks have a separate scope. */
+gboolean cc_visible_selection(const struct page *p)
+{
+    if (!p->table || !p->selection || !*p->selection || !p->selection_id)
+        return FALSE;
+    for (GtkWidget *w = gtk_widget_get_first_child(p->table); w;
+         w = gtk_widget_get_next_sibling(w)) {
+        if (!g_strcmp0(p->selection, g_object_get_data(G_OBJECT(w), "mark-path")) &&
+            !g_strcmp0(p->selection_id, g_object_get_data(G_OBJECT(w), "mark-source")))
+            return TRUE;
+    }
+    return FALSE;
+}
+
 GStrv cc_result_scope(const struct page *p)
 {
     GPtrArray *args = g_ptr_array_new_with_free_func(g_free);

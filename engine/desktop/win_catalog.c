@@ -36,7 +36,8 @@ struct catalog_view {
     GtkWidget *scan, *root_path, *new_catalog, *name, *comment, *whole, *restricted;
     GtkWidget *tree, *branch, *review, *confirm, *open, *more;
     GtkWidget *refresh, *incremental, *identity_fields, *scope_fields, *tree_scroll;
-    char *ticket;
+    GtkWidget *retry_back;
+    char *ticket, *retry_path;
     GHashTable *rules, *checks;
     GDataInputStream *progress;
     gboolean changing, reviewed, draft_ready, can_refresh, can_reuse;
@@ -92,6 +93,7 @@ static void free_catalog_view(gpointer data)
     g_free(v->file);
     g_free(v->token);
     g_free(v->ticket);
+    g_free(v->retry_path);
     g_free(v->directory);
     g_free(v->item);
     g_free(v->pattern);
@@ -99,6 +101,7 @@ static void free_catalog_view(gpointer data)
 }
 
 static void read_catalog(struct catalog_view *v, enum reader_op op);
+static void invalidate_scan(GtkWidget *widget, gpointer data);
 static void launch_reader(struct catalog_view *v, const char *const *args, enum reader_op op);
 
 static void launch_compare(gpointer data, const char *const *args)
@@ -1190,15 +1193,19 @@ static void show_project_rows(struct catalog_view *v, char **lines)
 
 static void retry_issues(GtkWidget *button, gpointer data)
 {
-    (void)button;
     struct catalog_view *v = data;
+    const char *selected = g_object_get_data(G_OBJECT(button), "retry-path");
     gtk_expander_set_expanded(GTK_EXPANDER(v->draft), FALSE);
     gtk_expander_set_expanded(GTK_EXPANDER(v->scan), TRUE);
     gtk_check_button_set_active(GTK_CHECK_BUTTON(v->refresh), TRUE);
     gtk_check_button_set_active(GTK_CHECK_BUTTON(v->incremental), v->can_reuse);
+    g_free(v->retry_path);
+    v->retry_path = g_strdup(selected);
+    invalidate_scan(NULL, v);
     gtk_widget_grab_focus(v->root_path);
-    gtk_label_set_text(GTK_LABEL(v->status),
-                       "Choose the current root and a new catalog path. Review the saved scope before retrying.");
+    gtk_label_set_text(GTK_LABEL(v->status), selected
+        ? "Close the writer. Choose the current source root and an unused catalog path."
+        : "Choose the current root and a new catalog path. Review the saved scope before retrying.");
 }
 
 static void issue_page(struct catalog_view *v, char **lines, guint64 count)
@@ -1215,6 +1222,8 @@ static void issue_page(struct catalog_view *v, char **lines, guint64 count)
         action(box, "Prepare retry by refresh", "border", G_CALLBACK(retry_issues), v);
         caption(box, "sub", "Recheck the source after closing writers or restoring access. "
                             "A refresh visits the full saved scope.");
+        if (!v->can_reuse)
+            caption(box, "sub", "Without volume evidence, retry requires a full rehash.");
     } else {
         caption(box, "sub", "Refresh on the original platform. This catalog has no Windows root evidence.");
     }
@@ -1228,6 +1237,10 @@ static void issue_page(struct catalog_view *v, char **lines, guint64 count)
         GtkWidget *line = row(box, 6);
         stretch(reader_button(v, line, name, reader_show, raw[1]));
         caption(line, "sub", "%s", bytes);
+        if (*entry[3] && v->can_reuse) {
+            GtkWidget *retry = action(line, "Retry this file", "border", G_CALLBACK(retry_issues), v);
+            g_object_set_data_full(G_OBJECT(retry), "retry-path", g_strdup(raw[1]), g_free);
+        }
         if (*entry[3])
             property(box, "Content", entry[3]);
         if (*entry[4])
@@ -1426,7 +1439,8 @@ static void show_refresh(struct catalog_view *v, char **lines)
     g_string_append(summary, "The old catalog and linked projects will stay unchanged. "
                              "Use Locate in each project after inspecting the new catalog.");
     gtk_label_set_text(GTK_LABEL(v->review), summary->str);
-    gtk_button_set_label(GTK_BUTTON(v->confirm), "Confirm refresh");
+    gtk_button_set_label(GTK_BUTTON(v->confirm),
+                         v->retry_path ? "Confirm file retry" : "Confirm refresh");
     gtk_label_set_text(GTK_LABEL(v->status), "Review the root, scope and destination before scanning.");
 }
 
@@ -1623,7 +1637,8 @@ static void launch_reader(struct catalog_view *v, const char *const *args, enum 
     g_weak_ref_init(ref, G_OBJECT(gtk_widget_get_parent(v->body)));
     if (op == reader_scan) {
         v->progress = g_data_input_stream_new(g_subprocess_get_stdout_pipe(v->child));
-        gtk_label_set_text(GTK_LABEL(v->status), "Scanning the reviewed scope…");
+        gtk_label_set_text(GTK_LABEL(v->status), v->retry_path ? "Retrying the selected file…"
+                                                               : "Scanning the reviewed scope…");
         g_data_input_stream_read_line_async(v->progress, G_PRIORITY_DEFAULT, NULL, scan_line, ref);
     } else {
         g_subprocess_communicate_utf8_async(v->child, NULL, NULL, reader_complete, ref);
@@ -1750,9 +1765,22 @@ static void invalidate_scan(GtkWidget *widget, gpointer data)
     gtk_widget_set_visible(v->identity_fields, !refresh);
     gtk_widget_set_visible(v->scope_fields, !refresh);
     gtk_widget_set_visible(v->tree_scroll, !refresh);
-    gtk_widget_set_visible(v->incremental, refresh);
-    gtk_button_set_label(GTK_BUTTON(v->confirm), refresh ? "Review refresh" : "Review scan");
-    gtk_label_set_text(GTK_LABEL(v->review), "");
+    if (!refresh)
+        g_clear_pointer(&v->retry_path, g_free);
+    gtk_widget_set_visible(v->incremental, refresh && !v->retry_path);
+    gtk_widget_set_visible(v->retry_back, v->retry_path != NULL);
+    gtk_button_set_label(GTK_BUTTON(v->confirm), v->retry_path ? "Review file retry"
+                                                 : refresh ? "Review refresh" : "Review scan");
+    if (v->retry_path) {
+        g_autofree char *path = g_uri_unescape_string(v->retry_path, NULL);
+        g_autofree char *display = cc_display_path(path ? path : v->retry_path);
+        g_autofree char *message = g_strdup_printf(
+            "Retry only    %s\nOther files will not be checked. The full scan date stays unchanged.",
+            display);
+        gtk_label_set_text(GTK_LABEL(v->review), message);
+    } else {
+        gtk_label_set_text(GTK_LABEL(v->review), "");
+    }
     if (widget == v->root_path) {
         if (v->child && v->op == reader_scope) {
             cancel_reader(v->cancel, v);
@@ -1928,7 +1956,9 @@ static void review_scan(GtkWidget *button, gpointer data)
         gboolean approved = v->ticket != NULL;
         const char *args[] = {v->reader, "--publication", v->token,
                               approved ? "refresh" : "review-refresh", v->file, base, target,
-                              mode, v->ticket, NULL};
+                              v->retry_path ? "--retry" : mode,
+                              v->retry_path ? v->retry_path : v->ticket,
+                              v->retry_path ? v->ticket : NULL, NULL};
         launch_reader(v, args, approved ? reader_scan : reader_refresh_review);
         if (approved)
             invalidate_scan(NULL, v);
@@ -1979,6 +2009,7 @@ static void scan_form(struct catalog_view *v)
     gtk_widget_set_sensitive(v->refresh, FALSE);
     v->incremental = put(mode, gtk_check_button_new_with_label(
         "Reuse unchanged verified hashes instead of rehashing all files"), NULL);
+    v->retry_back = action(mode, "Check full scope instead", "border", G_CALLBACK(retry_issues), v);
     GtkWidget *file_row = row(form, 6);
     v->root_path = input(file_row, "Source folder", "");
     choose(file_row, v->root_path, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);

@@ -50,20 +50,20 @@ static int open_root(const char *root, bool inventory)
 
 /* No path concatenation and no Win32 device or stream interpretation.
  * Reject short-name aliases and case folding as evidence of another name. */
-static int child(int parent, const char *name, bool directory, bool inventory)
+HANDLE cc_windows_child(HANDLE parent, const char *name, bool directory, bool inventory)
 {
     if (strpbrk(name, "\\/:*?\"<>|"))
-        return -1;
+        return INVALID_HANDLE_VALUE;
     wchar_t *wide = cc_windows_path(name);
     size_t units = wide ? wcslen(wide) : 0;
     if (!units || units > 255 || wide[units - 1] == L'.' || wide[units - 1] == L' ') {
         free(wide);
-        return -1;
+        return INVALID_HANDLE_VALUE;
     }
     USHORT bytes = (USHORT)(units * sizeof(wchar_t));
     UNICODE_STRING leaf = {bytes, bytes, wide};
     OBJECT_ATTRIBUTES object;
-    InitializeObjectAttributes(&object, &leaf, 0, (HANDLE)_get_osfhandle(parent), NULL);
+    InitializeObjectAttributes(&object, &leaf, 0, parent, NULL);
     IO_STATUS_BLOCK status;
     HANDLE handle;
     ULONG options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT |
@@ -74,7 +74,7 @@ static int child(int parent, const char *name, bool directory, bool inventory)
     ULONG share = FILE_SHARE_READ | (directory ? FILE_SHARE_WRITE : 0);
     if (NtOpenFile(&handle, access, &object, &status, share, options) < 0) {
         free(wide);
-        return -1;
+        return INVALID_HANDLE_VALUE;
     }
     FILE_NAME_INFO *full = malloc(65536);
     bool exact = false;
@@ -88,9 +88,14 @@ static int child(int parent, const char *name, bool directory, bool inventory)
     free(wide);
     if (!exact) {
         CloseHandle(handle);
-        return -1;
+        return INVALID_HANDLE_VALUE;
     }
-    return descriptor(handle);
+    return handle;
+}
+
+static int child(int parent, const char *name, bool directory, bool inventory)
+{
+    return descriptor(cc_windows_child((HANDLE)_get_osfhandle(parent), name, directory, inventory));
 }
 
 static bool observe(int fd, bool directory, struct snapshot *out)

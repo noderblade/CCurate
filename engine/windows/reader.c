@@ -23,7 +23,7 @@ static const char help[] =
     "ccurate-reader scope ROOT RELATIVE_FOLDER OFFSET\n"
     "ccurate-reader --publication TOKEN review-refresh CATALOG ROOT NEW_CATALOG MODE\n"
     "ccurate-reader --publication TOKEN refresh CATALOG ROOT NEW_CATALOG MODE REVIEW\n"
-    "Use --incremental or --rehash for MODE. The new path must be unused.\n"
+    "Use --incremental, --rehash or --retry ESCAPED_PATH. The new path must be unused.\n"
     "Only the primary stream is indexed. Reparse points are never followed.\n"
 #endif
     "ccurate-reader info|verify CATALOG\n"

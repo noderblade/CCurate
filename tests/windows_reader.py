@@ -316,6 +316,76 @@ def check_payloads(reader, directory):
     print("Explicit live-root payload checks, exact ledger, remaps and link refusal passed.")
 
 
+def check_native_retry(reader):
+    with tempfile.TemporaryDirectory() as work:
+        source = Path(work) / "source"
+        album = source / "Żaba"
+        album.mkdir(parents=True)
+        selected = album / "100%"
+        pending = source / "pending"
+        unrelated = source / "unrelated"
+        selected.write_bytes(payload)
+        pending.write_bytes(payload)
+        unrelated.write_bytes(payload)
+        original_catalog = Path(work) / "original.cci"
+        result = Path(work) / "result.cci"
+        with selected.open("r+b"), pending.open("r+b"):
+            run(reader, "scan", original_catalog, source, "Retry", "", "--exclude", "skip")
+        pristine = original_catalog.read_bytes()
+        info = dict(run(reader, "info", original_catalog))
+        assert info["unverified"] == "2"
+        tag = ["--publication", info["publication"]]
+        base = [original_catalog, source, result]
+        preview = [*tag, "review-refresh", *base, "--retry"]
+        confirm = [*tag, "refresh", *base, "--retry"]
+        path = "Żaba/100%25"
+        for invalid in ("unrelated", "Żaba", "../outside", "pending:stream", "absent"):
+            run(reader, *preview, invalid, fail=True)
+        with selected.open("r+b"):
+            run(reader, *preview, path, fail=True)
+        if info["windows_refresh"] != "incremental or rehash":
+            run(reader, *preview, path, fail=True)
+            assert not result.exists()
+            return
+        # The retry must not enumerate the root or replace its prior observations.
+        (source / "new").write_bytes(b"added")
+        unrelated.write_bytes(b"changed")
+        review = dict(run(reader, *preview, path))
+        assert unquote_to_bytes(review["File"]).decode() == "Żaba/100%"
+        assert "Locked" in review["Last issue"] and review["File bytes"] == str(len(payload))
+        ticket = review["review"]
+        run(reader, *confirm, "pending", ticket, fail=True)
+        run(reader, *tag, "refresh", *base, "--incremental", ticket, fail=True)
+        run(reader, *confirm, path, "0" * 64, fail=True)
+        with selected.open("r+b"):
+            run(reader, *confirm, path, ticket, fail=True)
+        assert not result.exists() and original_catalog.read_bytes() == pristine
+        ticket = dict(run(reader, *preview, path))["review"]
+        with unrelated.open("r+b"):
+            rows = run(reader, *confirm, path, ticket)
+        assert rows[0][3:] == ["1", "1"], rows
+        run(reader, "verify", result)
+        fresh = dict(run(reader, "info", result))
+        assert fresh["publication"] != info["publication"]
+        for field in ("source", "scanned_unix", "files", "excluded", "root"):
+            assert fresh[field] == info[field], field
+        assert run(reader, "show", result, path)[0][4] == digest
+        assert run(reader, "show", result, "unrelated")[0][4] == digest
+        assert run(reader, "locations", result, path)[0] == ["page", "2", "0"]
+        assert run(reader, "issues", result)[1][1] == "pending"
+        run(reader, "show", result, "new", fail=True)
+        saved = result.read_bytes()
+        run(reader, *confirm, path, ticket, fail=True)
+        assert result.read_bytes() == saved and original_catalog.read_bytes() == pristine
+        result.unlink()
+        ticket = dict(run(reader, *preview, path))["review"]
+        selected.write_bytes(b"different length")
+        run(reader, *confirm, path, ticket, fail=True)
+        run(reader, *preview, path, fail=True)
+        assert not result.exists() and original_catalog.read_bytes() == pristine
+    print("Reviewed exact-file retry, locked writers and preserved offline rows passed.")
+
+
 def check_native_scan(reader):
     with tempfile.TemporaryDirectory() as work:
         source = Path(work) / "Źródło"
@@ -811,6 +881,7 @@ def check_comparison(reader, directory):
 def check(reader, directory):
     if os.name == "nt":
         check_native_scan(reader)
+        check_native_retry(reader)
     elif reader.with_name("ccurate").is_file():
         check_draft_facts(reader, reader.with_name("ccurate"), directory)
     check_comparison(reader, directory)

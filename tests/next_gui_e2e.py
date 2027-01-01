@@ -478,7 +478,7 @@ def exercise_launch(root, bin_dir):
             focus_app(proc)
             if not offline:
                 key("ctrl+Return")
-                wait_for(lambda: logged("No such file"))
+                wait_for(lambda: logged("Choose a visible file or folder first"))
                 assert opened()
             key("Home")
             key("ctrl+Return")
@@ -487,7 +487,11 @@ def exercise_launch(root, bin_dir):
             else:
                 wait_for(lambda: opened(first))
                 assert logged("The external application can edit this file.")
-                key("F3")
+                # Plain Enter focuses the preview, never the default application.
+                key("Return")
+                key("ctrl+alt+s")
+                wait_for(lambda: workspace(engine, project)["ui"].getint("active") == 2)
+                assert opened(first)
                 key("ctrl+Return")
                 wait_for(lambda: opened(first, first))
                 key("Escape")

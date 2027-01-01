@@ -1,6 +1,7 @@
 #include "scan.h"
 #include "../catalog/fields.h"
 #include "reader.h"
+#include "ccurate/embedded.h"
 
 #include <fcntl.h>
 #include <io.h>
@@ -45,7 +46,7 @@ static bool identify(HANDLE h, struct identity *id, uint64_t *size, bool directo
     BY_HANDLE_FILE_INFORMATION info;
     if (GetFileType(h) != FILE_TYPE_DISK || !GetFileInformationByHandle(h, &info) ||
         !GetFileInformationByHandleEx(h, FileBasicInfo, &basic, sizeof(basic)) ||
-        (basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+        (basic.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)) ||
         !!(basic.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != directory) {
         return false;
     }
@@ -251,6 +252,26 @@ static wchar_t *live_path(const struct scan *s, const char *relative)
     return path;
 }
 
+static void hash_file(struct scan *s, const struct child *child, struct cc_entry *e, HANDLE h,
+                      int fd)
+{
+    struct cc_key key = {0};
+    struct cc_error problem = {0};
+    struct file_task task = {.scan = s};
+    uint8_t hint = 0;
+    if (cc_hash_capture(fd, &key, &hint, progress, &task, sample, &problem)) {
+        e->read_issue = CC_READ_DATA;
+    } else if (key.size != e->key.size || !stable(h, &child->identity, &e->key.size)) {
+        e->read_issue = CC_READ_CHANGED;
+    } else {
+        e->key = key;
+        e->format_hint = hint;
+        e->verified = true;
+        cc_sample_finish(&task.header, e, hint);
+    }
+    free(task.header.bytes);
+}
+
 static int read_file(struct scan *s, const struct child *child, struct cc_entry *e, bool retry,
                      struct cc_error *err)
 {
@@ -348,23 +369,149 @@ static int read_file(struct scan *s, const struct child *child, struct cc_entry 
         CloseHandle(h);
         return cc_fail(err, "Cannot allocate a file descriptor");
     }
-    struct cc_key key = {0};
-    struct cc_error problem = {0};
-    struct file_task task = {.scan = s};
-    uint8_t hint = 0;
-    if (cc_hash_capture(fd, &key, &hint, progress, &task, sample, &problem)) {
-        e->read_issue = CC_READ_DATA;
-    } else if (key.size != e->key.size || !stable(h, &child->identity, &e->key.size)) {
-        e->read_issue = CC_READ_CHANGED;
-    } else {
-        e->key = key;
-        e->format_hint = hint;
-        e->verified = true;
-        cc_sample_finish(&task.header, e, hint);
-    }
-    free(task.header.bytes);
+    hash_file(s, child, e, h, fd);
     _close(fd);
     return 0;
+}
+
+/* Pin the exact relative name under a user-selected, matched root. Keep
+ * each parent open without delete sharing through final publication. No
+ * stored live path, short-name alias or reparse traversal is accepted. */
+struct cc_win_retry {
+    struct cc_entry entry;
+    struct child current;
+    int fd;
+    size_t count;
+    struct {
+        HANDLE handle;
+        struct identity identity;
+    } parents[];
+};
+
+void cc_windows_retry_close(struct cc_win_retry *file)
+{
+    if (!file)
+        return;
+    if (file->fd >= 0)
+        _close(file->fd);
+    while (file->count)
+        CloseHandle(file->parents[--file->count].handle);
+    cc_entry_clear(&file->entry);
+    free(file);
+}
+
+bool cc_windows_retry_stable(const struct cc_win_retry *file)
+{
+    for (size_t i = 0; i < file->count; ++i) {
+        if (!stable(file->parents[i].handle, &file->parents[i].identity, NULL))
+            return false;
+    }
+    return stable((HANDLE)_get_osfhandle(file->fd), &file->current.identity, &file->entry.key.size);
+}
+
+int cc_windows_retry_open(struct cc_win_retry **out, HANDLE root, const struct cc_entry *prior,
+                          uint8_t digest[32], struct cc_error *err)
+{
+    struct identity base;
+    if (!identify(root, &base, NULL, true))
+        return cc_fail(err, "Cannot inspect the selected source");
+    size_t depth = 0;
+    for (const char *p = prior->path; *p; ++p)
+        depth += *p == '/';
+    struct cc_win_retry *file = calloc(1, sizeof(*file) + depth * sizeof(*file->parents));
+    if (!file)
+        return cc_fail(err, "Cannot reserve the retry path");
+    *out = file;
+    file->fd = -1;
+    struct cc_entry *e = &file->entry;
+    e->kind = CC_FILE;
+    e->row = prior->row;
+    e->path = strdup(prior->path);
+    if (!e->path)
+        return cc_fail(err, "Cannot copy the retry path");
+    HANDLE parent = root;
+    char *part = e->path;
+    while (file->count < depth) {
+        char *separator = strchr(part, '/');
+        *separator = 0;
+        HANDLE folder = cc_windows_child(parent, part, true, false);
+        *separator = '/';
+        if (folder == INVALID_HANDLE_VALUE)
+            return cc_fail(err, "Cannot open the exact parent folder. Check access or refresh");
+        size_t i = file->count++;
+        file->parents[i].handle = folder;
+        struct identity *id = &file->parents[i].identity;
+        if (!identify(folder, id, NULL, true) || !id->id || id->volume != base.volume)
+            return cc_fail(err, "Unsafe or changed parent folder. Review a full refresh");
+        part = separator + 1;
+        parent = folder;
+    }
+    HANDLE h = cc_windows_child(parent, part, false, false);
+    if (h == INVALID_HANDLE_VALUE)
+        return cc_fail(err, "Cannot open the exact file. Close writers and check access or refresh");
+    file->fd = _open_osfhandle((intptr_t)h, _O_BINARY | _O_RDONLY | _O_NOINHERIT);
+    if (file->fd < 0) {
+        CloseHandle(h);
+        return cc_fail(err, "Cannot allocate a retry descriptor");
+    }
+    struct child *current = &file->current;
+    struct identity *id = &current->identity;
+    FILE_BASIC_INFO basic;
+    if (!identify(h, id, &e->key.size, false) || !id->id || id->volume != base.volume ||
+        !GetFileInformationByHandleEx(h, FileBasicInfo, &basic, sizeof(basic)))
+        return cc_fail(err, "Cannot verify a regular file on this volume");
+    current->created = basic.CreationTime.QuadPart;
+    current->accessed = basic.LastAccessTime.QuadPart;
+    current->attributes = basic.FileAttributes;
+    e->mode = (current->attributes & FILE_ATTRIBUTE_READONLY) ? 0100444 : 0100644;
+    if (metadata(current, e, err))
+        return -1;
+    if (e->key.size != prior->key.size || !e->btime_ns || e->btime_ns != prior->btime_ns ||
+        e->mtime_ns != prior->mtime_ns || !cc_windows_retry_stable(file))
+        return cc_fail(err, "File size or timestamps changed. Review a full refresh");
+    /* Bind confirmation to the exact observed object. Numbers here never
+     * become persistent file identifiers in a catalog. */
+    uint8_t evidence[88];
+    if (cc_sha256(e->path, strlen(e->path), evidence))
+        return cc_fail(err, "Cannot check the retry path");
+    cc_put64(evidence + 32, base.id);
+    cc_put64(evidence + 40, id->volume);
+    cc_put64(evidence + 48, id->id);
+    cc_put64(evidence + 56, e->key.size);
+    cc_put64(evidence + 64, (uint64_t)current->created);
+    cc_put64(evidence + 72, (uint64_t)id->modified);
+    cc_put64(evidence + 80, (uint64_t)id->changed);
+    return cc_sha256(evidence, sizeof(evidence), digest)
+               ? cc_fail(err, "Cannot bind the selected file") : 0;
+}
+
+int cc_windows_retry_read(struct cc_win_retry *file, struct cc_builder *b, struct cc_catalog *prior,
+                          uint64_t *retained, struct cc_error *err)
+{
+    struct cc_entry *e = &file->entry;
+    struct scan s = {.builder = b, .started = GetTickCount64()};
+    cc_progress("Reading the selected file (%llu bytes)...\n", (unsigned long long)e->key.size);
+    hash_file(&s, &file->current, e, (HANDLE)_get_osfhandle(file->fd), file->fd);
+    if (!e->verified)
+        return cc_fail(err, "Retry failed. %s", cc_read_problem(e));
+    for (uint32_t row = 0; row < prior->info.rows; ++row) {
+        if (!(row % 65536))
+            cc_progress("Rebuilding catalog    %u of %llu entries\n", row,
+                        (unsigned long long)prior->info.rows);
+        uint32_t parent;
+        struct cc_entry old = {0};
+        if (cc_read_entry(prior, row, &old, &parent, err))
+            return -1;
+        int rc = row == e->row ? cc_builder_push(b, e, parent, old.path, err)
+                               : cc_retain_row(b, &old, parent, err);
+        if (row != e->row && old.kind == CC_FILE && old.verified)
+            ++*retained;
+        cc_entry_clear(&old);
+        if (rc)
+            return -1;
+    }
+    return b->info.unverified + 1 == prior->info.unverified
+               ? 0 : cc_fail(err, "Retry did not resolve exactly one file");
 }
 
 static int enqueue(struct scan *s, const struct identity *id, const char *path, uint32_t row,

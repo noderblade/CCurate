@@ -1,4 +1,4 @@
-#include "ui.h"
+#include "marks.h"
 #include <math.h>
 
 /* F2 and F9 share a catalog. Filtering never invokes an action. Source, plan
@@ -97,8 +97,9 @@ static const char *reason(const struct command *op, const struct page *p)
     case listing:
         return list ? NULL : "Open Files or Find";
     case selected:
-        return p && (list || p->type == preview || p->type == file_details) && p->selection &&
-                       *p->selection
+        if (list)
+            return cc_visible_selection(p) ? NULL : "Focus a visible file first";
+        return p && (p->type == preview || p->type == file_details) && p->selection && *p->selection
                    ? NULL
                    : "Focus a file first";
     case marked:

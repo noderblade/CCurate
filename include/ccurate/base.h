@@ -136,6 +136,7 @@ struct cc_directory_mask {
     uint8_t hidden[];
 };
 struct cc_job {
+    const char *focus; /* optional catalog path to retain when reordering a directory */
     const struct cc_directory_mask *mask;
     struct cc_directory_mask **save_mask; /* optional caller-owned output, free after use */
     struct cc_scan_batch *scan_batch;

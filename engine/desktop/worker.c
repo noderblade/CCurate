@@ -42,6 +42,7 @@ struct operation {
     GMutex mutex;
     char *progress;
     guint timer;
+    char *focus;
 };
 
 #ifdef G_OS_UNIX
@@ -584,6 +585,7 @@ cleanup:
     if (op->exposure)
         fclose(op->exposure);
     g_free(op->report);
+    g_free(op->focus);
     g_free(op->text);
     g_free(op->error);
     g_strfreev(op->args);
@@ -661,6 +663,7 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                                  .scan_batch = op->batch,
                                  .project_cache = &project_cache,
                                  .directory = op->directory,
+                                 .focus = op->focus,
                                  .output = out,
                                  .expected = op->snapshot,
                                  .progress = record_progress,
@@ -904,6 +907,10 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         stop_directory(p);
         /* Move the last order into the worker. A superseded worker releases
          * its private order when it finishes, even if its tab was closed. */
+        if (p->type == files && !strcmp(argv[1], "directory") &&
+            !g_strcmp0(p->id, p->selection_id) &&
+            !g_object_get_data(G_OBJECT(p->header), "advance-target"))
+            op->focus = g_strdup(p->selection);
         op->directory = g_object_steal_data(G_OBJECT(p->box), "directory-cache");
         if (!op->directory)
             op->directory = g_new0(struct cc_directory_cache, 1);

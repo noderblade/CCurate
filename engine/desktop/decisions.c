@@ -1,4 +1,4 @@
-#include "ui.h"
+#include "marks.h"
 
 static const char *selected_source(struct page *p)
 {
@@ -15,7 +15,8 @@ static const char *selected_path(struct page *p)
 static gboolean has_path(struct page *p)
 {
     const char *id = selected_source(p), *path = selected_path(p);
-    if (id && *id && path && *path && lookup(p->desk, id))
+    if (id && *id && path && *path && lookup(p->desk, id) &&
+        ((p->type != files && p->type != search) || cc_visible_selection(p)))
         return TRUE;
     message(p->desk, "Select a file or folder first");
     return FALSE;

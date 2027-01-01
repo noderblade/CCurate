@@ -473,6 +473,43 @@ done:
     return rc;
 }
 
+/* Resolve the focused path in this publication before paging. Within each
+ * name partition, sibling rows are monotone even with a filter. Other sorts
+ * have an explicit in-memory order so finding a rank needs no catalog walk. */
+static int focus_page(struct cc_catalog *catalog, const struct cc_directory_index *index,
+                      const char *path, bool reverse, uint64_t limit, uint64_t *offset,
+                      struct cc_error *err)
+{
+    struct cc_entry entry;
+    int rc = cc_lookup(catalog, path, &entry, err);
+    if (rc)
+        return rc < 0 ? rc : 0;
+    uint64_t row = entry.row - index->first;
+    uint32_t first = entry.kind == CC_DIR ? 0 : index->folders;
+    uint32_t end = entry.kind == CC_DIR ? index->folders : index->count;
+    cc_entry_clear(&entry);
+    if (row >= index->total)
+        return 0;
+    uint32_t lo = first, hi = end;
+    while (lo < hi) {
+        if (cc_cancelled)
+            return cancelled(err);
+        uint32_t at = index->column == by_name ? lo + (hi - lo) / 2 : lo;
+        uint32_t found = index->rows ? index->rows[at] : cc_sibling_row(index->order, at);
+        if (found == row) {
+            if (index->column == by_name && reverse)
+                at = first + (end - 1 - at);
+            *offset = at - at % limit;
+            break;
+        }
+        if (index->column == by_name && found > row)
+            hi = at;
+        else
+            lo = at + 1;
+    }
+    return 0;
+}
+
 int cc_directory_scope(struct cc_project *p, int id, bool eligible, const char *target,
                        const char *path, const char *order, const char *filter, uint64_t offset,
                        uint64_t limit, struct cc_error *err)
@@ -541,6 +578,13 @@ int cc_directory_scope(struct cc_project *p, int id, bool eligible, const char *
             cache->last = index;
             cache->builds++;
         }
+    }
+    const char *focus = cc_active_job ? cc_active_job->focus : NULL;
+    if (limit && focus && *focus && index->count &&
+        focus_page(source->catalog, index, focus, reverse, limit, &offset, err)) {
+        if (!cache)
+            release_index(index);
+        return -1;
     }
     if (limit && offset >= index->count)
         offset = index->count ? (index->count - 1) / limit * limit : 0;

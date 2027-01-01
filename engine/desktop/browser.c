@@ -636,13 +636,25 @@ static void open_path(struct desk *d, const char *id, const char *path)
     request(d, NULL, open_live, "live-path", d->project, id, path, NULL);
 }
 
+static gboolean selection_ready(struct page *p)
+{
+    if ((p->type != files && p->type != search) || cc_visible_selection(p))
+        return TRUE;
+    message(p->desk, "Choose a visible file or folder first");
+    return FALSE;
+}
+
 void open_selected(struct page *p)
 {
+    if (!selection_ready(p))
+        return;
     open_path(p->desk, (p->type == preview || p->type == file_details) ? p->path : p->selection_id, p->selection);
 }
 
 void preview_selected(struct page *p)
 {
+    if (!selection_ready(p))
+        return;
     struct desk *d = p->desk;
     if (p->type != preview && p->selection && *p->selection) {
         replace(&d->selected, p->selection);
@@ -678,6 +690,16 @@ static void twice(GtkGestureClick *gesture, int count, double x, double y, gpoin
                   g_object_get_data(G_OBJECT(b), "path"));
 }
 
+static void reorder_page(struct page *p)
+{
+    p->offset = 0;
+    render(p);
+    /* The entry belongs to this render. A superseding request drops the
+     * focus intent along with the old controls. */
+    if (p->entry)
+        g_object_set_data(G_OBJECT(p->entry), "focus-after-sort", GINT_TO_POINTER(1));
+}
+
 static void apply_filter(GtkWidget *entry, gpointer data)
 {
     struct page *p = data;
@@ -685,9 +707,7 @@ static void apply_filter(GtkWidget *entry, gpointer data)
     if (!strcmp(text, folder_filter(p)))
         return;
     replace(&p->folder_filter, text);
-    replace(&p->selection, NULL);
-    p->offset = 0;
-    render(p);
+    reorder_page(p);
 }
 
 static void filter_changed(GtkEditable *entry, gpointer data)
@@ -804,16 +824,8 @@ void add_selected(struct page *p)
         message(d, "Select a file or folder first");
         return;
     }
-    if (p->type == files || p->type == search) {
-        GtkWidget *w = p->table ? gtk_widget_get_first_child(p->table) : NULL;
-        while (w && (g_strcmp0(p->selection, g_object_get_data(G_OBJECT(w), "mark-path")) ||
-                     g_strcmp0(id, g_object_get_data(G_OBJECT(w), "mark-source"))))
-            w = gtk_widget_get_next_sibling(w);
-        if (!w) {
-            message(d, "Choose a visible file or folder first");
-            return;
-        }
-    }
+    if (!selection_ready(p))
+        return;
     const char *dest = gtk_editable_get_text(GTK_EDITABLE(p->entry));
     if (!*dest) {
         message(d, "Enter a relative destination path");
@@ -1034,8 +1046,9 @@ static void folder_pager(struct page *p, guint64 matches, guint64 total)
     g_object_set_data_full(G_OBJECT(entry), "last-page", last, g_free);
     g_signal_connect(entry, "activate", G_CALLBACK(jump_to_page), p);
     caption(footer, "sub", "of %" G_GUINT64_FORMAT, *last);
-    gtk_widget_set_sensitive(action(footer, "Next", "border", G_CALLBACK(paginate), p),
-                             end < matches);
+    GtkWidget *forward = action(footer, "Next", "border", G_CALLBACK(paginate), p);
+    gtk_widget_set_sensitive(forward, end < matches);
+    g_object_set_data(G_OBJECT(forward), "page-next", GINT_TO_POINTER(1));
     stretch(caption(footer, "small", "%" G_GUINT64_FORMAT "–%" G_GUINT64_FORMAT "    /    %s",
                     first, end, scope));
 }
@@ -1126,9 +1139,7 @@ static void reordered(GtkWidget *button, gpointer data)
     if (!query_ready(p))
         return;
     p->sort_key = p->sort_key == key ? -key : key;
-    p->offset = 0;
-    replace(&p->selection, NULL);
-    render(p);
+    reorder_page(p);
 }
 
 static void resize_begin(GtkGestureDrag *drag, double x, double y, gpointer data)
@@ -1415,6 +1426,8 @@ static void details_clicked(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
     (void)button;
+    if (!selection_ready(p))
+        return;
     if (!p->selection || !*p->selection) {
         message(p->desk, "Select a file or folder to inspect.");
         return;
@@ -1923,8 +1936,7 @@ gboolean browser_key(struct page *p, guint key, GdkModifierType state)
     if (!inspector && mods == GDK_CONTROL_MASK && (key == GDK_KEY_F3 || key == GDK_KEY_F6)) {
         if (query_ready(p)) {
             p->sort_key = key == GDK_KEY_F3 ? 1 : -3;
-            p->offset = 0;
-            render(p);
+            reorder_page(p);
         }
         return TRUE;
     }
@@ -2000,7 +2012,7 @@ gboolean browser_key(struct page *p, guint key, GdkModifierType state)
         if (g_object_get_data(G_OBJECT(b), "folder")) {
             navigate(b, p);
         } else if (key != GDK_KEY_Right) {
-            open_selected(p);
+            preview_selected(p);
         }
         return TRUE;
     }
@@ -2142,6 +2154,29 @@ static void list_marks(struct page *p)
     }
 }
 
+/* GtkButton normally consumes Enter as a single click. Only intercept
+ * names, leaving checkboxes, status actions and text editors to GTK. */
+static gboolean activate_name(GtkEventControllerKey *keys, guint key, guint code,
+                              GdkModifierType state, gpointer data)
+{
+    (void)code;
+    if ((key != GDK_KEY_Return && key != GDK_KEY_KP_Enter) ||
+        (state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_ALT_MASK)))
+        return FALSE;
+    GtkWidget *table = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(keys));
+    GtkWidget *focus = gtk_root_get_focus(gtk_widget_get_root(table));
+    if (!focus || !g_object_get_data(G_OBJECT(focus), "uuid") ||
+        !g_object_get_data(G_OBJECT(focus), "path"))
+        return FALSE;
+    GtkWidget *item = gtk_widget_get_parent(gtk_widget_get_parent(focus));
+    if (g_object_get_data(G_OBJECT(item), "name-button") != focus)
+        return FALSE;
+    struct page *p = data;
+    if (!gtk_widget_has_css_class(item, "selected"))
+        picked(focus, p);
+    return browser_key(p, key, state);
+}
+
 static void listing(struct desk *d, struct page *p, char **lines, const char *error)
 {
     g_object_set_data(G_OBJECT(p->header), "directory-progress", NULL);
@@ -2169,6 +2204,7 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
     lines++;
     if (p->type == files)
         unsecured_status(p, page);
+    GtkWidget *selected_button = NULL;
     gboolean lower_bound = p->type == files || (p->type == search && !*p->id && !*p->path)
                                ? d->unavailable
                                : page[4] && !strcmp(page[4], "partial-coverage");
@@ -2197,6 +2233,10 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
     /* Build the bounded page off the widget tree. Rooting every cell during
      * insertion triggers style, focus and size work for incomplete rows. */
     GtkWidget *list = p->table = column(NULL, 0);
+    GtkEventController *keys = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(activate_name), p);
+    gtk_widget_add_controller(list, keys);
     for (char **line = lines; *line; line++) {
         gboolean is_find = p->type == search;
         g_auto(GStrv) entry = fields(*line, is_find ? 10 : 15);
@@ -2324,14 +2364,22 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
         }
         if (!folder && !empty && g_ascii_strtoull(entry[is_find ? 4 : 5], NULL, 10) > 1)
             g_signal_connect(b, "query-tooltip", G_CALLBACK(request_hint), d);
-        if (!g_strcmp0(p->selection, path) && (!is_find || !g_strcmp0(id, p->selection_id))) {
+        if (!g_strcmp0(p->selection, path) && !g_strcmp0(id, p->selection_id)) {
+            selected_button = b;
             gtk_widget_add_css_class(line_box, "selected");
             g_autofree char *dest = project_path(d->dest, path);
             if (!g_hash_table_size(p->marks) && g_utf8_validate(dest, -1, NULL))
                 gtk_editable_set_text(GTK_EDITABLE(p->entry), dest);
         }
     }
+    if (!selected_button) {
+        replace(&p->selection, NULL);
+        replace(&p->selection_id, NULL);
+    }
     gtk_box_append(GTK_BOX(p->content), list);
+    if (g_object_steal_data(G_OBJECT(p->entry), "focus-after-sort") && selected_button &&
+        focused_files(p))
+        gtk_widget_grab_focus(selected_button);
     guint advance = GPOINTER_TO_UINT(g_object_steal_data(G_OBJECT(p->entry), "advance-target"));
     if (target_index) {
         focus_result(p, target_index - 1);

@@ -227,6 +227,29 @@ int main(int argc, char **argv)
     g_assert_nonnull(find_control(v->table, "Malformed or truncated embedded fields.", FALSE));
     reader_click(v, "alias.bin");
     g_assert_nonnull(find_control(v->properties, "SHA-512", FALSE));
+    /* Simulate a Windows issue page on either platform. The filename
+     * is displayed decoded and kept byte-exact for the reader. */
+    v->can_refresh = v->can_reuse = TRUE;
+    char *issues[] = {"page\t1\t0", "issue\talbum/50%25\t5\tLocked\t\t", NULL};
+    issue_page(v, issues, 1);
+    reader_click(v, "Retry this file");
+    g_assert_cmpstr(v->retry_path, ==, "album/50%25");
+    g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(v->review)), "album/50%"));
+    g_assert_false(gtk_widget_get_visible(v->incremental));
+    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(v->confirm)), ==, "Review file retry");
+    char *retry_review[] = {"File\talbum/50%25", "review\tbinding", NULL};
+    show_refresh(v, retry_review);
+    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(v->confirm)), ==, "Confirm file retry");
+    gtk_editable_set_text(GTK_EDITABLE(v->new_catalog), "unused");
+    g_assert_null(v->ticket);
+    g_assert_cmpstr(v->retry_path, ==, "album/50%25");
+    reader_click(v, "Check full scope instead");
+    g_assert_null(v->retry_path);
+    g_assert_true(gtk_widget_get_visible(v->incremental));
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(v->incremental), FALSE);
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(v->refresh), FALSE);
+    gtk_expander_set_expanded(GTK_EXPANDER(v->scan), FALSE);
+    v->can_refresh = v->can_reuse = FALSE;
     reader_click(v, "Root");
     /* An isolated preview tests invalidation on either platform. */
     gtk_check_button_set_active(GTK_CHECK_BUTTON(v->refresh), TRUE);
@@ -572,6 +595,37 @@ int main(int argc, char **argv)
     g_assert_cmpint(g_remove(next_project), ==, 0);
     g_assert_cmpint(g_remove(base_project), ==, 0);
     g_assert_cmpint(g_remove(updated), ==, 0);
+    g_assert_cmpint(g_remove(initial), ==, 0);
+
+    /* A writer prevented hashing. Confirm just that file once it closes.
+     * Newly added live names stay out of the unchanged snapshot. */
+    g_autofree char *unrelated = g_build_filename(source, "later", NULL);
+    FILE *writer = g_fopen(photo, "r+b");
+    g_assert_nonnull(writer);
+    gtk_expander_set_expanded(GTK_EXPANDER(v->scan), TRUE);
+    gtk_editable_set_text(GTK_EDITABLE(v->new_catalog), initial);
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(v->whole), TRUE);
+    reader_click(v, "Review scan");
+    reader_click(v, "Confirm scan");
+    g_assert_cmpint(fclose(writer), ==, 0);
+    reader_click(v, "Needs attention");
+    if (v->can_reuse) {
+        g_assert_true(g_file_set_contents(unrelated, "added", -1, NULL));
+        reader_click(v, "Retry this file");
+        gtk_editable_set_text(GTK_EDITABLE(v->new_catalog), updated);
+        reader_click(v, "Review file retry");
+        g_assert_nonnull(v->ticket);
+        g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(v->review)), "photo"));
+        reader_click(v, "Confirm file retry");
+        g_assert_cmpstr(v->file, ==, updated);
+        g_assert_null(v->retry_path);
+        g_assert_nonnull(find_control(v->table, "photo", TRUE));
+        g_assert_null(find_control(v->table, "later", TRUE));
+        reader_click(v, "Needs attention");
+        g_assert_nonnull(find_control(v->table, "No unverified files or incomplete metadata recorded.", FALSE));
+        g_assert_cmpint(g_remove(updated), ==, 0);
+        g_assert_cmpint(g_remove(unrelated), ==, 0);
+    }
     g_assert_cmpint(g_remove(initial), ==, 0);
     g_assert_cmpint(g_remove(photo), ==, 0);
     g_assert_cmpint(g_rmdir(source), ==, 0);

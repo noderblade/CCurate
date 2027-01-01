@@ -1,4 +1,5 @@
 #include "reader.h"
+#include "ccurate/embedded.h"
 #include "ccurate/project.h"
 #include "scan.h"
 #include <fcntl.h>
@@ -164,6 +165,8 @@ struct request {
     const char *const *exclude;
     size_t count;
     struct cc_catalog *prior;
+    const struct cc_entry *retry;
+    struct cc_win_retry *pinned;
     bool review, incremental;
     uint64_t reused;
 };
@@ -196,7 +199,7 @@ int cc_windows_refresh_mode(struct cc_catalog *catalog, struct cc_error *err)
     return hint[12] ? 2 : 1;
 }
 
-static int refresh_review(const struct request *request, const struct cc_info *next,
+static int refresh_review(struct request *request, HANDLE root, const struct cc_info *next,
                           const FILE_BASIC_INFO *basic, const wchar_t *destination,
                           const uint8_t *hint, struct cc_error *err)
 {
@@ -213,13 +216,14 @@ static int refresh_review(const struct request *request, const struct cc_info *n
         (!volume && strcmp(prior->info.root, next->root))) {
         return cc_fail(err, "The selected root conflicts with this catalog");
     }
-    if (!volume && request->incremental) {
+    if (!volume && (request->incremental || request->retry)) {
         return cc_fail(err,
                        "Volume evidence unavailable. Review a full rehash at the original root");
     }
     /* Bind the review to the checked header, exact chosen paths, observed
      * root state and requested hashing policy. The archive stays unrelated. */
-    uint8_t evidence[32 * 3 + CC_WIN_BINDING_BYTES + 17], digest[32];
+    uint8_t evidence[32 * 4 + CC_WIN_BINDING_BYTES + 17], digest[32];
+    size_t length = sizeof(evidence) - 32;
     uint8_t header[CC_PAGE];
     if (cc_read_at(prior->fd, header, sizeof(header), 0, err) ||
         cc_sha256(header, sizeof(header), evidence) ||
@@ -231,8 +235,13 @@ static int refresh_review(const struct request *request, const struct cc_info *n
     uint8_t *state = evidence + 96 + CC_WIN_BINDING_BYTES;
     cc_put64(state, (uint64_t)basic->ChangeTime.QuadPart);
     cc_put64(state + 8, (uint64_t)basic->LastWriteTime.QuadPart);
-    state[16] = request->incremental;
-    if (cc_sha256(evidence, sizeof(evidence), digest)) {
+    state[16] = request->retry ? 2 : request->incremental;
+    if (request->retry) {
+        if (cc_windows_retry_open(&request->pinned, root, request->retry, state + 17, err))
+            return -1;
+        length += 32;
+    }
+    if (cc_sha256(evidence, length, digest)) {
         return cc_fail(err, "Cannot check the refresh review");
     }
     char token[65];
@@ -240,7 +249,7 @@ static int refresh_review(const struct request *request, const struct cc_info *n
     if (!request->review) {
         return request->ticket && !strcmp(token, request->ticket)
                    ? 0
-                   : cc_fail(err, "The root or refresh request changed. Review it again");
+                   : cc_fail(err, "The source or refresh request changed. Review it again");
     }
     cc_reader_field("Source", prior->info.uuid);
     cc_reader_field("Label", prior->info.label);
@@ -249,10 +258,20 @@ static int refresh_review(const struct request *request, const struct cc_info *n
     cc_reader_field("Selected root", next->root);
     cc_reader_field("Binding",
                     volume ? "Volume and creation time match" : "Path and creation time match");
-    cc_reader_field("Operation", request->incremental ? "Reuse stable verified observations"
-                                                      : "Rehash every regular file");
+    if (request->retry) {
+        cc_reader_field("Operation", "Retry one unverified file");
+        cc_reader_field("File", request->retry->path);
+        cc_reader_field("Last issue", cc_read_problem(request->retry));
+        printf("File bytes\t%llu\n", (unsigned long long)request->retry->key.size);
+        cc_reader_field("Retained", "Other entries and the full scan date stay unchanged. "
+                                    "Other files will not be checked");
+    } else {
+        cc_reader_field("Operation", request->incremental ? "Reuse stable verified observations"
+                                                         : "Rehash every regular file");
+    }
     cc_reader_field("New catalog", request->target);
-    cc_reader_field("Scope", next->n_exclude ? "Keep the following exclusions" : "Whole root");
+    cc_reader_field(request->retry ? "Saved scope" : "Scope",
+                    next->n_exclude ? "Keep the following exclusions" : "Whole root");
     for (size_t i = 0; i < next->n_exclude; ++i) {
         cc_reader_field("Exclude", next->exclude[i]);
     }
@@ -271,15 +290,15 @@ static int write_catalog(struct cc_builder *b, HANDLE root, HANDLE parent, const
     root_hint(root, &before, header + CC_WIN_BINDING);
     if (request->prior) {
         memcpy(b->info.uuid, request->prior->info.uuid, sizeof(b->info.uuid));
-        int rc =
-            refresh_review(request, &b->info, &before, destination, header + CC_WIN_BINDING, err);
+        int rc = refresh_review(request, root, &b->info, &before, destination,
+                                header + CC_WIN_BINDING, err);
         if (rc || request->review) {
             return rc;
         }
     } else if (cc_uuid(b->info.uuid, err)) {
         return -1;
     }
-    b->info.scanned = time(NULL);
+    b->info.scanned = request->retry ? request->prior->info.scanned : time(NULL);
     if (cc_uuid(b->info.token, err)) {
         return -1;
     }
@@ -292,9 +311,12 @@ static int write_catalog(struct cc_builder *b, HANDLE root, HANDLE parent, const
         return cc_fail(err, "Cannot create private catalog scratch on that filesystem");
     }
     struct cc_catalog *reuse = request->incremental ? request->prior : NULL;
-    if (cc_catalog_start(b, header, err) ||
-        cc_windows_inventory(b, root, base, reuse, &request->reused, err) ||
-        cc_catalog_finish(b, header, NULL, err)) {
+    if (cc_catalog_start(b, header, err))
+        return -1;
+    int rc = request->retry ? cc_windows_retry_read(request->pinned, b, request->prior,
+                                                    &request->reused, err)
+                            : cc_windows_inventory(b, root, base, reuse, &request->reused, err);
+    if (rc || cc_catalog_finish(b, header, NULL, err)) {
         return -1;
     }
     if (request->prior && request->prior->info.files && !b->info.files) {
@@ -313,6 +335,8 @@ static int write_catalog(struct cc_builder *b, HANDLE root, HANDLE parent, const
         !separate(root, parent)) {
         return cc_fail(err, "Source or catalog directory changed before publication");
     }
+    if (request->pinned && !cc_windows_retry_stable(request->pinned))
+        return cc_fail(err, "The selected file or a parent folder changed. Review it again");
     return publish(b->dest, destination, err);
 }
 
@@ -337,6 +361,10 @@ static int create_catalog(struct request *request, struct cc_error *err)
         leaf[-1] = 0;
     }
     root = cc_windows_directory(input);
+    if (request->retry && root == INVALID_HANDLE_VALUE) {
+        cc_fail(err, "Source unavailable. Reconnect it and select the original folder");
+        goto done;
+    }
     folder = cc_windows_directory(full);
     if (root != INVALID_HANDLE_VALUE && folder != INVALID_HANDLE_VALUE && separate(root, folder)) {
         base = resolved(root, VOLUME_NAME_DOS);
@@ -361,6 +389,14 @@ static int create_catalog(struct request *request, struct cc_error *err)
     b.info.note = request->note;
     b.info.n_exclude = request->count;
     b.info.exclude = request->exclude;
+    if (request->prior) {
+        /* Preparing the retained index also verifies the pinned catalog. */
+        if (!request->review)
+            cc_progress("Checking the original catalog...\n");
+        if (request->retry && !request->review ? cc_retain_begin(&b, request->prior, err)
+                                               : cc_catalog_verify(request->prior, err))
+            goto done;
+    }
     rc = write_catalog(&b, root, folder, base, destination, request, err);
 done:
     if (b.desc) {
@@ -378,6 +414,8 @@ done:
     if (root != INVALID_HANDLE_VALUE) {
         CloseHandle(root);
     }
+    cc_windows_retry_close(request->pinned);
+    free(b.sort.positions);
     free(b.sort.items);
     free(b.refs);
     free(b.frame);
@@ -419,12 +457,10 @@ int cc_windows_scan(int n, char **args, struct cc_error *err)
 int cc_windows_refresh(struct cc_catalog *catalog, bool review, int n, char **args,
                        struct cc_error *err)
 {
-    if (n != (review ? 3 : 4) ||
-        (strcmp(args[2], "--incremental") && strcmp(args[2], "--rehash"))) {
+    bool retry = n > 2 && !strcmp(args[2], "--retry");
+    if (n != (review ? 3 : 4) + retry ||
+        (!retry && strcmp(args[2], "--incremental") && strcmp(args[2], "--rehash"))) {
         return cc_fail(err, "Choose a root, unused catalog, hashing policy and review token");
-    }
-    if (cc_catalog_verify(catalog, err)) {
-        return -1;
     }
     const struct cc_info *prior = &catalog->info;
     for (size_t i = 0; i < prior->n_exclude; ++i) {
@@ -440,9 +476,25 @@ int cc_windows_refresh(struct cc_catalog *catalog, bool review, int n, char **ar
                               .exclude = prior->exclude,
                               .review = review,
                               .prior = catalog,
-                              .ticket = review ? NULL : args[3],
+                              .ticket = review ? NULL : args[n - 1],
                               .incremental = !strcmp(args[2], "--incremental")};
-    return create_catalog(&request, err);
+    struct cc_entry entry = {0};
+    if (retry) {
+        if (cc_reader_path(args[3], err))
+            return -1;
+        int found = cc_lookup(catalog, args[3], &entry, err);
+        if (found < 0)
+            return -1;
+        if (found || entry.kind != CC_FILE || entry.verified || strpbrk(entry.path, "\\:") ||
+            cc_omitted(prior, entry.path)) {
+            cc_entry_clear(&entry);
+            return cc_fail(err, "Select an unverified regular file in this catalog");
+        }
+        request.retry = &entry;
+    }
+    int rc = create_catalog(&request, err);
+    cc_entry_clear(&entry);
+    return rc;
 }
 
 /* Encode native paths like /C:/Catalogs/data.cci. UNC names retain their

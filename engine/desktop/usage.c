@@ -666,7 +666,7 @@ gboolean cc_usage_key(struct page *p, guint key, GdkModifierType state)
     if (key == GDK_KEY_Escape && p->directory_request) {
         stop_directory(p);
         message(p->desk, "Stopping Disk Usage…");
-    } else if (ctrl && lower == GDK_KEY_f && subject(p) != VIRTUAL) {
+    } else if (ctrl && !alt && lower == GDK_KEY_f && subject(p) != VIRTUAL) {
         candidates(NULL, p);
     } else if (p->usage_mode) {
         return FALSE;
@@ -705,8 +705,6 @@ gboolean cc_usage_key(struct page *p, guint key, GdkModifierType state)
         }
     } else if (!ctrl && key == GDK_KEY_F3) {
         cc_usage_reveal(p);
-    } else if (ctrl && key == GDK_KEY_f && subject(p) != VIRTUAL) {
-        candidates(NULL, p);
     } else if (ctrl && key == GDK_KEY_Home) {
         cc_usage_navigate(p, subject(p) == LOCAL ? cc_usage_source(p) : "", "");
     } else if (ctrl && (key == GDK_KEY_Page_Down || key == GDK_KEY_Page_Up)) {
