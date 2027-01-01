@@ -6,6 +6,7 @@
 #include "private.h"
 #include "checkpoint.h"
 #include "fields.h"
+#include "discovery.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -49,6 +50,10 @@ struct scan {
     int64_t started, last_progress, last_listing;
     uint64_t hashed, reused, metadata_partial, retries;
     bool unstable;
+    struct cc_discovery discovery;
+    int64_t last_sample;
+    uint64_t read;
+    bool watching, counted, reused_file;
 };
 
 static int64_t ns(struct timespec t)
@@ -219,20 +224,68 @@ struct file_progress {
     struct cc_sample sample;
 };
 
-static void observe_header(void *data, const uint8_t *bytes, size_t count)
-{
-    struct file_progress *progress = data;
-    cc_sample_input(&progress->sample, bytes, count);
-}
-
 static int64_t progress_interval(void)
 {
     unsigned ms = cc_active_job ? cc_active_job->scan_progress_ms : 0;
     return (int64_t)cc_scan_interval(ms) * 1000000;
 }
 
-/* The current file has a known observed length. Traversal has no such
- * denominator and never extrapolates an ETA from a previous catalog. */
+static void scan_sample(struct scan *s, enum cc_scan_phase phase, const char *path, uint64_t size,
+                        int64_t began, bool force)
+{
+    if (!s->watching)
+        return;
+    const struct cc_info *info = &s->builder->info;
+    uint64_t completed = info->files - s->kept_files;
+    bool reading_file = phase == CC_SCAN_READ;
+    if (s->counted && completed + reading_file > s->discovery.files)
+        s->discovery.failed = true; /* Directory changed after discovery. */
+    int64_t now = monotonic();
+    if (!force && s->last_sample && now - s->last_sample < progress_interval())
+        return;
+    s->last_sample = now;
+    double elapsed = began && now > began ? (now - began) / 1e9 : 0;
+    double rate = elapsed > 0 ? s->read / elapsed : 0;
+    bool final = phase == CC_SCAN_VERIFY;
+    struct cc_scan_progress sample = {
+        .phase = phase,
+        .path = path,
+        .total_known = final || (s->counted && !s->discovery.failed),
+        .discovered = final ? completed : s->discovery.files,
+        .completed = completed,
+        .size = size,
+        .bytes_read = phase >= CC_SCAN_READ && phase <= CC_SCAN_PENDING ? s->read : 0,
+        .unverified = info->unverified - s->kept_unverified,
+        .reused = s->reused,
+        .retries = s->retries,
+        .metadata_partial = s->metadata_partial,
+        .seconds = s->started && now > s->started ? (now - s->started) / 1e9 : 0,
+        .bytes_per_second = rate,
+        .file_eta = reading_file && elapsed >= 1 && rate > 0 && s->read < size
+                        ? (size - s->read) / rate : -1
+    };
+    cc_active_job->scan_progress(cc_active_job->context, &sample);
+}
+
+static void discovering(void *data, const char *path)
+{
+    scan_sample(data, CC_SCAN_DISCOVER, path, 0, 0, false);
+}
+
+static void observe_header(void *data, const uint8_t *bytes, size_t count)
+{
+    struct file_progress *progress = data;
+    cc_sample_input(&progress->sample, bytes, count);
+    struct scan *s = progress->scan;
+    if (s->watching) {
+        s->read += count;
+        scan_sample(s, CC_SCAN_READ, progress->entry->path, progress->entry->key.size,
+                    progress->began, false);
+    }
+}
+
+/* Streaming diagnostics use the current file's measured length. Never
+ * extrapolate an ETA for the traversal from a previous catalog. */
 static void reading(void *data, uint64_t bytes)
 {
     struct file_progress *progress = data;
@@ -281,6 +334,8 @@ static int file_read(struct scan *s, int parent, const char *name, const struct 
                      struct cc_entry *e, struct cc_error *err)
 {
     s->unstable = false;
+    s->read = 0;
+    s->reused_file = false;
     s->reuse_row = CC_ROW_NONE;
     int flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
 #ifdef O_NOATIME
@@ -362,7 +417,11 @@ static int file_read(struct scan *s, int parent, const char *name, const struct 
     }
     struct cc_error read_error = {0};
     bool monitor = !reuse && e->key.size >= 1048576;
-    struct file_progress progress = {.scan = s, .entry = e, .began = monitor ? monotonic() : 0};
+    struct file_progress progress = {.scan = s, .entry = e,
+                                     .began = monitor || s->watching ? monotonic() : 0};
+    if (s->watching && !reuse)
+        scan_sample(s, CC_SCAN_READ, e->path, e->key.size, progress.began,
+                    s->builder->info.files == s->kept_files);
     bool unreadable = !reuse && cc_hash_capture(fd, &key, &hint, monitor ? reading : NULL,
                                                  &progress, observe_header, &read_error);
     if (!reuse && !unreadable && key.size == e->key.size)
@@ -395,6 +454,7 @@ static int file_read(struct scan *s, int parent, const char *name, const struct 
     }
     if (reuse) {
         s->reuse_row = retained;
+        s->reused_file = true;
         ++s->reused;
     } else {
         s->hashed += key.size;
@@ -671,6 +731,10 @@ static int observe(struct scan *s, int fd, const char *name, struct cc_error *er
         rc = cc_checkpoint_save(s->builder->checkpoint, &e, err);
     if (!rc) {
         s->metadata_partial += !!(e.meta_flags & CC_META_INCOMPLETE);
+        if (e.kind == CC_FILE)
+            scan_sample(s, !e.verified ? CC_SCAN_PENDING :
+                        s->reused_file ? CC_SCAN_REUSED : CC_SCAN_FILE,
+                        e.path, e.key.size, 0, false);
         report_scan(s, false, e.path);
     }
 done:
@@ -770,6 +834,8 @@ static void listing_progress(struct scan *s, const char *name, size_t count)
         return;
     if (!cc_omitted(&s->builder->info, path)) {
         s->last_listing = now;
+        if (s->counted)
+            scan_sample(s, CC_SCAN_LIST, path, 0, 0, false);
         cc_progress("Listing folder    /    %zu names seen    /    Pending    /    %s\n", count,
                     progress_path(path));
     }
@@ -796,6 +862,9 @@ static int list_directory(struct scan *s, struct cc_error *err)
     size_t n = 0, cap = 0;
     int rc = -1;
     struct stat cur;
+    bool discovering_tree = s->watching && !s->counted;
+    if (discovering_tree)
+        scan_sample(s, CC_SCAN_DISCOVER, s->head->rel, 0, 0, true);
     for (;;) {
         errno = 0;
         struct dirent *d = readdir(dir);
@@ -815,6 +884,8 @@ static int list_directory(struct scan *s, struct cc_error *err)
         if (!strcmp(d->d_name, ".") || !strcmp(d->d_name, "..")) {
             continue;
         }
+        if (discovering_tree && !s->discovery.failed)
+            cc_discover_item(&s->discovery, &s->builder->info, fd, s->head->rel, d, discovering, s);
         if (n == cap) {
             cap = cap ? cap * 2 : 128;
             void *v = realloc(names, cap * sizeof(*names));
@@ -831,6 +902,12 @@ static int list_directory(struct scan *s, struct cc_error *err)
         }
         n++;
         listing_progress(s, d->d_name, n);
+    }
+    if (discovering_tree) {
+        s->counted = true;
+        if (fstat(fd, &cur) || !cc_stat_unchanged(&cur, &s->head->expected))
+            s->discovery.failed = true;
+        scan_sample(s, CC_SCAN_LIST, s->head->rel, 0, 0, true);
     }
     if (n > 1) {
         qsort(names, n, sizeof(*names), compare_names);
@@ -1007,6 +1084,7 @@ int cc_scan_inventory(struct cc_builder *b, struct cc_catalog *old, bool force,
 {
     bool same = old && !strcmp(b->info.root, old->info.root);
     struct scan s = {.started = monotonic(),
+                     .watching = cc_active_job && cc_active_job->scan_progress,
                      .builder = b,
                      .old = old,
                      .trusted_root = same && !b->expected_root,
@@ -1056,6 +1134,7 @@ int cc_scan_inventory(struct cc_builder *b, struct cc_catalog *old, bool force,
         rc = cc_fail(err, "Source root changed during scan");
     }
     if (!rc) {
+        scan_sample(&s, CC_SCAN_VERIFY, NULL, 0, 0, true);
         report_scan(&s, true, NULL);
         rc = check_coverage(&s, err);
     }

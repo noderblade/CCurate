@@ -6,6 +6,7 @@
 #include "order_watch.h"
 #include "attempts.h"
 #include "manual_pause.h"
+#include "scan_meter.h"
 #include "path_check.h"
 #include <fcntl.h>
 #include <glib/gstdio.h>
@@ -56,6 +57,7 @@ struct operation {
     GBytes *evidence;
     GMutex mutex;
     char *progress;
+    struct cc_scan_progress pending_scan, scan_sample;
     guint timer, scan_progress_ms;
     char *focus, *focus_source;
 };
@@ -136,6 +138,21 @@ static void release_review(gpointer data)
     g_free(review);
 }
 
+static gboolean refreshing(const struct operation *op)
+{
+    const char *verb = op->args[1];
+    return !strcmp(verb, "refresh") || !strcmp(verb, "incremental") ||
+           !strcmp(verb, "refresh-confirmed") || !strcmp(verb, "retry");
+}
+
+static void refresh_progress(struct operation *op)
+{
+    const char *text = op->visible;
+    g_autofree char *progress = text ? g_strdup_printf("Refreshing    /    %s", text) : NULL;
+    cc_refresh_row(op->desk, op->args[3], atomic_load(&op->cancelled) ? "Stopping refresh…"
+                                          : progress ? progress : "Refreshing…", FALSE);
+}
+
 /* A stop button is scoped to its job category and current run. Recheck
  * both when clicked, even if an old tab still has keyboard focus. */
 static gboolean owns_job(const struct page *p, const struct operation *op)
@@ -160,8 +177,7 @@ static gboolean owns_job(const struct page *p, const struct operation *op)
         return FALSE;
     if (op->tag)
         return !strcmp(op->tag, p->id);
-    return (!strcmp(verb, "refresh") || !strcmp(verb, "incremental") || !strcmp(verb, "move-catalog") ||
-            !strcmp(verb, "refresh-confirmed") || !strcmp(verb, "retry")) &&
+    return (refreshing(op) || !strcmp(verb, "move-catalog")) &&
            !strcmp(op->args[3], p->id);
 }
 
@@ -213,6 +229,10 @@ static void stop_clicked(GtkWidget *button, gpointer data)
         g_subprocess_send_signal(op->helper, SIGINT);
 #endif
     sync_job(p);
+    if (op->tag)
+        cc_scan_progress_row(d, op->tag, NULL, TRUE);
+    else if (refreshing(op))
+        refresh_progress(op);
     diagnostic(d, "WARN", !copying ? "Stop requested. Waiting for the worker to finish safely."
                           : cancel ? "Cancelling the copy. Verified outputs will be kept."
                                    : "Pausing the copy. Waiting for a safe checkpoint.");
@@ -253,6 +273,10 @@ void sync_job(struct page *p)
                                            : "Request a safe stop for this job");
     gboolean visible = own || (p->type == jobs && op);
     gtk_widget_set_visible(p->job_label, visible);
+    if (visible && p->type == scan) {
+        cc_scan_meter_update(p->job_label, &op->scan_sample, op->visible, !enabled);
+        return;
+    }
     if (visible) {
         g_autofree char *state =
             g_strdup_printf("%s    /    %s", op->args[1], op->visible ? op->visible : "Starting…");
@@ -343,7 +367,8 @@ void job_controls(struct page *p)
         gtk_widget_set_visible(cancel, FALSE);
         g_object_set_data(G_OBJECT(p->stop), "cancel-copy", cancel);
     }
-    p->job_label = caption(p->content, "mint", "%s", "");
+    p->job_label = p->type == scan ? cc_scan_meter(p->content)
+                                    : caption(p->content, "mint", "%s", "");
     sync_job(p);
 }
 
@@ -365,6 +390,18 @@ static void record_sources(void *data, const struct cc_row_sources *row)
         op->source_rows = g_array_new(FALSE, FALSE, sizeof(*row));
     }
     g_array_append_vals(op->source_rows, row, 1);
+}
+
+/* Transfer the latest complete sample, including the untruncated raw
+ * relative path. A fast scan never queues one GTK event per file. */
+static void record_scan(void *data, const struct cc_scan_progress *sample)
+{
+    struct operation *op = data;
+    g_mutex_lock(&op->mutex);
+    g_free((char *)op->pending_scan.path);
+    op->pending_scan = *sample;
+    op->pending_scan.path = g_strdup(sample->path);
+    g_mutex_unlock(&op->mutex);
 }
 
 static void record_progress(void *data, const char *line)
@@ -409,7 +446,17 @@ static gboolean progress_tick(gpointer data)
         return G_SOURCE_CONTINUE;
     g_mutex_lock(&op->mutex);
     g_autofree char *line = g_steal_pointer(&op->progress);
+    gboolean sampled = op->pending_scan.phase != CC_SCAN_IDLE;
+    if (sampled) {
+        g_free((char *)op->scan_sample.path);
+        op->scan_sample = op->pending_scan;
+        op->pending_scan = (struct cc_scan_progress){0};
+    }
     g_mutex_unlock(&op->mutex);
+    if ((sampled || line) && op->scan_sample.phase) {
+        g_free(line);
+        line = cc_scan_status(&op->scan_sample);
+    }
 #ifdef G_OS_UNIX
     if (op->manual_fd >= 0) {
         struct cc_manual_progress item;
@@ -437,6 +484,10 @@ static gboolean progress_tick(gpointer data)
         gtk_label_set_text(GTK_LABEL(op->desk->status), status);
         gtk_widget_set_tooltip_text(op->desk->status, status);
         sync_jobs(op->desk, FALSE);
+        if (op->tag)
+            cc_scan_progress_row(op->desk, op->tag, op->visible, atomic_load(&op->cancelled));
+        else if (refreshing(op))
+            refresh_progress(op);
     } else {
         g_autoptr(GObject) widget = g_weak_ref_get(&op->page);
         struct page *p = widget ? g_object_get_data(widget, "page") : NULL;
@@ -466,6 +517,8 @@ static void scan_finished(struct operation *op, char **lines)
     struct desk *d = op->desk;
     const char *id = !op->error && lines && lines[0] && g_uuid_string_is_valid(lines[0])
                          ? lines[0] : NULL;
+    GKeyFile *record = cc_attempt_record(op->attempt);
+    cc_scan_ended(d, op->tag, op->args, id, op->error, atomic_load(&op->cancelled), record);
     if (id)
         g_hash_table_add(d->expanded, g_strdup(id));
     for (int i = 0; i < d->n_groups; ++i) {
@@ -477,8 +530,14 @@ static void scan_finished(struct operation *op, char **lines)
                 continue;
             if (id)
                 replace(&p->id, id);
-            else
-                g_object_set_data_full(G_OBJECT(w), "scan-failure", g_strdup(op->error), g_free);
+            else {
+                g_object_set_data_full(G_OBJECT(w), "scan-failure",
+                                       g_strdup(op->error ? op->error : "Source UUID missing."),
+                                       g_free);
+                if (record)
+                    g_object_set_data_full(G_OBJECT(w), "scan-setup", g_key_file_ref(record),
+                                           (GDestroyNotify)g_key_file_unref);
+            }
         }
     }
     update_project(d);
@@ -537,6 +596,12 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
     }
     if (d->stopped)
         goto cleanup;
+    if (d->generation == op->generation && op->mutation && refreshing(op)) {
+        const char *state = atomic_load(&op->cancelled) ? "Refresh stopped" : "Refresh failed";
+        g_autofree char *failure = op->error ? g_strdup_printf("%s    /    %s", state, op->error)
+                                             : NULL;
+        cc_refresh_row(d, op->args[3], failure, TRUE);
+    }
     gboolean current = !op->serial || (p && p->serial == op->serial);
     if (d->generation == op->generation && op->mutation && op->error) {
         const char *subject = op->tag ? op->args[5] : op->args[1];
@@ -689,6 +754,8 @@ cleanup:
     g_clear_object(&op->helper);
     g_mutex_clear(&op->mutex);
     g_free(op->progress);
+    g_free((char *)op->pending_scan.path);
+    g_free((char *)op->scan_sample.path);
     g_free(op->visible);
     g_free(op->tag);
     if (op->inventory)
@@ -863,6 +930,9 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                                  .scan_progress_ms = op->scan_progress_ms,
                                  .context = op,
                                  .cancel = &op->cancelled};
+            if (op->tag || !strcmp(op->args[1], "refresh") ||
+                !strcmp(op->args[1], "refresh-confirmed") || !strcmp(op->args[1], "incremental"))
+                job.scan_progress = record_scan;
             if (!strcmp(op->args[1], "status"))
                 job.status = &op->status_reply;
             if (!strcmp(op->args[1], "check-binding"))
@@ -1248,8 +1318,10 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         op->token = ++d->job_token;
         if (initial) {
             op->tag = g_strdup_printf("~%u", op->token);
+            cc_scan_started(d, op->tag, op->args);
             show(d, scan, op->tag, main_group);
-        }
+        } else if (refreshing(op))
+            refresh_progress(op);
         sync_jobs(d, TRUE);
         if (op->args[2])
             cc_order_event(d, op->args[1], op->args[3], TRUE, 0);

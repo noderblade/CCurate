@@ -10,11 +10,11 @@ On Home, press **Ctrl+N** for a new project or **Ctrl+O** to open one. Use **Ctr
 
 Home and File check paths in the background. Editing a field or dismissing the form cancels the pending submission, even when a disconnected mount takes time to respond.
 
-**Alt+S** browses for a mounted source. **Alt+D** browses for an archive or the copy destination. To select a separate restore folder, focus the Restore folder field first. Type an absolute path and press **Enter** to list its subfolders, including hidden ones. **Up** moves to the parent folder. **Ctrl+Enter** checks the current folder and fills the field. **Esc** cancels. Selecting a folder never starts a scan, copy or restore.
+**Alt+S** browses for a mounted source. **Alt+D** browses for an archive or the copy destination. To select a separate restore folder, focus the Restore folder field first. Type an absolute path and press **Enter** to list its subfolders, including hidden ones. **Up** moves to the parent folder. Scroll the list continuously. Double-click a folder to enter it. **Ctrl+Enter** checks the selection or typed path and fills the field. The exclusions chooser also lists files. **Esc** cancels. Selecting a folder never starts a scan, copy or restore.
 
 On Home, use **Reopen project** for the last project or choose an existing project file. Three additional entry points work from a fresh start.
 
-- **Index a mounted source** checks the selected root and your chosen new project file before creating a workspace. Review the catalog location and exclusion tree before starting the scan.
+- **Index a mounted source** checks the selected root and your chosen new project file before creating a workspace. Choose the catalog location and optionally exclude files or folders before starting the scan.
 - **Open catalog** links a nextgen catalog in a new project file you choose. Files opens offline. To use an existing project instead, choose **Add source** there.
 - **Open archive** accepts an archive root without a project. Verify the archive database, inspect recorded outputs or choose a separate restoration folder. Opening the archive leaves the last project available from Home.
 
@@ -68,7 +68,7 @@ Drag dividers to resize panes. Drag a tab to another group's tab strip to move i
 
 Save with `Ctrl+Alt+S`. Reopening a project restores its split directions, divider positions, occupied tabs, active group, maximized view, locks and floating groups. If the window size changes between sessions, CCurate scales horizontal and vertical dividers to the available space. Explorer normally keeps its width. **Layout → Save as** also stores these arrangements as named layouts within the project.
 
-In **Project Explorer**, expand a source and then **Folders** to browse the offline catalog. Use the disclosure arrow to load child folders or click the folder name to open Files. Right-click a source heading or press **Shift+F10** there to open Files, Disk Usage, Scan or Details in the main group or in a new side tab. Source details show the catalog path, source UUID, mount identity and inventory without changing the catalog. A missing catalog keeps its identity and a link to Locate.
+In **Project Explorer**, expand a source and then **Folders** to browse the offline catalog. Use the disclosure arrow to load child folders or click the folder name to open Files. Scrolling near the end of a branch loads more folders automatically. In Files, Find and the virtual output tree, scroll past either end with a wheel or touchpad to change batches. The page controls remain available for direct navigation. Right-click a source heading or press **Shift+F10** there to open Files, Disk Usage, Scan or Details in the main group or in a new side tab. Source details show the catalog path, source UUID, mount identity and inventory without changing the catalog. A missing catalog keeps its identity and a link to Locate.
 
 Use **Project** to save notes with the project or switch directly to a different project. The switch saves your current layout first. A remembered destination only fills in the path. Review it again before copying.
 
@@ -81,7 +81,7 @@ Click **Appearance** or press `Ctrl+,` to open a settings tab. Opening it again 
 - **Colors and layout** offers fourteen themes. Use the theme's accent or choose Blue, Deep red, Teal or Amber. Adjust **Divider width** from 8 to 20 pixels (default 12). Turn on stronger panel borders, alternating file rows or compact spacing independently. The sample rows show how the colors work together.
 - **Text and fonts** offers text scale and a searchable typeface picker. It starts with the built-in choices and the active family. Use **Browse fonts**, press `F5` or type in the filter to load installed monospace styles in the background. **Previous** and **Next** page through 24 results at a time. `Ctrl+U` clears the filter. Arrow keys preview a face. Double-clicking a face applies the entire preview.
 
-Use **Toolbar** to arrange commands, **Shortcuts** to [remap the keyboard](Actions.md#customize-keyboard-shortcuts) and **Theme editor** to [create a palette](Themes.md). **Import & export** transfers the complete preview, including keyboard and toolbar settings, in a separate file.
+The **Shortcuts** list expands and contracts with the window. Use **Toolbar** to arrange commands, **Shortcuts** to [remap the keyboard](Actions.md#customize-keyboard-shortcuts) and **Theme editor** to [create a palette](Themes.md). **Import & export** transfers the complete preview, including keyboard and toolbar settings, in a separate file.
 
 From Home or a standalone archive, **Apply** saves defaults for Home and new projects in the local configuration directory (`$XDG_CONFIG_HOME/ccurate/appearance.ini` on Linux, normally `~/.config/ccurate/appearance.ini`). Within a project, accepted changes travel with its saved workspace. **Restore defaults** previews the local defaults in a project and factory settings on Home or in a standalone archive.
 
@@ -99,7 +99,7 @@ In **Colors and layout**, use **Icon scale** to make icons smaller or larger wit
 
 Files and Find store column widths at 100% zoom with a 14-pixel file font. Changing **File lists** or the global zoom resizes visible and inactive tables while keeping the saved proportions, current query and marks. Drag a column edge or double-click to fit the visible rows at the current size.
 
-At high magnification use the scrollbars on the top and status bars, folder tools and action rows to reach commands beyond the edge. Menus scroll independently when their contents exceed the available space. Use **Ctrl+Alt+Space** to maximize the current group.
+The bottom status bar stays on one line. When text exceeds the available width it ends in an ellipsis. Hover to read the full message. At high magnification use the scrollbars on the top bar, folder tools and action rows to reach commands beyond the edge. Menus scroll independently when their contents exceed the available space. Use **Ctrl+Alt+Space** to maximize the current group.
 
 ### Toolbar and title bar
 
@@ -222,4 +222,8 @@ The chart and tree show the share of the parent in the active measure, either by
 
 ## Reviewing the scope of a new scan
 
-Use **Review exclusions** to load the first page. Expand a folder or load the next page without starting a scan. Check a path to exclude it. **Mixed** means there are narrower exclusions below that folder. **Inherited** means a checked parent already covers the path. Clear that parent to see the individual choices again. **Saved** means an earlier scan attempt supplied a rule. Clear **Keep saved exclusion** to remove that rule. A collapsed branch keeps its choices.
+In **Add source**, choose the mounted root, enter a source name and choose a new catalog path outside the source. **Scan entire source** starts immediately with an empty exclusion list. The comment is optional.
+
+To skip a file or folder, type its path relative to the mounted root or use **Browse paths…** to select it in the same chooser as the root. An absolute path must be inside the root. Choose **+ Add** or press **Enter** to put the path on the list. Clear any unfinished entry before scanning. New paths appear at the top of the scrollable list. Use **− Remove** on a row to undo that exclusion.
+
+**Scan with exclusions** skips listed files and the entire contents of listed folders. **Covered by parent** marks a rule that takes effect independently again if you remove its parent. Opening an earlier scan setup restores its saved exclusions without starting a scan. If you change the root, restore the original location or clear the previous rules before continuing.

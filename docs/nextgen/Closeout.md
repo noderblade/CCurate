@@ -8,6 +8,14 @@ test. Reopen an item for a failing reproduction on the accepted revision.
 Record a new request separately in the [backlog](Backlog.md). Hardware
 qualification and platform exceptions have their own decisions below.
 
+[Implementation revision](https://github.com/noderblade/CCurate/commit/91dbc1bb121d946b29a4d53e8efcff3f08d42267) · [Initial cross-platform run](https://github.com/noderblade/CCurate/actions/runs/53173729191)
+
+The initial run passed Linux Clang and Windows. The GCC fault test missed
+a fortified read and the macOS test tried to create an invalid UTF-8 name
+on APFS. The follow-up covers both read entry points and uses a Unicode
+fixture on macOS while retaining the raw-byte case on Linux. The
+[GUI reports](Backlog.md) track subsequent workspace changes.
+
 ## Acceptance cases
 
 | Case | Contract | Starting observation | Expected result and observed Linux exercise | Regression |
@@ -100,7 +108,7 @@ permutation of the broader acceptance scenario.
 | ACT-29..40 | Partial | Activity, selection, sorting and reviewed flags. Full per-key routing needs a walkthrough. | `tests/selection_ui.h`, `tests/decisions.py`, `tests/job_history.h` |
 | ACT-41..49 | Partial | Focus and inspection, page or frame and occurrence navigation. Native external viewers remain separate. | `tests/desktop_jobs.c`, `tests/media.py` |
 | ACT-50..53 | Retired | Source version history and paging were explicitly removed. Archive originals remain available. | `docs/nextgen/Actions.md` |
-| ACT-54..65 | Partial | Scale, panels, palette, font, columns and bindings. GUI-01 and real displays remain outstanding. | `tests/appearance_ui.h`, `tests/typography_ui.h`, `tests/shortcuts_ui.h` |
+| ACT-54..65 | Partial | Scale, panels, palette, font, columns and bindings. GUI-01 has a resize regression. Real displays await qualification. | `tests/appearance_ui.h`, `tests/typography_ui.h`, `tests/shortcuts_ui.h` |
 | ACT-66..70 | Regression | Statistics, typed commands and workspace changes | `tests/actions_ui.h`, `tests/statistics_ui.h`, `tests/next_gui_e2e.py` |
 | ACT-71..89 | Partial | Usage chart, depth, scope, sorting and recalculation. Per-action mouse and keyboard equivalence requires native walkthroughs. | `tests/usage_tree.py`, `tests/usage_groups.py`, `tests/desktop_jobs.c` |
 | AUX-01..05 | Partial | Home, scan scope, comparison, lists and navigation. Native folder chooser behavior remains platform-specific. | `tests/next_gui_e2e.py`, `tests/scan_attempts.h`, `tests/wide_comparison.h` |

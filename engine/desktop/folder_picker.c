@@ -2,20 +2,95 @@
  * nor a confirmation. Loading a folder never opens a child or follows links. */
 #include "folder_picker.h"
 
-enum { picker_page = 100 };
+#include "icons.h"
+
+/* Store only sorted raw names. GtkListView asks for objects as rows enter
+ * the viewport. Weak pointers preserve identity while a row is in use. */
+struct picker_name {
+    GFileInfo *item;
+    gboolean folder;
+    char name[];
+};
+
+static void release_name(gpointer data)
+{
+    struct picker_name *entry = data;
+    if (entry->item)
+        g_object_remove_weak_pointer(G_OBJECT(entry->item), (gpointer *)&entry->item);
+    g_free(entry);
+}
+
+typedef struct {
+    GObject parent;
+    GPtrArray *names;
+} PickerModel;
+
+typedef GObjectClass PickerModelClass;
+
+static GType item_type(GListModel *model)
+{
+    (void)model;
+    return G_TYPE_FILE_INFO;
+}
+
+static guint item_count(GListModel *model)
+{
+    return ((PickerModel *)model)->names->len;
+}
+
+static gpointer get_item(GListModel *model, guint index)
+{
+    if (index >= item_count(model))
+        return NULL;
+    struct picker_name *entry = g_ptr_array_index(((PickerModel *)model)->names, index);
+    if (entry->item)
+        return g_object_ref(entry->item);
+    entry->item = g_file_info_new();
+    g_file_info_set_name(entry->item, entry->name);
+    g_file_info_set_file_type(entry->item, entry->folder ? G_FILE_TYPE_DIRECTORY :
+                                                        G_FILE_TYPE_REGULAR);
+    g_object_add_weak_pointer(G_OBJECT(entry->item), (gpointer *)&entry->item);
+    return entry->item;
+}
+
+static void model_iface(GListModelInterface *iface)
+{
+    iface->get_item_type = item_type;
+    iface->get_n_items = item_count;
+    iface->get_item = get_item;
+}
+
+static GType picker_model_get_type(void);
+G_DEFINE_TYPE_WITH_CODE(PickerModel, picker_model, G_TYPE_OBJECT,
+                        G_IMPLEMENT_INTERFACE(G_TYPE_LIST_MODEL, model_iface))
+
+static void finalize_model(GObject *object)
+{
+    g_clear_pointer(&((PickerModel *)object)->names, g_ptr_array_unref);
+    G_OBJECT_CLASS(picker_model_parent_class)->finalize(object);
+}
+
+static void picker_model_class_init(PickerModelClass *klass)
+{
+    G_OBJECT_CLASS(klass)->finalize = finalize_model;
+}
+
+static void picker_model_init(PickerModel *model)
+{
+    (void)model;
+}
 
 struct picker {
     GtkWidget *window, *path, *list, *status;
     GWeakRef destination;
     GCancellable *reading;
-    GPtrArray *dirs;
-    guint offset;
+    gboolean files;
 };
 
 struct listing {
     GWeakRef window;
     char *path;
-    gboolean accept;
+    gboolean accept, files;
 };
 
 static void stop(struct picker *p)
@@ -30,7 +105,6 @@ static void dispose_picker(gpointer data)
     struct picker *p = data;
     stop(p);
     g_weak_ref_clear(&p->destination);
-    g_clear_pointer(&p->dirs, g_ptr_array_unref);
     g_free(p);
 }
 
@@ -44,7 +118,9 @@ static void release_listing(gpointer data)
 
 static gint by_name(gconstpointer a, gconstpointer b)
 {
-    return strcmp(*(const char *const *)a, *(const char *const *)b);
+    const struct picker_name *x = *(struct picker_name *const *)a;
+    const struct picker_name *y = *(struct picker_name *const *)b;
+    return x->folder == y->folder ? strcmp(x->name, y->name) : y->folder - x->folder;
 }
 
 static void read_folder(GTask *task, gpointer source_object, gpointer data,
@@ -58,22 +134,38 @@ static void read_folder(GTask *task, gpointer source_object, gpointer data,
                                      G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, &error);
     if (!info)
         goto failed;
-    if (g_file_info_get_is_symlink(info) || g_file_info_get_file_type(info) != G_FILE_TYPE_DIRECTORY) {
-        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_DIRECTORY,
-                                "Select a real folder instead of a file or link.");
+    if (request_data->files && request_data->accept && !g_file_info_get_is_symlink(info) &&
+        g_file_info_get_file_type(info) == G_FILE_TYPE_REGULAR) {
+        g_task_return_pointer(task, g_ptr_array_new(), (GDestroyNotify)g_ptr_array_unref);
         return;
     }
-    GFileEnumerator *items = g_file_enumerate_children(folder, "standard::type,standard::name",
+    if (g_file_info_get_is_symlink(info) ||
+        g_file_info_get_file_type(info) != G_FILE_TYPE_DIRECTORY) {
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_DIRECTORY,
+                                request_data->files ? "Choose a regular file or folder." :
+                                                     "Choose a real folder.");
+        return;
+    }
+    GFileEnumerator *items = g_file_enumerate_children(folder, "standard::type,standard::name,standard::is-symlink",
                                       G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, &error);
     if (!items)
         goto failed;
-    GPtrArray *names = g_ptr_array_new_with_free_func(g_free);
+    GPtrArray *names = g_ptr_array_new_with_free_func(release_name);
     while (!request_data->accept && !g_cancellable_is_cancelled(cancel)) {
         GFileInfo *child = g_file_enumerator_next_file(items, cancel, &error);
         if (!child)
             break;
-        if (g_file_info_get_file_type(child) == G_FILE_TYPE_DIRECTORY)
-            g_ptr_array_add(names, g_strdup(g_file_info_get_name(child)));
+        GFileType type = g_file_info_get_file_type(child);
+        if (!g_file_info_get_is_symlink(child) &&
+            (type == G_FILE_TYPE_DIRECTORY || (request_data->files && type == G_FILE_TYPE_REGULAR))) {
+            const char *name = g_file_info_get_name(child);
+            size_t length = strlen(name) + 1;
+            struct picker_name *entry = g_malloc(sizeof(*entry) + length);
+            entry->item = NULL;
+            entry->folder = type == G_FILE_TYPE_DIRECTORY;
+            memcpy(entry->name, name, length);
+            g_ptr_array_add(names, entry);
+        }
         g_object_unref(child);
     }
     g_object_unref(items);
@@ -90,58 +182,75 @@ failed:
 }
 
 static void inspect(struct picker *p, gboolean accept);
-static void show_folders(struct picker *p);
 
 static void change_folder(GtkWidget *button, gpointer data)
 {
+    (void)button;
     struct picker *p = data;
-    const char *path = gtk_editable_get_text(GTK_EDITABLE(p->path));
-    const char *name = g_object_get_data(G_OBJECT(button), "folder-name");
-    g_autofree char *new_path = name ? g_build_filename(path, name, NULL) :
-                                      g_path_get_dirname(path);
-    gtk_editable_set_text(GTK_EDITABLE(p->path), new_path);
+    g_autofree char *parent = g_path_get_dirname(gtk_editable_get_text(GTK_EDITABLE(p->path)));
+    gtk_editable_set_text(GTK_EDITABLE(p->path), parent);
     inspect(p, FALSE);
 }
 
-static void paginate(GtkWidget *button, gpointer data)
+static gboolean representable(const char *name)
 {
-    struct picker *p = data;
-    p->offset = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "offset"));
-    show_folders(p);
+    return g_utf8_validate(name, -1, NULL) && !strpbrk(name, "\r\n");
 }
 
-static void show_folders(struct picker *p)
+static void make_row(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data)
 {
-    clear_box(p->list);
-    guint n = p->dirs->len;
-    guint end = p->offset + MIN(n - p->offset, (guint)picker_page);
-    GtkWidget *bar = row(p->list, 6);
-    if (p->offset) {
-        GtkWidget *back = action(bar, "Previous", "link", G_CALLBACK(paginate), p);
-        g_object_set_data(G_OBJECT(back), "offset", GUINT_TO_POINTER(p->offset - picker_page));
+    (void)factory;
+    (void)data;
+    GtkWidget *line = row(NULL, 8);
+    put(line, cc_icon("folder-symbolic"), NULL);
+    put(line, cc_icon("text-x-generic-symbolic"), NULL);
+    stretch(caption(line, NULL, "%s", ""));
+    gtk_list_item_set_child(item, line);
+}
+
+static void bind_row(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data)
+{
+    (void)factory;
+    struct picker *p = data;
+    GFileInfo *info = gtk_list_item_get_item(item);
+    const char *name = g_file_info_get_name(info);
+    gboolean folder = g_file_info_get_file_type(info) == G_FILE_TYPE_DIRECTORY;
+    GtkWidget *line = gtk_list_item_get_child(item);
+    GtkWidget *icon = gtk_widget_get_first_child(line);
+    gtk_widget_set_visible(icon, folder);
+    gtk_widget_set_visible(gtk_widget_get_next_sibling(icon), !folder);
+    g_autofree char *display = cc_display_path(name);
+    gtk_label_set_text(GTK_LABEL(gtk_widget_get_last_child(line)), display);
+    gboolean valid = representable(name);
+    gtk_list_item_set_selectable(item, valid);
+    gtk_list_item_set_activatable(item, valid);
+    gtk_widget_set_sensitive(line, valid);
+    g_autofree char *full = g_build_filename(gtk_editable_get_text(GTK_EDITABLE(p->path)),
+                                              display, NULL);
+    gtk_widget_set_tooltip_text(line, valid ? full : "Use the CLI to select this byte-exact path.");
+}
+
+/* Single click selects, double click or Enter descends. Confirming with no
+ * selection uses the typed location, including an empty directory. */
+static void choose_item(struct picker *p, guint position, gboolean confirm)
+{
+    GtkSelectionModel *rows = gtk_list_view_get_model(GTK_LIST_VIEW(p->list));
+    if (position != GTK_INVALID_LIST_POSITION && rows) {
+        g_autoptr(GFileInfo) info = g_list_model_get_item(G_LIST_MODEL(rows), position);
+        if (!info || !representable(g_file_info_get_name(info)))
+            return;
+        g_autofree char *path = g_build_filename(gtk_editable_get_text(GTK_EDITABLE(p->path)),
+                                                 g_file_info_get_name(info), NULL);
+        confirm |= g_file_info_get_file_type(info) == G_FILE_TYPE_REGULAR;
+        gtk_editable_set_text(GTK_EDITABLE(p->path), path);
     }
-    if (n)
-        caption(bar, "sub", "%u–%u of %u folders", p->offset + 1, end, n);
-    else
-        caption(bar, "sub", "No subfolders.");
-    if (end < n) {
-        GtkWidget *next = action(bar, "Next", "link", G_CALLBACK(paginate), p);
-        g_object_set_data(G_OBJECT(next), "offset", GUINT_TO_POINTER(end));
-    }
-    const char *path = gtk_editable_get_text(GTK_EDITABLE(p->path));
-    for (guint i = p->offset; i < end; ++i) {
-        const char *name = g_ptr_array_index(p->dirs, i);
-        g_autofree char *shown = cc_display_path(name);
-        GtkWidget *child = action(p->list, shown, "link", G_CALLBACK(change_folder), p);
-        if (!g_utf8_validate(name, -1, NULL) || strpbrk(name, "\r\n")) {
-            gtk_widget_set_sensitive(child, FALSE);
-            gtk_widget_set_tooltip_text(child, "Use the CLI to select this byte-exact path.");
-        } else {
-            g_autofree char *full = g_build_filename(path, name, NULL);
-            gtk_widget_set_tooltip_text(child, full);
-            g_object_set_data(G_OBJECT(child), "folder-name", (gpointer)name);
-        }
-    }
+    inspect(p, confirm);
+}
+
+static void activate_item(GtkListView *list, guint index, gpointer data)
+{
+    (void)list;
+    choose_item(data, index, FALSE);
 }
 
 static void loaded(GObject *source_object, GAsyncResult *result, gpointer data)
@@ -174,18 +283,26 @@ static void loaded(GObject *source_object, GAsyncResult *result, gpointer data)
         gtk_window_destroy(GTK_WINDOW(p->window));
         return;
     }
-    p->dirs = g_steal_pointer(&dirs);
-    p->offset = 0;
-    gtk_label_set_text(GTK_LABEL(p->status), "Hidden folders included. Links are omitted.");
+    PickerModel *model = g_object_new(picker_model_get_type(), NULL);
+    model->names = g_steal_pointer(&dirs);
+    guint count = model->names->len;
+    g_autoptr(GtkSingleSelection) selection = gtk_single_selection_new(NULL);
+    gtk_single_selection_set_autoselect(selection, FALSE);
+    gtk_single_selection_set_can_unselect(selection, TRUE);
+    gtk_single_selection_set_model(selection, G_LIST_MODEL(model));
+    g_object_unref(model);
+    gtk_list_view_set_model(GTK_LIST_VIEW(p->list), GTK_SELECTION_MODEL(selection));
+    g_autofree char *status = g_strdup_printf(
+        "%u %s    /    Hidden names included. Double-click a folder to open it.",
+        count, p->files ? "entries" : "folders");
+    gtk_label_set_text(GTK_LABEL(p->status), status);
     gtk_widget_set_tooltip_text(p->status, request_data->path);
-    show_folders(p);
 }
 
 static void clear_listing(struct picker *p)
 {
     stop(p);
-    clear_box(p->list);
-    g_clear_pointer(&p->dirs, g_ptr_array_unref);
+    gtk_list_view_set_model(GTK_LIST_VIEW(p->list), NULL);
 }
 
 static void inspect(struct picker *p, gboolean accept)
@@ -202,6 +319,7 @@ static void inspect(struct picker *p, gboolean accept)
     p->reading = g_cancellable_new();
     struct listing *request_data = g_new0(struct listing, 1);
     request_data->accept = accept;
+    request_data->files = p->files;
     request_data->path = g_strdup(path);
     g_weak_ref_init(&request_data->window, G_OBJECT(p->window));
     g_autoptr(GTask) task = g_task_new(NULL, p->reading, loaded, NULL);
@@ -227,7 +345,10 @@ static void enter(GtkWidget *button, gpointer data)
 static void accept_folder(GtkWidget *button, gpointer data)
 {
     (void)button;
-    inspect(data, TRUE);
+    struct picker *p = data;
+    GtkSelectionModel *rows = gtk_list_view_get_model(GTK_LIST_VIEW(p->list));
+    choose_item(p, rows ? gtk_single_selection_get_selected(GTK_SINGLE_SELECTION(rows)) :
+                          GTK_INVALID_LIST_POSITION, TRUE);
 }
 
 static void cancel_folder(GtkWidget *button, gpointer data)
@@ -255,13 +376,20 @@ static gboolean folder_key(GtkEventControllerKey *keys, guint key, guint code,
 
 void cc_show_picker(GtkWidget *entry, GCallback system_picker)
 {
+    cc_show_path_picker(entry, system_picker, NULL);
+}
+
+void cc_show_path_picker(GtkWidget *entry, GCallback system_picker, const char *initial_folder)
+{
     if (!entry || !gtk_widget_get_root(entry))
         return;
     struct picker *p = g_new0(struct picker, 1);
+    p->files = initial_folder != NULL;
     p->window = gtk_window_new();
     g_weak_ref_init(&p->destination, G_OBJECT(entry));
     g_object_set_data_full(G_OBJECT(p->window), "picker", p, dispose_picker);
-    gtk_window_set_title(GTK_WINDOW(p->window), "Choose a mounted folder");
+    gtk_window_set_title(GTK_WINDOW(p->window), p->files ? "Choose a file or folder" :
+                                                         "Choose a mounted folder");
     gtk_window_set_transient_for(GTK_WINDOW(p->window), GTK_WINDOW(gtk_widget_get_root(entry)));
     gtk_window_set_destroy_with_parent(GTK_WINDOW(p->window), TRUE);
     gtk_window_set_modal(GTK_WINDOW(p->window), TRUE);
@@ -273,10 +401,12 @@ void cc_show_picker(GtkWidget *entry, GCallback system_picker)
     gtk_widget_set_margin_top(box, 16);
     gtk_widget_set_margin_bottom(box, 16);
     gtk_window_set_child(GTK_WINDOW(p->window), box);
-    caption(box, "strong", "Choose a folder    /    No files will be written");
+    caption(box, "strong", "%s    /    No files will be written",
+            p->files ? "Choose a file or folder" : "Choose a folder");
     GtkWidget *bar = row(box, 6);
     action(bar, "Up", "border", G_CALLBACK(change_folder), p);
-    const char *current_path = gtk_editable_get_text(GTK_EDITABLE(entry));
+    const char *current_path = initial_folder ? initial_folder :
+                                              gtk_editable_get_text(GTK_EDITABLE(entry));
     p->path = input(bar, "Absolute folder path", *current_path ? current_path : g_get_home_dir());
     action(bar, "Go", "border", G_CALLBACK(enter), p);
     GtkWidget *system = action(bar, "System picker…", "border", system_picker, p->path);
@@ -285,13 +415,20 @@ void cc_show_picker(GtkWidget *entry, GCallback system_picker)
     gtk_label_set_wrap(GTK_LABEL(p->status), TRUE);
     gtk_label_set_max_width_chars(GTK_LABEL(p->status), 64);
     gtk_label_set_ellipsize(GTK_LABEL(p->status), PANGO_ELLIPSIZE_NONE);
-    p->list = column(NULL, 3);
-    scroll(box, p->list);
+    GtkListItemFactory *factory = gtk_signal_list_item_factory_new();
+    g_signal_connect(factory, "setup", G_CALLBACK(make_row), p);
+    g_signal_connect(factory, "bind", G_CALLBACK(bind_row), p);
+    p->list = gtk_list_view_new(NULL, factory);
+    cc_control_name(p->list, p->files ? "Files and folders" : "Folders");
+    g_signal_connect(p->list, "activate", G_CALLBACK(activate_item), p);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll(box, p->list)),
+                                   GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    g_object_set_data(G_OBJECT(p->window), "folder-list", p->list);
     g_signal_connect(p->path, "activate", G_CALLBACK(enter), p);
     g_signal_connect(p->path, "changed", G_CALLBACK(path_changed), p);
     GtkWidget *footer = row(box, 8);
     action(footer, "Cancel", "border", G_CALLBACK(cancel_folder), p);
-    action(footer, "Use this folder    Ctrl+Enter", "primary", G_CALLBACK(accept_folder), p);
+    action(footer, "Use selection    Ctrl+Enter", "primary", G_CALLBACK(accept_folder), p);
     GtkEventController *keys = gtk_event_controller_key_new();
     gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
     g_signal_connect(keys, "key-pressed", G_CALLBACK(folder_key), p);

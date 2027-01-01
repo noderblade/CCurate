@@ -1080,6 +1080,68 @@ static void jump_to_page(GtkEntry *entry, gpointer data)
     render(p);
 }
 
+/* Files and virtual output retain bounded reads and their direct jump
+ * commands. Wheel and touchpad movement continue across those reads without
+ * requiring a click or a page number. Only a new user event can advance. */
+static gboolean continue_folder(GtkEventControllerScroll *controller, double dx, double dy,
+                                gpointer data)
+{
+    GtkWidget *list = data;
+    GtkWidget *view = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(controller));
+    if (!dy || dx > ABS(dy) || -dx > ABS(dy) || !gtk_widget_get_mapped(list) ||
+        !gtk_widget_is_ancestor(list, view) ||
+        (gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(controller)) &
+         (GDK_SHIFT_MASK | GDK_CONTROL_MASK | GDK_ALT_MASK)))
+        return FALSE;
+    GtkAdjustment *y = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(view));
+    double pos = gtk_adjustment_get_value(y);
+    double edge = gtk_adjustment_get_upper(y) - gtk_adjustment_get_page_size(y);
+    if ((dy < 0 && pos > 0.5) || (dy > 0 && pos < edge - 0.5))
+        return FALSE;
+    GtkWidget *button = g_object_get_data(G_OBJECT(list), dy < 0 ? "scroll-back" : "scroll-on");
+    if (!button || !gtk_widget_is_sensitive(button))
+        return FALSE;
+    struct page *p = g_object_get_data(G_OBJECT(list), "scroll-owner");
+    guint serial = p->serial;
+    g_signal_emit_by_name(button, "clicked");
+    if (p->serial != serial)
+        g_object_set_data(G_OBJECT(view), "return-edge", GUINT_TO_POINTER(dy < 0 ? p->serial : 0));
+    return TRUE;
+}
+
+static gboolean previous_end(GtkWidget *list, GdkFrameClock *clock, gpointer data)
+{
+    (void)clock;
+    (void)data;
+    GtkWidget *view = gtk_widget_get_ancestor(list, GTK_TYPE_SCROLLED_WINDOW);
+    if (!view)
+        return G_SOURCE_REMOVE;
+    if (!gtk_widget_get_height(list))
+        return G_SOURCE_CONTINUE;
+    GtkAdjustment *y = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(view));
+    gtk_adjustment_set_value(y, gtk_adjustment_get_upper(y) - gtk_adjustment_get_page_size(y));
+    return G_SOURCE_REMOVE;
+}
+
+void cc_folder_scroll(struct page *p, GtkWidget *list, GtkWidget *prev, GtkWidget *next)
+{
+    GObject *view = G_OBJECT(p->scroller);
+    GtkEventController *wheel = g_object_get_data(view, "folder-wheel");
+    if (!wheel) {
+        wheel = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
+        gtk_event_controller_set_propagation_phase(wheel, GTK_PHASE_CAPTURE);
+        gtk_widget_add_controller(p->scroller, wheel);
+        g_object_set_data(view, "folder-wheel", wheel);
+    }
+    g_object_set_data(G_OBJECT(list), "scroll-owner", p);
+    g_object_set_data(G_OBJECT(list), "scroll-back", prev);
+    g_object_set_data(G_OBJECT(list), "scroll-on", next);
+    g_signal_connect_object(wheel, "scroll", G_CALLBACK(continue_folder), list, 0);
+    guint pending = GPOINTER_TO_UINT(g_object_steal_data(view, "return-edge"));
+    if (pending && pending == p->serial)
+        gtk_widget_add_tick_callback(list, previous_end, NULL, NULL);
+}
+
 static void folder_pager(struct page *p, guint64 matches, guint64 total)
 {
     GtkWidget *pager = g_object_get_data(G_OBJECT(p->header), "pager");
@@ -1134,6 +1196,7 @@ static void folder_pager(struct page *p, guint64 matches, guint64 total)
     GtkWidget *forward = action(footer, "Next", "border", G_CALLBACK(paginate), p);
     gtk_widget_set_sensitive(forward, end < matches);
     g_object_set_data(G_OBJECT(forward), "page-next", GINT_TO_POINTER(1));
+    cc_folder_scroll(p, p->table, back, forward);
     stretch(caption(footer, "small", "%" G_GUINT64_FORMAT "–%" G_GUINT64_FORMAT "    /    %s",
                     first, end, scope));
 }

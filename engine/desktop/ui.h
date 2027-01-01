@@ -238,6 +238,7 @@ void cc_reorder_page(struct page *p);
 void cc_reverse_sort(struct page *p);
 void toggle_file_date(struct page *p);
 void focus_folder_filter(struct page *p);
+void cc_folder_scroll(struct page *p, GtkWidget *list, GtkWidget *prev, GtkWidget *next);
 void open_selected(struct page *p);
 struct page *show_preview(struct desk *d, gboolean explicit_focus);
 void preview_selected(struct page *p);

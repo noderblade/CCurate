@@ -480,44 +480,77 @@ static void check_virtual_edits(struct page *plan)
     await_widget(plan, "›   Sorted", TRUE);
 }
 
-static GtkWidget *exclusion(GtkWidget *box, const char *path)
+static GtkWidget *folder_dialog(void);
+
+static GtkWidget *prepare_source(struct page *form, const char *path, const char *catalog_file,
+                                 const char *name)
 {
-    for (GtkWidget *line = gtk_widget_get_first_child(box); line;
-         line = gtk_widget_get_next_sibling(line)) {
-        GtkWidget *check = gtk_widget_get_first_child(line);
-        if (check && !g_strcmp0(g_object_get_data(G_OBJECT(check), "exclude"), path))
-            return check;
-    }
-    return NULL;
+    GtkWidget *start = await_widget(form, "Scan entire source", TRUE);
+    gtk_editable_set_text(g_object_get_data(G_OBJECT(start), "root"), path);
+    gtk_editable_set_text(g_object_get_data(G_OBJECT(start), "catalog"), catalog_file);
+    gtk_editable_set_text(g_object_get_data(G_OBJECT(start), "name"), name);
+    g_assert_true(gtk_widget_get_sensitive(start));
+    return start;
 }
 
 static void add_drive(struct desk *d, const char *path, const char *catalog_file)
 {
     struct page *form = show(d, add_source, NULL, main_group);
-    GtkWidget *review = await_widget(form, "Review exclusions", TRUE);
-    GtkWidget *tree = g_object_get_data(G_OBJECT(review), "tree");
-    GtkWidget *start = g_object_get_data(G_OBJECT(tree), "start");
-    gtk_editable_set_text(g_object_get_data(G_OBJECT(start), "root"), path);
-    gtk_editable_set_text(g_object_get_data(G_OBJECT(start), "catalog"), catalog_file);
-    gtk_editable_set_text(g_object_get_data(G_OBJECT(start), "name"), "Secondary");
-    g_assert_false(gtk_widget_get_sensitive(start));
-    g_signal_emit_by_name(review, "clicked");
-    GtkWidget *skip, *nested;
-    while (!(skip = exclusion(gtk_widget_get_first_child(tree), "skip")))
-        pump("exclusions tree");
-    GtkExpander *expander = GTK_EXPANDER(gtk_widget_get_next_sibling(skip));
-    gtk_expander_set_expanded(expander, TRUE);
-    while (!(nested = exclusion(gtk_expander_get_child(expander), "skip/nested")))
-        pump("expanded folder");
-    gtk_check_button_set_active(GTK_CHECK_BUTTON(nested), TRUE);
-    g_assert_true(gtk_check_button_get_inconsistent(GTK_CHECK_BUTTON(skip)));
-    gtk_expander_set_expanded(expander, FALSE);
-    gtk_check_button_set_active(GTK_CHECK_BUTTON(skip), TRUE);
-    gtk_check_button_set_active(GTK_CHECK_BUTTON(skip), FALSE);
-    g_assert_true(gtk_check_button_get_inconsistent(GTK_CHECK_BUTTON(skip)));
-    gtk_expander_set_expanded(expander, TRUE);
-    gtk_check_button_set_active(GTK_CHECK_BUTTON(skip), TRUE);
-    g_assert_false(gtk_widget_is_sensitive(nested));
+    GtkWidget *start = prepare_source(form, path, catalog_file, "Secondary");
+    GtkEditable *draft = g_object_get_data(G_OBJECT(start), "exclusion");
+    g_autofree char *outside = g_strconcat(path, "-other/invalid", NULL);
+    const char *invalid[] = {path, outside, "../escape", "folder/../escape"};
+    for (guint i = 0; i < G_N_ELEMENTS(invalid); ++i) {
+        gtk_editable_set_text(draft, invalid[i]);
+        click(form, "Add");
+        g_assert_nonnull(find_widget(form->content, "Enter a file or folder inside", FALSE));
+        g_assert_nonnull(find_widget(form->content, "No exclusions.", FALSE));
+    }
+    click(form, "Scan entire source");
+    g_assert_nonnull(find_widget(form->content, "Add the pending exclusion", FALSE));
+    g_assert_false(d->busy);
+    gtk_editable_set_text(draft, "");
+    click(form, "Browse paths");
+    g_autoptr(GtkWidget) dialog = folder_dialog();
+    GtkEditable *field = g_object_get_data(G_OBJECT(dialog), "folder-path");
+    g_assert_cmpstr(gtk_editable_get_text(field), ==, path);
+    g_autofree char *file = g_build_filename(path, "skip", "nested", NULL);
+    GtkListView *list = g_object_get_data(G_OBJECT(dialog), "folder-list");
+    while (!gtk_list_view_get_model(list))
+        pump("source listing");
+    GListModel *items = G_LIST_MODEL(gtk_list_view_get_model(list));
+    guint i;
+    for (i = 0; i < g_list_model_get_n_items(items); ++i) {
+        g_autoptr(GFileInfo) info = g_list_model_get_item(items, i);
+        if (!strcmp(g_file_info_get_name(info), "skip"))
+            break;
+    }
+    g_assert_cmpuint(i, <, g_list_model_get_n_items(items));
+    g_signal_emit_by_name(list, "activate", i);
+    while (!gtk_list_view_get_model(list))
+        pump("exclusion folder listing");
+    items = G_LIST_MODEL(gtk_list_view_get_model(list));
+    g_assert_cmpuint(g_list_model_get_n_items(items), ==, 1);
+    g_signal_emit_by_name(list, "activate", 0u);
+    while (gtk_widget_get_visible(dialog))
+        pump("file exclusion chooser");
+    g_assert_cmpstr(gtk_editable_get_text(draft), ==, file);
+    g_assert_nonnull(find_widget(form->content, "No exclusions.", FALSE));
+    click(form, "Add");
+    g_assert_nonnull(find_widget(form->content, "skip/nested", FALSE));
+    gtk_editable_set_text(draft, "skip/nested");
+    click(form, "Add");
+    g_assert_nonnull(find_widget(form->content, "This path is already listed.", FALSE));
+    gtk_editable_set_text(draft, "skip");
+    g_signal_emit_by_name(draft, "activate");
+    g_assert_nonnull(find_widget(form->content, "Covered by parent", FALSE));
+    g_assert_nonnull(find_widget(form->content, "Active exclusions    1", FALSE));
+    click(form, "Remove");
+    g_assert_nonnull(find_widget(form->content, "skip/nested", FALSE));
+    g_assert_null(find_widget(form->content, "Covered by parent", FALSE));
+    gtk_editable_set_text(draft, "skip");
+    click(form, "Add");
+    g_assert_false(d->busy);
     click(form, "Scan with exclusions");
 }
 
@@ -688,8 +721,19 @@ static void check_scan_exclusion(struct desk *d)
     g_assert_nonnull(open);
     g_signal_emit_by_name(open, "clicked");
     g_assert_true(current(d, d->active) == tab);
+    guint linked = d->sources->len;
+    char **previous = lookup(d, id);
     click(tab, "Incremental");
+    explorer(d);
+    GtkWidget *refreshing = find_widget(d->tree, "Refreshing", TRUE);
+    g_assert_nonnull(refreshing);
+    g_assert_cmpstr(g_object_get_data(G_OBJECT(refreshing), "id"), ==, id);
+    g_assert_true(lookup(d, id) == previous);
+    g_assert_cmpuint(d->sources->len, ==, linked);
+    g_signal_emit_by_name(refreshing, "clicked");
+    g_assert_true(current(d, d->active) == tab);
     settle();
+    g_assert_null(find_widget(d->tree, "Refreshing", TRUE));
     g_assert_cmpstr(lookup(d, id)[scan_timestamp], !=, "0");
 #ifdef G_OS_UNIX
     FILE *locked = fopen("two/refresh-test/arrival", "rb");
@@ -883,7 +927,7 @@ static void check_home_shortcuts(struct desk *d, const char *target)
     settle();
     struct page *new_source = current(d, d->active);
     g_assert_cmpint(new_source->type, ==, add_source);
-    GtkWidget *review = await_widget(new_source, "Review exclusions", TRUE);
+    GtkWidget *review = await_widget(new_source, "Scan entire source", TRUE);
     GtkEditable *root_entry = g_object_get_data(G_OBJECT(review), "root");
     g_assert_cmpstr(gtk_editable_get_text(root_entry), ==, folder);
     g_assert_cmpuint(d->sources->len, ==, 0);
@@ -900,7 +944,7 @@ static void check_preset_work(struct desk *d)
     g_hash_table_add(marked->marks, g_strdup("refresh-test/anchor"));
     marked->sort_key = -3;
     struct page *form = show(d, add_source, NULL, main_group);
-    GtkWidget *review = await_widget(form, "Review exclusions", TRUE);
+    GtkWidget *review = await_widget(form, "Scan entire source", TRUE);
     GtkEditable *root_entry = g_object_get_data(G_OBJECT(review), "root");
     gtk_editable_set_text(root_entry, "/pending");
     g_autoptr(GtkWidget) apply = g_object_ref_sink(gtk_button_new());
@@ -1605,7 +1649,9 @@ static void large_workspace(struct desk *d)
     GtkMenuButton *storage = g_object_get_data(G_OBJECT(d->window), "storage");
     g_assert_true(gtk_widget_get_visible(GTK_WIDGET(storage)));
     g_assert_cmpuint(d->project_bytes, >, 0);
-    g_assert_true(g_str_has_prefix(gtk_menu_button_get_label(storage), "Index "));
+    GtkWidget *index_size = gtk_menu_button_get_child(storage);
+    g_assert_nonnull(index_size);
+    g_assert_true(g_str_has_prefix(gtk_label_get_text(GTK_LABEL(index_size)), "Index "));
     gtk_menu_button_popup(storage);
     g_assert_nonnull(cc_menu_get_content(GTK_WIDGET(gtk_menu_button_get_popover(storage))));
     gtk_menu_button_popdown(storage);
@@ -1660,6 +1706,7 @@ static void large_workspace(struct desk *d)
 #include "statistics_ui.h"
 #include "wide_comparison.h"
 #include "manual_resume.h"
+#include "scan_meter.h"
 #include "issues_ui.h"
 #include "archive_checks.h"
 #include "../engine/desktop/order_watch.h"
@@ -1739,6 +1786,7 @@ static void check_utility_undo(struct desk *d)
 #include "toolbar_ui.h"
 #include "appearance_ui.h"
 #include "shortcuts_ui.h"
+#include "folder_scroll.h"
 
 static void check_appearance_open(struct desk *d)
 {
@@ -1890,6 +1938,11 @@ static gboolean exercise(gpointer data)
         gtk_window_destroy(GTK_WINDOW(d->window));
         return G_SOURCE_REMOVE;
     }
+    if (g_getenv("CC_TEST_BROWSE_FOLDERS")) {
+        check_folder_scroll(d);
+        gtk_window_destroy(GTK_WINDOW(d->window));
+        return G_SOURCE_REMOVE;
+    }
     if (g_getenv("CC_TEST_ISSUES")) {
         check_plan_issues(d);
         gtk_window_destroy(GTK_WINDOW(d->window));
@@ -1923,6 +1976,8 @@ static gboolean exercise(gpointer data)
     add_drive(d, b, index_path);
     struct page *live_scan = current(d, main_group);
     g_assert_cmpint(live_scan->type, ==, scan);
+    g_assert_nonnull(find_widget(live_scan->job_label, "Scanned / total", FALSE));
+    check_scan_meter();
     g_assert_true(gtk_widget_get_sensitive(live_scan->stop));
     g_assert_false(gtk_widget_get_sensitive(advisory->stop));
     /* Deliver an out-of-scope callback anyway. The running job must survive. */
@@ -2267,6 +2322,11 @@ static gboolean exercise(gpointer data)
 int main(int argc, char **argv)
 {
     g_assert_cmpint(argc, ==, 2);
+    if (!strcmp(argv[1], "--scan-meter")) {
+        gtk_init();
+        check_scan_meter();
+        return 0;
+    }
     started = g_get_monotonic_time();
     const char *limit = g_getenv("CC_DESKTOP_TIMEOUT");
     gint64 seconds = 255;

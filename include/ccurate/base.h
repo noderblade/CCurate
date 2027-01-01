@@ -202,6 +202,22 @@ static inline unsigned cc_scan_interval(unsigned ms)
     return ms >= CC_SCAN_MIN_MS && ms <= CC_SCAN_MAX_MS ? ms : CC_SCAN_DEFAULT_MS;
 }
 
+/* Optional live scanner observations. A path is borrowed only for the
+ * callback. Empty regular files count, links and other entries do not.
+ * Discovery is never evidence for publication or digest reuse. */
+enum cc_scan_phase {
+    CC_SCAN_IDLE, CC_SCAN_DISCOVER, CC_SCAN_LIST, CC_SCAN_READ, CC_SCAN_FILE,
+    CC_SCAN_REUSED, CC_SCAN_PENDING, CC_SCAN_VERIFY
+};
+struct cc_scan_progress {
+    enum cc_scan_phase phase;
+    const char *path;
+    bool total_known;
+    uint64_t discovered, completed, size, bytes_read;
+    uint64_t unverified, reused, retries, metadata_partial;
+    double seconds, bytes_per_second, file_eta;
+};
+
 struct cc_job {
     bool history_unavailable; /* Output for execute, independent of archive success. */
     struct cc_verification *verification; /* Filled only on a complete check. */
@@ -229,6 +245,7 @@ struct cc_job {
     const char *expected;
     atomic_int *cancel;
     cc_progress_fn progress;
+    void (*scan_progress)(void *context, const struct cc_scan_progress *sample);
     unsigned scan_progress_ms; /* Snapshot per job, zero selects the default. */
     void *context;
     void (*visible_sources)(void *context, const struct cc_row_sources *row);

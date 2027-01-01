@@ -828,6 +828,10 @@ static void preference_editors(struct page *p)
     cc_toolbar_editor(toolbar, p);
     GtkWidget *shortcuts =
         preference_page(form, "shortcuts-page", "Shortcuts", "input-keyboard-symbolic");
+    /* The list owns vertical scrolling. Let its box fill the tab instead
+     * of stopping at the controls' minimum height. */
+    gtk_widget_set_valign(shortcuts, GTK_ALIGN_FILL);
+    gtk_widget_set_vexpand(shortcuts, TRUE);
     g_object_set_data(form, "shortcuts", cc_shortcuts_editor(shortcuts, p));
     GtkWidget *editor =
         preference_page(form, "colors-page", "Theme editor", "preferences-color-symbolic");

@@ -1252,6 +1252,7 @@ static void explorer(struct desk *d)
     stretch(caption(line, "small", "⌄   SOURCES    %u", d->sources->len));
     cc_statistics_units(d, line);
     link_view(line, d, add_source, NULL, "＋", "link");
+    cc_scan_rows(d);
     for (guint i = 0; i < d->sources->len; i++) {
         char **s = g_ptr_array_index(d->sources, i);
         GtkWidget *expander = put(box, gtk_expander_new(NULL), NULL);
@@ -1285,6 +1286,7 @@ static void explorer(struct desk *d)
                                   g_hash_table_contains(d->expanded, s[uuid]));
         g_object_set_data_full(G_OBJECT(expander), "source-id", g_strdup(s[uuid]), g_free);
         g_signal_connect(expander, "notify::expanded", G_CALLBACK(expand_source), d);
+        cc_attach_refresh(d, s[uuid], expander);
         if (missing) {
             link_view(details, d, scan, s[uuid], "   Locate catalog…", "gold");
             link_view(details, d, source_details, s[uuid], "   Source details", NULL);
@@ -1327,6 +1329,23 @@ static void open_attention(GtkWidget *button, gpointer data)
     const char *id = g_object_get_data(G_OBJECT(button), "id");
     gtk_popover_popdown(GTK_POPOVER(gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER)));
     show(data, scan, id, main_group);
+}
+
+/* Allow the text in the two status menus to contract like the other
+ * labels. Keep the complete value on the control for keyboard and AT use. */
+static void status_amount(GtkMenuButton *button, const char *text, const char *description)
+{
+    GtkWidget *value = gtk_menu_button_get_child(button);
+    if (!value) {
+        value = caption(NULL, NULL, "%s", "");
+        gtk_label_set_single_line_mode(GTK_LABEL(value), TRUE);
+        gtk_menu_button_set_child(button, value);
+        gtk_menu_button_set_always_show_arrow(button, TRUE);
+    }
+    gtk_label_set_text(GTK_LABEL(value), text);
+    g_autofree char *full = g_strdup_printf("%s    /    %s", text, description);
+    gtk_widget_set_tooltip_text(GTK_WIDGET(button), full);
+    cc_control_name(GTK_WIDGET(button), full);
 }
 
 static void source_attention(struct desk *d)
@@ -1380,7 +1399,7 @@ static void source_attention(struct desk *d)
     cc_menu_content(popover, box);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(button), popover);
     g_autofree char *title = g_strdup_printf("Attention    %u", count);
-    gtk_menu_button_set_label(GTK_MENU_BUTTON(button), title);
+    status_amount(GTK_MENU_BUTTON(button), title, "Sources needing attention");
     gtk_widget_set_visible(button, count > 0);
 }
 
@@ -1446,7 +1465,7 @@ static void storage_totals(struct desk *d)
     GtkMenuButton *button = g_object_get_data(G_OBJECT(d->window), "storage");
     g_autofree char *amount = g_format_size_full(total, G_FORMAT_SIZE_IEC_UNITS);
     g_autofree char *text = g_strdup_printf("Index %s%s", amount, missing ? " + unknown" : "");
-    gtk_menu_button_set_label(button, text);
+    status_amount(button, text, "Project and catalog sizes    Ctrl+Alt+I");
     if (gtk_widget_get_visible(GTK_WIDGET(gtk_menu_button_get_popover(button)))) {
         storage_menu(GTK_WIDGET(gtk_menu_button_get_popover(button)), d);
     }
@@ -1665,6 +1684,7 @@ void reset_tabs(struct desk *d)
     if (d->busy)
         return;
     d->generation++;
+    cc_clear_scan_rows(d);
     g_object_set_data(G_OBJECT(d->window), "advance-position", NULL);
     gtk_widget_set_visible(d->workspace, FALSE);
     d->snapshot[0] = 0;
@@ -3711,8 +3731,7 @@ static GtkWidget *context_help(struct desk *d)
     return box;
 }
 
-/* The status strip can scroll its buttons outside the monitor at large
- * scales. A help page uses the window allocation without a popup anchor. */
+/* Help uses the window allocation without depending on a popup anchor. */
 static void help_closed(GtkWidget *button, gpointer data)
 {
     (void)button;
@@ -4559,7 +4578,8 @@ static void activate(GtkApplication *app, gpointer data)
     }
     gtk_paned_set_resize_start_child(GTK_PANED(d->panes[0]), FALSE);
     stretch(put(d->workspace, d->panes[0], NULL));
-    GtkWidget *bar = command_strip(d->body, 14);
+    /* A status message must never widen the window or create a scrollbar. */
+    GtkWidget *bar = stretch(row(d->body, 8));
     gtk_widget_add_css_class(bar, "status");
     d->project_title = caption(bar, "brandbar", "CCURATE");
     gtk_label_set_max_width_chars(GTK_LABEL(d->project_title), 24);
@@ -4573,6 +4593,11 @@ static void activate(GtkApplication *app, gpointer data)
     gtk_widget_set_visible(attention, FALSE);
     d->destination_hint = caption(bar, "gold", "F5   →   /");
     gtk_label_set_max_width_chars(GTK_LABEL(d->destination_hint), 36);
+    GtkWidget *labels[] = {d->project_title, owner, d->status, d->destination_hint};
+    for (guint i = 0; i < G_N_ELEMENTS(labels); ++i) {
+        gtk_label_set_single_line_mode(GTK_LABEL(labels[i]), TRUE);
+        gtk_label_set_ellipsize(GTK_LABEL(labels[i]), PANGO_ELLIPSIZE_END);
+    }
     d->help_button = action(bar, "F1   Help", "small", G_CALLBACK(show_help), d);
     GtkWidget *storage = put(bar, gtk_menu_button_new(), "small");
     g_object_set_data(G_OBJECT(win), "storage", storage);

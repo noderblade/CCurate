@@ -349,6 +349,87 @@ static void test_listing_progress(void)
     check(!unlink("disk/excluded") && !rmdir("disk") && !unlink("source.ccs"));
 }
 
+struct scan_observations {
+    uint64_t expected;
+    bool started, counted, reading, eta, done, cancel, grow;
+};
+
+static void observe_scan(void *context, const struct cc_scan_progress *sample)
+{
+    struct scan_observations *state = context;
+    check(!sample->path || !strstr(sample->path, "omitted"));
+    check(!sample->total_known || sample->completed <= sample->discovered);
+    if (sample->phase == CC_SCAN_DISCOVER) {
+        check(!sample->total_known && !sample->completed);
+        state->started = true;
+        if (state->cancel)
+            cc_cancelled = 1;
+    } else if (sample->phase == CC_SCAN_LIST) {
+        if (!state->counted) {
+            check(state->started && sample->total_known && sample->discovered == state->expected);
+            state->counted = true;
+            if (state->grow) {
+                write_file("disk/n/late", "late");
+                ++state->expected;
+            }
+        }
+    } else if (sample->phase == CC_SCAN_READ) {
+        if (state->grow) {
+            check(!sample->total_known && !strcmp(sample->path, "n/late"));
+            state->reading = true;
+            return;
+        }
+        check(state->counted && sample->total_known && sample->bytes_read <= sample->size);
+        if (!state->reading) {
+            check(!sample->completed && !strcmp(sample->path, "a%\t") && sample->size == 2097152);
+            state->reading = true;
+            /* Give the first chunk a deterministic, measurable interval. */
+            struct timespec delay = {.tv_sec = 1, .tv_nsec = 10000000};
+            check(!nanosleep(&delay, NULL));
+        } else if (sample->bytes_read && sample->bytes_read < sample->size) {
+            check(sample->bytes_per_second > 0 && sample->file_eta > 0);
+            state->eta = true;
+        }
+    } else if (sample->phase == CC_SCAN_VERIFY) {
+        check(state->counted && sample->total_known && sample->completed == state->expected &&
+              sample->discovered == sample->completed && sample->unverified == 0);
+        state->done = true;
+    }
+}
+
+static void test_scan_progress(void)
+{
+    check(!mkdir("disk", 0700) && !mkdir("disk/n", 0700) && !mkdir("disk/omitted", 0700));
+    write_file("disk/omitted/ignore", "excluded");
+    write_file("disk/n/empty", "");
+    check(!symlink("n/empty", "disk/link") && !mkfifo("disk/pipe", 0600));
+    int fd = open("disk/a%\t", O_CREAT | O_WRONLY, 0600);
+    check(fd >= 0 && !ftruncate(fd, 2097152) && !close(fd));
+    const char *excluded[] = {"omitted"};
+    struct scan_observations state = {.expected = 2, .cancel = true};
+    struct cc_job job = {.scan_progress = observe_scan, .context = &state};
+    cc_active_job = &job;
+    check(cc_scan("source.ccs", "disk", NULL, NULL, excluded, 1, true, &problem) < 0);
+    check(state.started && !state.done && access("source.ccs", F_OK));
+    cc_cancelled = 0;
+    state = (struct scan_observations){.expected = 2};
+    check(!cc_scan("source.ccs", "disk", NULL, NULL, excluded, 1, true, &problem));
+    check(state.eta && state.done);
+    check(!unlink("source.ccs") && !unlink("disk/a%\t") && !unlink("disk/n/empty"));
+    state = (struct scan_observations){0};
+    check(!cc_scan("source.ccs", "disk", NULL, NULL, excluded, 1, true, &problem));
+    check(state.done && !state.reading);
+    /* A nested directory can change after the initial count but before
+     * the scanner has observed it. Don't present an impossible ratio. */
+    check(!unlink("source.ccs"));
+    state = (struct scan_observations){.grow = true};
+    check(!cc_scan("source.ccs", "disk", NULL, NULL, excluded, 1, true, &problem));
+    check(state.done && state.reading && !unlink("disk/n/late"));
+    cc_active_job = NULL;
+    check(!unlink("disk/link") && !unlink("disk/pipe") && !unlink("disk/omitted/ignore") &&
+          !rmdir("disk/n") && !rmdir("disk/omitted") && !rmdir("disk") && !unlink("source.ccs"));
+}
+
 static void test_unstable_retry(void)
 {
     check(!mkdir("disk", 0700));
@@ -637,6 +718,7 @@ int main(int argc, char **argv)
     test_lifecycle();
     test_publication_guard();
     test_listing_progress();
+    test_scan_progress();
     test_unstable_retry();
     test_correction();
     test_name_boundaries();

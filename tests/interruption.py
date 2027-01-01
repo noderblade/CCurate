@@ -57,6 +57,20 @@ ssize_t __wrap_read(int fd, void *data, size_t count)
     return __real_read(fd, data, count);
 }
 
+/* Fortified glibc builds may emit __read_chk at -O1 with sanitizers.
+ * Preserve its bounds checking for every read outside the injected fault. */
+#ifdef __GLIBC__
+ssize_t __real___read_chk(int, void *, size_t, size_t);
+ssize_t __wrap___read_chk(int fd, void *data, size_t count, size_t capacity)
+{
+    if (fd == donor_fd && fd >= 0) {
+        errno = EIO;
+        return -1;
+    }
+    return __real___read_chk(fd, data, count, capacity);
+}
+#endif
+
 int __real_cc_stream(int, int, const struct cc_entry *, bool *, struct cc_error *);
 int __wrap_cc_stream(int src, int dst, const struct cc_entry *entry, bool *changed,
                      struct cc_error *error)
@@ -227,7 +241,7 @@ def wrapped_cli():
                                 'none', str(out / 'engine/cli/main.o'), str(out / 'libccurate.a'),
                                 '-Wl,--wrap=cc_verify_observation', '-Wl,--wrap=cc_verify_fd',
                                 '-Wl,--wrap=cc_discard', '-Wl,--wrap=cc_sync', '-Wl,--wrap=cc_stream',
-                                '-Wl,--wrap=cc_root_observe',
+                                '-Wl,--wrap=cc_root_observe', '-Wl,--wrap=__read_chk',
                                 '-Wl,--wrap=fgetxattr', '-Wl,--wrap=flistxattr', '-Wl,--wrap=readdir64',
                                 '-Wl,--wrap=linkat', '-Wl,--wrap=read', '-Wl,--wrap=fchmod', '-lcrypto', '-lzstd',
                                 '-lm', '-pthread', '-o', 'interrupt']

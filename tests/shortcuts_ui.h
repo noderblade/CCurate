@@ -68,6 +68,43 @@ static void check_shortcuts(struct desk *d)
     GtkWidget *box = g_object_get_data(form, "shortcuts-page");
     GtkEditable *filter = g_object_get_data(form, "shortcuts");
     g_assert_true(gtk_widget_get_mapped(box));
+    GtkWidget *list_frame = g_object_get_data(G_OBJECT(box), "shortcut-frame");
+    g_assert_true(gtk_widget_get_vexpand(list_frame));
+    g_assert_cmpint(gtk_widget_get_valign(box), ==, GTK_ALIGN_FILL);
+    GtkWidget *bar = gtk_widget_get_parent(d->status);
+    g_assert_true(gtk_widget_get_parent(bar) == d->body);
+    g_assert_true(gtk_label_get_single_line_mode(GTK_LABEL(d->status)));
+    g_assert_cmpint(gtk_label_get_ellipsize(GTK_LABEL(d->status)), ==, PANGO_ELLIPSIZE_END);
+    if (g_getenv("CC_TEST_RESIZE")) {
+        if (d->maximized < 0)
+            maximize_group(d);
+        int heights[] = {620, 960, 620};
+        int previous = 0;
+        for (guint i = 0; i < G_N_ELEMENTS(heights); ++i) {
+            gtk_window_set_default_size(GTK_WINDOW(d->window), 1350, heights[i]);
+            gint64 end = g_get_monotonic_time() + 350000;
+            while (g_get_monotonic_time() < end)
+                pump("settings allocation");
+            int height = gtk_widget_get_height(list_frame);
+            g_print("Window %d, shortcuts %d, status %d\n", gtk_widget_get_height(d->window),
+                    height, gtk_widget_get_height(bar));
+            if (i == 1)
+                g_assert_cmpint(height, >, previous + 150);
+            if (i == 2)
+                g_assert_cmpint(height, <, previous - 150);
+            previous = height;
+        }
+        int before = gtk_widget_get_height(bar);
+        g_autofree char *long_text = g_strnfill(4096, 'z');
+        message(d, long_text);
+        gint64 end = g_get_monotonic_time() + 150000;
+        while (g_get_monotonic_time() < end)
+            pump("long status");
+        g_assert_cmpint(gtk_widget_get_height(bar), ==, before);
+        g_assert_cmpint(gtk_widget_get_width(bar), <=, gtk_widget_get_width(d->window));
+        g_assert_true(pango_layout_is_ellipsized(gtk_label_get_layout(GTK_LABEL(d->status))));
+        g_assert_cmpstr(gtk_widget_get_tooltip_text(d->status), ==, long_text);
+    }
     gtk_editable_set_text(filter, "keyboard and safety");
     shortcut_press(d, box, GDK_KEY_Escape, 0);
     g_assert_true(current(d, d->active) == p);

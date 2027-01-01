@@ -59,15 +59,50 @@ void cc_focus_folders(GtkWidget *children, const char *path)
     }
 }
 
+/* Catalog reads stay bounded. The marker requests the next batch as it
+ * approaches the viewport. A collapsed or detached branch owns no callbacks. */
+static gboolean near_branch_end(GtkWidget *marker, GdkFrameClock *clock, gpointer data)
+{
+    (void)clock;
+    (void)data;
+    g_object_set_data(G_OBJECT(marker), "checking", NULL);
+    GtkWidget *view = gtk_widget_get_ancestor(marker, GTK_TYPE_SCROLLED_WINDOW);
+    GtkWidget *owner = gtk_widget_get_ancestor(marker, GTK_TYPE_EXPANDER);
+    struct page *p = owner ? g_object_get_data(G_OBJECT(owner), "folder-branch") : NULL;
+    graphene_rect_t area;
+    if (!p || !view || !gtk_widget_get_mapped(marker))
+        return G_SOURCE_REMOVE;
+    if (!gtk_widget_get_height(marker)) {
+        g_object_set_data(G_OBJECT(marker), "checking", GINT_TO_POINTER(1));
+        return G_SOURCE_CONTINUE;
+    }
+    GtkAdjustment *vertical = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(view));
+    double start = gtk_adjustment_get_value(vertical);
+    if (gtk_widget_compute_bounds(marker, p->desk->tree, &area) &&
+        area.origin.y < start + gtk_adjustment_get_page_size(vertical) + 160 &&
+        area.origin.y > start - 160)
+        list_branch(NULL, p);
+    return G_SOURCE_REMOVE;
+}
+
+static void check_end(GtkWidget *marker)
+{
+    if (!g_object_get_data(G_OBJECT(marker), "checking")) {
+        g_object_set_data(G_OBJECT(marker), "checking", GINT_TO_POINTER(1));
+        gtk_widget_add_tick_callback(marker, near_branch_end, NULL, NULL);
+    }
+}
+
 static void loaded(struct desk *d, struct page *p, char **lines, const char *error)
 {
-    clear_box(p->content);
+    GtkWidget *last = gtk_widget_get_last_child(p->content);
+    if (last && !g_object_get_data(G_OBJECT(last), "folder-branch"))
+        gtk_box_remove(GTK_BOX(p->content), last);
     if (error) {
         caption(p->content, "gold", "%s", error);
         action(p->content, "Retry", "link", G_CALLBACK(list_branch), p);
         return;
     }
-    guint count = 0;
     gboolean more = FALSE;
     for (char **line = lines; *line; ++line) {
         g_auto(GStrv) entry = fields(*line, 2);
@@ -82,7 +117,6 @@ static void loaded(struct desk *d, struct page *p, char **lines, const char *err
         if (strcmp(entry[0], "folder")) {
             continue;
         }
-        ++count;
         GtkWidget *child = add_branch(d, p->content, p->id, entry[1], p->publication);
         GtkWidget *item = row(NULL, 1);
         gtk_expander_set_label_widget(GTK_EXPANDER(child), item);
@@ -94,26 +128,27 @@ static void loaded(struct desk *d, struct page *p, char **lines, const char *err
         g_object_set_data_full(G_OBJECT(open), "folder-path", g_strdup(entry[1]), g_free);
     }
     cc_focus_folders(p->content, g_object_get_data(G_OBJECT(p->content), "focused-folder"));
-    if (!count && !more) {
-        caption(p->content, "sub", p->offset ? "No more folders" : "No subfolders");
-    }
-    GtkWidget *pager = row(p->content, 3);
+    if (!more && !gtk_widget_get_first_child(p->content))
+        caption(p->content, "sub", "No subfolders");
     if (more) {
-        action(pager, "Next folders", "border", G_CALLBACK(list_branch), p);
-    }
-    if (p->offset) {
-        GtkWidget *first = action(pager, "First page", "link", G_CALLBACK(list_branch), p);
-        g_object_set_data(G_OBJECT(first), "first", GINT_TO_POINTER(1));
+        GtkWidget *marker = caption(p->content, "sub", "More folders…");
+        GtkAdjustment *vertical = gtk_scrolled_window_get_vadjustment(
+            GTK_SCROLLED_WINDOW(d->tree_scroll));
+        g_signal_connect_object(vertical, "value-changed", G_CALLBACK(check_end), marker,
+                                G_CONNECT_SWAPPED);
+        g_signal_connect_object(vertical, "changed", G_CALLBACK(check_end), marker,
+                                G_CONNECT_SWAPPED);
+        g_signal_connect(marker, "map", G_CALLBACK(check_end), NULL);
     }
 }
 
 static void list_branch(GtkWidget *button, gpointer data)
 {
+    (void)button;
     struct page *p = data;
-    if (button && g_object_get_data(G_OBJECT(button), "first")) {
-        p->offset = 0;
-    }
-    clear_box(p->content);
+    GtkWidget *last = gtk_widget_get_last_child(p->content);
+    if (last && !g_object_get_data(G_OBJECT(last), "folder-branch"))
+        gtk_box_remove(GTK_BOX(p->content), last);
     caption(p->content, "sub", "Reading catalog…");
     g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
     request(p->desk, p, loaded, "folder-nodes", p->desk->project, p->id, p->path, start,

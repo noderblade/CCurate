@@ -74,7 +74,7 @@ Start from the reviewed branch. Define status, error, identity, byte ownership, 
 
 ### 3 · Deliver the first usable offline workflow
 
-Create a project, add a mounted root, edit the exclusion tree, scan and view progress, check the catalog, disconnect the source and reopen the project. Provide Files, Details, basic Disk Usage, activity, search, preview when available and CLI equivalents. Preserve exact names and metadata, zero-byte markers, hidden files and empty folders. Treat links, partial observations and missing coverage explicitly. Add incremental refresh, forced reads, offline exclusions and independent catalog reuse.
+Create a project, add a mounted root, optionally edit the exclusion list, scan and view progress, check the catalog, disconnect the source and reopen the project. Provide Files, Details, basic Disk Usage, activity, search, preview when available and CLI equivalents. Preserve exact names and metadata, zero-byte markers, hidden files and empty folders. Treat links, partial observations and missing coverage explicitly. Add incremental refresh, forced reads, offline exclusions and independent catalog reuse.
 
 **Evidence.** A read-only local root and a mounted share can be disconnected without losing indexed facts. A different drive at the same path does not silently replace a source. Verify the current catalog offline and try a deliberately corrupted copy. No physical target is required or touched.
 

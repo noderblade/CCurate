@@ -100,6 +100,31 @@ def contributor_case(folder, binaries):
     print('GTK 130 contributors across two pages, pinning and all three report formats passed.')
 
 
+def browsing_case(folder, binaries):
+    source = folder / 'source'
+    source.mkdir()
+    env = dict(os.environ, XDG_CONFIG_HOME=str(folder / 'config'), GTK_A11Y='none',
+               XDG_STATE_HOME=str(folder / 'state'), G_DEBUG='fatal-criticals',
+               GSK_RENDERER='cairo', CC_TEST_BROWSE_FOLDERS='1')
+
+    def command(*args):
+        return subprocess.check_output((binaries / 'ccurate', *args), cwd=folder, env=env,
+                                       text=True, timeout=30).strip()
+
+    for i in range(230):
+        (source / f'child-{i:03d}').mkdir()
+        (source / f'item-{i:03d}').write_text(str(i))
+    project = folder / 'folders.ccp'
+    command('init', project, 'Browsing')
+    uid = command('scan', project, folder / 'folders.cci', source, 'Folders', '')
+    command('add', project, uid, *(f'item-{i:03d}' for i in range(230) for _ in range(2)))
+    before = command('plan', project)
+    source.rename(folder / 'unplugged')
+    subprocess.run((binaries / 'desktop-jobs', project), cwd=folder, check=True,
+                   env=env, timeout=desktop_timeout(60))
+    assert before == command('plan', project)
+
+
 def issue_case(folder, binaries):
     from shutil import copy2
 
@@ -419,10 +444,15 @@ def workspace_case(folder, binaries, scratch):
 
 if __name__ == '__main__':
     if '--workspace-only' not in sys.argv:
+        subprocess.run((Path(sys.argv[1]).resolve() / 'desktop-jobs', '--scan-meter'),
+                       env=dict(os.environ, G_DEBUG='fatal-criticals', GTK_A11Y='none',
+                                GSK_RENDERER='cairo'), check=True, timeout=30)
         with tempfile.TemporaryDirectory(prefix='ccurate-manual-') as tmp:
             manual_scope_case(Path(tmp), Path(sys.argv[1]).resolve())
         with tempfile.TemporaryDirectory(prefix='ccurate-contributors-') as tmp:
             contributor_case(Path(tmp), Path(sys.argv[1]).resolve())
+        with tempfile.TemporaryDirectory(prefix='ccurate-folders-') as tmp:
+            browsing_case(Path(tmp), Path(sys.argv[1]).resolve())
         with tempfile.TemporaryDirectory(prefix='ccurate-issues-') as tmp:
             issue_case(Path(tmp), Path(sys.argv[1]).resolve())
         with tempfile.TemporaryDirectory(prefix='ccurate-gtk-') as tmp:

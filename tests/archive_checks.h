@@ -17,6 +17,10 @@ static void check_folder_picker(struct page *queue, const char *target_path)
     g_autofree char *group = g_strconcat(target_path, "-picker", NULL);
     g_autofree char *hidden = g_build_filename(group, ".hidden", NULL);
     g_assert_cmpint(g_mkdir_with_parents(hidden, 0700), ==, 0);
+    for (guint i = 0; i < 310; ++i) {
+        g_autofree char *folder = g_strdup_printf("%s/child-%03u", group, i);
+        g_assert_cmpint(g_mkdir(folder, 0700), ==, 0);
+    }
     cc_browse_folder(queue->entry);
     g_autoptr(GtkWidget) dialog = folder_dialog();
     GtkEditable *field = g_object_get_data(G_OBJECT(dialog), "folder-path");
@@ -25,10 +29,21 @@ static void check_folder_picker(struct page *queue, const char *target_path)
     g_assert_nonnull(find_widget(dialog, "Enter an absolute path", FALSE));
     gtk_editable_set_text(field, group);
     g_signal_emit_by_name(field, "activate");
-    GtkWidget *child;
-    while (!(child = find_widget(dialog, ".hidden", TRUE)))
-        pump("hidden folder");
-    g_signal_emit_by_name(child, "clicked");
+    GtkListView *list = g_object_get_data(G_OBJECT(dialog), "folder-list");
+    while (!gtk_list_view_get_model(list))
+        pump("folder listing");
+    GListModel *model = G_LIST_MODEL(gtk_list_view_get_model(list));
+    g_assert_cmpuint(g_list_model_get_n_items(model), ==, 311);
+    g_assert_null(find_widget(dialog, "Next", TRUE));
+    g_autoptr(GFileInfo) last = g_list_model_get_item(model, 310);
+    g_assert_cmpstr(g_file_info_get_name(last), ==, "child-309");
+    gtk_selection_model_select_item(GTK_SELECTION_MODEL(model), 310, TRUE);
+#if GTK_CHECK_VERSION(4, 12, 0)
+    gtk_list_view_scroll_to(list, 310, GTK_LIST_SCROLL_FOCUS, NULL);
+    while (!find_widget(dialog, "child-309", FALSE))
+        pump("scroll to last folder");
+#endif
+    g_signal_emit_by_name(list, "activate", 0u);
     g_assert_cmpstr(gtk_editable_get_text(field), ==, hidden);
     g_assert_cmpstr(gtk_editable_get_text(entry), ==, target_path);
     gboolean handled = FALSE;

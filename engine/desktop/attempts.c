@@ -216,6 +216,19 @@ static void reopen(GtkWidget *button, gpointer data)
     render(form);
 }
 
+/* Borrowed only after the worker has finished updating its notice. */
+GKeyFile *cc_attempt_record(struct cc_attempt *attempt)
+{
+    return attempt ? attempt->fields : NULL;
+}
+
+void cc_review_attempt(struct desk *d, GtkWidget *buttons, GKeyFile *record)
+{
+    GtkWidget *review = action(buttons, "Review scan setup", "link", G_CALLBACK(reopen), d);
+    g_object_set_data_full(G_OBJECT(review), "record", g_key_file_ref(record),
+                           (GDestroyNotify)g_key_file_unref);
+}
+
 static void dismiss(GtkWidget *button, gpointer data)
 {
     GtkWidget *card = data;
@@ -261,9 +274,7 @@ static void historical(struct page *p, GtkWidget *box, const char *file, GKeyFil
     stretch(caption(buttons, "strong", "%s    /    %s    /    %s", date, action_name,
                     *status ? status : "No completion recorded"));
     if (type == add_source) {
-        GtkWidget *review = action(buttons, "Review scan setup", "link", G_CALLBACK(reopen), d);
-        g_object_set_data_full(G_OBJECT(review), "record", g_key_file_ref(key),
-                               (GDestroyNotify)g_key_file_unref);
+        cc_review_attempt(d, buttons, key);
     } else if (type == scan) {
         if (lookup(d, id)) {
             link_view(buttons, d, scan, id, "Review source", "link");

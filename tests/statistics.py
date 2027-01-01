@@ -3,6 +3,7 @@ import fcntl
 import hashlib
 import os
 from pathlib import Path
+import sys
 import tempfile
 from urllib.parse import unquote_to_bytes
 
@@ -235,7 +236,9 @@ with tempfile.TemporaryDirectory() as temp:
     run('init', 'p', 'Full contributor sets')
     for folder in ('a/other', 'b', 'c'):
         Path(folder).mkdir(parents=True)
-    names = {f'name-{i}'.encode() for i in range(129)} | {b'tab\t%\xff<bad>'}
+    # APFS rejects invalid UTF-8 before the catalog can observe the name.
+    suffix = '磁'.encode() if sys.platform == 'darwin' else b'\xff'
+    names = {f'name-{i}'.encode() for i in range(129)} | {b'tab\t%' + suffix + b'<bad>'}
     extra_paths = {b'other/name-1', b'other/known'}
     for name in names | extra_paths | {b'same'}:
         with open(b'a/' + name, 'wb') as file:

@@ -31,7 +31,7 @@ The keys shown below describe the built-in layout or, in the historical appendix
 |---|---|
 | File → New project, Open project, Save workspace | Keep the current project open while filling in the form. Save the active workspace before a switch. Preserve notes, linked catalogs, decisions, comparison selections, virtual output, approvals and work in progress. File sorting keeps `Ctrl+S` while a file list has focus. |
 | File → Close project → Save and close | Return to Home after saving. Offer **Reopen project** there. Closing only the File tab with `Ctrl+W` leaves the project open. |
-| Explorer → Sources → Add source | Choose the mounted root, name, comment, catalog file and exclusions. Start scan opens the new source's own Scan tab. Adding another source leaves the first tab and task intact. |
+| Explorer → Sources → Add source | Choose the mounted root, name and catalog file. The comment and exclusion list are optional. **Scan entire source** or **Scan with exclusions** opens the new source's own Scan tab. Adding another source leaves the first tab and task intact. |
 | Explorer → Sources → Add source → Open catalog | Attach a saved catalog and open its Scan tab with the last result. No scan starts. Reopening the same catalog focuses its entry without increasing the source count. |
 | Explorer → Source → Scan → Locate source | Choose the mounted folder, inspect available and conflicting root evidence, then confirm the binding. **Disconnect** clears the association. See [root matching](Refresh.md#reconnect-a-mounted-source). |
 | Explorer → Source → Scan → Locate catalog | Follow a moved catalog after checking its UUID. This action is independent of the source mount. |
@@ -257,8 +257,8 @@ The [Appearance tab](Workspace.md#appearance) previews changes across the worksp
 
 | ID | Place | Interaction and expected result |
 |---|---|---|
-| AUX-01 | Home and folder chooser | `Alt+S` browses for a source. `Alt+D` browses for an archive or a target at the appropriate step. Show hidden folders, full paths and correction messages. `Ctrl+Enter` accepts the current choice. It never authorizes copying by itself. |
-| AUX-02 | Sources → Scan scope | Expand a folder and include or exclude paths by mouse or keyboard. Distinguish mixed, inherited and explicit choices. Show the impact on linked projects before a shared catalog refresh or exclusion. Restoring coverage requires a scan. |
+| AUX-01 | Home and folder chooser | `Alt+S` browses for a source. `Alt+D` browses for an archive or a target at the appropriate step. Scroll one continuous list with hidden folders, full paths and correction messages. The exclusions chooser also accepts files. `Ctrl+Enter` accepts the current choice. It never authorizes copying by itself. |
+| AUX-02 | Sources → Scan scope | Enter or browse to a path. Add or remove an exclusion by mouse or keyboard. Show paths already covered by a listed parent. Show the impact on linked projects before a shared catalog refresh or exclusion. Restoring coverage requires a scan. |
 | AUX-03 | Compare → Sources | Checking a source changes only the comparison scope. Opening a source changes only what is being browsed. Open a graph line, matrix value or group to inspect contributing files and return without losing scope. |
 | AUX-04 | File lists | Click to focus. Ctrl-click toggles a mark. `Insert` toggles and advances when possible. Mark all matching results through the explicit selection control. Show marked, hidden and total counts. Include hidden marks only by explicit choice. |
 | AUX-05 | File navigation | Up, Down, Page Up and Page Down navigate through page boundaries. Home and End reach the first and last entries. Right enters a folder. Left or the parent row returns to its parent. Double-click opens a folder or launches an available regular file. |

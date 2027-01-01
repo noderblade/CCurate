@@ -53,6 +53,16 @@ Use **Add another source** while a new catalog is being built. Each Scan tab own
 
 A failed desktop request can leave a local notice under the project's activity log directory. The private file records the requested operation, subject, start time, any sampled progress and the terminal error when available. It cannot certify completion or identify why an unobserved interruption occurred. Review **Past attempts** in Activity before retrying. An interrupted initial scan can reopen its original settings as a separate draft. Check the exclusions again. If a checked catalog already exists, use **Open catalog without scanning**. Dismissing a notice removes only that local notice.
 
+### Follow a scan in Sources
+
+Starting a scan immediately adds a row under **Sources** in Project Explorer. Each row has its own source name, root and live progress. Select the name to return to the running scan. Closing the Scan tab leaves the job running. **Copy jobs** can also reopen it.
+
+The source count, Files, comparisons and reports use registered catalogs. A new scan stays separate until the verified catalog is published and the project reloads its UUID. A successful scan updates any open Scan tab in place. Closed tabs stay closed.
+
+For an existing source, a refresh or retry shows its progress directly under the original source name, even when collapsed. Select the progress line to reopen the Scan tab. The last published catalog stays linked during the refresh. A stopped or failed refresh leaves an explanation under the source until the next attempt in that project session.
+
+**Stop scan** requests a safe stop. Wait for the worker to finish before retrying. A stopped or failed row offers **Review scan setup**. **Dismiss** hides only the Explorer row. Saved recovery notices remain available in Activity.
+
 ### Resume an interrupted first scan
 
 In **Activity → Past attempts**, choose **Review scan setup**. Recheck the original root, catalog file, name, comment and exclusions. Select **Resume interrupted scan**. The regular scan button explicitly starts fresh and replaces that catalog's checkpoint. Opening a notice, launching the program and attaching a drive never start work.
@@ -147,8 +157,12 @@ Removing a rule keeps the existing inventory and marks the expanded scope **Scan
 
 Set **Appearance → General → Scan updates (ms)** between 100 and 5000 milliseconds. The default is 250 ms. Apply the setting before starting a scan or refresh. Each job keeps its interval until it finishes. In the CLI, set `CC_SCAN_PROGRESS_MS` to an integer in the same range. Invalid values use the default. Sampling limits intermediate messages during enumeration, verification and file reads. The final traversal summary and errors are delivered independently.
 
-Directory enumeration can take time before a folder is sorted. The status line samples an included path with the label **Pending** and the number of names seen so far in that directory. The directory count includes names before filtering. The sampled path does not enter any coverage calculation. Progress messages escape control bytes, backslashes and invalid UTF-8 bytes. The view can abbreviate a very long path while the catalog preserves every original byte.
+Directory enumeration can take time before a folder is sorted. The CLI samples an included path with the label **Pending** and the number of names seen so far in that directory. The directory count includes names before filtering. The sampled path does not enter any coverage calculation. Progress messages escape control bytes, backslashes and invalid UTF-8 bytes. The view can abbreviate a very long path while the catalog preserves every original byte.
 
-During a scan the status line reports enumerated rows, observed file bytes, verified and unverified files, reused hashes, incomplete metadata reads, retries and elapsed time. Throughput measures newly hashed stable content. A large file has its own progress and throughput. An estimate appears for that file after a second of reading when its observed length still exceeds the bytes read. The full traversal has no assumed end time.
+Each POSIX desktop **Scan** tab has separate, stable fields for the current path, file size, bytes read, speed and file ETA. The path is relative to the selected root. Hover over the size or read amount for the exact byte count. File ETA uses the measured rate after one second of reading. Reused hashes do not count as new data reads.
+
+**Files discovered** counts regular files, including empty files, under the selected root or refreshed folder. Exclusions, symbolic links, special files and directories do not count. The desktop uses the first directory listing and looks ahead through nested folders without reading file contents. The normal scan independently checks every entry. During discovery **Scanned / total** and **Overall progress** leave the denominator and percentage blank. A failed lookahead also leaves the total unknown. The final traversal count replaces the discovery count if the source changes.
+
+The first progress bar tracks scanned files, including files pending verification. The second tracks reads of the current file. A completed traversal still requires inventory checks and catalog publication. The command line retains its streaming row, verification, retry, throughput and elapsed-time diagnostics and performs no additional discovery pass.
 
 If a regular file changes during a read, the scanner discards the first observation and attempts one fresh read with new attributes. A second unstable observation stays unverified. A failed directory listing or detected source replacement still blocks publication of the scan.

@@ -7,8 +7,11 @@ The [closeout register](Closeout.md) records the seven functional cases,
 the retained-tree decision, the scale exercise and the evidence index.
 The index covers 102 product IDs, 27 continuity checks, 10 scale requirements
 and 103 action entries including four retired bindings. It distinguishes
-implemented behavior from outstanding verification. See the [deferred user
-reports](Backlog.md) for GUI-01, the Shortcuts list height in Appearance.
+implemented behavior from outstanding verification. The [GUI report register](Backlog.md)
+tracks six subsequent fixes, GUI-01 through GUI-06. The Shortcuts list
+expands with the window. The status bar stays on one line. The source
+chooser scrolls continuously and exclusions are optional. Sources shows
+active scans with progress and a link back to the full Scan tab.
 
 - [Preflight and Restore](Archive.md) check remaining name lengths under
   missing parents. Retained-tree restoration omits rejected aliases by

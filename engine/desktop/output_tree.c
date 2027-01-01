@@ -352,14 +352,17 @@ static void tree_rows(struct desk *d, struct page *p, char **lines, const char *
     GtkWidget *nav = row(box, 8);
     stretch(caption(nav, "small", "%" G_GUINT64_FORMAT " ENTRIES    /    PAGE %" G_GUINT64_FORMAT,
                     total, p->offset / 100 + 1));
+    GtkWidget *previous = NULL, *next = NULL;
     if (p->offset)
-        action(nav, "Previous", "border", G_CALLBACK(step_folder), p);
+        previous = action(nav, "Previous", "border", G_CALLBACK(step_folder), p);
     if (total - p->offset > 100) {
-        GtkWidget *next = action(nav, "Next", "border", G_CALLBACK(step_folder), p);
+        next = action(nav, "Next", "border", G_CALLBACK(step_folder), p);
         g_object_set_data(G_OBJECT(next), "next", GINT_TO_POINTER(1));
     }
     GtkWidget *rows = column(box, 2);
     gtk_widget_add_css_class(rows, "file-tree");
+    if (previous || next)
+        cc_folder_scroll(p, rows, previous, next);
     for (guint i = 1; lines[i]; ++i) {
         g_auto(GStrv) entry = fields(lines[i], 7);
         if (!entry || strcmp(entry[0], "child"))

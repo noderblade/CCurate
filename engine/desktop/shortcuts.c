@@ -675,7 +675,8 @@ GtkWidget *cc_shortcuts_editor(GtkWidget *box, struct page *p)
     gtk_list_box_set_selection_mode(e->list, GTK_SELECTION_SINGLE);
     gtk_list_box_set_activate_on_single_click(e->list, FALSE);
     GtkWidget *frame = scroll(box, GTK_WIDGET(e->list));
-    gtk_widget_set_size_request(frame, -1, 200);
+    gtk_widget_set_size_request(frame, -1, 112);
+    g_object_set_data(G_OBJECT(box), "shortcut-frame", frame);
     gtk_widget_set_vexpand(frame, TRUE);
     for (guint i = 0; i < G_N_ELEMENTS(bindings); ++i) {
         const struct definition *def = bindings + i;
