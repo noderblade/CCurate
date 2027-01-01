@@ -5,6 +5,8 @@
 
 int cc_windows_execute(bool review, int n, char **args, struct cc_error *err);
 int cc_windows_initialize(struct cc_book *book, struct cc_error *err);
+int cc_windows_mapping(struct cc_book *book, struct cc_error *err);
+int cc_windows_move(bool review, int n, char **args, struct cc_error *err);
 int cc_book_check(const struct cc_book *book, struct cc_error *err);
 int cc_intent(struct cc_book *book, const struct cc_placement *p, size_t *id, struct cc_error *err);
 int cc_ready(struct cc_book *book, size_t id, uint32_t donor, const char *stage, struct cc_error *err);

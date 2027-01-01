@@ -1,6 +1,6 @@
 # Functional acceptance and performance targets
 
-This document maps the approved [102 product requirements](../Requirements.md), [27 continuity checks](../Continuity.md) and [10 scale requirements](../Scale.md) to evidence. These are proposed checks for later execution. No result is marked as a pass. GAP-15 remains outside scope. One project has one current plan.
+This matrix maps the approved [102 product requirements](../Requirements.md), [27 continuity checks](../Continuity.md) and [10 scale requirements](../Scale.md) to acceptance criteria. Use [Status](../Status.md) for results, [measured workloads](../CatalogMeasurements.md) for benchmark evidence and the [stage map](../Implementation.md) for code ownership. Physical displays, removable hardware and power-loss exercises belong to a separate qualification workflow. An open hardware check alone does not establish a missing feature.
 
 ## Product coverage
 

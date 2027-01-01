@@ -58,11 +58,19 @@ In **Project Explorer**, expand a source and then **Folders** to browse the offl
 
 Use **Project** to save notes with the project or switch directly to a different project. The switch saves your current layout first. A remembered destination only fills in the path. Review it again before copying.
 
-**Appearance** offers ten palettes, separate spacing and text scale controls, and a searchable typeface list that includes installed monospace fonts. Choose **Monospace** for the system default. A missing named family falls back to monospace.
+**Appearance** offers ten palettes, separate spacing and text scale controls, and a searchable typeface list that includes installed monospace fonts. The menu starts with the built-in choices and the active family. Use **Browse fonts**, F5, Ctrl+Alt+F or type in the filter to enumerate installed styles in the background. **Previous** and **Next** page through 24 results at a time. Only the chosen style is previewed. Choose **Monospace** for the system default. The packaged desktop includes the Roboto Mono subset and its OFL license. On Linux the application registers the font with Fontconfig for its own process. Other hosts use the font map when supported. A missing named family falls back to Roboto Mono when available, then to the system monospace family. The bundled subset does not cover every script.
 
 Use **Ctrl++** or **Ctrl+−** to adjust the text from 50% to 400%. **Ctrl+0** resets it to 100%. Files and Find keep their column widths in units at 100%. Zooming changes the displayed width, including in inactive tabs. It leaves the stored proportions, current query, focus and marks intact. Drag a column edge or double-click to fit the visible rows at the current scale.
 
 At high magnification use the scrollbars on the top and status bars, folder tools and action rows to reach commands beyond the edge. Menus scroll independently when their contents exceed the available space. Use **Ctrl+Alt+Space** to maximize the current group.
+
+## Source status and coverage
+
+**Explorer** shows each connection state separately from a missing or changed catalog. **Source details** lists the source UUID, catalog, original path, current binding and the recorded and observed mount evidence. In Files and Find, hover over a source count to see whether each source is online or offline and why. Desktop mount notifications refresh source indicators without launching an inventory or advisory analysis. See [Reconnect a mounted source](Refresh.md#reconnect-a-mounted-source) for the review steps and CLI.
+
+Open **Decisions** for the project, choose **Whole project** or a source and optionally enter a relative folder. **Calculate coverage** compares that scope with the plan. To check completed copies, select **Verify archive** and choose the archive root before calculating. This explicitly reads the matching files. The archive result describes the time of the check. Open a nonzero count to inspect paths or recalculate to update the evidence. Missing catalogs and unresolved observations can leave coverage unknown.
+
+**Capacity Planner** accepts GB, TB, GiB and TiB. The archive and other allowances stay in GB for decimal drive sizes and GiB for binary drive sizes. The free-space reserve is a percentage.
 
 ## Review one file at a time
 
@@ -137,6 +145,10 @@ ccurate hex PROJECT UUID RELATIVE_PATH 4096
 In Files, use **Selection → Original archive paths** or **Ctrl+H** outside an editor to open the executed archive at the same source UUID. If no archive is selected, choose one in the Archive root field. Press **Ctrl+H** again or select **Return to Files** to focus the same tab, preserving its selection and folder. Choose **Preview copy** on a recorded file. The application checks the connected archive UUID, recorded path, live bytes and selected metadata before starting the media helper. **Ctrl+Enter** on a verified preview rechecks the file before handing it to the default application. An external program may edit the file. Detached indexes and unchecked imports are for inspection only.
 
 Use **Manage files** for physical changes to the archive bound to the current project. **F6** reviews a physical move, **F7** reviews creating one directory and **Ctrl+Delete** reviews removing a single eligible file. Confirmation is separate and begins on Cancel. Read [Archive recovery](Archive.md) before testing physical changes.
+
+### Windows archive recovery
+
+In the Windows reader, open the active `.ccurate/archive.ccr` ledger and choose the local archive root. Expand **Restore original tree**, enter a recorded source UUID and optionally a relative subtree, then choose a separate existing working folder. **Preview restore** checks the selected contents and reports free space, conflicts, inaccessible placements and metadata limits. **Restore and verify** is available only after a successful review. A changed input requires another preview. Unsupported Windows names must be recovered on a compatible filesystem. A cancelled restore may leave verified files in the working folder. Inspect it before repeating the operation.
 
 ## Commands and display recovery
 

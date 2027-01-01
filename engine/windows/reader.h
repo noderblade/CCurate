@@ -1,5 +1,5 @@
-#ifndef CC_OFFLINE_READER_H
-#define CC_OFFLINE_READER_H
+#ifndef CC_WINDOWS_READER_H
+#define CC_WINDOWS_READER_H
 
 #include "ccurate/catalog.h"
 
@@ -29,7 +29,7 @@ int cc_archive_inventory(const struct cc_book *book, const char *root, cc_live_m
 int cc_archive_reconcile(const struct cc_book *book, int n, char **args, struct cc_error *err);
 struct cc_payload_scope {
     const char *file, *folder;
-    bool details;
+    bool times, details;
 };
 int cc_read_payloads(const struct cc_book *book, const char *root,
                      const struct cc_payload_scope *scope, struct cc_error *err);

@@ -326,11 +326,20 @@ int cc_children(struct cc_catalog *c, const char *rel, uint64_t *first, uint64_t
     if (cc_read_entry(c, row, &e, &parent, err)) {
         return -1;
     }
-    bool dir = e.kind == CC_DIR;
+    rc = cc_child_range(c, &e, first, count, err);
     cc_entry_clear(&e);
-    if (!dir) {
+    return rc;
+}
+
+int cc_child_range(struct cc_catalog *c, const struct cc_entry *directory, uint64_t *first,
+                   uint64_t *count, struct cc_error *err)
+{
+    *first = *count = 0;
+    if (directory->kind != CC_DIR)
         return 1;
-    }
+    uint64_t row = directory->row;
+    if (row >= c->info.rows)
+        return cc_fail(err, "Invalid directory row");
     const uint8_t *ref = cc_page_read(c, CC_REF, row, err);
     if (!ref) {
         return -1;

@@ -2,6 +2,8 @@
 
 [Architecture](README.md) · [Storage layout](Storage.md) · [C interfaces](Code.md)
 
+**Current implementation.** [Direct lookup](../../../engine/catalog/read.c) and the [ordered merge](../../../engine/compare/merge.c) are authoritative. The aggregate cache retains up to eight recent scopes, including at most two wide comparisons. The [set implementation](../../../engine/compare/sets.c) stores observed combinations and can use temporary files. The rank vectors and range update algorithm below specify an optional accelerator. Approvals never rely on vector positions. See [measured workloads](../CatalogMeasurements.md) for evidence from the C engine.
+
 **The catalogs answer the question. The vectors accelerate a previously computed answer.** Deleting all comparison caches must leave every catalog, project decision, approval and physical archive usable. A valid cache can accelerate a count or suggest candidates. It has no authority to suppress a planned copy, authorize a donor, remove a file, or declare an archive complete.
 
 ## The reference answer comes first

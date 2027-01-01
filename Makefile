@@ -28,11 +28,16 @@ engine := $(wildcard engine/base/*.c engine/session/*.c engine/catalog/*.c engin
 objects = $(patsubst %.c,$(OUT)/%.o,$(1))
 core := $(call objects,$(engine))
 cli := $(call objects,$(wildcard engine/cli/*.c))
-desktop := $(call objects,$(wildcard engine/desktop/*.c))
+desktop_all := $(call objects,$(wildcard engine/desktop/*.c))
+# Reader fixtures exercise Windows views on POSIX. Ship them only on Windows.
+desktop := $(desktop_all)
+ifneq ($(OS),Windows_NT)
+desktop := $(filter-out $(OUT)/engine/desktop/win_%,$(desktop_all))
+endif
 media := $(call objects,$(wildcard engine/media/*.c))
 lib := $(OUT)/libccurate.a
 ifneq ($(OS),Windows_NT)
-$(core) $(cli) $(desktop) $(media): private warnings += -Wpedantic -Wmissing-prototypes
+$(core) $(cli) $(desktop_all) $(media): private warnings += -Wpedantic -Wmissing-prototypes
 endif
 gtk_pkgs := gtk4
 ifeq ($(shell uname -s),Linux)
@@ -43,7 +48,7 @@ media_pkgs := gio-2.0 gdk-pixbuf-2.0 poppler-glib libarchive libavcodec libavfor
 programs := $(addprefix $(OUT)/,ccurate ccurate-gui ccurate-media)
 .PHONY: all gui cli media clean check check-gui check-fault bench install package
 ifeq ($(OS),Windows_NT)
-# Windows builds its native scanner and offline reader beside the GTK workspace.
+# Windows builds the native reader and file operations beside the GTK workspace.
 all: gui reader
 else
 all: cli gui media
@@ -53,7 +58,7 @@ gui: $(OUT)/ccurate-gui
 media: $(OUT)/ccurate-media
 # Only query dependencies of requested binaries. Changes to package versions
 # or flags invalidate the affected objects without rebuilding the CLI.
-$(desktop): $(OUT)/gtk-configuration
+$(desktop_all): $(OUT)/gtk-configuration
 $(media): $(OUT)/media-configuration
 $(OUT)/engine/desktop/%.o: private CPPFLAGS += $(shell $(PKG_CONFIG) --cflags $(gtk_pkgs))
 $(OUT)/engine/media/%.o: private CPPFLAGS += $(shell $(PKG_CONFIG) --cflags $(media_pkgs))
@@ -74,7 +79,7 @@ $(OUT)/configuration: Makefile force
 	@$(CC) -dumpmachine >>$@.new
 	@printf '%s\n' "$(CC) $(AR) $(CPPFLAGS) $(CFLAGS) $(warnings) $(LDFLAGS) $(LDLIBS)" \
 	    "$(PKG_CONFIG) $(PKG_CONFIG_PATH) $(PKG_CONFIG_SYSROOT_DIR) $(PKG_CONFIG_LIBDIR)" \
-	    "$(engine) $(cli) $(desktop) $(media) $(reader_sources) $(reader_flags) $(reader_system)" >>$@.new
+	    "$(engine) $(cli) $(desktop_all) $(media) $(reader_sources) $(reader_flags) $(reader_system)" >>$@.new
 	@cat Makefile engine/windows/reader.mk >>$@.new
 	@cmp -s $@.new $@ || mv $@.new $@
 	@$(RM) $@.new
@@ -115,7 +120,10 @@ $(OUT)/session-test: tests/session.c $(lib)
 	$(compile) $< $(lib) $(LDFLAGS) -lcrypto -lzstd -lm $(LDLIBS) -o $@
 $(OUT)/catalog-scale: tests/next_catalog_scale.c $(lib)
 	$(compile) $< $(lib) $(LDFLAGS) -lcrypto -lzstd -lm $(LDLIBS) -o $@
-check: cli $(OUT)/root-test $(OUT)/volume-test $(OUT)/catalog-test $(OUT)/transfer-test $(OUT)/session-test
+.PHONY: check-links
+check-links:
+	python3 tests/links.py
+check: check-links cli $(OUT)/root-test $(OUT)/volume-test $(OUT)/catalog-test $(OUT)/transfer-test $(OUT)/session-test
 	$(OUT)/root-test
 	$(OUT)/volume-test
 	$(OUT)/catalog-test
@@ -189,7 +197,7 @@ package: all
 endif
 clean:
 	$(RM) -r -- "$(OUT)"
--include $(core:.o=.d) $(cli:.o=.d) $(desktop:.o=.d) $(media:.o=.d)
+-include $(core:.o=.d) $(cli:.o=.d) $(desktop_all:.o=.d) $(media:.o=.d)
 
 -include $(OUT)/root-test.d $(OUT)/volume-test.d $(OUT)/catalog-test.d $(OUT)/transfer-test.d $(OUT)/session-test.d $(OUT)/catalog-scale.d
 
@@ -216,7 +224,8 @@ headers := $(wildcard include/ccurate/*.h engine/*/*.h)
 ifeq ($(OS),Windows_NT)
 headers := $(filter engine/windows/% engine/desktop/% include/ccurate/%,$(headers))
 else
-headers := $(filter-out engine/windows/input.h engine/windows/scan.h,$(headers))
+# Only scan.h unconditionally includes the Windows SDK.
+headers := $(filter-out engine/windows/scan.h,$(headers))
 check-headers: $(OUT)/media-configuration
 endif
 check-headers: $(OUT)/gtk-configuration

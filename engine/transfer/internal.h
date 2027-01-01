@@ -70,6 +70,7 @@ bool cc_same_record(const struct cc_entry *a, const struct cc_entry *b);
 bool cc_valid_placement(const struct cc_placement *p);
 int cc_check_unique(const struct cc_placement **items, size_t n, struct cc_error *err);
 int cc_transfer_order(const char *a, const char *b);
+int cc_check_originals(const struct cc_placement **items, size_t n, struct cc_error *err);
 int cc_placement_order(const void *left, const void *right);
 int cc_read_ledger(struct cc_book *book, uint64_t size, struct cc_error *err);
 void cc_release_ledger(struct cc_book *book);
@@ -134,7 +135,6 @@ int cc_stage(int dir, char name[37], struct cc_error *err);
 int cc_discard(int dir, const char *name, int owned);
 bool cc_under_parent(int root, const char *path, int fd);
 int cc_space(int root, uint64_t need, struct cc_error *err);
-int cc_check_originals(const struct cc_placement **items, size_t n, struct cc_error *err);
 typedef int (*cc_observe_fn)(void *ctx, int fd, const char *path, const struct stat *st,
                              struct cc_error *err);
 int cc_visit_folder(int fd, const char *path, cc_observe_fn observe, void *ctx, struct cc_error *err);

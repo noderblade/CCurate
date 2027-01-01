@@ -2,6 +2,7 @@
 #include "win_compare.h"
 #include "win_media.h"
 #include "win_restore.h"
+#include "win_relocate.h"
 #include "win_copy.h"
 
 #if defined(G_OS_WIN32) || defined(CC_READER_GUI_TEST)
@@ -18,7 +19,8 @@ enum reader_op {
     reader_issues, reader_approval_review, reader_approval_create, reader_matches,
     reader_replacement_review, reader_replacement_create, reader_link_review, reader_link_create,
     reader_reconcile, reader_reverify, reader_restore_review, reader_restore_create,
-    reader_copy_review, reader_copy_create, reader_compare, reader_media
+    reader_relocate_review, reader_relocate, reader_copy_review, reader_copy_create,
+    reader_compare, reader_media
 };
 
 struct draft_link {
@@ -27,10 +29,10 @@ struct draft_link {
 
 struct catalog_view {
     struct cc_win_compare *comparison;
-    GtkWidget *copy;
+    GtkWidget *copy, *relocate;
     GtkWidget *body, *entry, *controls, *summary, *table, *properties;
     GtkWidget *status, *spinner, *cancel, *term;
-    GtkWidget *archive_root, *payload_result, *approved_project, *restore;
+    GtkWidget *archive_root, *payload_result, *payload_times, *approved_project, *restore;
     char *project_publication;
     gboolean all_placements, compared_live;
     char *reader, *file, *token, *directory, *item, *pattern;
@@ -137,6 +139,7 @@ static void reset_catalog(GtkEditable *entry, gpointer data)
         cancel_reader(v->cancel, v);
     cc_win_browser(v->comparison);
     g_clear_pointer(&v->token, g_free);
+    v->relocate = v->payload_times = NULL;
     v->can_refresh = v->can_reuse = FALSE;
     gtk_check_button_set_active(GTK_CHECK_BUTTON(v->incremental), FALSE);
     gtk_check_button_set_active(GTK_CHECK_BUTTON(v->refresh), FALSE);
@@ -245,16 +248,22 @@ static void invalidate_comparison(GtkEditable *entry, gpointer data)
     }
 }
 
-static void invalidate_payload(GtkEditable *entry, gpointer data)
+static gboolean audit_times(const struct catalog_view *v)
 {
-    (void)entry;
+    return v->payload_times && gtk_check_button_get_active(GTK_CHECK_BUTTON(v->payload_times));
+}
+
+static void invalidate_payload(GtkWidget *entry, gpointer data)
+{
     struct catalog_view *v = data;
     if (v->payload_result)
         clear_box(v->payload_result);
     if (v->op == reader_payload || v->op == reader_payloads) {
         if (v->child)
             cancel_reader(v->cancel, v);
-        gtk_label_set_text(GTK_LABEL(v->status), "Root changed. Check the file bytes again.");
+        gtk_label_set_text(GTK_LABEL(v->status), entry == v->archive_root
+            ? "Root changed. Check the file bytes again."
+            : "Time check changed. Run a fresh check.");
     }
 }
 
@@ -272,8 +281,10 @@ static void payload_report(struct catalog_view *v, const char *response, gboolea
         return;
     GtkWidget *box = v->payload_result;
     gboolean folder = FALSE;
-    caption(box, success ? "strong" : "gold",
-            success ? "Last byte check" : "Last byte check needs attention");
+    const char *heading = audit_times(v)
+        ? (success ? "Last byte and time check" : "Last byte and time check needs attention")
+        : (success ? "Last byte check" : "Last byte check needs attention");
+    caption(box, success ? "strong" : "gold", "%s", heading);
     g_auto(GStrv) lines = g_strsplit(response, "\n", -1);
     for (guint i = 0; lines[i]; ++i) {
         size_t n = strlen(lines[i]);
@@ -313,6 +324,26 @@ static void launch_copy(gpointer data, const char *const *args, gboolean reviewe
         launch_reader(v, args, reviewed ? reader_copy_create : reader_copy_review);
 }
 
+static void launch_relocate(gpointer data, const char *archive_path, const char *from, const char *to,
+                            const char *ticket)
+{
+    struct catalog_view *v = data;
+    if (!v->ledger || !v->token || v->child)
+        return;
+    const char *args[] = {v->reader, ticket ? "relocate" : "review-relocate", archive_path, v->token,
+                          from, to, ticket, NULL};
+    launch_reader(v, args, ticket ? reader_relocate : reader_relocate_review);
+    if (!v->child)
+        cc_win_relocate_result(v->relocate, NULL, !ticket, FALSE);
+}
+
+static void relocate_selected(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct catalog_view *v = data;
+    cc_win_relocate_prefill(v->relocate, v->item);
+}
+
 static void launch_restore(gpointer data, const char *archive_path, const char *id,
                            const char *target, const char *scope, const char *ticket)
 {
@@ -341,12 +372,16 @@ static void show_summary(struct catalog_view *v, char **lines)
         GtkWidget *line = row(box, 6);
         v->archive_root = input(line, "Local archive root", "");
         choose(line, v->archive_root, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
+        v->payload_times = put(box, gtk_check_button_new_with_label("Also check file times"), NULL);
+        g_signal_connect(v->payload_times, "toggled", G_CALLBACK(invalidate_payload), v);
         reader_button(v, box, "Check all file bytes", reader_payloads, NULL);
-        payload_hint(box, "Checks every recorded file in the archive. Requires this exact "
-                          "active ledger. No metadata checks.");
+        payload_hint(box, "Requires this exact active ledger. Optional time checks compare "
+                          "modification and recorded creation times at 100 ns precision "
+                          "for a file, folder or the entire archive.");
         v->payload_result = column(box, 4);
         g_signal_connect(v->archive_root, "changed", G_CALLBACK(invalidate_payload), v);
         v->restore = cc_win_restore_form(box, v->archive_root, launch_restore, v);
+        v->relocate = cc_win_relocate_form(box, v->archive_root, launch_relocate, v);
         caption(box, "strong", "Compare an approved project");
         GtkWidget *plan = row(box, 6);
         v->approved_project = input(plan, "Project bound to this archive", "");
@@ -1034,6 +1069,8 @@ static void show_file(struct catalog_view *v, char **lines)
         }
         if (v->ledger && file && complete)
             reader_button(v, box, "Check this file's bytes", reader_payload, NULL);
+        if (v->ledger && file && complete && nonempty)
+            action(box, "Relocate this file", "border", G_CALLBACK(relocate_selected), v);
         caption(box, "sub", v->ledger
                 ? "Recorded metadata. Byte checks appear separately under Optional live check."
                 : "Saved project data only. Current source and archive contents are unknown.");
@@ -1533,6 +1570,20 @@ static void reader_complete(GObject *source, GAsyncResult *result, gpointer data
     gtk_spinner_stop(GTK_SPINNER(v->spinner));
     gtk_widget_set_sensitive(v->body, TRUE);
     gtk_widget_set_sensitive(v->cancel, FALSE);
+    if (v->op == reader_relocate_review || v->op == reader_relocate) {
+        gboolean success = ok && !v->stopped && g_subprocess_get_successful(child);
+        gboolean checking = v->op == reader_relocate_review;
+        gboolean ready = cc_win_relocate_result(v->relocate, response, checking, success);
+        if (success) {
+            if (!checking)
+                reset_catalog(NULL, v);
+            gtk_label_set_text(GTK_LABEL(v->status),
+                               !checking ? "Location updated. Reopen the current archive ledger."
+                               : ready ? "Review the relocation and confirm the indicated action."
+                                       : "Review the archive and both locations again.");
+            return;
+        }
+    }
     if (v->op == reader_copy_review || v->op == reader_copy_create) {
         gboolean success = ok && !v->stopped && g_subprocess_get_successful(child);
         gboolean checking = v->op == reader_copy_review;
@@ -1574,8 +1625,9 @@ static void reader_complete(GObject *source, GAsyncResult *result, gpointer data
     }
     if (v->op == reader_payload || v->op == reader_payloads) {
         payload_report(v, response, TRUE);
-        gtk_label_set_text(GTK_LABEL(v->status),
-                           "File bytes matched. Metadata and originals were not checked.");
+        gtk_label_set_text(GTK_LABEL(v->status), audit_times(v)
+            ? "File bytes and recorded times matched. Original files were not checked."
+            : "File bytes matched. Metadata and originals were not checked.");
         return;
     }
     if (v->op == reader_approval_review) {
@@ -1675,8 +1727,8 @@ static void reader_complete(GObject *source, GAsyncResult *result, gpointer data
     else if (v->op != reader_verify)
         show_page(v, lines);
     const char *status = v->ledger ? "Browsing ledger    /    Recorded details"
-                         : v->project ? "Offline project    /    Read only"
-                                    : "Offline catalog    /    Read only";
+                         : v->project ? "Browsing project    /    Saved decisions"
+                                      : "Browsing catalog    /    Recorded details";
     if (v->op == reader_verify)
         status = v->ledger ? "Ledger verified. Archived files were not checked."
                  : v->project ? "Project verified. External catalogs and files were not checked."
@@ -1716,7 +1768,7 @@ static void launch_reader(struct catalog_view *v, const char *const *args, enum 
                                                             : G_SUBPROCESS_FLAGS_STDERR_PIPE), &error);
     if (!v->child) {
         gtk_label_set_text(GTK_LABEL(v->status),
-                           error ? error->message : "Cannot locate the offline reader.");
+                           error ? error->message : "Cannot locate the CCurate reader.");
         return;
     }
     gtk_widget_set_sensitive(v->cancel, TRUE);
@@ -1724,7 +1776,9 @@ static void launch_reader(struct catalog_view *v, const char *const *args, enum 
     gtk_widget_set_sensitive(v->body, FALSE);
     gtk_spinner_start(GTK_SPINNER(v->spinner));
     gtk_label_set_text(GTK_LABEL(v->status),
-                       op == reader_copy_review ? "Checking the approved project and selected target…"
+                       op == reader_relocate_review ? "Verifying the recorded and new locations…"
+                       : op == reader_relocate ? "Applying the reviewed archive relocation…"
+                       : op == reader_copy_review ? "Checking the approved project and selected target…"
                        : op == reader_copy_create ? "Copying approved outputs and verifying bytes…"
                        : op == reader_restore_review ? "Checking restore paths and live bytes…"
                        : op == reader_restore_create ? "Restoring original names and verifying bytes…"
@@ -1836,6 +1890,8 @@ static void read_catalog(struct catalog_view *v, enum reader_op op, const char *
             args[i++] = "--folder";
             args[i++] = folder;
         }
+        if (audit_times(v))
+            args[i++] = "--times";
         launch_reader(v, args, op);
         return;
     }
@@ -2165,7 +2221,7 @@ void win_catalog_home(struct desk *d)
     caption(v->body, "title", "CCurate    /    Catalogs, projects and archives");
     caption(v->body, "sub",
             "Create catalogs and project drafts, or inspect a saved project or portable ledger. "
-            "Drafts and approvals save new project files. Physical copying is unavailable on Windows.");
+            "Review the selected paths before copying, restoring or relocating files.");
     GtkWidget *line = row(v->body, 8);
     v->entry = input(line, "Project (.ccp), catalog (.cci) or ledger (.ccr)", "");
     choose(line, v->entry, GTK_FILE_CHOOSER_ACTION_OPEN);

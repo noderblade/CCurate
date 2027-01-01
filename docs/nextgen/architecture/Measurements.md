@@ -1,6 +1,6 @@
 # Evidence for the storage decision
 
-**What was measured.** Two synthetic worksheets isolate random byte-range I/O and name compression. A third worksheet accounts for storage. None implements the application, reads a user's disk or proves the complete catalog SLA. The offline evidence bundle includes raw observations. All sizes use binary MiB and GiB unless labeled otherwise.
+**What was measured.** Two synthetic worksheets isolate random byte-range I/O and name compression. A third worksheet accounts for storage. None implements the application, reads a user's disk or proves the complete catalog SLA. These are historical design experiments. [Catalog measurements](../CatalogMeasurements.md) reports results from the C engine and [Scale](../Scale.md) defines the benchmark protocol. All sizes use binary MiB and GiB unless labeled otherwise.
 
 ## 1 · What 17 million files could cost
 
@@ -93,6 +93,6 @@ The binary control is a codec stress input and includes bytes invalid as filenam
 
 **Decision.** Start with 128 rows. At the mixed ratio, increasing to 2,048 saves about 0.64 payload bytes per name while p95 frame decode rises from 6.33 to 130.97 µs in this test. Count directory entries, restart overhead and actual frame sizes in the production comparison. Benchmark raw, compressed and per-block adaptive modes with variable names and large attributes.
 
-## 4 · What remains to prove
+## 4 · Limits of the original evidence
 
 The [historical run](../Scale.md#historical-baseline) reported 11.243 GiB for 17M paths with 1,000 distinct digests. The same group count alone does not establish identical metadata or indexes. Do not quote a speedup or compression factor against it. Repeat that distribution, the all-distinct case, partial overlap and real files through each candidate. Require byte-for-byte recovery of recorded facts. See [Acceptance](Acceptance.md) for required behavior and non-blocking targets.

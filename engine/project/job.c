@@ -324,9 +324,3 @@ int cc_job_details(const char *file, const struct cc_project *p, uint64_t offset
     free(map);
     return rc;
 }
-
-int cc_job_history(const char *file, const struct cc_project *p, uint64_t offset, uint64_t limit,
-                   struct cc_error *err)
-{
-    return cc_job_details(file, p, offset, limit, 0, err);
-}

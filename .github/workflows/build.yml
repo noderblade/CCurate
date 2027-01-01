@@ -122,7 +122,7 @@ jobs:
           msystem: UCRT64
           update: true
           install: >-
-            make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-gtk4
+            make diffutils mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-gtk4
             mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-python
             mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-zstd
       - run: |

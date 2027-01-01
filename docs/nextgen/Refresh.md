@@ -12,6 +12,37 @@ The **Scan** tab also accepts a relative path for either recursive operation. Us
 
 Turn on **Check every 30 seconds while visible** to repeat the read-only check in the background. The control highlights differences, unresolved items and uncertain source identity. Hover over **Refresh folder** for counts and the last check time. Checks pause while the view is hidden or the project is busy. Navigating away, rebuilding the view or a failed check ends the watch. Each check lists the immediate children and reads their attributes without changing the catalog.
 
+## Reconnect a mounted source
+
+An independent catalog can be read offline. Its source UUID identifies the inventory. To change the catalog file location use **Locate catalog**. To select a different physical path for reading the original files, open **Scan** and use **Locate source**.
+
+1. Select the mounted folder. **Alt+S** opens the folder chooser.
+2. Choose **Locate source** to compare the saved volume UUID and root creation time with the selected directory. A missing hint is inconclusive. An exact clone can share both hints.
+3. Review the evidence and choose **Confirm binding** to save that path in the project. Editing the path invalidates the review. The engine rechecks the directory on confirmation. A known conflict still blocks live reads. Exceptional replacement requires a separate, explicit catalog review.
+
+| State | Meaning and action |
+| --- | --- |
+| Online | The bound folder matches the available root evidence. Copying still verifies file content. |
+| Reconnected | Linux found one matching directory under a different local mount. A whole-source refresh or explicit confirmation saves the new location. |
+| Uncertain | The folder opens but root evidence is incomplete. Check the original before refreshing. Content checks protect existing records. |
+| Root missing | The saved name is absent or no longer a directory. Remount the volume or locate the folder. |
+| Inaccessible | Check permissions and directory access before trying again. |
+| Offline | The filesystem or device did not respond. Restore connectivity. |
+| Disconnected | No root is selected. An explicit **Disconnect** remains in effect until a new binding is saved. |
+| Check mount | A known volume identifier or root creation time conflicts with the saved observation. |
+| Ambiguous | More than one match, a shared live path or an unsafe destination prevents automatic selection. Inspect the mounts and select the intended root. |
+
+For a missing or conflicting binding, Linux can inspect the local block-backed mounts in `/proc/self/mounts`. A candidate must match both the saved volume UUID and a root creation time with a subsecond component. The search checks only mount roots and complete suffixes of the original path. It reads no file contents. A changed catalog, unavailable identity evidence, inaccessible original or disconnected binding prevents automatic relocation. Other hosts and network shares can use **Locate source**. No source marker, device number or inode is stored in the project.
+
+```sh
+ccurate status PROJECT
+ccurate check-binding PROJECT SOURCE_UUID /mnt/photos
+ccurate bind PROJECT SOURCE_UUID /mnt/photos REVIEW_TOKEN
+ccurate unbind PROJECT SOURCE_UUID
+```
+
+The check returns a tab-separated `binding` row with the review token, evidence state, saved and observed volume UUIDs and the two creation times in Unix nanoseconds. Zero means unavailable. Pass the token to reject a changed selection between commands. The explicit two-argument binding after the project name remains available for scripts. A binding neither starts a scan nor approves an output.
+
 ## Adding several sources
 
 Use **Add another source** while a new catalog is being built. Each Scan tab owns its progress and stop button. **Copy jobs** can reopen the running tabs. Closing a tab leaves its scan running. Successful scans register their catalog in the same project one at a time, in completion order. Private inventories can overlap, while one writer lock protects the project. Refreshes, retries, moves and other project changes still require exclusive access. An external writer cannot join a desktop scan batch. A running manual analysis yields through the existing scan priority check.
@@ -27,7 +58,7 @@ ccurate scan PROJECT CATALOG ROOT LABEL NOTE [EXCLUSION ...]
 ccurate scan-resume PROJECT CATALOG ROOT LABEL NOTE [EXCLUSION ...]
 ```
 
-On Linux and macOS, initial scans create a private `.ccurate-scan-…` journal beside the chosen catalog when storage supports private permissions, locking and stable root evidence. Its name is derived from the canonical catalog location. The catalog file itself stays unpublished until the traversal and independent verification succeed. The journal stores completed nonempty reads in scan order, using 133 bytes plus the raw relative path per file. It flushes the first record, then every 4,096 new records or 64 MiB of newly read data, and on an orderly stop. It is removed after successful catalog publication. An abrupt shutdown can leave a separate unfinished `.new.*` staging file. Never attach that file.
+On Linux and macOS, initial scans create a private `.ccurate-scan-…` journal beside the chosen catalog when storage supports private permissions, locking and stable root evidence. Its name is derived from the canonical catalog location. The catalog file itself stays unpublished until the traversal and independent verification succeed. The journal stores completed nonempty reads in scan order, using 133 bytes plus the raw relative path per file. It flushes the first record, then every 4,096 new records or 64 MiB of newly read data, and on an orderly stop. It is removed after successful catalog publication. On Linux filesystems with anonymous staging support, killing the process during enumeration leaves the journal alone. The verified catalog is linked directly to its unused final name on supporting volumes. On other filesystems an abrupt shutdown can leave a separate unfinished `.new.*` staging file. Never attach that file.
 
 Resume verifies the scope, mounted root and chained record checksums, then lists the live tree again in order. Only a locked, readable, stable file with the same path, size, modification, change and birth times can reuse SHA-512. Metadata is collected again. New, changed and previously unreadable files require fresh observations. Missing names are never supplied by the journal. An incomplete final record can be retried. Corruption of a complete record stops reuse. The in-memory cursor keeps only one path and digest. An interruption within one file requires reading that file from the beginning. On a source without sufficient root evidence the scanner explains why a fresh read is necessary.
 

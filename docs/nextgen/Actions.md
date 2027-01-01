@@ -1,6 +1,6 @@
 # CCurate Nextgen · Action and shortcut map · UX 03
 
-This is a review of the proposed project workspace. The 89 entries in the [original action menu](https://github.com/noderblade/CCurate/blob/bee5084/src/gui/gui_menu.c#L30) keep their original names, order and shortcut labels in this appendix. A dash means no shortcut was assigned. The last column describes the new interaction. Four retired version commands appear only for traceability. The project controls below are new.
+This is the approved action map for the project workspace. It specifies expected behavior. See [implementation status](Status.md) for platform limits and [workspace instructions](Workspace.md) for the current desktop controls. The 89 entries in the [original action menu](https://github.com/noderblade/CCurate/blob/bee5084/src/gui/gui_menu.c#L30) keep their original names, order and shortcut labels in this appendix. A dash means no shortcut was assigned. The last column describes the new interaction. Four retired version commands appear only for traceability. The project controls below are new.
 
 ## Working in a project
 
@@ -19,6 +19,9 @@ The focused view owns its commands. Show the project name, focused tab, short so
 | Project → New, Open, Recent, Save | Save the project name, notes, linked catalogs, decisions, comparison selections, virtual output, approvals, work in progress and workspace state. File sorting keeps `Ctrl+S` while a file list has focus. |
 | Explorer → Sources → Add source | Choose the mounted root, name, comment, catalog file and exclusions. Start scan opens the new source's own Scan tab. Adding another source leaves the first tab and task intact. |
 | Explorer → Sources → Add source → Open catalog | Attach a saved catalog and open its Scan tab with the last result. No scan starts. Reopening the same catalog focuses its entry without increasing the source count. |
+| Explorer → Source → Scan → Locate source | Choose the mounted folder, inspect available and conflicting root evidence, then confirm the binding. **Disconnect** clears the association. See [root matching](Refresh.md#reconnect-a-mounted-source). |
+| Explorer → Source → Scan → Locate catalog | Follow a moved catalog after checking its UUID. This action is independent of the source mount. |
+| Activity → Past attempts → Review scan setup | Recheck scope and choose **Resume interrupted scan** to reuse validated observations. Starting fresh replaces an earlier checkpoint. |
 | Explorer → Source → Open to the side | Open another view of this source beside the current one. Reopening a normal tab reveals its existing group. A deliberate split gives each view independent navigation. |
 | Tab → Move, Split, Pin, Close | Drop on a group to stack tabs or on an edge to split left, right, above or below. Show the proposed placement before release. Maximize and restore any group. Offer the same destinations from the keyboard. Closing a tab leaves data and jobs intact. |
 | Layout → Save layout, Restore layout | Curation, Output left and Side by side are starting layouts. Adjust, save and recall group positions, sizes, tab order, active tabs and inspector pins. Keep the current files, scope and output path when switching layouts. Offer Reset and Undo layout change. |
@@ -44,9 +47,9 @@ The focused view owns its commands. Show the project name, focused tab, short so
 | Requirement | Entry point | What the user can do |
 |---|---|---|
 | GAP-01 | View or context menu → Statistics | **Follow** the active project, source, folder, file, selection, results, plan or archive. **Pin** to keep a named scope while browsing elsewhere. Open multiple panels independently. Refresh values for the same scope when evidence changes. |
-| GAP-02 | Project → Capacity Planner | Compare the whole collection and the current plan with a hypothetical drive size. Enter decimal GB or TB and a free-space reserve. See logical GiB, uncertainty, archive database costs and other overhead separately. No target is required. |
+| GAP-02 | Project → Capacity Planner | Compare the whole collection and the current plan with a hypothetical drive size. Enter GB, TB, GiB or TiB and a percentage to keep free. See logical GiB, uncertainty, archive database costs and other overhead separately. No target is required. |
 | GAP-03 | Selection → Statistics | Before `F5` or removal from the plan, inspect logical bytes, distinct bytes, overlap with the plan, net change, conflicts, unresolved items and hidden marks. Count overlapping selections once. Show which relative paths would be absent after a move. |
-| GAP-04 | Project → Coverage | Choose whether to preserve all distinct content, keep a selection or require a decision for each group. Compare decisions, planned content and verified archive results for the same scope. Open missing content, omissions, unresolved items, path gaps and metadata gaps separately. |
+| GAP-04 | Project → Decisions → Calculate coverage | Choose whether to preserve all distinct content, keep a selection or require a decision for each group. Compare decisions, planned content and verified archive results for the same scope. Open missing content, omissions, unresolved items, path gaps and metadata gaps separately. |
 | GAP-05 | Project or context menu → Source loss | Choose which sources to omit from the simulation. Compare the remaining catalogs alone, the expected result after copying and actual verified archive contents. Open the exposed files. Simulation leaves every link and file intact. |
 | GAP-06 | File → Details → Verification | Inspect last indexed, matched in catalogs, available, live verified, planned, written and archive verified facts independently. Show the time, scope and actual source of each check when known. Offer the relevant check if available. |
 
@@ -78,7 +81,7 @@ The focused view owns its commands. Show the project name, focused tab, short so
 | Requirement | Entry point | Separate user action |
 |---|---|---|
 | GAP-17 | Selection or results → Similarity | Choose the scope and supported file types, review the data to be read and start **Run similarity**. Inspect candidate pairs, confidence and reasons. Similarity cannot establish equality, choose a donor, suppress a file or count as deduplication savings. |
-| GAP-18 | Selection or results → Metadata quality | Choose the scope and checks, inspect which fields are available and start **Run metadata quality**. Inspect dates, missing or conflicting fields and filenames inconsistent with detected content. Explain each flag and separate denied access from an absent value. No record is repaired, preferred or rejected automatically. |
+| GAP-18 | Selection or results → Metadata quality | Choose the scope and at least one of **Modified date**, **Missing fields**, **Embedded dates** and **File type**. Inspect the input requirements and start **Run metadata quality**. Inspect dates, missing or conflicting fields and filenames inconsistent with detected content. Explain each flag and separate denied access from an absent value. No record is repaired, preferred or rejected automatically. |
 
 Opening either form is passive. Show the chosen scope, estimated work when available, skipped items and the name of the operation on the final button. The keyboard route requires deliberate focus on that button. Neither tool starts from the other. Opening **Differences** compares existing facts only. Reading normal metadata or displaying a missing field during scanning never runs a quality analysis.
 
@@ -104,7 +107,7 @@ A stable change found during a scan or live copy check replaces the source entry
 | ACT-06 | Reject source entry | `F8` | Files → Reject. Apply to the chosen occurrences or subtree in this project. Keep the catalog entries and source files. |
 | ACT-07 | Restore rejected entry | `Shift+F8` | Files → Restore. Return rejected occurrences to eligibility without automatically adding them to the plan. |
 | ACT-08 | Save project and exit | `F10` | Project → Save and exit. Preserve the active project, views, preferences and resumable work. Explain any unfinished job before closing. |
-| ACT-09 | Remove destination copy | `Ctrl+Delete` | Archive → Manage files → Remove verified copy. One indexed file only. Show linked paths, default to Cancel and require fresh verification of both the target and an accessible matching source. |
+| ACT-09 | Remove destination copy | `Ctrl+Delete` | Archive → Manage files → Remove physical copy. One indexed file only. Show linked paths, default to Cancel and require fresh verification of both the target and an accessible matching source. |
 
 ## Scan, verify and export
 
@@ -248,6 +251,10 @@ A stable change found during a scan or live copy check replaces the source entry
 ## Database verification
 
 **Verify database** is available from a source catalog, project or archive record and from the command palette. The CLI exposes the same read-only action for an explicitly selected file. Show role, publication, progress, checked and unchecked sections and actionable findings. Allow cancellation. Distinguish an unavailable linked catalog from damage to the selected file. A file-level audit of archive payloads has its own command. Neither operation grants permission to repair or to run advisory analyses.
+
+### Platform notes
+
+The primary action map targets Linux. The Windows reader provides separate commands for native scanning, saved drafts, approved projects and archive ledgers. **Restore original tree** opens from the active archive summary on Windows. The desktop reports unsupported metadata and blocks conflicting output names. See [Windows workflows](../../engine/windows/README.md) for the supported subset. The macOS application uses the shared desktop. Window placement and available fonts depend on the host.
 
 ## Baseline references
 

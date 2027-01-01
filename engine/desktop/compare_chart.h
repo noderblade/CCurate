@@ -4,8 +4,8 @@
 
 enum { combination_page = 24, matrix_side = 12 };
 
-/* The offline reader uses the same charts, pair filters and matrix pages
- * as a project tab, but never opens the project's recorded catalog links. */
+/* Windows comparisons share charts, pair filters and matrix pages with a
+ * project tab. Catalogs come from the user's explicit selection. */
 struct cc_compare_actions {
     void (*groups)(gpointer owner, const char *dimension, const char *value);
     void (*refresh)(gpointer owner);

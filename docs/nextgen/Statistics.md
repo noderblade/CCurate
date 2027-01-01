@@ -17,6 +17,10 @@ Click a nonzero row to open its contributors in a separate pinned tab. Pages con
 
 Logical bytes include repeated, empty and unverified files. Distinct content, sharing and plan coverage use verified nonempty content with matching length and SHA-512. An empty marker has its own placement identity. Unknown paths never count as duplicates. Coverage elsewhere describes matching bytes on another source. It does not imply a matching directory structure, donor eligibility or a readable copy. Missing catalogs make the observed counts partial.
 
+## Checking project and archive coverage
+
+Use [Coverage](Planning.md#coverage-for-a-project-source-or-folder) to compare saved decisions with a live archive for a project, source or folder. A Statistics panel describes its own scope. An observed occurrence elsewhere, a match in the plan and an actual verified archive file answer different questions. Coverage lists the original names and metadata still missing even when duplicate bytes have already been verified.
+
 ## Checking a file
 
 Select the file and press **Ctrl+Alt+B**. The catalog scan date belongs to that source. Root availability, whether the selected path can be opened, and a live read are separate observations.
@@ -56,3 +60,8 @@ With more than twelve sources, choose row and column ranges and press **Show blo
 A missing catalog stays in the expected count. Positive matches among available catalogs remain inspectable. Unverified paths and missing catalogs prevent a claim that no other checked source contains a group. The panel withholds exact sets and differences in that case. An offline source with an accessible catalog still contributes its indexed content.
 
 For scripts, `compare PROJECT --sets OFFSET LIMIT [UUID ...]` emits decimal membership masks. Bit zero denotes the first selected UUID. Use an arbitrary-precision integer for large selections. The engine stores observed combinations for more than sixteen sources and merges sorted temporary runs when the histogram fills. No project conversion is required. The CLI rejects an explicitly requested missing catalog.
+
+
+## Reusing comparison results
+
+The desktop keeps up to eight recent comparison scopes. At most two can retain temporary files for wide exact-set results. A reusable answer requires the same source order, UUIDs and current catalog publication tokens. Changing the plan can reuse the unchanged catalog aggregates. Above 8,192 planned items a changed snapshot triggers another merge. An eviction also causes a fresh merge. This cache does not store user decisions or authorize physical operations.

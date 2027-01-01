@@ -464,9 +464,14 @@ static void reset_scale(GtkWidget *widget, gpointer data)
     gtk_spin_button_set_value(GTK_SPIN_BUTTON(data), 100);
 }
 
-static void appearance_menu(GtkWidget *popover, gpointer data)
+static void appearance_menu(GtkMenuButton *menu, gpointer data)
 {
     struct desk *d = data;
+    /* Closing the last detached preview can leave the window without a
+     * focus target. Give GTK a return point before it maps the popover. */
+    if (!gtk_window_get_focus(GTK_WINDOW(d->window)))
+        gtk_widget_grab_focus(GTK_WIDGET(menu));
+    GtkWidget *popover = GTK_WIDGET(gtk_menu_button_get_popover(menu));
     GKeyFile *original = g_key_file_new();
     save_appearance(d, original);
     g_object_set_data_full(G_OBJECT(popover), "original-style", original,
@@ -525,10 +530,10 @@ void appearance_button(GtkWidget *parent, struct desk *d)
     GtkWidget *menu = put(parent, gtk_menu_button_new(), NULL);
     gtk_menu_button_set_label(GTK_MENU_BUTTON(menu), "Appearance");
     GtkWidget *popover = gtk_popover_new();
-    g_signal_connect(popover, "show", G_CALLBACK(appearance_menu), d);
     g_signal_connect(popover, "closed", G_CALLBACK(discard_preview), d);
     g_object_set_data(G_OBJECT(d->window), "appearance", menu);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);
+    gtk_menu_button_set_create_popup_func(GTK_MENU_BUTTON(menu), appearance_menu, d, NULL);
 }
 
 void cc_open_appearance(struct desk *d, const char *control)

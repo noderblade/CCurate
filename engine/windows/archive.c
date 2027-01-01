@@ -273,10 +273,15 @@ static int query(const struct cc_book *book, const char *token, const char *op, 
     }
     if (!strcmp(op, "reconcile"))
         return cc_archive_reconcile(book, n, args, err);
-    if (!strcmp(op, "payload") && n == 2) {
+    if (!strcmp(op, "payload") && n >= 2) {
+        struct cc_payload_scope scope = {.file = args[0]};
+#ifdef _WIN32
+        scope.times = n == 3 && !strcmp(args[2], "--times");
+#endif
+        if (n != 2 && !scope.times)
+            return cc_fail(err, "Unsupported file check option");
         if (cc_reader_path(args[0], err) || !cc_safe_dest(args[0]))
             return cc_fail(err, "Choose a recorded archive file");
-        struct cc_payload_scope scope = {.file = args[0]};
         return cc_read_payloads(book, args[1], &scope, err);
     }
     if (!strcmp(op, "payloads") && n) {
@@ -288,12 +293,18 @@ static int query(const struct cc_book *book, const char *token, const char *op, 
                 return cc_fail(err, "Choose a recorded archive folder");
             ++i;
         }
+#ifdef _WIN32
+        if (i < n && !strcmp(args[i], "--times")) {
+            scope.times = true;
+            ++i;
+        }
+#endif
         if (i < n && !strcmp(args[i], "--details")) {
             scope.details = true;
             ++i;
         }
         if (i != n)
-            return cc_fail(err, "Expected ARCHIVE_ROOT [--folder DIRECTORY] [--details]");
+            return cc_fail(err, "Unsupported archive check option or option order");
         return cc_read_payloads(book, args[0], &scope, err);
     }
     const char *folder = NULL, *text = NULL;

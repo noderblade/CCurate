@@ -4,13 +4,13 @@
 
 **Scope.** These declarations illustrate the agreed module boundaries and naming conventions. Exact file boundaries may evolve inside each responsibility. The store, catalog, project and archive own their [verification rules](Recovery.md#database-self-verification). No earlier CCurate format is supported.
 
-## Where the old design couples unrelated decisions
+## Historical motivation
 
-The current [central header](https://github.com/noderblade/CCurate/blob/c52b2fbab3d4fa7cd3d453fc1eabaeb8faae258c/include/curator.h) exposes SQL state, threads, platform details, source and destination handles, scan flags and view types together. The [desktop opens its own database reader](https://github.com/noderblade/CCurate/blob/c52b2fbab3d4fa7cd3d453fc1eabaeb8faae258c/src/gui/gui.c#L81-L88). One [shared GUI state](https://github.com/noderblade/CCurate/blob/c52b2fbab3d4fa7cd3d453fc1eabaeb8faae258c/src/gui/gui_state.h) has two browser panes. That makes a half-complete scan, an unrelated visible folder and a job on a different drive hard to operate independently.
+The earlier [central header](https://github.com/noderblade/CCurate/blob/c52b2fbab3d4fa7cd3d453fc1eabaeb8faae258c/include/curator.h) exposes SQL state, threads, platform details, source and destination handles, scan flags and view types together. The [desktop opens its own database reader](https://github.com/noderblade/CCurate/blob/c52b2fbab3d4fa7cd3d453fc1eabaeb8faae258c/src/gui/gui.c#L81-L88). One [shared GUI state](https://github.com/noderblade/CCurate/blob/c52b2fbab3d4fa7cd3d453fc1eabaeb8faae258c/src/gui/gui_state.h) has two browser panes. That makes a half-complete scan, an unrelated visible folder and a job on a different drive hard to operate independently.
 
-The replacement is a **modular monolith**. One shared, toolkit-free C engine is linked into small entry targets. No DB server, daemon, plugin ABI, IPC between the GUI and the core, or per-row object framework. Use narrow, explicit interfaces. Separate helpers isolate parsing of untrusted media. The nextgen layout replaces the old product tree during implementation on the nextgen branch. There is no second runtime mode for earlier releases.
+The replacement is a **modular monolith**. One shared, toolkit-free C engine is linked into small entry targets. No DB server, daemon, plugin ABI, IPC between the GUI and the core, or per-row object framework. Use narrow, explicit interfaces. Separate helpers isolate parsing of untrusted media. The nextgen layout replaces the old product tree. There is no second runtime mode for earlier releases.
 
-## Static dependency direction
+## Intended dependency direction
 
 Arrows show permitted dependencies. Execution can inspect catalogs and publish archive evidence. It must route observed source changes back through the session as data. The lower layers have no presentation dependencies.
 
@@ -38,45 +38,39 @@ flowchart TD
 
 ## Build targets and processes
 
+This table describes the Linux and macOS application boundaries. Windows uses a [separate native build](../../../engine/windows/reader.mk). The media helper is a separate process with resource limits. A full OS sandbox and a uniformly typed request protocol remain engineering goals.
+
 | Target | Responsibility and link boundary |
 |---|---|
 | `ccurate` | Headless CLI and command dispatcher. Runs project commands through the engine. A desktop installation may launch the packaged GUI for a no-argument invocation. No GTK linkage for CLI use. Resolve sibling executables via a trusted installed path. |
 | `ccurate-gui` | GTK 4 application with the same engine, workspace model and view presenters. Application name and visible launcher remain CCurate. No embedded command shell. |
-| `ccurate-media` | Restricted helper for metadata or rendering. Communicate via a bounded, versioned protocol with read-only handles or controlled input. A decoder cannot change catalogs or plans. |
+| `ccurate-media` | Helper for metadata and rendering. Communicate via a bounded, versioned protocol with read-only handles or controlled input. A decoder cannot change catalogs or plans. |
 | `libccurate.a` | Internal archive of core objects, assembled once per target platform and configuration. No installed C ABI promise. Both front ends and tests use the same domain code. |
 | Test binaries | Link selected objects from the archive and dedicated fixtures. A separate reference comparison test does not call the accelerated comparison routine as its oracle. |
 
-The CLI and GUI can be used separately or concurrently. Each process owns its own engine context, so in-memory locks cannot coordinate them alone. A lock tied to a stable file identity protects each logical writer across replacement. The per-user manual-analysis admission mechanism spans processes. There is no resident service requirement. A headless package must offer all operations its advertised configuration requires. Expose missing media capabilities explicitly.
+The CLI and GUI can be used separately or concurrently. Each process owns its own engine context, so in-memory locks cannot coordinate them alone. Local per-user locks keyed by canonical file names coordinate application writers across replacement. The locks do not coordinate other hosts, users or external editors. The per-user manual-analysis admission mechanism spans processes. There is no resident service requirement. A headless package must offer all operations its advertised configuration requires. Expose missing media capabilities explicitly.
 
 ## Source layout and responsibilities
 
-The names below are proposed compilation units. Each named implementation is a separate `.c` file. Group neighboring operations in one unit while they share an invariant. Create a new unit when ownership, tests or dependencies diverge. Start with one internal static archive instead of creating a library per directory.
+These are the current source boundaries. Keep neighboring operations together while they share an invariant. Create a new unit when ownership, tests or dependencies diverge.
 
-| Directory | Representative files | Single responsibility and restrictions |
+| Directory | Representative files | Responsibility |
 |---|---|---|
-| `include/ccurate/` | `app.h`, `requests.h`, `results.h`, `types.h`, `status.h` | Small frontend-facing API. Opaque engine and result handles, typed request values and length-delimited data. No GTK, platform or storage internals. |
-| `src/base/` | `checked.c`, `bytes.c`, `status.c`, `block_pool.c` | Checked arithmetic, bounded buffers, status values, page ownership. No UI, paths, policy or global app state. |
-| `src/model/` | `identity.c`, `path.c`, `content.c`, `evidence.c`, `scope.c` | Exact identities, byte components, verified keys, eligibility and scope values. No disk reads or GUI types. |
-| `src/platform/` | `io.h`, `root.h`, `publish.h`, `process.h`, `locks.h` | Capability contracts and opaque OS handles. No target policy. Contract tests apply to every adapter. |
-| `src/platform/{linux,windows,macos}/` | `io.c`, `root.c`, `metadata.c`, `publish.c`, `process.c`, `locks.c` | Native open, positional reads, traversal, observation, flush, no-clobber publication, locks and helper confinement. Select exactly one family per target. |
-| `src/codec/` | `digest.c`, `frames.c` | Checked OpenSSL EVP and bounded libzstd calls. Keep provider objects private. No home-grown cryptography or compression. |
-| `src/store/` | `reader.c`, `manifest.c`, `sections.c`, `commit.c`, `seal.c` | Validated binary blocks and durable publication of one role-specific file. Unaware of file deduplication, user choices and GTK. |
-| `src/catalog/` | `directories.c`, `rows.c`, `groups.c`, `occurrences.c`, `changes.c`, `builder.c` | Current observations for one root. Typed reads on an immutable publication. Only its writer can publish scan or copy-time corrections. |
-| `src/scan/` | `enumerate.c`, `observe.c`, `exclude.c`, `coverage.c` | Verify bindings, enumerate within scope, collect facts, report partial observations and stream batches. No direct writes to the project or physical archive. |
-| `src/compare/` | `lookup.c`, `merge.c`, `membership.c`, `invalidate.c`, `verify.c` | Exact reference path, optional bitmaps, dependency stamps and self-checks. Consumes ordered read cursors. No write permission on catalogs or archive. |
-| `src/query/` | `files.c`, `search.c`, `usage.c`, `coverage.c`, `sources.c`, `export.c` | Page and aggregate queries on explicit immutable input scopes. Counts and drill-down use the same predicates. No mutable GUI state. |
-| `src/project/` | `registry.c`, `decisions.c`, `collections.c`, `draft.c`, `approval.c`, `workspace_data.c` | Durable project state including one draft, review data and intent. Store logical workspace values with a schema independent of GTK objects. |
-| `src/plan/` | `impact.c`, `conflicts.c`, `origins.c`, `validate.c`, `donors.c` | Deterministic calculations over supplied observations and decisions. Return a proposed edit or a conflict. Cannot open a writable target. |
-| `src/archive/` | `inventory.c`, `provenance.c`, `journal.c`, `audit.c`, `restore.c` | Archive fact model, verified outcomes, intent records, reconciliation and restore descriptions. Expose read access separately from execution-only writer entry points. |
-| `src/execute/` | `preflight.c`, `transfer.c`, `publish.c`, `recover.c`, `maintenance.c` | Physical publication, restore, relocation, guarded removal and recovery. Start requires validated authority and a pinned destination. No direct GUI calls or edits to approval. |
-| `src/analysis/` | `admission.c`, `similarity.c`, `quality.c` | Two isolated, manually authorized analyses. Separate from normal scan metadata and exact matching. |
-| `src/media/` | `protocol.c`, `client.c`, `helper_main.c`, format readers | Small protocol and client in the engine. Heavy decoder modules linked only into the helper. Bound memory, frame size, recursion, duration and outstanding requests. |
-| `src/app/` | `session.c`, `commands.c`, `queries.c`, `jobs.c`, `events.c`, `shutdown.c` | Composition root, typed commands, validation, write dispatch, scheduling, invalidation and recovery. Own the application context. |
-| `src/workspace/` | `model.c`, `layout.c`, `bindings.c`, `focus.c`, `restore.c` | UI-independent windows, split tree, groups, tabs, view identity, follow/pin state, layout undo and restore. Test without a display. |
-| `src/desktop/gtk/` | `main.c`, `window.c`, `dock.c`, `dispatcher.c`, `list_model.c`, `theme.c`, `accessibility.c` | GTK object ownership, drag targets, virtual rows, drawing, keyboard focus, accessibility and event delivery. |
-| `src/desktop/views/` | `explorer.c`, `files.c`, `usage.c`, `compare.c`, `statistics.c`, `output.c`, `preview.c`, `jobs.c` | Individual presenters. Scan, archive and advisory views use the same request contract. No SQL, raw catalog offsets or worker joins. |
-| `src/cli/` | `main.c`, `parse.c`, `commands.c`, `output.c` | Parse and format. The same application commands enforce scope, approval, validation and cancellation. |
-| `tests/` | `unit/`, `model/`, `format/`, `fault/`, `platform/`, `desktop/`, `scale/` | Pure decisions, differential checks, portable bytes, injected failures, native adapters, real UI and separate measurements. |
+| [Public headers](../../../include/ccurate) | `base.h`, `catalog.h`, `project.h`, `status.h` | Shared C values and engine entry points |
+| [Base](../../../engine/base) | `base.c`, `path.c`, `root.c`, `volume.c` | Checked values, hashes, path grammar and native root evidence |
+| [Catalog](../../../engine/catalog) | `scan.c`, `checkpoint.c`, `build.c`, `wire.c`, `verify.c` | Source observations, ordered rows, durable first-scan checkpoints and immutable catalog publications |
+| [Comparison](../../../engine/compare) | `merge.c`, `sets.c`, `exposure.c` | Exact comparisons, observed source sets and source-loss simulation |
+| [Session](../../../engine/session) | `commands.c`, `directory.c`, `search.c`, `report.c`, `manual.c` | Job admission, shared command validation, queries, exports and manual-analysis interlocks |
+| [Project](../../../engine/project) | `binding.c`, `mounts.c`, `codec.c`, `coverage.c`, `approval.c` | Catalog registry, source matching, planning, decisions, approval and persistence |
+| [Transfer](../../../engine/transfer) | `preflight.c`, `transfer.c`, `ledger.c`, `restore.c`, `schedule.c` | Target review, publication, provenance, independent restore and integrity scheduling |
+| [Media](../../../engine/media) | `reader.c`, `analysis.c` | Preview decoders and explicitly requested advisory tools |
+| [Desktop](../../../engine/desktop) | `main.c`, `worker.c`, `browser.c`, `source.c` | GTK objects, workspace layout, view lifetimes, actions and worker delivery |
+| [Command line](../../../engine/cli) | `main.c` | Headless entry point, help and process dispatch |
+| [Windows](../../../engine/windows) | `reader.c`, `input.c`, `scan.c` | Native Windows file access, scanner and portable database integration |
+| [macOS](../../../engine/macos) | `bundle.c` | Relocated application resource setup. Darwin file semantics also live in the POSIX modules. |
+| [Tests](../../../tests) | `catalog.c`, `session.c`, `interruption.py`, `desktop_jobs.c` | Unit, integration, recovery, GUI and scale checks |
+
+The current C request boundary is [cc_run](../../../include/ccurate/base.h). Directory, ordered result, status, binding, verification and coverage jobs support typed replies. Some presenters still consume private text streams. The following header rules, example declarations and ownership model specify the target interfaces. The exact declarations in this branch are in the linked headers.
 
 ### Which headers may be included
 

@@ -56,7 +56,7 @@ static bool exact_name(HANDLE handle, const wchar_t *name)
     return ok;
 }
 
-enum action { inspect, ensure, stage };
+enum action { inspect, ensure, stage, rename_source };
 
 /* 1 is reserved for an absent path, never a denied open or name collision.
  * Reject folded and short aliases even on a case-insensitive filesystem. */
@@ -75,13 +75,17 @@ static int component(HANDLE parent, const wchar_t *name, bool folder, enum actio
     ULONG share = FILE_SHARE_READ | (folder ? FILE_SHARE_WRITE : 0);
     ULONG options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT |
                     (folder ? FILE_DIRECTORY_FILE : FILE_NON_DIRECTORY_FILE);
+    if (action == rename_source) {
+        access |= DELETE;
+        share = 0;
+    }
     if (action == stage) {
         access |= FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES | DELETE;
         share = 0;
     }
     HANDLE file;
     NTSTATUS status = NtCreateFile(&file, access, &object, &result, NULL, FILE_ATTRIBUTE_NORMAL,
-                                   share, action == inspect ? FILE_OPEN
+                                   share, action == inspect || action == rename_source ? FILE_OPEN
                                           : action == ensure ? FILE_OPEN_IF : FILE_CREATE,
                                    options, NULL, 0);
     if (status < 0) {
@@ -257,8 +261,8 @@ bool cc_win_vacant(HANDLE root, const char *path, bool folder)
     return rc == 1;
 }
 
-int cc_win_check(HANDLE root, const char *relative, const struct cc_entry *expected,
-                 struct cc_error *err)
+static int checked_path(HANDLE root, const char *relative, const struct cc_entry *expected,
+                        bool times, struct cc_error *err)
 {
     if (!expected || (expected->kind != CC_DIR && expected->kind != CC_FILE))
         return cc_fail(err, "Unsupported path type");
@@ -270,7 +274,89 @@ int cc_win_check(HANDLE root, const char *relative, const struct cc_entry *expec
         return 1;
     if (expected->kind == CC_FILE)
         rc = read_verified(current, INVALID_HANDLE_VALUE, &expected->key, err);
+    if (!rc && times && expected->kind == CC_FILE)
+        rc = cc_win_check_times(current, expected, err);
     CloseHandle(current);
+    return rc;
+}
+
+int cc_win_check(HANDLE root, const char *relative, const struct cc_entry *expected,
+                 struct cc_error *err)
+{
+    return checked_path(root, relative, expected, false, err);
+}
+
+int cc_win_verify_output(HANDLE root, const char *relative, const struct cc_entry *expected,
+                         struct cc_error *err)
+{
+    return checked_path(root, relative, expected, true, err);
+}
+
+/* Pin the actual source before hashing and use that same handle for
+ * rename. A differently cased alias, a reparse point or an overlapping
+ * hard link cannot be used to replace a different file. */
+static HANDLE existing_parent(HANDLE root, const char *path, wchar_t **name)
+{
+    const char *slash = strrchr(path, '/');
+    *name = cc_windows_path(slash ? slash + 1 : path);
+    if (!*name || !valid_component(*name))
+        return INVALID_HANDLE_VALUE;
+    if (!slash)
+        return root;
+    char *prefix = strdup(path);
+    if (!prefix)
+        return INVALID_HANDLE_VALUE;
+    prefix[slash - path] = 0;
+    HANDLE parent;
+    int rc = walk(root, prefix, true, false, &parent);
+    free(prefix);
+    return rc ? INVALID_HANDLE_VALUE : parent;
+}
+
+int cc_win_rename(HANDLE root, const char *from, const char *to,
+                  const struct cc_entry *expected, bool review, struct cc_error *err)
+{
+    wchar_t *old = NULL, *next = NULL;
+    HANDLE a = existing_parent(root, from, &old);
+    HANDLE b = existing_parent(root, to, &next);
+    HANDLE file = INVALID_HANDLE_VALUE;
+    int rc = -1;
+    if (a == INVALID_HANDLE_VALUE || b == INVALID_HANDLE_VALUE ||
+        component(a, old, false, review ? inspect : rename_source, &file)) {
+        cc_fail(err, "Choose a verified file and two existing parent directories");
+        goto done;
+    }
+    if (read_verified(file, INVALID_HANDLE_VALUE, &expected->key, err))
+        goto done;
+    if (review) {
+        rc = 0;
+        goto done;
+    }
+    DWORD n = (DWORD)(wcslen(next) * sizeof(wchar_t));
+    DWORD bytes = sizeof(FILE_RENAME_INFORMATION) + n;
+    FILE_RENAME_INFORMATION *move = calloc(1, bytes);
+    if (!move) {
+        cc_fail(err, "Cannot allocate a rename request");
+        goto done;
+    }
+    IO_STATUS_BLOCK result;
+    move->RootDirectory = b;
+    move->FileNameLength = n;
+    memcpy(move->FileName, next, n);
+    if (cc_cancelled || NtSetInformationFile(file, &result, move, bytes, FileRenameInformation) < 0)
+        cc_fail(err, "Cannot move this file without replacing an existing name");
+    else
+        rc = 0;
+    free(move);
+done:
+    if (file != INVALID_HANDLE_VALUE)
+        CloseHandle(file);
+    if (a != root && a != INVALID_HANDLE_VALUE)
+        CloseHandle(a);
+    if (b != root && b != INVALID_HANDLE_VALUE)
+        CloseHandle(b);
+    free(old);
+    free(next);
     return rc;
 }
 
@@ -279,6 +365,22 @@ static FILETIME timestamp(int64_t ns)
     ULARGE_INTEGER value;
     value.QuadPart = (ULONGLONG)(ns / 100 + INT64_C(116444736000000000));
     return (FILETIME){value.LowPart, value.HighPart};
+}
+
+/* FILETIME has 100 ns precision. Use the same conversion during writing
+ * and auditing, including for imported records with finer timestamps.
+ * Reading a file can advance its access time, so it is never evidence. */
+int cc_win_check_times(HANDLE file, const struct cc_entry *expected, struct cc_error *err)
+{
+    FILETIME creation, write;
+    FILETIME created = timestamp(expected->btime_ns), modified = timestamp(expected->mtime_ns);
+    if (!GetFileTime(file, &creation, NULL, &write))
+        return cc_fail(err, "Cannot read file times");
+    if (CompareFileTime(&write, &modified))
+        return cc_fail(err, "Modification time differs at 100 ns precision");
+    if (expected->btime_ns && CompareFileTime(&creation, &created))
+        return cc_fail(err, "Creation time differs at 100 ns precision");
+    return 0;
 }
 
 static BOOL disposition(HANDLE file, BOOL remove)
@@ -314,6 +416,8 @@ static int publish(HANDLE parent, const wchar_t *leaf, HANDLE input,
     else if (!SetFileTime(output, expected->btime_ns ? &created : NULL,
                           expected->atime_ns ? &accessed : NULL, &modified))
         cc_fail(err, "Cannot apply the recorded file times");
+    else if (cc_win_check_times(output, expected, err))
+        cc_fail(err, "Choose a volume that preserves the recorded file times at 100 ns precision");
     else {
         rename->ReplaceIfExists = FALSE;
         rename->RootDirectory = parent;

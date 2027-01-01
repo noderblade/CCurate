@@ -2,7 +2,20 @@
 
 **31 December 2026** · [Approved UX 03](README.md) · [Requirements](Requirements.md) · [Architecture](architecture/README.md) · [C modules](architecture/Code.md) · [Engineering rules](architecture/Engineering.md)
 
-**Current state.** The product direction and decisions A–H are accepted. I is excluded. This document proposes how to deliver the approved scope in eight stages. The first integrated Linux implementation is now available. Consult the [implementation record](Status.md) for verified features and open work. The stages are internal integration milestones. A user can review one integrated result without approving each intermediate step.
+**How to read this plan.** UX 03 and decisions A–H are approved. Decision I and GAP-15 remain excluded. The eight stages below record the original integration sequence and the evidence expected for each area. They are internal milestones and require no intermediate owner approval. For the current implementation, open work and the tested revisions, use [Status](Status.md). Hardware qualification is a separate workflow.
+
+## Implementation map
+
+| Area | Current code and working references |
+|---|---|
+| Build and shared contracts | [GNU Make](../../Makefile), [public headers](../../include/ccurate), [native CI](../../.github/workflows/build.yml) |
+| Workspace and desktop | [GTK application](../../engine/desktop), [workspace behavior](Workspace.md), [action map](Actions.md) |
+| Source registration and refresh | [Source catalogs](../../engine/catalog), [recognition and explicit resume](Refresh.md), [catalog format](../../engine/catalog/FORMAT.md) |
+| Comparisons and scale | [Exact merge](../../engine/compare/merge.c), [statistics](Statistics.md), [measured workloads](CatalogMeasurements.md) |
+| Planning and approval | [Project format](../../engine/project/FORMAT.md), [coverage and planning](Planning.md), [preferred original](Preferred.md) |
+| Transfer and archive | [Execution](../../engine/transfer), [source order](SourceOrder.md), [independent archive operations](Archive.md) |
+| Advisory tools and reports | [Manual analysis](ManualReview.md), [exports](Reports.md) |
+| Distribution | [Build and install](../../README.md), [Windows](../../engine/windows/README.md), [macOS](../../packaging/macos/README.md) |
 
 ## What the finished application must do
 
@@ -13,11 +26,11 @@ A named project opens with the user's sources, views, review state and one virtu
 | A · Ordered catalogs | One compact file per source in a chosen location. Store the source UUID once per registry. Use short local references, exact names, 4 KiB aligned digest pages, full binary SHA-512 and pageable occurrence lists. |
 | B · Current state | Publish confirmed corrections promptly. Use bounded changes and clean sealing. Purge excluded data, retain the exclusion and never preserve browsable source history. Keep completed archive evidence independently. |
 | C · Libraries | OpenSSL EVP and libzstd, established media and metadata readers. All first-party application code in C11. No SQLite dependency, reader, migration, compatibility helper or prior-session support. Audit shipped dependencies. |
-| D · Workspace | GTK 4 in C, application-owned docking and workspace state. Prove native interactions and visual fidelity early. Preserve the existing Raven source and notices during evaluation. Ship one GUI. |
+| D · Workspace | GTK 4 in C, application-owned docking and workspace state. Ship one GUI. Retain the [historical toolkit comparison](architecture/Desktop.md) and qualify native interactions against UX 03. The Raven source snapshot is available in Git history only. |
 | E · Platforms | Linux sets the complete baseline. Build and test Windows and macOS from the start. Report a platform gap with examples and options before accepting any reduced behavior. Wayland manages outer window placement. |
 | F · Build | One GNU Make graph. Plain `make`, `make all` and `make -j all` build the full native product with required assets. Separate test, benchmark, package and installation targets. |
 | G · C11 | Shared modular engine, opaque handles and explicit lifetimes. All first-party identifiers use underscores, including types and callbacks. Use `struct cc_content_key`, `enum cc_status`, `cc_catalog_find`, `source_id` and `CC_STALE`. |
-| H · Evidence | Exact direct lookup and complete ordered merge remain available. Membership vectors accelerate validated answers. A plan binds full keys and original occurrences. No vector or row position authorizes physical work. |
+| H · Evidence | Exact direct lookup and complete ordered merge remain available. Optional membership vectors may accelerate validated answers. A plan binds full keys and original occurrences. No vector or row position authorizes physical work. |
 | I · Excluded | Users manage their backups. No project backup function or automatic copying of at-risk data. Keep approved read-only exposure views, archive restoration and recovery after interruption. |
 
 **Two further obligations.** Every authoritative database can [verify itself](architecture/Recovery.md#database-self-verification). Separate GUI and CLI processes coordinate writers and enforce scan exclusion for Similarity and Metadata quality. GAP-15 remains excluded. Performance numbers guide optimization and never justify dropping content, weakening evidence or blocking a release solely on a timing miss.
@@ -35,7 +48,7 @@ Use a single integration lead responsible for contracts, branch state and the en
 
 These are work boundaries. Parallelism depends on the available workers. Keep only one editor on a shared contract at a time. No stage is accepted by counting files or compiling a stub. A measured performance shortfall goes into the optimization record. An incorrect result must be fixed before dependent work can rely on it.
 
-## Delivery sequence
+## Original integration sequence and acceptance goals
 
 ### 1 · Establish one build and one API
 

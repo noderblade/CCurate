@@ -15,7 +15,7 @@ struct snapshot {
 #include "scan.h"
 #include <io.h>
 #define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "write.h"
 #include <winternl.h>
 
 static int descriptor(HANDLE handle)
@@ -220,14 +220,14 @@ static bool matches_ledger(int fd, const struct cc_book *book, struct cc_error *
     return true;
 }
 
-enum outcome { outside, matched, pending, unavailable, length, unreadable, different, replaced };
+enum outcome { outside, matched, pending, unavailable, length, unreadable, different, replaced, times_differ };
 
 static const char *const labels[] = {
-    "outside", "matched", "pending", "unavailable", "length", "unreadable", "different", "replaced"
+    "outside", "matched", "pending", "unavailable", "length", "unreadable", "different", "replaced", "times"
 };
 
 static enum outcome check_one(int root, uint64_t volume, const struct cc_operation *op,
-                              struct cc_error *err)
+                              bool times, struct cc_error *err)
 {
     const char *dest = op->item.dest;
     if (op->state != CC_COMPLETE || !cc_safe_dest(dest)) {
@@ -253,6 +253,13 @@ static enum outcome check_one(int root, uint64_t volume, const struct cc_operati
         cc_fail(err, "Different SHA-512 or length");
         result = different;
     }
+#ifdef _WIN32
+    if (times && result == matched &&
+        cc_win_check_times((HANDLE)_get_osfhandle(fd), &op->item.origins->entry, err))
+        result = times_differ;
+#else
+    (void)times;
+#endif
     if (!unchanged(fd, false, &before) || !still_named(root, dest, &before)) {
         cc_fail(err, "File changed or was replaced during verification");
         result = replaced;
@@ -448,7 +455,7 @@ static int read_archive(const struct cc_book *book, const char *root,
             (scope->folder && (!cc_under(scope->folder, dest) || !strcmp(scope->folder, dest))))
             continue;
         struct cc_error issue = {0};
-        enum outcome result = check_one(dir, base.volume, op, &issue);
+        enum outcome result = check_one(dir, base.volume, op, scope->times, &issue);
         if (results)
             results[i] = (unsigned char)result;
         if (result != matched) {
@@ -487,7 +494,10 @@ static int read_archive(const struct cc_book *book, const char *root,
     if (scope->folder)
         cc_reader_field("folder", scope->folder);
     printf("matched\t%zu\nfailed\t%zu\n", verified, failed);
-    cc_reader_field("evidence", "File bytes only. Metadata and original files were not checked.");
+    cc_reader_field("evidence", scope->times
+        ? "File bytes, modification and known creation times at 100 ns precision. "
+          "Other metadata and original files were not checked."
+        : "File bytes only. Metadata and original files were not checked.");
     if (results) {
         for (size_t i = 0; i < book->count; ++i) {
             if (results[i] == outside)

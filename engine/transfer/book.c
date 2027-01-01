@@ -7,6 +7,10 @@
 #include "../windows/execution.h"
 #else
 #include <sys/file.h>
+#ifdef __linux__
+#include <linux/fs.h>
+#include <sys/ioctl.h>
+#endif
 #endif
 
 static void put(uint8_t *p, uint64_t value, unsigned n)
@@ -427,7 +431,15 @@ int cc_publish_event(struct cc_book *book, struct cc_error *err)
         return cc_fail(err, "Cannot stage an updated ledger");
     }
     int rc = -1;
-    for (uint64_t pos = 0; pos < book->end;) {
+    uint64_t copied = 0;
+#if defined(__linux__) && defined(FICLONE)
+    /* The original publication stays immutable until the final rename.
+     * Sharing its extents makes a single mapping change proportional to
+     * the new record on filesystems supporting copy-on-write. */
+    if (!ioctl(stage.db, FICLONE, book->db))
+        copied = book->end;
+#endif
+    for (uint64_t pos = copied; pos < book->end;) {
         size_t n = book->end - pos > PAYLOAD ? PAYLOAD : (size_t)(book->end - pos);
         if (cc_cancelled || io_at(book->db, book->block, n, pos, false) ||
             io_at(stage.db, book->block, n, pos, true)) {
@@ -479,6 +491,13 @@ done:
 
 static void encode_operation(struct cc_book *book, struct stream *b, size_t seen)
 {
+    if (b->kind == CC_MAPPING) {
+        const struct cc_event *event = book->last_event;
+        number(b, event->when, 8);
+        string(b, event->from);
+        string(b, event->to);
+        return;
+    }
     const struct cc_operation *op = book->ops + b->id;
     if (b->kind == CC_INTENT) {
         encode(book, b, &op->item, seen);
@@ -519,9 +538,21 @@ static int commit(struct cc_book *book, unsigned kind, size_t id, struct cc_erro
     if (failed) {
         return cc_fail(err, "Archive commit uncertain. Reopen and verify before resuming");
     }
-    book->ops[id].state = kind;
+    if (kind == CC_MAPPING)
+        book->last_event->end = book->end;
+    else
+        book->ops[id].state = kind;
     return 0;
 }
+
+#ifdef _WIN32
+int cc_windows_mapping(struct cc_book *book, struct cc_error *err)
+{
+    if (!book->last_event || book->last_event->end)
+        return cc_fail(err, "No pending path correction");
+    return commit(book, CC_MAPPING, 0, err);
+}
+#endif
 
 int cc_intent(struct cc_book *book, const struct cc_placement *p, size_t *id, struct cc_error *err)
 {

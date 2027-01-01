@@ -35,6 +35,8 @@ static const char help[] =
     "ccurate-reader show CATALOG PATH\n"
     "ccurate-reader locations CATALOG PATH [OFFSET LIMIT]\n"
 #ifdef _WIN32
+    "ccurate-reader review-relocate ROOT LEDGER_PUBLICATION FROM TO\n"
+    "ccurate-reader relocate ROOT LEDGER_PUBLICATION FROM TO REVIEW\n"
     "ccurate-reader review-copy PROJECT PUBLICATION TARGET NEW_BOUND_PROJECT "
     "[--source CATALOG TOKEN ROOT_OR_DASH] ...\n"
     "ccurate-reader execute-copy PROJECT PUBLICATION TARGET NEW_BOUND_PROJECT REVIEW "
@@ -64,9 +66,13 @@ static const char help[] =
 #ifdef _WIN32
     "ccurate-reader archive-restore-check LEDGER ARCHIVE_ROOT UUID TARGET [SUBTREE]\n"
     "ccurate-reader archive-restore LEDGER ARCHIVE_ROOT UUID TARGET REVIEW_TOKEN [SUBTREE]\n"
-#endif
+    "ccurate-reader archive-payload LEDGER DESTINATION ARCHIVE_ROOT [--times]\n"
+    "ccurate-reader archive-payloads LEDGER ARCHIVE_ROOT [--folder DIRECTORY] [--times] [--details]\n"
+    "  --times also compares modification and known creation times at 100 ns precision.\n"
+#else
     "ccurate-reader archive-payload LEDGER DESTINATION ARCHIVE_ROOT\n"
     "ccurate-reader archive-payloads LEDGER ARCHIVE_ROOT [--folder DIRECTORY] [--details]\n"
+#endif
     "ccurate-reader archive-reconcile LEDGER PROJECT [--project-publication TOKEN] "
     "[--live ARCHIVE_ROOT] [--all] [OFFSET LIMIT]\n"
     "ccurate-reader archive-origins LEDGER DESTINATION [OFFSET LIMIT]\n"
@@ -100,7 +106,7 @@ static const char help[] =
     "Use %25 for a percent sign. Pages default to 100 entries with zero-based offsets.\n"
     "Rows show type, path, length, verification flag, SHA-512, mode, UID, GID and mtime (ns).\n"
     "verify checks the index. check-file reads a separately supplied file.\n"
-    "archive-payload and archive-payloads compare bytes only under a matching live root.\n";
+    "archive-payload and archive-payloads compare file bytes under a matching live root.\n";
 
 void cc_reader_escape(const char *text)
 {
@@ -477,7 +483,9 @@ int main(int argc, char **argv)
     struct cc_error err = {0};
     int rc;
 #ifdef _WIN32
-    if (!publication && (!strcmp(argv[1], "review-copy") || !strcmp(argv[1], "execute-copy"))) {
+    if (!publication && (!strcmp(argv[1], "review-relocate") || !strcmp(argv[1], "relocate"))) {
+        rc = cc_windows_move(!strcmp(argv[1], "review-relocate"), argc - 2, argv + 2, &err);
+    } else if (!publication && (!strcmp(argv[1], "review-copy") || !strcmp(argv[1], "execute-copy"))) {
         rc = cc_windows_execute(!strcmp(argv[1], "review-copy"), argc - 2, argv + 2, &err);
     } else if (!strcmp(argv[1], "scan") && !publication) {
         rc = cc_windows_scan(argc - 2, argv + 2, &err);

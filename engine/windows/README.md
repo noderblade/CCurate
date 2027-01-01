@@ -22,7 +22,7 @@ The Windows command accepts the same scope choices.
 
 Use exact relative names with forward slashes. The source and catalog directory must support stable handle identity and directory observations. The writer refuses existing destinations, builds a private sibling, checks the complete catalog and publishes the verified handle without replacement. Failed or cancelled listings cannot replace an existing catalog. Keep sufficient free space on the catalog volume for the temporary index runs. A filesystem unable to support these operations requires another location.
 
-The scanner checks the primary stream with SHA-512 under a read handle that excludes writers and deletion. It records Windows file attributes, available timestamps at 100 ns precision, projected Linux modes, local destination ownership and bounded embedded fields. Numeric POSIX owners are unavailable. Windows ACLs and alternate streams are excluded. Reparse points and devices are recorded as special entries without following them. A locked or unreadable file stays unverified and shows its last cause in Details. Reconnect or close writers, then use **Needs attention** to retry. Native in-place updates, in-place project edits and transfer writes are unavailable.
+The scanner checks the primary stream with SHA-512 under a read handle that excludes writers and deletion. It records Windows file attributes, available timestamps at 100 ns precision, projected Linux modes, local destination ownership and bounded embedded fields. Numeric POSIX owners are unavailable. Windows ACLs and alternate streams are excluded. Reparse points and devices are recorded as special entries without following them. A locked or unreadable file stays unverified and shows its last cause in Details. Reconnect or close writers, then use **Needs attention** to retry. Catalog refresh and project edits create separate files. The reviewed copy and restore actions below write to local folders.
 
 ## Refresh a Windows catalog
 
@@ -75,7 +75,7 @@ The CLI supports the same operation. Use the publication shown by <code>info</co
 .\out\ccurate-reader.exe new-draft C:\Plans\trip.ccp "Trips" --catalog C:\Catalogs\photos.cci TOKEN --place Family Photos/Family
 ~~~
 
-Both commands verify only the explicitly chosen catalogs. Neither opens original files or reconnects a stored binding. The application rejects unverified files and special objects in a placement. Limit very large selections to complete folders where possible, because Windows limits the length of a command line. The draft records portable catalog paths such as <code>/C:/Catalogs/photos.cci</code> with empty source bindings. On Linux, use **Locate catalog** for each source and explicitly bind the live roots before copying. The Linux workspace can undo the selection as one edit. Windows can continue or approve an unbound draft as a separate version. Physical copying remains unavailable on Windows.
+Both commands verify only the explicitly chosen catalogs. Neither opens original files or reconnects a stored binding. The application rejects unverified files and special objects in a placement. Limit very large selections to complete folders where possible, because Windows limits the length of a command line. The draft records portable catalog paths such as <code>/C:/Catalogs/photos.cci</code> with empty source bindings. On Linux, use **Locate catalog** for each source and explicitly bind the live roots before copying. The Linux workspace can undo the selection as one edit. Windows can continue or approve an unbound draft as a separate version. Use the approved version for a reviewed copy on Windows.
 
 ### Continue a draft
 
@@ -150,7 +150,30 @@ For the CLI, take BASE from the draft's **project-info** output. Repeat the cata
 .\out\ccurate-reader.exe approve-draft C:\Plans\next.ccp BASE C:\Plans\ready.ccp REVIEW --catalog C:\Catalogs\photos.cci TOKEN
 ~~~
 
-Approval records the planned paths, chosen metadata and eligible source occurrences. The same rules apply as in the main workspace. A different project publication, catalog publication, confirmed catalog location or output filename invalidates the review. Offline validation cannot confirm live files, free space or destination compatibility. Check the current sources and run preflight in the main workspace before starting a physical copy. A changed catalog cannot add donors to an approved placement. If the last eligible copy disappears from the current catalogs, review and approve the plan again.
+Approval records the planned paths, chosen metadata and eligible source occurrences. The same rules apply as in the main workspace. A different project publication, catalog publication, confirmed catalog location or output filename invalidates the review. Offline validation cannot confirm live files, free space or destination compatibility. Check the current source roots and target with **Review copy** before starting a physical copy. A changed catalog cannot add donors to an approved placement. If the last eligible copy disappears from the current catalogs, review and approve the plan again.
+
+## Copy or resume an approved plan
+
+Open each linked catalog and select **Attach open catalog** in the draft panel. Reopen the approved project after attaching the full set. Expand **Copy approved plan** and choose an existing local archive folder outside the sources. Enter an unused **New bound project (.ccp)** filename. Keep this file for future rounds. The approved input stays unchanged.
+
+For each attached catalog, choose its current root or leave it blank for an offline source. Live roots must match their Windows volume and source evidence. Review the selected inputs, remaining bytes and ledger allowance with **Review copy**. **Start copy** repeats the checks and starts writing. Changes to the target, inputs or archive state require a fresh review.
+
+Each new regular file uses temporary storage in the destination folder. The writer checks the input, reads back the staged bytes, applies the preferred original's file times and publishes without overwriting an existing name. It verifies the final path before recording completion. A missing supplier can leave files waiting while other placements complete. Reopen the new bound project, reconnect the available sources and use **Resume approved copy** with a fresh review.
+
+For CLI use, take PROJECT_TOKEN from **project-info**, TOKEN from **info** and REVIEW from the corresponding review. Repeat the source group for each linked catalog. An offline source still needs its catalog and token. Use a dash for its root. The first pair below creates the archive and bound project. The second pair illustrates a separate resume round with the bound project's own BOUND_TOKEN and a new REVIEW.
+
+~~~powershell
+.\out\ccurate-reader.exe review-copy C:\Plans\ready.ccp PROJECT_TOKEN E:\Archive C:\Plans\bound.ccp --source C:\Catalogs\photos.cci TOKEN D:\Photos
+.\out\ccurate-reader.exe execute-copy C:\Plans\ready.ccp PROJECT_TOKEN E:\Archive C:\Plans\bound.ccp REVIEW --source C:\Catalogs\photos.cci TOKEN D:\Photos
+.\out\ccurate-reader.exe review-copy C:\Plans\bound.ccp BOUND_TOKEN E:\Archive - --source C:\Catalogs\photos.cci TOKEN D:\Photos
+.\out\ccurate-reader.exe execute-copy C:\Plans\bound.ccp BOUND_TOKEN E:\Archive - REVIEW --source C:\Catalogs\photos.cci TOKEN D:\Photos
+~~~
+
+A nonzero exit can mean some placements are waiting. Inspect the reported **bound_project**, **completed** and **waiting** fields and the active ledger before retrying. The archive uses the shared ledger format under **.ccurate/archive.ccr**.
+
+### Windows output limits
+
+Choose local fixed or removable drives and use exact component spelling. Reparse points, stream names, aliases, reserved names and conflicting files block these writes. File modification and known creation times are verified at Windows 100 ns precision. A lower-precision target may reject a copy. Reading can change access times. Directory times, permissions, ownership and extended attributes are outside this check. Windows ACLs and alternate streams are excluded. Use Linux for original POSIX names or metadata that Windows cannot reproduce.
 
 ## Preview and manual review
 
@@ -176,7 +199,7 @@ Select **Browse** and choose a source catalog, then **Open catalog**. The first 
 
 Choose a saved project and select **Open project**. The first column shows the approval state saved in that file, notes, totals and recorded aliases. **Virtual output** opens the plan tree, including implicit parent directories. Select a planned file for its original, destination, hash and saved metadata. **Recorded originals** shows the preferred source name and alternate paths retained at approval. **Source contributions** compares the planned bytes, recorded origin counts, represented bytes and sole-source bytes. **Decisions** lists reviews, rejections, tags and collections. **Verify project** runs structural, checksum and plan validation entirely offline.
 
-Choose a closed portable archive index with **Open ledger**. Browse the recorded archive tree and choose a placement for its executed and current paths, supplier, timestamp, metadata and original names. **Recorded sources** shows which original sources supplied the recorded copies. **Mapping history** lists moves and removals. **Verify ledger** reads and checks the ledger alone. Use a detached export from a quiescent archive. For a full audit including metadata, or for restoration, use an attached archive on Linux.
+Choose a closed portable archive index with **Open ledger**. Browse the recorded archive tree and choose a placement for its executed and current paths, supplier, timestamp, metadata and original names. **Recorded sources** shows which original sources supplied the recorded copies. **Mapping history** lists moves and removals. **Verify ledger** reads and checks the ledger alone. Use a detached export from a quiescent archive for offline inspection. Open the active ledger for restoration. Linux supports the broader metadata audit.
 
 **Find paths** searches the complete catalog, archive index or virtual output for literal, case-sensitive text. A project search includes recorded alternate names and gives one result per matching placement. **Repeated files** returns one representative per repeated nonempty content group in a catalog, or placements with several recorded origins in a project. Empty markers stay separate. CLI equivalents are `find CATALOG TEXT`, `repeats CATALOG`, `project-find PROJECT TEXT` and `project-repeats PROJECT`. Append `OFFSET LIMIT` to page results. Catalog searches accept up to 10,000 rows per request.
 
@@ -194,21 +217,45 @@ The interface calls the adjacent reader executable asynchronously. Each operatio
 
 Path arguments use the escaped values printed by the reader. A literal percent sign is represented by <code>%25</code>. None of these commands opens a path from within the ledger.
 
-### Compare live file bytes
+### Compare live file bytes and optional file times
 
-Supply a separate local drive path under **Optional live check**. Choose **Check all file bytes** for the whole ledger. In a recorded folder choose **Check folder bytes** for this branch, including files beyond the visible page. Select a recorded file and choose **Check this file's bytes** for one file. **Cancel** stops a pending read. **Inspect first failure** opens the recorded placement when a file fails. Editing the root clears the previous result.
+Supply a separate local drive path under **Optional live check**. Choose **Check all file bytes** for the whole ledger. In a recorded folder choose **Check folder bytes** for this branch, including files beyond the visible page. Select a recorded file and choose **Check this file's bytes** for one file. **Cancel** stops a pending read. **Inspect first failure** opens the recorded placement when a file fails. Check **Also check file times** to compare modification and recorded creation times for the selected scope. Changing the option or editing the root clears earlier results.
 
 ~~~powershell
 .\out\ccurate-reader.exe archive-payload offline.ccr 'Pictures/100%25.jpg' E:\Archive
 .\out\ccurate-reader.exe archive-payloads offline.ccr E:\Archive
-.\out\ccurate-reader.exe archive-payloads offline.ccr E:\Archive --folder Pictures/Chosen --details
+.\out\ccurate-reader.exe archive-payloads offline.ccr E:\Archive --folder Pictures/Chosen --times --details
 ~~~
 
 Pass the exact escaped folder name shown by **archive-list**. The reader checks files under the current mapping, including renamed outputs. An implicit folder such as **Pictures** can be checked even without its own placement. A partial name, a file in place of a folder or a folder with no recorded files fails. A successful folder check says nothing about files elsewhere in the archive.
 
+**--times** adds a 100 ns comparison of modification and recorded creation times after verifying the file bytes. Both the single-file and batch commands accept this option. The **times** outcome identifies a file whose byte comparison succeeded but whose times could not be verified.
+
 **--details** appends a tab-separated **file** row for each selected placement with the outcome, expected bytes and escaped output path. The reader retains one byte per ledger placement for this report, and publishes results only after rechecking the root and ledgers. **matched** confirms a full read with the recorded length and, for nonempty content, the recorded digest. **pending** lacks a completed placement. **unavailable** means the file could not be opened safely. **length** indicates a size mismatch before reading. **unreadable** means the read or digest operation failed. **different** means the data read disagrees with the record. **replaced** means the name or file could no longer be confirmed after opening. Any failure returns a nonzero exit code. The report is specific to this run and does not update a verification schedule.
 
-The active ledger under the selected folder must match the open index exactly. The reader opens current destinations one component at a time under that folder. It rejects reparse points, alternate streams, additional hard links, short aliases, changed files and names the volume cannot represent. A successful result covers the byte count of each selected file and SHA-512 for nonempty files at read time. It does not certify metadata, untracked files or migration completeness. See [Archive](../../docs/nextgen/Archive.md) for the full check scope.
+The active ledger under the selected folder must match the open index exactly. The reader opens current destinations one component at a time under that folder. It rejects reparse points, alternate streams, additional hard links, short aliases, changed files and names the volume cannot represent. A successful result covers the byte count of each selected file and SHA-512 for nonempty files at read time. Other metadata, untracked files and migration completeness remain outside this check. See [Archive](../../docs/nextgen/Archive.md) for the full check scope.
+
+### Restore recorded original names
+
+Open the active ledger, choose the local archive root and expand **Restore original tree**. Enter a source UUID from **Recorded sources** and optionally one original path or subtree. Choose a separate existing working folder outside the archive and sources. **Preview restore** checks current archive bytes, name conflicts and space. **Restore and verify** repeats the checks before writing. A subtree keeps its original path from the source root. Alternate names get their own recorded times. When restoring from an archive, the original source can stay offline.
+
+~~~powershell
+.\out\ccurate-reader.exe archive-restore-check E:\Archive\.ccurate\archive.ccr E:\Archive UUID F:\Restored Family
+.\out\ccurate-reader.exe archive-restore E:\Archive\.ccurate\archive.ccr E:\Archive UUID F:\Restored REVIEW Family
+~~~
+
+Omit the last path in both commands to restore all recorded originals for the UUID. Review lists are limited to 24 individual issues, with totals for the full selection. A conflict blocks execution. A failure during writing can leave completed files in the working folder. Review the results before repeating the operation.
+
+### Relocate one archived file
+
+Open the current ledger and specify the local archive root. Select a completed nonempty file and choose **Relocate this file**. Supply an unused relative name in an existing folder. Use **Review relocation** and inspect the proposed action. **Move file and update ledger** moves the verified file without replacement. If the old path is absent and the proposed path already holds the expected bytes, the review offers **Recover ledger record** instead. This records the existing location. The project keeps its original plan.
+
+~~~powershell
+.\out\ccurate-reader.exe review-relocate E:\Archive LEDGER_TOKEN Pictures/day.jpg Trips/day.jpg
+.\out\ccurate-reader.exe relocate E:\Archive LEDGER_TOKEN Pictures/day.jpg Trips/day.jpg REVIEW
+~~~
+
+Use the current publication from **archive-info**. The writer saves a recovery image before modifying the archive. If interrupted, inspect the reported prior ledger and both paths before opening a fresh review.
 
 ### Reconcile the saved plan with an archive
 
@@ -333,7 +380,7 @@ The examples use a catalog called `archive.cci`, a catalog-relative path and, fo
 
 Rows contain tab-separated kind, catalog path, size, content verification flag, SHA-512, octal mode, UID, GID and modification time. Non-ASCII bytes, controls and percent signs are escaped as `%HH`. Copy the printed path into a query to address arbitrary Linux names. UTF-8 input works directly. Escape a literal percent sign as `%25`. Catalog separators are forward slashes.
 
-Offline queries never treat a stored root, name or symlink as a local filesystem instruction. The Windows adapter opens explicit inputs read-only, rejects final reparse points and alternate streams, and denies simultaneous writers during a read. Errors and failed verification commands return a nonzero exit status. Check it before relying on streamed output. A completed reconciliation report lists its discrepancies under **issues**.
+Offline queries never treat a stored root, name or symlink as a local filesystem instruction. During offline queries the Windows adapter opens explicit inputs read-only, rejects final reparse points and alternate streams, and denies simultaneous writers during a read. Errors and failed verification commands return a nonzero exit status. Check it before relying on streamed output. A completed reconciliation report lists its discrepancies under **issues**.
 
 ## Interoperability test
 

@@ -1,6 +1,8 @@
 # CCurate · Integrity and recovery review
 
-Accepted integrity and recovery requirements for UX 03. Actual platform behavior and timing still require tests.
+This document records the accepted UX 03 integrity and recovery requirements. [Status](../Status.md) distinguishes working paths, test evidence and qualification work. Physical power loss and device-removal exercises are separate from implementation.
+
+**Current storage.** The [catalog](../../../engine/catalog/FORMAT.md) has one checked manifest and per-page and per-frame checks. The [project](../../../engine/project/FORMAT.md) is a checksummed stream. The [archive](../Archive.md) validates its chain of records. The dual-root and checkpoint proposals below describe design alternatives. Current catalog updates use checked sibling replacement, except for unchanged folder updates that retain the original publication. On eligible filesystems, [initial scan checkpoints](../Refresh.md#resume-an-interrupted-first-scan) can recover completed reads. A checkpoint cannot replace a published catalog.
 
 ## Database self-verification
 
@@ -8,7 +10,7 @@ SYS-07 applies to the source catalog, project and destination provenance files. 
 
 | When | Checks | Meaning |
 |---|---|---|
-| Open | Check role, version, root slots, commit sequence, manifest integrity, committed length, section ranges and required features. | The selected publication is structurally openable. Do not claim a full pass. |
+| Open | Check role, version and the applicable manifest, committed length, section ranges, integrity checks and required features. Validate root slots and sequence numbers for formats that use them. | The selected publication is structurally openable. Do not claim a full pass. |
 | Read | Check each accessed block before use, including its type, expected location, checksum, decoded bound and local references. | Only validated facts may reach a caller. Fail the affected operation on bad data. |
 | Explicit **Verify database** | Pin a publication and read every committed section in scope. Validate checksums, cross-references, order, counts, coverage and role-specific invariants. Show progress and cancellation in the GUI and CLI. | Report which revision was checked, what was skipped and where the first failure occurred. Include the affected section, block or record, offset where available and a safe next action. |
 
@@ -77,7 +79,7 @@ Linux retains [confined traversal](https://man7.org/linux/man-pages/man2/openat2
 
 In [project revision 3](../../../engine/project/FORMAT.md) the registry stores the optional volume UUID and directory birth time once per source. Linux tries a descriptor-based UUID query and then an unambiguous canonical alias under `/dev/disk/by-uuid` on older kernels. macOS requests the UUID of the containing volume. Missing hints are allowed. A cloned filesystem may share its UUID and timestamps. The application cannot prove that two byte-identical copies are physically distinct.
 
-1. Opening a project compares the stored hints with the directory at the bound path. A conflict excludes live reads and normal refresh. The offline catalog stays accessible. The desktop review token also covers the observed hints.
+1. Opening a project checks the bound directory. On Linux, [mount discovery](../../../engine/project/mounts.c) can recover an eligible missing binding by matching its volume UUID and precise directory birth time to a unique candidate. The scanner tests complete suffixes of the stored path. Ambiguous roots require review. A conflict at an existing path blocks ordinary refresh there. The offline catalog remains available. The binding review token covers the observed evidence.
 2. An ordinary refresh pins the root, checks continuity again and uses fresh hashes when the binding lacks independent evidence. Existing disappearance checks still apply. The exceptional confirmation route verifies the bound directory again and records the new hints after successful publication.
 3. At copy time an open directory descriptor pins each connected root. A different live directory cannot silently take its place. The pin lasts only for this execution. A device number or inode never becomes part of a persistent record.
 4. A changed donor triggers a targeted reread. Without sufficient root evidence the worker samples up to 16 digest groups with a 16 MiB nominal read budget for an unchanged path. If the check is inconclusive the catalog stays intact and a refresh is requested. An alternate still needs its own complete read and verification. The sample never authorizes matching bytes.

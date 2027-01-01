@@ -21,7 +21,7 @@ struct measurement {
     uint8_t **states;
     enum cc_coverage_bucket state;
     size_t remaining, representative;
-    uint64_t ordinal;
+    uint64_t ordinal, first_group, past_group;
 };
 
 void cc_coverage_clear(struct cc_coverage_page *page)
@@ -144,6 +144,21 @@ static int account_path(struct measurement *m, size_t id, const struct cc_entry 
             return cc_fail(m->err, "Invalid group in the selected catalog");
         enum cc_coverage_bucket state = decision(m, id, row->path);
         uint8_t prior = m->states[id][ordinal];
+        if (m->folder && !prior) {
+            /* Only touch digests that occur inside this folder. */
+            if (!m->proof && m->p->n) {
+                struct cc_group g;
+                if (cc_group(s->catalog, ordinal, &g, m->err))
+                    return -1;
+                struct cc_entry e = {.kind = CC_FILE, .verified = true, .key = g.key};
+                if (cc_covered(m->p, &e, id))
+                    prior = planned_bit;
+            }
+            if (!m->past_group || ordinal < m->first_group)
+                m->first_group = ordinal;
+            if (ordinal >= m->past_group)
+                m->past_group = (uint64_t)ordinal + 1;
+        }
         planned = prior & planned_bit;
         if ((prior & ~planned_bit) < (int)state)
             m->states[id][ordinal] = (prior & planned_bit) | state;
@@ -206,17 +221,9 @@ static int scan_paths(struct measurement *m, size_t id)
     const struct cc_info *info = s->info;
     if (!info)
         return cc_fail(m->err, "Coverage unknown. Locate missing catalog %s first", s->uuid);
-    if (m->folder) {
-        struct cc_entry e = {0};
-        int found = cc_lookup(s->catalog, m->folder, &e, m->err);
-        bool folder = !found && e.kind == CC_DIR;
-        cc_entry_clear(&e);
-        if (!folder)
-            return cc_fail(m->err, "Choose an indexed folder in the selected source");
-    }
     if (info->groups >= SIZE_MAX || !(m->states[id] = calloc((size_t)info->groups + 1, 1)))
         return cc_fail(m->err, "Cannot allocate coverage decisions");
-    if (!m->proof && mark_plan(m, id))
+    if (!m->folder && !m->proof && mark_plan(m, id))
         return -1;
     if (!info->scanned && record(m, CC_COV_UNAVAILABLE, id, "", 0, NULL))
         return -1;
@@ -224,19 +231,49 @@ static int scan_paths(struct measurement *m, size_t id)
         if (in_scope(m, info->exclude[i]) &&
             record(m, CC_COV_EXCLUDED, id, info->exclude[i], 0, NULL))
             return -1;
-    for (uint64_t i = 0; i < info->rows; ++i) {
-        if (cc_cancelled)
-            return cc_fail(m->err, "Coverage cancelled");
-        if (!(i % 65536))
-            cc_progress("Counting paths    /    %" PRIu64 " of %" PRIu64, i, info->rows);
-        struct cc_entry e;
-        if (m->proof ? cc_row(s->catalog, i, &e, m->err)
-                     : cc_row_meta(s->catalog, i, &e, m->err))
-            return -1;
-        int rc = in_scope(m, e.path) ? account_path(m, id, &e) : 0;
+    uint64_t first = 0, count = info->rows;
+    if (m->folder) {
+        struct cc_entry e = {0};
+        int found = cc_lookup(s->catalog, m->folder, &e, m->err);
+        bool folder = !found && e.kind == CC_DIR;
+        first = e.row;
+        count = 1;
         cc_entry_clear(&e);
-        if (rc)
-            return -1;
+        if (!folder)
+            return cc_fail(m->err, "Choose an indexed folder in the selected source");
+    }
+    /* Breadth-first catalogs give a subtree one contiguous range at each
+     * depth. Empty folders have no range and cannot split their siblings. */
+    while (count) {
+        uint64_t next = 0, children = 0;
+        for (uint64_t i = first; i < first + count; ++i) {
+            if (cc_cancelled)
+                return cc_fail(m->err, "Coverage cancelled");
+            if (!(i % 65536))
+                cc_progress("Counting paths    /    %" PRIu64 " of %" PRIu64, i, info->rows);
+            struct cc_entry e;
+            if (m->proof ? cc_row(s->catalog, i, &e, m->err)
+                         : cc_row_meta(s->catalog, i, &e, m->err))
+                return -1;
+            int rc = in_scope(m, e.path) ? account_path(m, id, &e)
+                                         : cc_fail(m->err, "Invalid coverage folder range");
+            if (!rc && m->folder && e.kind == CC_DIR) {
+                uint64_t row, n;
+                rc = cc_child_range(s->catalog, &e, &row, &n, m->err);
+                if (!rc && n) {
+                    if (row < first + count || (children && row != next + children))
+                        rc = cc_fail(m->err, "Invalid coverage child range");
+                    if (!children)
+                        next = row;
+                    children += n;
+                }
+            }
+            cc_entry_clear(&e);
+            if (rc)
+                return -1;
+        }
+        first = next;
+        count = children;
     }
     return 0;
 }
@@ -244,7 +281,7 @@ static int scan_paths(struct measurement *m, size_t id)
 /* A single rejected occurrence never settles its remaining aliases. Only
  * the maximum within this scope determines the group decision. */
 static int measure_group_member(void *ctx, const struct cc_key *key, size_t id, uint64_t ordinal,
-                        bool first, size_t count, struct cc_error *err)
+                                bool first, size_t count, struct cc_error *err)
 {
     struct measurement *m = ctx;
     if (first) {
@@ -300,6 +337,20 @@ static int measure(struct measurement *m, int n, char **args)
     if (m->source >= 0) {
         if (scan_paths(m, m->source))
             return -1;
+        if (m->folder) {
+            struct cc_catalog *catalog = m->p->sources[m->source].catalog;
+            for (uint64_t i = m->first_group; i < m->past_group; ++i) {
+                if (cc_cancelled)
+                    return cc_fail(m->err, "Coverage cancelled");
+                if (!m->states[m->source][i])
+                    continue;
+                struct cc_group g;
+                if (cc_group(catalog, i, &g, m->err) ||
+                    single_source(m, m->source, &g, g.count, 1, m->err))
+                    return -1;
+            }
+            return 0;
+        }
         char *id = m->p->sources[m->source].uuid;
         return cc_visit_groups(m->p, 1, &id, NULL, NULL, single_source, m, m->err);
     }

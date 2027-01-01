@@ -88,7 +88,7 @@ Opening **Copy jobs** for an approved project checks for a local checkpoint in t
 
 ## Coverage for a project, source or folder
 
-Open **Project → Coverage** and select the whole project or a source. A relative folder restricts that source to the named folder and its descendants. Select **Calculate coverage**. Open a nonzero total to inspect up to 100 examples per page. Content examples represent distinct verified nonempty keys. Path examples identify individual source names. Exclusions count rules with unknown sizes. Empty files and directories count separately.
+Open **Project decisions** in the sidebar and select the whole project or a source. A relative folder restricts that source to the named folder and its descendants. Select **Calculate coverage**. Open a nonzero total to inspect up to 100 examples per page. Content examples represent distinct verified nonempty keys. Path examples identify individual source names. Exclusions count rules with unknown sizes. Empty files and directories count separately.
 
 The default calculation uses the saved plan. A key placed under another name can cover the source bytes. Enable **Verify archive** and choose a live archive root to test the actual outputs and their recorded original names. The check reads each relevant output once. Opening another result page uses the same observations while the project, scope and ledger remain current. Recalculate to observe external file changes. A detached ledger alone cannot prove live coverage.
 

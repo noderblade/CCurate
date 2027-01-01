@@ -4,15 +4,15 @@
 
 ## Build decision
 
-**GNU Make is the only nextgen build definition.** One root `Makefile` and platform fragments share all application, library and test object lists. No parallel CMake or CTest path. The earlier configuration below explains the transition.
+**GNU Make is the only nextgen build definition.** One root `Makefile` and platform fragments share all application, library and test object lists. No parallel CMake or CTest path. The earlier configuration below explains the transition. [Build instructions](../../../README.md) list prerequisites and [native CI](../../../.github/workflows/build.yml) shows the exact tested commands.
 
-### Complete native build
+### Complete native build contract
 
 The default goal is `all`, declared phony. Plain `make`, `make all` and `make -j all` must build the same complete application for the selected target on a prepared build machine. The graph must handle spaces in dependency paths and safe incremental and parallel execution.
 
 1. Check the compiler, platform SDK, build tools and required package versions. Explain a missing prerequisite and fail without silently disabling a component.
 2. Generate configuration, headers, platform resources, embedded data and other build prerequisites in dependency order.
-3. Build the internal static archive, CLI, GTK desktop and media helper. Put their required local assets and runtime data in the runnable output tree.
+3. Build the internal static archive, CLI, GTK desktop and media helper on Linux and macOS. Windows selects its [native targets](../../../engine/windows/reader.mk). Put their required local assets and runtime data in the runnable output tree.
 4. Verify that every required artifact for this target is present. Repeated invocation should reuse unchanged objects. A clean build cannot depend on leftovers from an earlier build.
 
 `all` must not fetch packages, install files system-wide, scan data or run the application against user files. Automated tests, large benchmarks, packaging, signing and installation are separate operations. Each native CI job invokes the same target on its own platform. On macOS GNU Make may be named `gmake`.
@@ -24,16 +24,16 @@ The default goal is `all`, declared phony. Plain `make`, `make all` and `make -j
 | What must a developer install? | GNU Make, shell, toolchain, pkg-config or pkgconf and development packages | CMake, generator backend, toolchain and development packages. Generating Makefiles still requires CMake at configure time. |
 | Why it fits | Explicit C compilation, one source list per module and GCC-compatible flags on the selected targets | Strong target-level usage requirements, established CTest workflows and more generator options |
 | What we own | Configuration fingerprints, dependency discovery, test runner, resource rules and convenience targets | Correct platform separation, target definitions, package assembly and clean, shared test dependencies |
-| Main drawback | Toolchain and shell conventions must be explicit, particularly Windows and macOS | Existing Linux and Windows graphs duplicate target membership. Adopting it would still require redesign. |
+| Main drawback | Toolchain and shell conventions must be explicit, particularly Windows and macOS | The original Linux and Windows CMake graphs duplicated target membership. Adopting it would still require redesign. |
 | Revisit when | A native Visual Studio generator or a much broader compiler matrix becomes a product requirement | If retaining current CI tooling offers more value than reducing build prerequisites |
 
-CMake is a build tool, so removing it alone saves no application runtime footprint. Replacing the packaged GUI stack has far more impact there. The selected build relies on GTK and other libraries already being installed or supplied through verified build packages. Dependencies can use their own upstream build tools. A reference Raven comparison may use an existing build separately. Do not keep a second production graph for it.
+CMake is a build tool, so removing it alone saves no application runtime footprint. Replacing the packaged GUI stack has far more impact there. The selected build relies on GTK and other libraries already being installed or supplied through verified build packages. Dependencies can use their own upstream build tools. The Raven snapshot survives in Git history only. GTK 4 is the single desktop toolkit.
 
-### Evidence in the current tree
+### Historical build comparison at c52b2fb
 
-- The [root configuration](https://github.com/noderblade/CCurate/blob/c52b2fbab3d4fa7cd3d453fc1eabaeb8faae258c/CMakeLists.txt) selects Windows separately and otherwise pulls in Linux-specific files. A macOS build needs real Darwin adapters. Repeated compilation lists for tests can diverge from the application.
-- The [Windows build](https://github.com/noderblade/CCurate/blob/c52b2fbab3d4fa7cd3d453fc1eabaeb8faae258c/cmake/Windows.cmake) uses MinGW and resources. The [CI file](https://github.com/noderblade/CCurate/blob/c52b2fbab3d4fa7cd3d453fc1eabaeb8faae258c/.github/workflows/build.yml) uses Ninja and CMake. Current [Linux tests](https://github.com/noderblade/CCurate/blob/c52b2fbab3d4fa7cd3d453fc1eabaeb8faae258c/tests/run_linux.py) call CTest. A Make-only decision includes retiring those invocations in nextgen.
-- [Windows packaging](https://github.com/noderblade/CCurate/blob/c52b2fbab3d4fa7cd3d453fc1eabaeb8faae258c/scripts/package_windows.py) currently stages Vulkan resources. Qualify GTK themes, font resources, schemas, renderers, loaders and DLLs actually used. Do not blindly retain old runtime bundles.
+- The [root configuration](https://github.com/noderblade/CCurate/blob/c52b2fbab3d4fa7cd3d453fc1eabaeb8faae258c/CMakeLists.txt) selected Windows separately and otherwise pulled in Linux-specific files. The new build includes Darwin adapters. Repeated compilation lists for tests can diverge from the application.
+- The [Windows build](https://github.com/noderblade/CCurate/blob/c52b2fbab3d4fa7cd3d453fc1eabaeb8faae258c/cmake/Windows.cmake) used MinGW and resources. The [CI file](https://github.com/noderblade/CCurate/blob/c52b2fbab3d4fa7cd3d453fc1eabaeb8faae258c/.github/workflows/build.yml) used Ninja and CMake. The earlier [Linux tests](https://github.com/noderblade/CCurate/blob/c52b2fbab3d4fa7cd3d453fc1eabaeb8faae258c/tests/run_linux.py) called CTest. Those invocations have been retired.
+- [Windows packaging](https://github.com/noderblade/CCurate/blob/c52b2fbab3d4fa7cd3d453fc1eabaeb8faae258c/scripts/package_windows.py) staged Vulkan resources. Qualify GTK themes, font resources, schemas, renderers, loaders and DLLs actually used. Do not blindly retain old runtime bundles.
 - A case-sensitive literal search for `sqlite3` in the tracked program baseline found 16 C translation units in `src` and 32 Python tests in `tests`. A shared header also exposes the dependency. Replacing one data file or linker flag is insufficient. None of those old-format test dependencies belong in nextgen.
 
 ### One graph with three platform descriptions
@@ -44,13 +44,13 @@ CMake is a build tool, so removing it alone saves no application runtime footpri
 | macOS | Apple Clang and SDK, GNU Make via `gmake` when needed, pkgconf | Native arm64 build, application bundle, paths, shortcuts, signing workflow, helper location, VoiceOver and durability. Check x86-64 where supported. |
 | Windows | MSYS2 UCRT64 shell, GNU Make, native UCRT64 GCC, ar, pkgconf, windres | Native executables and resources. Test launches on a clean Windows installation without MSYS2 or developer tools. Check Unicode paths and process containment. |
 
-Use one root `Makefile` for public targets, a single explicit list of sources grouped by module, common rules and short `linux.mk`, `windows.mk` and `macos.mk` fragments under `build-aux/`. Supply a target OS and architecture when cross-compiling. Never infer target behavior solely from the machine running Make. Do not fetch code in a recipe. Do not silently disable features when a prerequisite is missing.
+The root [Makefile](../../../Makefile) owns public targets, common dependencies and native platform selection. It includes the [Windows reader rules](../../../engine/windows/reader.mk). The current build is native by default. Windows cross-builds must explicitly select the target and provide a matching toolchain. Do not fetch code in a recipe or silently disable features on a missing prerequisite.
 
-- Place artifacts under `out/<target>/<arch>/<compiler>/<profile>/<features>/`. Mirror source subdirectories so different files named `main.c` or `metadata.c` cannot collide. Distinguish debug, release and sanitizer objects.
-- Generate compiler dependency files alongside objects with `-MMD -MP`. Regenerate on changes to compiler, sysroot, flags, feature set, dependency versions or link options. A configuration stamp changes only when its content changes. Emit per-configuration headers and asset prerequisites before parallel compilation.
-- Resolve package flags for requested targets only. Core checks do not require a display or GTK headers. Apply system feature macros only in the owning adapters. Keep static library ordering explicit. Avoid passing GUI flags into core code.
-- The principal targets are `make all`, `make cli`, `make gui`, `make check`, `make check-gui`, `make check-fault`, `make bench`, `make package`, `make install DESTDIR=…` and `make clean`. CLI-only work may select the narrower target. The full default build must succeed independently. These are build requirements awaiting implementation.
-- CI builds fresh and incremental trees, changes a header, toggles features and exercises parallel compilation. Compiler tools, Python test-only utilities and packaging tools stay out of runtime unless needed by a separately disclosed feature.
+- The default build directory is `out/`. Use an independent `OUT` directory per toolchain or profile when running builds concurrently. The object tree mirrors the source directories.
+- Compiler dependency files beside the objects use `-MMD -MP`. Configuration stamps capture the compiler, target, flags, source lists, make rules and queried package versions. They change only when their contents change.
+- Core checks require no display. Query package flags only for requested targets. Keep static library ordering explicit and avoid passing GUI flags into core code.
+- Linux supports `make all`, `make cli`, `make gui`, `make media`, `make check`, `make check-gui`, `make check-desktop-jobs`, `make check-fault`, `make check-media`, `make bench`, `make package`, `make install DESTDIR=…` and `make clean`. macOS uses GNU Make and [macOS packaging](../../../packaging/macos/README.md). Consult the [Windows build](../../../engine/windows/README.md) for native targets.
+- [Incremental build checks](../../../tests/incremental.py) exercise header, compiler option and GTK configuration invalidation. Python supports tests and packaging. Installed applications do not launch Python.
 
 Upstream references include the [CMake target model](https://cmake.org/cmake/help/latest/manual/cmake-buildsystem.7.html), [Unix Makefiles generator](https://cmake.org/cmake/help/latest/generator/Unix%20Makefiles.html), [GCC dependency flags](https://gcc.gnu.org/onlinedocs/gcc/Preprocessor-Options.html), [GNU Make on macOS](https://formulae.brew.sh/formula/make), [MSYS2 environments](https://www.msys2.org/docs/environments/) and [MSYS2 Make](https://packages.msys2.org/packages/make).
 
@@ -63,7 +63,7 @@ Upstream references include the [CMake target model](https://cmake.org/cmake/hel
 | Source | C11 for all first-party application code. Compile the portable portion with `-std=c11`. Limit platform extensions to specific implementation units. No C++ glue, hidden build-time source concatenation or inclusion of implementation files. |
 | Headers | Include guards and direct prerequisites. Each header compiles on its own. Include the matching header first in its implementation. Keep private details in the owning module. No catch-all header. |
 | Names | Use lowercase words separated by underscores in every first-party C identifier, including functions, tags, members, variables, labels, parameters, callbacks and internal helpers. Use uppercase words separated by underscores for macros, enum constants and include guards. For example, `cc_catalog_find`, `struct cc_content_key`, `enum cc_status`, `source_id` and `CC_STALE`. Neither lower nor upper camel case is allowed. |
-| Formatting | Retain the repository's [formatter](https://github.com/noderblade/CCurate/blob/c52b2fbab3d4fa7cd3d453fc1eabaeb8faae258c/.clang-format). Four spaces, 100 columns, Linux brace style, multiline conditionals and loops. Require braces on control flow even for a single statement. Group includes with the owning header first. |
+| Formatting | Retain the repository's [formatter](../../../.clang-format). Four spaces, 100 columns, Linux brace style, multiline conditionals and loops. Require braces on control flow even for a single statement. Group includes with the owning header first. |
 | Data | Structs represent values. Opaque structs represent owners. No global mutable singleton, universal context argument, public database handle, platform pointer in the model or per-entry object hierarchy. |
 | Comments | Document ownership, thread affinity, preconditions, interruption points, coverage and why an invariant exists. Explain the non-obvious choice in English. Preserve source names and bytes without translation. |
 | Indirection | Plain functions first. Use a small function table only at a real substitution boundary, such as a failure-injecting I/O adapter. No service locator or callbacks hidden in data records. |
@@ -85,7 +85,7 @@ Use explicit `struct cc_catalog_read` and `enum cc_status` tags. Avoid aliases t
 
 ### Reviewable style example
 
-The example is intentionally a set of API declarations, with no executable behavior. Platform-neutral headers use standard C types. No caller receives a native file descriptor from a content query.
+This example sketches the target cursor API. The compiled interfaces are in [catalog.h](../../../include/ccurate/catalog.h) and [base.h](../../../include/ccurate/base.h). Platform-neutral headers use standard C types. No caller receives a native file descriptor from a content query.
 
 ```c
 #ifndef CC_CATALOG_READ_H
@@ -93,8 +93,12 @@ The example is intentionally a set of API declarations, with no executable behav
 
 #include <stdint.h>
 
-#include "ccurate/status.h"
-#include "ccurate/types.h"
+#include "ccurate/base.h"
+
+/* Illustrative return codes for this example. */
+enum cc_status { CC_OK, CC_END, CC_NOT_FOUND, CC_INCOMPLETE };
+struct cc_content_key;
+struct cc_occurrence_view;
 
 struct cc_catalog_read;
 struct cc_group_cursor;
@@ -142,4 +146,4 @@ Start with `-Wall -Wextra -Wpedantic -Wformat=2 -Wshadow -Wstrict-prototypes -Wm
 - **Interrupted replacement.** If the old source was the last known copy and its bytes are gone, metadata cannot recover them. Preserve the approved intent and expose the gap. A destructive operation, unlike an analytical estimate, needs fresh positive evidence.
 - **Scope of guarantees.** A mounted share can be read even when the location chosen for a writable catalog cannot safely provide locking or durability. Treat these as separate capabilities. Require an explicit decision before weakening a guarantee on any OS.
 
-**Execution boundary.** The owner accepted F, G and H with the amendments recorded above and declined I. The [stage plan](../Implementation.md) describes the work before coding begins.
+**Execution boundary.** The owner accepted F, G and H with the amendments recorded above and declined I. The [stage plan](../Implementation.md) connects these commitments to the implementation.

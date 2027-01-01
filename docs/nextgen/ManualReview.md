@@ -1,5 +1,7 @@
 # Manual similarity and metadata review
 
+The project-wide workflow below applies to the POSIX desktop. For the separate Windows commands, see [Preview and manual review](../../engine/windows/README.md#preview-and-manual-review). Windows supports an explicit image pair and checks one catalog entry at a time.
+
 Open **Analysis** and select sources, folders or individual files. **Add path** includes another item from the same source. **Use marks from all open Files and Search tabs** includes marked items on other pages. Overlapping selections count each source path once.
 
 **Recorded type** can limit the selection to image, video container or PDF hints already present in the catalogs. Unknown and unobserved hints are omitted from filtered scopes. **All selected files** includes them. A type hint does not guarantee that the helper will be able to decode the input.
@@ -7,7 +9,7 @@ Open **Analysis** and select sources, folders or individual files. **Add path** 
 Choose **Review similarity scope** or **Review metadata scope**. This step reads catalog information and reports file counts, logical bytes, unverified items and offline inputs. It does not start either analysis. Inspect those totals before choosing the corresponding **Run** action.
 
 - **Run similarity** compares image gradients and color. The helper samples up to three video frames or PDF pages. It reports skipped inputs and omits exact digest matches from candidate pairs. A visual candidate cannot replace a verified source.
-- **Run metadata quality** checks observed dates, file names and signatures. Embedded date checks cover JPEG, TIFF and PNG headers within the first 256 KiB. A malformed or incomplete date field is reported as unavailable. A missing capture date requires a readable header where that field is expected.
+- **Run metadata quality** checks observed dates, file names and signatures. The live embedded-date check reads up to 256 KiB of JPEG, TIFF or PNG data. This limit is independent of the catalog scanner’s sample of up to 1 MiB. A malformed or incomplete date field is reported as unavailable. A missing capture date requires a readable header where that field is expected.
 
 During an active run, the current item, finding count and skipped count are sampled without blocking the helper. **Inspect current input** opens the reported path in File details. A path too long for a progress sample has no inspection shortcut. Inspect it in the final results instead. Inspection never authorizes or restarts analysis.
 

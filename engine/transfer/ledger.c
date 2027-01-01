@@ -74,6 +74,52 @@ int cc_check_unique(const struct cc_placement **list, size_t n, struct cc_error 
     return 0;
 }
 
+static int by_origin(const void *x, const void *y)
+{
+    const struct cc_origin *const *a = x, *const *b = y;
+    int cmp = strcmp((*a)->uuid, (*b)->uuid);
+    return cmp ? cmp : cc_transfer_order((*a)->entry.path, (*b)->entry.path);
+}
+
+/* Original paths must also form a restorable tree per source. Repeated
+ * empty files and directories may project the same fact to several names. */
+int cc_check_originals(const struct cc_placement **list, size_t n, struct cc_error *err)
+{
+    size_t count = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (list[i]->count > SIZE_MAX - count)
+            return cc_fail(err, "Too many original paths");
+        count += list[i]->count;
+    }
+    if (!count) {
+        return 0;
+    }
+    const struct cc_origin **all = calloc(count, sizeof(*all));
+    if (!all)
+        return cc_fail(err, "Cannot validate original paths");
+    size_t pos = 0;
+    for (size_t i = 0; i < n; i++)
+        for (size_t j = 0; j < list[i]->count; j++)
+            all[pos++] = list[i]->origins + j;
+    qsort(all, count, sizeof(*all), by_origin);
+    int rc = 0;
+    for (size_t i = 1; i < count; i++) {
+        if (strcmp(all[i - 1]->uuid, all[i]->uuid))
+            continue;
+        const struct cc_entry *a = &all[i - 1]->entry, *b = &all[i]->entry;
+        size_t len = strlen(a->path);
+        if (strncmp(a->path, b->path, len))
+            continue;
+        if ((!b->path[len] && ((a->kind == CC_FILE && a->key.size) || !cc_same_record(a, b))) ||
+            (b->path[len] == '/' && a->kind != CC_DIR)) {
+            rc = cc_fail(err, "Conflicting original paths on %s: %s", all[i]->uuid, b->path);
+            break;
+        }
+    }
+    free(all);
+    return rc;
+}
+
 static uint64_t get(const uint8_t *p, unsigned n)
 {
     uint64_t v = 0;

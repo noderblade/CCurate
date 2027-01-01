@@ -1,4 +1,4 @@
-/* Exercise the native offline view with the exact reader used by this build.
+/* Exercise the Windows workspace with the exact reader used by this build.
  * The same source can run on Linux via Xvfb without enabling the view there. */
 #include <glib/gstdio.h>
 #define main desktop_entry
@@ -117,12 +117,17 @@ static void check_live_payload(struct catalog_view *v, const char *ledger)
     g_assert_true(g_file_set_contents(active, contents, length, NULL));
     g_assert_true(g_file_set_contents(item, "299", 3, NULL));
     gtk_editable_set_text(GTK_EDITABLE(v->archive_root), archive_dir);
+    g_assert_nonnull(v->relocate);
+    reader_click(v, "Relocate this file");
+    g_assert_true(gtk_expander_get_expanded(GTK_EXPANDER(v->relocate)));
+    g_assert_false(gtk_widget_get_sensitive(find_control(v->relocate,
+                                                        "Move file and update ledger", TRUE)));
     g_assert_nonnull(v->restore);
     GtkWidget *restore_form = gtk_expander_get_child(GTK_EXPANDER(v->restore));
     GtkWidget *execute_restore = find_control(restore_form, "Restore and verify", TRUE);
     g_assert_nonnull(execute_restore);
     g_assert_false(gtk_widget_get_sensitive(execute_restore));
-    g_autofree char *restore_result = g_strdup_printf("files\t1\nreview\t%064d\n", 1);
+    g_autofree char *restore_result = g_strdup_printf("files\t1\r\nreview\t%064d\r\n", 1);
     cc_win_restore_result(v->restore, restore_result, TRUE, TRUE);
     g_assert_true(gtk_widget_get_sensitive(execute_restore));
     gtk_editable_set_text(GTK_EDITABLE(v->archive_root), "");
@@ -132,6 +137,14 @@ static void check_live_payload(struct catalog_view *v, const char *ledger)
     g_assert_nonnull(find_control(v->payload_result, "Last byte check", FALSE));
     g_assert_nonnull(find_control(v->payload_result, "Pictures/Chosen/renamed-photo", FALSE));
     g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(v->status)), "Metadata and originals"));
+    g_assert_false(audit_times(v));
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(v->payload_times), TRUE);
+    g_assert_true(audit_times(v));
+    g_assert_null(gtk_widget_get_first_child(v->payload_result));
+    payload_report(v, "matched\t1\r\n", TRUE);
+    g_assert_nonnull(find_control(v->payload_result, "Last byte and time check", FALSE));
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(v->payload_times), FALSE);
+    g_assert_null(gtk_widget_get_first_child(v->payload_result));
     g_assert_true(g_file_set_contents(item, "298", 3, NULL));
     reader_click(v, "Check this file's bytes");
     g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(v->status)), "Different SHA-512"));
@@ -275,10 +288,143 @@ static void check_compare(struct catalog_view *v, const char *file)
     reader_click(v, "Open catalog");
 }
 
+static GtkWidget *copy_entry(GtkWidget *box, const char *placeholder)
+{
+    if (GTK_IS_ENTRY(box) &&
+        !g_strcmp0(gtk_entry_get_placeholder_text(GTK_ENTRY(box)), placeholder))
+        return box;
+    for (GtkWidget *child = gtk_widget_get_first_child(box); child;
+         child = gtk_widget_get_next_sibling(child)) {
+        GtkWidget *found = copy_entry(child, placeholder);
+        if (found)
+            return found;
+    }
+    return NULL;
+}
+
+static void record_copy_request(gpointer data, const char *const *args, gboolean reviewed)
+{
+    guint *calls = data;
+    g_assert_cmpstr(args[1], ==, reviewed ? "execute-copy" : "review-copy");
+    g_assert_cmpstr(args[2], ==, "approved.ccp");
+    g_assert_cmpstr(args[3], ==, "opened project");
+    g_assert_cmpstr(args[4], ==, g_get_tmp_dir());
+    g_assert_cmpstr(args[5], ==, "-");
+    size_t i = 6;
+    if (reviewed) {
+        g_assert_cmpuint(strlen(args[i]), ==, 64);
+        ++i;
+    }
+    g_assert_cmpstr(args[i], ==, "--source");
+    g_assert_cmpstr(args[i + 1], ==, "a.cci");
+    g_assert_cmpstr(args[i + 2], ==, "opened source");
+    g_assert_cmpstr(args[i + 3], ==, "-");
+    g_assert_null(args[i + 4]);
+    ++*calls;
+}
+
+static void check_copy_panel(void)
+{
+    guint calls = 0;
+    GtkWidget *parent = g_object_ref_sink(column(NULL, 0));
+    GtkWidget *panel = cc_win_copy_form(parent, "reader", "approved.ccp", "opened project",
+                                        FALSE, record_copy_request, &calls);
+    cc_win_copy_source(panel, "a.cci", "opened source");
+    GtkWidget *form = gtk_expander_get_child(GTK_EXPANDER(panel));
+    GtkWidget *start = find_control(form, "Start copy", TRUE);
+    GtkWidget *review = find_control(form, "Review copy", TRUE);
+    GtkWidget *target = copy_entry(form, "Local archive target");
+    g_assert_nonnull(target);
+    g_assert_nonnull(start);
+    g_assert_nonnull(review);
+    g_assert_false(gtk_widget_get_sensitive(start));
+    gtk_editable_set_text(GTK_EDITABLE(target), g_get_tmp_dir());
+    g_signal_emit_by_name(review, "clicked");
+    g_assert_cmpuint(calls, ==, 1);
+    g_autofree char *reply = g_strdup_printf("placements\t4\r\nreview\t%064d\r\n", 1);
+    cc_win_copy_result(panel, reply, TRUE, TRUE);
+    g_assert_true(gtk_widget_get_sensitive(start));
+    gtk_editable_set_text(GTK_EDITABLE(target), "");
+    g_assert_false(gtk_widget_get_sensitive(start));
+    gtk_editable_set_text(GTK_EDITABLE(target), g_get_tmp_dir());
+    g_signal_emit_by_name(review, "clicked");
+    cc_win_copy_result(panel, reply, TRUE, TRUE);
+    g_signal_emit_by_name(start, "clicked");
+    g_assert_cmpuint(calls, ==, 3);
+    g_assert_false(gtk_widget_get_sensitive(start));
+    cc_win_copy_result(panel, "completed\t3\r\nwaiting\t1\r\n", FALSE, FALSE);
+    g_assert_false(gtk_widget_get_sensitive(start));
+    g_signal_emit_by_name(start, "clicked");
+    g_assert_cmpuint(calls, ==, 3);
+    g_object_unref(parent);
+}
+
+static void record_relocation(gpointer data, const char *archive_path, const char *from, const char *to,
+                              const char *ticket)
+{
+    guint *calls = data;
+    g_assert_cmpstr(archive_path, ==, g_get_tmp_dir());
+    g_assert_cmpstr(from, ==, "Pictures/100%25.jpg");
+    g_assert_cmpstr(to, ==, "New%20folder/100%25.jpg");
+    if (ticket) {
+        g_assert_cmpuint(strlen(ticket), ==, 64);
+        g_assert_cmpuint(*calls, ==, 4);
+    }
+    ++*calls;
+}
+
+static void check_relocation_panel(void)
+{
+    guint calls = 0;
+    GtkWidget *parent = g_object_ref_sink(column(NULL, 0));
+    GtkWidget *archive_path = input(parent, "Archive root", "");
+    GtkWidget *panel = cc_win_relocate_form(parent, archive_path, record_relocation, &calls);
+    GtkWidget *form = gtk_expander_get_child(GTK_EXPANDER(panel));
+    GtkWidget *start = find_control(form, "Move file and update ledger", TRUE);
+    GtkWidget *review = find_control(form, "Review relocation", TRUE);
+    GtkWidget *target = copy_entry(form, "New path, e.g. Trips/day.jpg");
+    g_assert_nonnull(start);
+    g_assert_nonnull(review);
+    g_assert_nonnull(target);
+    cc_win_relocate_prefill(panel, "Pictures/100%25.jpg");
+    gtk_editable_set_text(GTK_EDITABLE(target), "New folder/100%.jpg");
+    g_assert_cmpuint(calls, ==, 0);
+    g_signal_emit_by_name(review, "clicked");
+    g_assert_cmpuint(calls, ==, 0);
+    gtk_editable_set_text(GTK_EDITABLE(archive_path), g_get_tmp_dir());
+    g_signal_emit_by_name(review, "clicked");
+    g_assert_cmpuint(calls, ==, 1);
+    g_assert_false(cc_win_relocate_result(panel, "review\t123", TRUE, TRUE));
+    g_assert_false(gtk_widget_get_sensitive(start));
+    g_autofree char *move = g_strdup_printf("action\tmove\r\nbytes\t3\r\nreview\t%064d\r\n", 1);
+    g_signal_emit_by_name(review, "clicked");
+    g_assert_true(cc_win_relocate_result(panel, move, TRUE, TRUE));
+    g_assert_true(gtk_widget_get_sensitive(start));
+    gtk_editable_set_text(GTK_EDITABLE(archive_path), "");
+    g_assert_false(gtk_widget_get_sensitive(start));
+    gtk_editable_set_text(GTK_EDITABLE(archive_path), g_get_tmp_dir());
+    g_signal_emit_by_name(review, "clicked");
+    gtk_editable_set_text(GTK_EDITABLE(target), "Edited");
+    g_assert_false(cc_win_relocate_result(panel, move, TRUE, TRUE));
+    gtk_editable_set_text(GTK_EDITABLE(target), "New folder/100%.jpg");
+    g_signal_emit_by_name(review, "clicked");
+    g_autofree char *recover = g_strdup_printf("action\trecover\nbytes\t3\nreview\t%064d\n", 2);
+    g_assert_true(cc_win_relocate_result(panel, recover, TRUE, TRUE));
+    g_assert_true(start == find_control(form, "Recover ledger record", TRUE));
+    g_signal_emit_by_name(start, "clicked");
+    g_assert_cmpuint(calls, ==, 5);
+    g_assert_false(gtk_widget_get_sensitive(start));
+    g_signal_emit_by_name(start, "clicked");
+    g_assert_cmpuint(calls, ==, 5);
+    g_object_unref(parent);
+}
+
 int main(int argc, char **argv)
 {
     g_assert_cmpint(argc, ==, 2);
     gtk_init();
+    check_copy_panel();
+    check_relocation_panel();
     struct desk d = {0};
     d.window = gtk_window_new();
     d.home = column(NULL, 0);
@@ -707,7 +853,7 @@ int main(int argc, char **argv)
     g_assert_cmpint(g_rmdir(source), ==, 0);
 #endif
     gtk_window_destroy(GTK_WINDOW(d.window));
-    g_print("Offline GTK catalogs, projects, ledger, search, comparisons, Disk Usage, decisions, "
+    g_print("Reader GTK catalogs, projects, ledger, search, comparisons, Disk Usage, decisions, "
             "paging, byte escapes and stale publication checks passed.\n");
     return 0;
 }

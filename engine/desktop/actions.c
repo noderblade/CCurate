@@ -48,7 +48,7 @@ static const struct command actions[] = {
      capacity},
     {"analysis", "Source loss, similarity and metadata quality", "",
      "Choose a scope before running", anywhere, analysis},
-    {"curation", "Collections, labels and decisions", "", "Organize before placement", anywhere,
+    {"curation", "Project decisions and coverage", "", "Manage collections and labels", anywhere,
      curation},
     {"plan", "Virtual output", "Tab", "Review planned files and folders", anywhere, output},
     {"unplan", "Remove from plan", "", "Edit a virtual placement. Archive files stay intact",

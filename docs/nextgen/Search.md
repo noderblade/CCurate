@@ -107,3 +107,8 @@ ccurate report PROJECT jsonl --mixed UUID_A PATH_A UUID_B PATH_B
 ~~~
 
 The two results commands process the whole query across pages. Regular files are placed below `Incoming/<source UUID>/<relative path>` to keep different source trees separate. Independent verified empty files can participate when the query allows them. Review skips, conflicts and repeated content before applying the batch. One undo reverses the batch. A mixed report keeps its explicit source and path pairs. See [planning and conflicts](Planning.md).
+
+
+## Searching a subset on Windows
+
+The [Windows reader](../../engine/windows/README.md#search-original-paths-and-distinct-files) can apply a saved project's placement and review decisions to a checked subset of its linked catalogs. The result marks a partial project and shows how many catalogs participated. Path counts, source counts, distinct groups and locations cover those checked catalogs. A source filter inside the query narrows which rows appear without shrinking the set used to count matches. A missing catalog provides no evidence of absence.

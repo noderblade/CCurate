@@ -93,6 +93,9 @@ void cc_win_restore_result(GtkWidget *panel, const char *response, gboolean chec
     g_autoptr(GString) summary = g_string_new(NULL);
     g_auto(GStrv) lines = g_strsplit(response ? response : "", "\n", -1);
     for (guint i = 0; lines[i]; ++i) {
+        size_t length = strlen(lines[i]);
+        if (length && lines[i][length - 1] == '\r')
+            lines[i][length - 1] = 0;
         g_auto(GStrv) entry = fields(lines[i], 2);
         if (!entry)
             continue;

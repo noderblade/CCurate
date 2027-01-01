@@ -36,6 +36,9 @@ int cc_row(struct cc_catalog *c, uint64_t i, struct cc_entry *out, struct cc_err
 int cc_lookup(struct cc_catalog *c, const char *rel, struct cc_entry *out, struct cc_error *err);
 int cc_children(struct cc_catalog *c, const char *rel, uint64_t *first, uint64_t *count,
                 struct cc_error *err);
+/* Direct child range of a directory returned by this catalog. */
+int cc_child_range(struct cc_catalog *c, const struct cc_entry *directory, uint64_t *first,
+                   uint64_t *count, struct cc_error *err);
 /* Stable folder-first order of one sibling range. Free the returned
  * index with free(). A NULL index on success denotes identity order. */
 struct cc_folder_order;

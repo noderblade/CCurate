@@ -6,10 +6,10 @@ CCurate helps you decide which files to keep across multiple mounted folders. Sc
 
 ## Build on Linux
 
-GNU Make, a C11 compiler, pkg-config, OpenSSL libcrypto, libzstd, GTK 4, GdkPixbuf, GLib/GIO, Poppler GLib, libarchive and FFmpeg development libraries are required for the full application. On Debian with GTK 4.12 or newer, install the following packages.
+GNU Make, a C11 compiler, pkg-config, OpenSSL libcrypto, libzstd, GTK 4, Fontconfig, GdkPixbuf, GLib/GIO, Poppler GLib, libarchive and FFmpeg development libraries are required for the full application. On Debian with GTK 4.12 or newer, install the following packages.
 
 ~~~sh
-sudo apt install build-essential pkg-config libssl-dev libzstd-dev libgtk-4-dev \
+sudo apt install build-essential pkg-config libssl-dev libzstd-dev libgtk-4-dev libfontconfig1-dev \
     libgdk-pixbuf-2.0-dev libpoppler-glib-dev libarchive-dev libavcodec-dev \
     libavformat-dev libavutil-dev libswscale-dev
 make -j4 all
@@ -47,9 +47,9 @@ gmake package
 
 Extract CCurate.app before use. The CLI and media process live beside the GUI in Contents/MacOS. Packaging copies linked Homebrew libraries, GTK resources, image loaders and the fallback font into the application. The local ad hoc signature checks package integrity. It provides no publisher identity or notarization. See [macOS packaging](packaging/macos/README.md) for signing options and relocation checks.
 
-On Windows, the [UCRT64 application](engine/windows/README.md) scans or refreshes a source into a new catalog, lists paths needing attention, and reads projects and portable archive ledgers. For a locked regular file on a source with Windows volume evidence, use **Needs attention → Retry this file** after releasing the lock. Review the path and choose a new catalog filename. The other observations and the full scan date are preserved. Compare catalogs in a graph or matrix, inspect shared files and open Disk Usage as rings or a treemap. Search for paths or distinct content in the checked catalogs. Supplying a saved project requires all its linked catalog publications so counts and decisions refer to the same snapshot.
+On Windows, the [UCRT64 application](engine/windows/README.md) scans or refreshes a source into a new catalog, lists paths needing attention, and reads projects and portable archive ledgers. For a locked regular file on a source with Windows volume evidence, use **Needs attention → Retry this file** after releasing the lock. Review the path and choose a new catalog filename. The other observations and the full scan date are preserved. Compare catalogs in a graph or matrix, inspect shared files and open Disk Usage as rings or a treemap. Search for paths or distinct content in the checked catalogs. When a project is selected, search any subset of its linked catalog publications. The reader reports the selected scope and labels partial results.
 
-Build a virtual output from selected catalogs or continue an existing draft in a separate project file. The original project stays untouched. Review the proposed paths and totals before saving. Choose a coverage goal, label files, review the metadata source, undo draft edits and approve a reviewed plan. To continue from updated observations, review one replacement catalog with the same UUID. Replacing changed file content requires a second decision. Opening a project, catalog or archive never opens its recorded source paths. An explicit check can compare local bytes with an entry or with the archive ledger. Keep the entire Windows bundle together, including the bin and share directories. Physical migration, archive edits and restoration require the full engine.
+Build a virtual output from selected catalogs or continue an existing draft in a separate project file. The original project stays untouched. Review the proposed paths and totals before saving. Choose a coverage goal, label files, review the metadata source, undo draft edits and approve a reviewed plan. To continue from updated observations, review one replacement catalog with the same UUID. Replacing changed file content requires a second decision. Opening a project, catalog or archive never opens its recorded source paths. An explicit check can compare local bytes with an entry or with the archive ledger. Keep the entire Windows bundle together, including the bin and share directories. For a native Windows source with volume evidence, choose **Copy approved plan** and save a separate project bound to the archive. Reopen that project to resume. Windows can verify primary streams, restore original paths and relocate individual verified files. Use Linux for complete metadata audits, directory relocation and the full project workspace. See the [Windows workflow and limits](engine/windows/README.md).
 
 ## First project
 
@@ -81,6 +81,10 @@ The project file now uses [CCPROJ revision 3](engine/project/FORMAT.md). Start a
 - **Archive → Compare archive** accepts an archive root or detached ledger. The comparison checks recorded evidence. **Integrity** stores a local schedule and per-file check results. **Run due** checks overdue, skipped and failed items when explicitly invoked. No service starts in the background.
 
 **Detected format** and searches such as `? format:jpeg,png,heif plan:out` use a header hint recorded while hashing. An unknown signature is distinct from an older catalog entry with no observation. Rehash such files to populate their hints. New flags may prevent earlier development builds from opening newly written catalogs. Similarity and metadata quality remain separate, manual actions.
+
+## Appearance and text
+
+Open **Appearance** to change the palette, density or scale. **Browse fonts** or F5 loads installed monospace styles in the background. Typing in the filter starts the same lookup. Ctrl+Alt+F opens the font filter directly. Use Previous or Next to move through pages, the arrow keys to preview and Escape to discard the preview.
 
 ## Working in Files
 

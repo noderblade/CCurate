@@ -10,6 +10,7 @@
 #include <io.h>
 #include <openssl/evp.h>
 #include <winternl.h>
+#include <time.h>
 
 struct run_copy {
     struct cc_project project;
@@ -69,6 +70,8 @@ static HANDLE ledger_member(HANDLE parent, wchar_t *name, bool directory, bool c
                          (directory ? FILE_TRAVERSE : FILE_READ_DATA);
     if (writing && !directory)
         access |= FILE_WRITE_DATA;
+    if (create && !directory && wcscmp(name, L"archive.ccr"))
+        access |= DELETE;
     ULONG options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT |
                     (directory ? FILE_DIRECTORY_FILE : FILE_NON_DIRECTORY_FILE);
     HANDLE file;
@@ -107,7 +110,7 @@ static int ledger(struct run_copy *run, bool create, bool writing, struct cc_err
     uint64_t bytes;
     if (cc_windows_size(b->db, &bytes, err) || cc_read_ledger(b, bytes, err))
         return -1;
-    if (strcmp(run->project.archive, b->uuid))
+    if (*run->project.archive && strcmp(run->project.archive, b->uuid))
         return cc_fail(err, "The project is bound to another archive");
     return 0;
 }
@@ -148,12 +151,6 @@ static int links(struct run_copy *run, int n, char **args, struct cc_error *err)
     return 0;
 }
 
-static int compare_ops(const void *x, const void *y)
-{
-    const struct cc_operation *const *a = x, *const *b = y;
-    return cc_transfer_order((*a)->item.dest, (*b)->item.dest);
-}
-
 static int inspect_plan(struct run_copy *run, struct cc_error *err)
 {
     struct cc_project *p = &run->project;
@@ -161,17 +158,15 @@ static int inspect_plan(struct run_copy *run, struct cc_error *err)
     run->items = calloc(p->n, sizeof(*run->items));
     run->ids = calloc(p->n, sizeof(*run->ids));
     run->exists = calloc(p->n, 1);
-    struct cc_operation **index = calloc(b->count + 1, sizeof(*index));
-    const struct cc_placement **sorted = calloc(p->n, sizeof(*sorted));
+    if (b->count > SIZE_MAX - p->n)
+        return cc_fail(err, "Too many archive placements");
+    const struct cc_placement **sorted = calloc(p->n + b->count, sizeof(*sorted));
     int rc = -1;
     size_t reuse = 0;
-    if (!run->items || !run->ids || !run->exists || !index || !sorted) {
+    if (!run->items || !run->ids || !run->exists || !sorted) {
         cc_fail(err, "Insufficient memory for the copy review");
         goto done;
     }
-    for (size_t i = 0; i < b->count; ++i)
-        index[i] = b->ops + i;
-    qsort(index, b->count, sizeof(*index), compare_ops);
     for (size_t i = 0; i < p->n; ++i) {
         struct cc_selection *a = p->items + i;
         struct cc_placement *item = run->items + i;
@@ -183,17 +178,40 @@ static int inspect_plan(struct run_copy *run, struct cc_error *err)
             cc_fail(err, "Unsupported or reserved output. Review the plan before copying");
             goto done;
         }
-        struct cc_operation key = {.item = *item}, *find = &key;
-        struct cc_operation **hit = bsearch(&find, index, b->count, sizeof(*index), compare_ops);
-        run->ids[i] = hit ? (size_t)(*hit - b->ops) : SIZE_MAX;
-        if (hit && !cc_same_approval(item, &(*hit)->item)) {
-            cc_fail(err, "Different approval at %s. Choose another destination", item->dest);
+        run->ids[i] = SIZE_MAX;
+    }
+    /* A prior relocation can leave a completed payload outside the new
+     * plan. Validate both sets together before appending any intent. */
+    qsort(sorted, p->n, sizeof(*sorted), cc_placement_order);
+    size_t total = p->n;
+    for (size_t i = 0; i < b->count; ++i) {
+        const struct cc_operation *op = b->ops + i;
+        const struct cc_placement *prior = &op->item;
+        const struct cc_placement **hit =
+            bsearch(&prior, sorted, p->n, sizeof(*sorted), cc_placement_order);
+        if (!hit) {
+            if (op->state != CC_COMPLETE) {
+                cc_fail(err, "Reconcile the unfinished output %s first", prior->dest);
+                goto done;
+            }
+            sorted[total++] = prior;
+        } else if (!cc_same_approval(*hit, prior)) {
+            cc_fail(err, "Different approval at %s. Choose another destination", prior->dest);
             goto done;
+        } else {
+            run->ids[*hit - run->items] = i;
         }
-        int state = cc_win_check(run->target, item->dest, &item->origins->entry, err);
+    }
+    if (cc_check_unique(sorted, total, err) || cc_check_originals(sorted, total, err))
+        goto done;
+    for (size_t i = 0; i < p->n; ++i) {
+        struct cc_selection *a = p->items + i;
+        const struct cc_placement *item = run->items + i;
+        const struct cc_operation *hit = run->ids[i] == SIZE_MAX ? NULL : b->ops + run->ids[i];
+        int state = cc_win_verify_output(run->target, item->dest, &item->origins->entry, err);
         if (state < 0)
             goto done;
-        if (hit && (*hit)->state == CC_COMPLETE) {
+        if (hit && hit->state == CC_COMPLETE) {
             if (state) {
                 cc_fail(err, "Missing completed output %s. Review the archive first", item->dest);
                 goto done;
@@ -204,7 +222,7 @@ static int inspect_plan(struct run_copy *run, struct cc_error *err)
                 cc_fail(err, "Untracked output %s. Choose an unused path", item->dest);
                 goto done;
             }
-            if (!hit || (*hit)->state == CC_INTENT)
+            if (!hit || hit->state == CC_INTENT)
                 ++reuse;
         } else if (a->kind == CC_FILE) {
             if (run->bytes > UINT64_MAX - a->key.size) {
@@ -216,8 +234,7 @@ static int inspect_plan(struct run_copy *run, struct cc_error *err)
         run->exists[i] = !state;
     }
     uint64_t extra;
-    if (cc_check_unique(sorted, p->n, err) ||
-        cc_ledger_growth(b, run->items, p->n, run->ids, reuse, &extra, err))
+    if (cc_ledger_growth(b, run->items, p->n, run->ids, reuse, &extra, err))
         goto done;
     wchar_t *path = cc_windows_path(b->path);
     ULARGE_INTEGER available;
@@ -231,7 +248,6 @@ static int inspect_plan(struct run_copy *run, struct cc_error *err)
     printf("remaining_bytes\t%" PRIu64 "\nledger_allowance\t%" PRIu64 "\n", run->bytes, extra);
     rc = 0;
 done:
-    free(index);
     free(sorted);
     return rc;
 }
@@ -252,7 +268,7 @@ static int reviewed(struct run_copy *run, int n, char **args, bool preview,
               EVP_DigestUpdate(ctx, identity, sizeof(identity)) == 1 &&
               EVP_DigestUpdate(ctx, run->project.prior, 32) == 1 &&
               EVP_DigestUpdate(ctx, b->digest, 32) == 1 &&
-              EVP_DigestUpdate(ctx, run->exists, run->project.n) == 1;
+              (!run->project.n || EVP_DigestUpdate(ctx, run->exists, run->project.n) == 1);
     for (int i = 0; ok && i < n; ++i)
         if (preview || i != 4)
             ok = EVP_DigestUpdate(ctx, args[i], strlen(args[i]) + 1) == 1;
@@ -318,7 +334,7 @@ static int copy_one(struct run_copy *run, size_t i, struct cc_error *err)
         CloseHandle(input);
     if (rc)
         return -1;
-    if (cc_win_check(run->target, item->dest, expected, err))
+    if (cc_win_verify_output(run->target, item->dest, expected, err))
         return cc_fail(err, "Output could not be verified at %s", item->dest);
     if (b->ops[id].state == CC_INTENT) {
         char stage[37] = {0};
@@ -370,7 +386,8 @@ int cc_windows_execute(bool review, int n, char **args, struct cc_error *err)
     }
     if (inspect_plan(&run, err) || reviewed(&run, n, args, review, token, err))
         goto done;
-    cc_reader_field("scope", "Verified primary bytes and original records. Windows ACLs and streams excluded");
+    cc_reader_field("scope", "File bytes, modification and known creation times at 100 ns precision. "
+                             "Folder times, Windows ACLs and streams excluded");
     printf("verified\t%" PRIu64 "\nplacements\t%zu\n", run.done, p->n);
     if (review) {
         cc_reader_field("review", token);
@@ -397,6 +414,129 @@ int cc_windows_execute(bool review, int n, char **args, struct cc_error *err)
     rc = run.waiting ? cc_fail(err, "Reconnect a verified supplier and review the bound project") : 0;
 done:
     fclose(project);
+    release(&run);
+    return rc;
+}
+
+/* Before a physical edit retain the old synchronized ledger. A clean
+ * commit discards only this process's handle. Interrupted updates leave
+ * the independent image available for review. */
+static HANDLE prior_image(struct run_copy *run, struct cc_error *err)
+{
+    char uuid[37];
+    if (cc_uuid(uuid, err))
+        return INVALID_HANDLE_VALUE;
+    wchar_t file[64];
+    swprintf(file, 64, L"%hs.prior", uuid);
+    HANDLE backup = ledger_member(run->control, file, false, true, true);
+    if (backup == INVALID_HANDLE_VALUE)
+        return backup;
+    struct cc_book *b = &run->archive;
+    for (uint64_t at = 0; at < b->end;) {
+        DWORD n = (DWORD)(b->end - at > 65536 ? 65536 : b->end - at), put = 0;
+        if (cc_cancelled || cc_read_at(b->db, b->block, n, at, err) ||
+            !WriteFile(backup, b->block, n, &put, NULL) || put != n)
+            goto failed;
+        at += n;
+    }
+    if (FlushFileBuffers(backup)) {
+        printf("recovery_image\t.ccurate/%s.prior\n", uuid);
+        return backup;
+    }
+failed:
+    {
+        FILE_DISPOSITION_INFO discard = {.DeleteFile = TRUE};
+        SetFileInformationByHandle(backup, FileDispositionInfo, &discard, sizeof(discard));
+        CloseHandle(backup);
+    }
+    return INVALID_HANDLE_VALUE;
+}
+
+int cc_windows_move(bool review, int n, char **args, struct cc_error *err)
+{
+    if (n != (review ? 4 : 5) || cc_reader_path(args[2], err) || cc_reader_path(args[3], err))
+        return cc_fail(err, "Choose an archive, its publication and two relative paths");
+    const char *from = args[2], *to = args[3];
+    if (!cc_safe_dest(from) || !cc_safe_dest(to) || !_stricmp(to, CC_CONTROL) ||
+        !_strnicmp(to, CC_CONTROL "/", sizeof(CC_CONTROL)))
+        return cc_fail(err, "The archive control directory is reserved");
+    struct run_copy run = {.archive = {.db = -1, .path = args[0]}};
+    struct cc_book *b = &run.archive;
+    int rc = -1;
+    HANDLE backup = INVALID_HANDLE_VALUE;
+    run.target = cc_win_output_root(args[0], err);
+    if (run.target == INVALID_HANDLE_VALUE || ledger(&run, false, !review, err))
+        goto done;
+    uint8_t bytes[68], digest[32];
+    memcpy(bytes, b->uuid, 36);
+    memcpy(bytes + 36, b->digest, 32);
+    char token[65];
+    if (cc_sha256(bytes, sizeof(bytes), digest))
+        goto done;
+    cc_hex(digest, 32, token);
+    if (strcmp(args[1], token)) {
+        cc_fail(err, "The archive changed. Open the current ledger and review the move");
+        goto done;
+    }
+    const struct cc_entry *entry = NULL;
+    for (size_t i = 0; i < b->count; ++i) {
+        const struct cc_operation *op = b->ops + i;
+        if (!strcmp(op->item.dest, from) && op->state == CC_COMPLETE)
+            entry = &op->item.origins->entry;
+        if (!strcmp(op->item.dest, to) || cc_under(to, op->item.dest)) {
+            cc_fail(err, "A recorded placement uses the proposed path");
+            goto done;
+        }
+    }
+    if (!entry || entry->kind != CC_FILE || !entry->key.size) {
+        cc_fail(err, "Select a completed nonempty regular file");
+        goto done;
+    }
+    int old = cc_win_check(run.target, from, entry, err);
+    int next = cc_win_check(run.target, to, entry, err);
+    if (old < 0 || next < 0 || old == next) {
+        cc_fail(err, "Exactly one path must exist and match the archived SHA-512");
+        goto done;
+    }
+    if (!old && cc_win_rename(run.target, from, to, entry, true, err))
+        goto done;
+    /* Include the operation mode in the ticket as well as root identity. */
+    run.project.prior[0] = (uint8_t)old;
+    int bad = reviewed(&run, 4, args, true, token, err);
+    if (bad || cc_map_event(b, from, to, (uint64_t)time(NULL), err))
+        goto done;
+    cc_reader_field("action", old ? "recover" : "move");
+    printf("bytes\t%" PRIu64 "\n", entry->key.size);
+    if (review) {
+        cc_reader_field("review", token);
+        rc = 0;
+        goto done;
+    }
+    if (strcmp(token, args[4]) || cc_cancelled) {
+        cc_fail(err, "Review these paths and their current state again");
+        goto done;
+    }
+    backup = prior_image(&run, err);
+    if (backup == INVALID_HANDLE_VALUE) {
+        cc_fail(err, "Could not preserve a synchronized recovery image");
+        goto done;
+    }
+    if (!old && cc_win_rename(run.target, from, to, entry, false, err))
+        goto done;
+    if (cc_win_check(run.target, to, entry, err) ||
+        cc_win_check(run.target, from, entry, err) != 1 || cc_windows_mapping(b, err)) {
+        cc_fail(err, "Inspect both names and the prior ledger before resuming the interrupted move");
+        goto done;
+    }
+    cc_reader_field("current_path", to);
+    rc = 0;
+done:
+    if (backup != INVALID_HANDLE_VALUE) {
+        FILE_DISPOSITION_INFO discard = {.DeleteFile = TRUE};
+        if (!rc && !SetFileInformationByHandle(backup, FileDispositionInfo, &discard, sizeof(discard)))
+            cc_reader_field("notice", "Move committed. The prior ledger was retained");
+        CloseHandle(backup);
+    }
     release(&run);
     return rc;
 }

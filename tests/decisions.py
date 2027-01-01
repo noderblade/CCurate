@@ -163,5 +163,26 @@ with tempfile.TemporaryDirectory() as temp:
     first, second = page(0), page(100)
     assert len(first) == 100 and len(second) == 25 and not first & second
     assert not page(125)
+
+    # A branch occupies contiguous ranges at successive depths. Empty children
+    # split neither range, and outside siblings contribute no paths or keys.
+    for folder in ('a/nested', 'branch/a/deep', 'branch/empty', 'branch/z/deep', 'z/nested'):
+        Path('branches', folder).mkdir(parents=True)
+    for name in ('a/nested/out', 'z/nested/out'):
+        Path('branches', name).write_bytes(b'outside')
+    for name in ('branch/a/one', 'branch/z/two'):
+        Path('branches', name).write_bytes(b'alias')
+    Path('branches/branch/z/deep/three').write_bytes(b'only')
+    Path('branches/branch/a/deep/zero').touch()
+    source = run('scan', 'pages', 'branches.cci', 'branches', 'Branches', '')
+    run('add', 'pages', source, 'branch/a/one', 'dest')
+    def branch(name):
+        output = run('coverage', 'pages', '--source', source, '--folder', name)
+        return {key: totals for key, *totals in (r.split('\t') for r in output.splitlines())}
+    result = branch('branch')
+    assert result['planned'] == ['1', '5'] and result['outside'] == ['1', '4']
+    assert result['marker-gaps'] == ['7', '0'] and result['path-gaps'] == ['1', '4']
+    assert branch('branch/empty')['marker-gaps'] == ['1', '0']
+    assert branch('branch/z')['planned'] == ['1', '5']
     os.chdir('/')
 print('Project goals, review, subtree rejection, donor eligibility and scoped labels passed')

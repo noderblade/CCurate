@@ -240,8 +240,8 @@ static int inspect(struct restore *plan, const struct cc_book *book, const char 
            "\nfree_bytes\t%" PRIu64 "\nmissing\t%zu\nconflicts\t%zu\n",
            plan->files, plan->folders, plan->empty, plan->bytes, plan->free_bytes,
            plan->missing, plan->conflicts);
-    puts("metadata\tFile times use volume precision. Folder times, permissions, ownership and "
-         "extended attributes remain in the ledger.");
+    puts("metadata\tFile modification and known creation times require 100 ns precision. "
+         "Folder times, permissions, ownership and extended attributes remain in the ledger.");
     if (plan->conflicts || plan->missing || plan->bytes > plan->free_bytes)
         return cc_fail(err, "Resolve all conflicts, unavailable files and space shortages first");
     return 0;
@@ -267,10 +267,10 @@ static int restore_tree(struct restore *plan, struct cc_error *err)
             if (rc)
                 return -1;
         }
-        if (cc_win_check(plan->target, e->path, e, err))
+        if (cc_win_verify_output(plan->target, e->path, e, err))
             return cc_fail(err, "Restored path failed verification: %s", e->path);
     }
-    puts("result\tOriginal names restored and file bytes verified");
+    puts("result\tOriginal names restored. File bytes and recorded modification and creation times verified");
     return 0;
 }
 

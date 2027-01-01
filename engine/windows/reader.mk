@@ -36,7 +36,8 @@ reader_gui_test := $(OUT)/reader-gui-test
 ifeq ($(OS),Windows_NT)
 reader_gui_test := $(reader_gui_test).exe
 endif
-reader_gui_objects := $(filter-out $(OUT)/engine/desktop/win_catalog.o,$(desktop_test_objects))
+# windows_gui.c includes both entry points directly for control-level checks.
+reader_gui_objects := $(filter-out $(OUT)/engine/desktop/main.o $(OUT)/engine/desktop/win_catalog.o,$(desktop_all))
 $(reader_gui_test): tests/windows_gui.c $(reader_gui_objects) $(gui_core) $(bundle_runtime)
 	$(compile) $(shell $(PKG_CONFIG) --cflags $(gtk_pkgs)) $< $(reader_gui_objects) $(gui_core) $(bundle_runtime) $(LDFLAGS) -o $@ $(shell $(PKG_CONFIG) --libs $(gtk_pkgs)) -lm $(gui_link) $(LDLIBS)
 .PHONY: check-reader-gui

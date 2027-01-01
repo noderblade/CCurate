@@ -140,7 +140,7 @@ GtkWidget *cc_win_copy_form(GtkWidget *parent, const char *reader, const char *p
                            "remains unchanged.");
     }
     message_label(box, "Only Start copy writes files. Existing names are never overwritten. "
-                       "Windows checks primary bytes. ACLs and alternate streams are excluded.");
+                       "File times require 100 ns precision. ACLs and alternate streams are excluded.");
     form->review = message_label(box, "Review the current roots before copying.");
     action(box, "Review copy", "border", G_CALLBACK(copy_action), form);
     form->confirm = action(box, "Start copy", "primary", G_CALLBACK(copy_action), form);
@@ -173,6 +173,9 @@ void cc_win_copy_result(GtkWidget *panel, const char *response, gboolean checkin
     g_auto(GStrv) lines = g_strsplit(response ? response : "", "\n", -1);
     guint waiting = 0;
     for (guint i = 0; lines[i]; ++i) {
+        size_t length = strlen(lines[i]);
+        if (length && lines[i][length - 1] == '\r')
+            lines[i][length - 1] = 0;
         g_auto(GStrv) entry = fields(lines[i], 2);
         if (!entry)
             continue;

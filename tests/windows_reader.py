@@ -253,6 +253,17 @@ def check_payload_scope(reader, ledger, root, publication):
     assert outcomes[summary["first_failure"]] == ["unavailable", "10"]
 
 
+def check_native_file_times(reader, catalog, name, restored):
+    record = run(reader, "show", catalog, name)
+    # Catalog timestamps may have higher precision than Windows FILETIME.
+    modified = int(record[0][8])
+    created = int(dict(record[1:])["btime_ns"])
+    actual = restored.stat()
+    assert actual.st_mtime_ns == modified // 100 * 100, (restored, actual, modified)
+    if created and hasattr(actual, "st_birthtime_ns"):
+        assert actual.st_birthtime_ns == created // 100 * 100, (restored, actual, created)
+
+
 def check_native_restore(reader, directory, ledger, active, root):
     source = dict(run(reader, "info", directory / "offline.cci"))["source"]
     working = root.parent / "Restored"
@@ -277,10 +288,12 @@ def check_native_restore(reader, directory, ledger, active, root):
     existing.unlink()
     done = dict(run(reader, *execute, checked["review"], alternate))
     assert existing.read_bytes() == payload and "verified" in done["result"]
+    check_native_file_times(reader, directory / "offline.cci", alternate, existing)
     checked = dict(run(reader, *review, "empty"))
     assert checked["empty_files"] == "1"
     run(reader, *execute, checked["review"], "empty")
     assert (working / "empty").read_bytes() == b""
+    check_native_file_times(reader, directory / "offline.cci", "empty", working / "empty")
     print("Native restore, alias data, empty file, preview and no-overwrite guards passed.")
 
 
@@ -482,6 +495,7 @@ def check_native_copy(reader):
         for root in (source, target, other):
             root.mkdir()
         (source / "photo").write_bytes(payload)
+        os.utime(source / "photo", ns=(1500000000000000000, 1500000000123456700))
         (source / "blank").touch()
         catalog, draft, approved, bound = [base / f for f in ("one.cci", "draft", "approved", "bound")]
         run(reader, "scan", catalog, source, "Primary", "", "--whole")
@@ -495,7 +509,7 @@ def check_native_copy(reader):
         run(reader, "new-draft", draft, "Export", *link, "--place", "photo", "Photos/file",
             "--place", "blank", "zero")
         request = [draft, dict(run(reader, "project-info", draft))["publication"], approved]
-        ticket = dict(run(reader, "review-approval", *request, *link))["review"]
+        ticket = run(reader, "review-approval", *request, *link)[-1][1]
         run(reader, "approve-draft", *request, ticket, *link)
         first = [approved, dict(run(reader, "project-info", approved))["publication"], target, bound]
         live = ["--source", catalog, pub, source]
@@ -521,10 +535,51 @@ def check_native_copy(reader):
         ledger = target / ".ccurate/archive.ccr"
         run(reader, "archive-verify", ledger)
         run(reader, "archive-payloads", ledger, target)
+        check_native_file_times(reader, catalog, "blank", target / "zero")
+        file = target / "Photos/file"
+        check_native_file_times(reader, catalog, "photo", file)
+        audit = ["archive-payloads", ledger, target]
+        single = ["archive-payload", ledger, "Photos/file", target]
+        assert dict(run(reader, *audit, "--times"))["matched"] == "2"
+        assert dict(run(reader, *single, "--times"))["matched"] == "1"
         before = ledger.read_bytes()
+        saved = file.stat()
+        os.utime(file, ns=(saved.st_atime_ns, saved.st_mtime_ns + 1000000000))
+        assert dict(run(reader, *audit))["matched"] == "2"
+        run(reader, *single, "--times", fail=True)
+        mismatches = run(reader, *audit, "--folder", "Photos", "--times", "--details", fail=True)
+        assert ["file", "times", str(len(payload)), "Photos/file"] in mismatches, mismatches
+        run(reader, "review-copy", *resume, *live, fail=True)
+        assert before == ledger.read_bytes() and file.read_bytes() == payload
+        os.utime(file, ns=(saved.st_atime_ns, saved.st_mtime_ns))
+        assert dict(run(reader, *audit, "--times"))["matched"] == "2"
         ticket = dict(run(reader, "review-copy", *resume, *offline))["review"]
         run(reader, "execute-copy", *resume, ticket, *offline)
         assert before == ledger.read_bytes()
+        old_name, new_name = "Photos/file", "Photos/new"
+        publication = dict(run(reader, "archive-info", ledger))["publication"]
+        move = [target, publication, old_name, new_name]
+        ticket = dict(run(reader, "review-relocate", *move))["review"]
+        assert before == ledger.read_bytes() and (target / old_name).is_file()
+        run(reader, "relocate", *move, "wrong", fail=True)
+        (target / new_name).write_bytes(b"preserve")
+        run(reader, "relocate", *move, ticket, fail=True)
+        assert (target / new_name).read_bytes() == b"preserve"
+        (target / new_name).unlink()
+        run(reader, "relocate", *move, ticket)
+        assert (target / new_name).read_bytes() == payload and not (target / old_name).exists()
+        run(reader, "archive-verify", ledger)
+        run(reader, "archive-payloads", ledger, target)
+        run(reader, "review-relocate", *move, fail=True)
+        run(reader, "review-copy", *resume, *live, fail=True)
+        assert not (target / old_name).exists()
+        (target / new_name).rename(target / old_name)
+        current = dict(run(reader, "archive-info", ledger))["publication"]
+        move = [target, current, new_name, old_name]
+        preview = dict(run(reader, "review-relocate", *move))
+        assert preview["action"] == "recover", preview
+        run(reader, "relocate", *move, preview["review"])
+        run(reader, "archive-payloads", ledger, target)
         (target / "Photos/file").write_bytes(b"changed")
         run(reader, "review-copy", *resume, *live, fail=True)
         assert (target / "Photos/file").read_bytes() == b"changed"
@@ -1067,8 +1122,9 @@ def check_media(reader, cli=None):
         token = dict(run(reader, "info", catalog))["publication"]
         args = ["--publication", token]
         rows = run(reader, *args, "media-preview", catalog, "image.png", image)
-        assert rows[0][:4] == ["pixels", "32", "32", "3"]
-        assert base64.b64decode(rows[0][4]) == b"\x44\x20\x80" * (32 * 32)
+        assert rows[0][:3] == ["pixels", "32", "32"] and rows[0][3] in ("3", "4")
+        pixel = b"\x44\x20\x80" + (b"\xff" if rows[0][3] == "4" else b"")
+        assert base64.b64decode(rows[0][4]) == pixel * (32 * 32)
         rows = run(reader, *args, "media-preview", catalog, "note", note)
         assert unquote_to_bytes(rows[0][1]) == note.read_bytes()
         run(reader, *args, "media-quality", catalog, "small.txt", "0", fail=True)
