@@ -9,15 +9,15 @@ Open **Priorities** and choose up to four rules, highest priority first. Choose 
 - **Path** prefers the exact destination path, followed by shorter source paths in bytes.
 - **Source** prefers a particular source UUID regardless of its mount point.
 
-Ties are marked and ordered by UUID then original path. Rejected paths and incomplete metadata appear last and cannot be selected. Ranking examines one content group per matching catalog. It keeps only the requested prefix plus one candidate to check ties at a page boundary.
+Ties are marked and ordered by UUID then original path. Rejected paths and incomplete metadata appear last and cannot be selected. Ranking examines one content group per matching catalog. As you scroll, the engine keeps the requested prefix plus one candidate to check ties across successive batches.
 
 Review a choice, then explicitly apply it. This keeps the output path and content, withdraws approval and records one undoable edit. Check the revised plan and approve again to capture the metadata and the other known origins. An eligible alternate disk may still supply the bytes after verification. The ledger records the selected origin and actual supplier separately. Frozen metadata on an archive-bound placement cannot be replaced with this operation. If an exclusion purges an address, history cannot restore that address.
 
 ## Review several placements
 
-Choose **Review plan** to examine 100 placements at a time in output path order. Empty files and directories use positions in the page but have no replacement proposals. Each file shows its current original, the top candidate, the reason and the proposed metadata.
+Choose **Review plan** to examine placements in output path order. Scrolling loads another 100 placements at a time and keeps earlier choices checked. Empty files and directories count towards the total but have no replacement proposals. Each file shows its current original, the top candidate, the reason and the proposed metadata.
 
-Only unambiguous replacements have an enabled checkbox. Every checkbox starts clear. Choose **Inspect** to examine ties or manually prefer another original. Leaving the page discards unchecked and unconfirmed proposals. **Use checked originals** changes the checked rows on that page in one reversible edit. If any selection has become invalid, the whole edit fails. **Cancel** returns to the individual file with no batch edit.
+Only unambiguous replacements have an enabled checkbox. Every checkbox starts clear. Choose **Inspect** to examine ties or manually prefer another original. Leaving the review discards unconfirmed proposals. **Use checked originals** changes all checked rows in one reversible edit. If any selection has become invalid, the whole edit fails. **Cancel** returns to the individual file with no batch edit.
 
 If the selected original now has different content, follow [the source change workflow](Planning.md#when-source-bytes-change).
 

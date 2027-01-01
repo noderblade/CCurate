@@ -1,6 +1,7 @@
 #include "chart_style.h"
 #include "statistics.h"
 #include "usage.h"
+#include "usage_model.h"
 #include <math.h>
 
 /* Widget data belongs to the chart container. The paint and hit-test paths
@@ -29,6 +30,9 @@ struct chart {
     GtkSizeGroup *columns[6];
     double x, y, radius, step;
     guint depth;
+    gboolean waiting;
+    GtkStringList *stream;
+    char *continuation;
     struct cc_chart_style style;
 };
 
@@ -48,6 +52,7 @@ static void free_chart(gpointer data)
     for (guint i = 0; i < G_N_ELEMENTS(view->columns); ++i) {
         g_clear_object(&view->columns[i]);
     }
+    g_free(view->continuation);
     free_branch(view->root);
     g_free(view);
 }
@@ -110,6 +115,8 @@ static struct branch *append(struct chart *view, struct branch *parent, char **f
 
 static GdkRGBA branch_color(const struct cc_chart_style *style, const struct branch *item)
 {
+    if (item->parent && item->index >= item->parent->children->len)
+        return style->color[role_edge];
     if (!item->parent || !item->parent->level)
         return cc_chart_series(style, item->index);
     GdkRGBA parent = branch_color(style, item->parent);
@@ -189,7 +196,7 @@ static void block(struct chart *view, cairo_t *cr, struct branch *v)
 
 /* Areas encode only additive metrics. Distinct content may appear under
  * multiple siblings, so distinct and repeat weights are reserved for sorting.
- * Gray is the exact remainder outside the visible sibling page. */
+ * Gray is the exact remainder outside the fixed set of labeled segments. */
 static void draw_children(struct chart *view, cairo_t *cr, struct branch *parent)
 {
     if (!parent->value || !parent->children->len) {
@@ -565,15 +572,16 @@ gboolean cc_usage_tree_key(struct page *p, guint key, GdkModifierType state)
     gboolean ctrl = (state & GDK_CONTROL_MASK) != 0;
     if ((ctrl && gdk_keyval_to_lower(key) == GDK_KEY_d) ||
         (!ctrl && key == GDK_KEY_Tab && v)) {
-        highlight(view, v ? v : visible_cursor(view));
+        view->cursor = v ? v : visible_cursor(view);
+        highlight(view, view->cursor);
         return gtk_widget_grab_focus(view->info);
     }
     if (!ctrl && key == GDK_KEY_Tab && details) {
         v = visible_cursor(view);
-        return v && gtk_widget_grab_focus(v->button);
+        return v && v->button && gtk_widget_grab_focus(v->button);
     }
     if (key == GDK_KEY_Return || key == GDK_KEY_KP_Enter) {
-        if (details)
+        if (details && view->cursor)
             v = visible_cursor(view);
         if (!v)
             return FALSE;
@@ -712,59 +720,171 @@ static void expand(GtkToggleButton *button, gpointer data)
     gtk_button_set_label(GTK_BUTTON(button), active ? "−" : "+");
 }
 
+static void branch_line(struct branch *v, GtkWidget *box)
+{
+    struct branch *parent = v->parent;
+    GtkWidget *line = row(box, 6);
+    watch(line, parent->chart, v);
+    if (v->children->len) {
+        GtkWidget *expander = put(line, gtk_toggle_button_new_with_label("+"), "link");
+        v->expander = expander;
+        track_branch(expander, v);
+        gtk_widget_set_tooltip_text(expander, "Expand or collapse this branch");
+        GtkWidget *detail = column(box, 4);
+        gtk_widget_set_margin_start(detail, 14);
+        gtk_widget_set_visible(detail, FALSE);
+        g_object_set_data(G_OBJECT(expander), "children", detail);
+        char *path = g_strconcat(v->fields[3], ":", v->fields[4], NULL);
+        g_object_set_data_full(G_OBJECT(expander), "branch-path", path, g_free);
+        g_signal_connect(expander, "toggled", G_CALLBACK(expand), v);
+        if (g_hash_table_contains(expanded_branches(v->chart->tab), path)) {
+            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(expander), TRUE);
+        }
+    }
+    GtkWidget *swatch = put(line, gtk_drawing_area_new(), NULL);
+    gtk_widget_add_css_class(swatch, "usage-key");
+    gtk_widget_set_size_request(swatch, 10, 12);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(swatch), paint_key, v, NULL);
+    g_autofree char *name =
+        !strcmp(v->fields[2], "dir") ? g_strconcat(v->name, "/", NULL) : g_strdup(v->name);
+    GtkWidget *button = stretch(action(line, name, "link", G_CALLBACK(open_branch), v));
+    v->button = button;
+    track_branch(button, v);
+    gtk_widget_set_tooltip_text(button, v->description);
+    g_object_set_data(G_OBJECT(button), "branch-name", v);
+    if (!g_strcmp0(v->fields[4], v->chart->tab->selection) && *v->fields[4]) {
+        gtk_widget_add_css_class(line, "selected");
+    }
+    metrics(v->chart, line, v, parent);
+}
+
 static void populate(struct branch *parent, GtkWidget *box)
 {
-    for (guint i = 0; i < parent->children->len; i++) {
-        struct branch *v = g_ptr_array_index(parent->children, i);
-        GtkWidget *line = row(box, 6);
-        watch(line, parent->chart, v);
-        if (v->children->len) {
-            GtkWidget *expander = put(line, gtk_toggle_button_new_with_label("+"), "link");
-            v->expander = expander;
-            track_branch(expander, v);
-            gtk_widget_set_tooltip_text(expander, "Expand or collapse this branch");
-            GtkWidget *detail = column(box, 4);
-            gtk_widget_set_margin_start(detail, 14);
-            gtk_widget_set_visible(detail, FALSE);
-            g_object_set_data(G_OBJECT(expander), "children", detail);
-            char *path = g_strconcat(v->fields[3], ":", v->fields[4], NULL);
-            g_object_set_data_full(G_OBJECT(expander), "branch-path", path, g_free);
-            g_signal_connect(expander, "toggled", G_CALLBACK(expand), v);
-            if (g_hash_table_contains(expanded_branches(v->chart->tab), path)) {
-                gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(expander), TRUE);
-            }
-        }
-        GtkWidget *swatch = put(line, gtk_drawing_area_new(), NULL);
-        gtk_widget_add_css_class(swatch, "usage-key");
-        gtk_widget_set_size_request(swatch, 10, 12);
-        gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(swatch), paint_key, v, NULL);
-        g_autofree char *name =
-            !strcmp(v->fields[2], "dir") ? g_strconcat(v->name, "/", NULL) : g_strdup(v->name);
-        GtkWidget *button = stretch(action(line, name, "link", G_CALLBACK(open_branch), v));
-        v->button = button;
-        track_branch(button, v);
-        gtk_widget_set_tooltip_text(button, v->description);
-        g_object_set_data(G_OBJECT(button), "branch-name", v);
-        if (!g_strcmp0(v->fields[4], v->chart->tab->selection) && *v->fields[4]) {
-            gtk_widget_add_css_class(line, "selected");
-        }
-        metrics(v->chart, line, v, parent);
-    }
-    if (parent->branches > parent->children->len) {
-        caption(box, "sub", "%" G_GUINT64_FORMAT " more entries    /    %s",
-                parent->branches - parent->children->len,
-                parent->level ? "Open this folder to see all pages" : "Use the page controls");
+    for (guint i = 0; i < parent->children->len; i++)
+        branch_line(g_ptr_array_index(parent->children, i), box);
+    if (parent->level && parent->branches > parent->children->len)
+        caption(box, "sub", "Open this folder to browse all %" G_GUINT64_FORMAT " entries",
+                parent->branches);
+}
+
+/* The native reader communicates with a separate process. Continue from its
+ * last sort key and append siblings to the same list. Never replace the chart
+ * or reuse a result with a different measurement or start position. */
+static void read_more(GtkWidget *marker, gpointer data)
+{
+    (void)marker;
+    struct chart *view = data;
+    struct cc_usage_actions *actions = tree_actions(view->tab);
+    if (actions && !view->waiting && view->continuation && *view->continuation) {
+        view->waiting = TRUE;
+        actions->page(actions->owner, view->continuation);
     }
 }
 
-static void page_click(GtkWidget *button, gpointer data)
+static gboolean append_stream(struct chart *view, char **lines)
 {
-    struct cc_usage_actions *actions = tree_actions(data);
-    const char *cursor = g_object_get_data(G_OBJECT(button), "cursor");
-    if (actions)
-        actions->page(actions->owner, cursor);
-    else
-        cc_usage_page(data, cursor);
+    g_auto(GStrv) totals = lines && lines[0] ? fields(lines[0], 13) : NULL;
+    guint pos = g_list_model_get_n_items(G_LIST_MODEL(view->stream));
+    if (!totals || number(totals[11]) != pos)
+        return FALSE;
+    for (guint i = 0; i <= 10; ++i)
+        if (strcmp(totals[i], view->root->fields[i]))
+            return FALSE;
+    g_autoptr(GPtrArray) rows = g_ptr_array_new();
+    for (char **s = lines + 1; *s && **s; ++s) {
+        if (g_str_has_prefix(*s, "node\t1\t"))
+            g_ptr_array_add(rows, *s);
+    }
+    if (!rows->len || pos + (guint64)rows->len > view->root->branches ||
+        (!!*totals[12] != (pos + (guint64)rows->len < view->root->branches)))
+        return FALSE;
+    replace(&view->continuation, totals[12]);
+    g_ptr_array_add(rows, NULL);
+    view->waiting = FALSE;
+    gtk_string_list_splice(view->stream, pos, 0, (const char **)rows->pdata);
+    return TRUE;
+}
+
+gboolean cc_usage_extend(struct page *p, char **lines)
+{
+    struct chart *view = active_chart(p);
+    return view && view->stream && view->waiting && append_stream(view, lines);
+}
+
+/* Only the ranked hierarchy belongs to the canvas. Other siblings live
+ * exactly as long as their recycled GTK rows and share the same root. */
+static void bind_branch(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data)
+{
+    (void)factory;
+    struct chart *view = data;
+    guint position = gtk_list_item_get_position(item);
+    GtkWidget *box = column(NULL, 3);
+    gtk_list_item_set_child(item, box);
+    struct branch *v;
+    if (position < view->root->children->len) {
+        v = g_ptr_array_index(view->root->children, position);
+    } else {
+        g_auto(GStrv) r = cc_usage_item(item, 12);
+        if (!r || strcmp(r[0], "node") || strcmp(r[1], "1")) {
+            caption(box, "gold", "Cannot read this entry. Refresh Disk Usage.");
+            return;
+        }
+        v = append(view, view->root, g_steal_pointer(&r));
+        g_ptr_array_steal_index(view->root->children, v->index);
+        v->index = position;
+    }
+    g_object_set_data(G_OBJECT(item), "usage-branch", v);
+    branch_line(v, box);
+    if (view->stream && position + 1 == g_list_model_get_n_items(G_LIST_MODEL(view->stream)) &&
+        view->continuation && *view->continuation)
+        cc_scroll_more(box, G_CALLBACK(read_more), view);
+}
+
+static void reset_branch(struct chart *view, struct branch *v)
+{
+    if (view->hover == v) {
+        if (gtk_widget_get_root(view->list))
+            highlight(view, NULL);
+        else
+            view->hover = NULL;
+    }
+    if (view->cursor == v)
+        view->cursor = NULL;
+    v->button = v->expander = NULL;
+    for (guint i = 0; i < v->children->len; i++)
+        reset_branch(view, g_ptr_array_index(v->children, i));
+}
+
+static void unbind_branch(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data)
+{
+    (void)factory;
+    struct chart *view = data;
+    struct branch *v = g_object_steal_data(G_OBJECT(item), "usage-branch");
+    gtk_list_item_set_child(item, NULL);
+    if (!v)
+        return;
+    reset_branch(view, v);
+    if (v->index >= view->root->children->len)
+        free_branch(v);
+}
+
+static GtkWidget *branch_list(struct chart *view, struct cc_usage_index *index, char **lines)
+{
+    GListModel *rows;
+    if (index) {
+        rows = cc_usage_model(index);
+    } else {
+        view->stream = gtk_string_list_new(NULL);
+        rows = G_LIST_MODEL(view->stream);
+        append_stream(view, lines);
+    }
+    GtkListItemFactory *factory = gtk_signal_list_item_factory_new();
+    g_signal_connect(factory, "bind", G_CALLBACK(bind_branch), view);
+    g_signal_connect(factory, "unbind", G_CALLBACK(unbind_branch), view);
+    GtkWidget *list = gtk_list_view_new(GTK_SELECTION_MODEL(gtk_no_selection_new(rows)), factory);
+    gtk_widget_add_css_class(list, "path-list");
+    cc_control_name(list, "All entries in this location");
+    return list;
 }
 
 static void order_click(GtkWidget *button, gpointer data)
@@ -783,15 +903,6 @@ static void controls(struct chart *view, GtkWidget *nav)
     GtkWidget *button =
         action(nav, p->usage_treemap ? "Rings" : "Treemap", "border", G_CALLBACK(toggle), view);
     g_object_set_data(G_OBJECT(p->header), "chart-toggle", button);
-    if (p->back->len) {
-        action(nav, "Previous", "border", G_CALLBACK(page_click), p);
-    }
-    const char *next = view->root->fields[12];
-    g_object_set_data_full(G_OBJECT(p->content), "next-page", g_strdup(next), g_free);
-    if (*next) {
-        GtkWidget *advance = action(nav, "Next", "border", G_CALLBACK(page_click), p);
-        g_object_set_data_full(G_OBJECT(advance), "cursor", g_strdup(next), g_free);
-    }
     GtkWidget *picker = put(nav, gtk_menu_button_new(), NULL);
     view->sort = picker;
     static const char *const labels[] = {"Logical bytes",  "File count",     "Name",
@@ -887,22 +998,31 @@ void cc_usage_render_tree(struct page *p, char **lines)
     g_signal_connect(pressing, "released", G_CALLBACK(press), view);
     gtk_widget_add_controller(view->canvas, GTK_EVENT_CONTROLLER(pressing));
     GtkWidget *table = column(NULL, 3);
-    GtkWidget *list = scroll(NULL, table);
-    gtk_widget_set_size_request(list, 180, 280);
-    gtk_paned_set_end_child(GTK_PANED(split), list);
-    view->list = list;
+    gtk_paned_set_end_child(GTK_PANED(split), table);
     GtkWidget *head = row(table, 6);
     stretch(caption(head, "small", "Name"));
     metrics(view, head, NULL, NULL);
+    struct cc_usage_index *index = g_object_steal_data(G_OBJECT(p->content), "usage-index");
+    GtkWidget *rows;
+    if (view->root->branches > view->root->children->len) {
+        rows = branch_list(view, index, lines);
+    } else {
+        cc_usage_index_free(index);
+        rows = column(NULL, 3);
+        populate(view->root, rows);
+    }
+    view->list = scroll(table, rows);
+    gtk_widget_set_size_request(view->list, 180, 280);
+    g_object_set_data(G_OBJECT(p->content), "usage-scroll", view->list);
+    g_object_set_data(G_OBJECT(p->content), "usage-canvas", view->canvas);
     gtk_widget_add_tick_callback(split, mapped, view, NULL);
     view->info = caption(container, "mono", "%s", view->root->description);
     gtk_widget_set_focusable(view->info, TRUE);
     gtk_label_set_selectable(GTK_LABEL(view->info), TRUE);
     gtk_accessible_update_property(GTK_ACCESSIBLE(view->info), GTK_ACCESSIBLE_PROPERTY_LABEL,
                                    "Disk Usage details", -1);
-    populate(view->root, table);
     caption(container, "sub",
-            "Select a folder to zoom or a file for its locations. Gray includes hidden siblings. "
+            "Select a folder to zoom or a file for its locations. Gray combines entries without individual segments. "
             "Areas use %s.",
             p->usage_measure == 1 ? "file counts" : "logical bytes");
     GtkWidget *tips = row(container, 12);

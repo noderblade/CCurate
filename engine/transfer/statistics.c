@@ -192,21 +192,26 @@ static int archive_rows(const char *target, const char *source, const struct cc_
 int cc_statistics_evidence(struct cc_project *p, int n, char **args, struct cc_error *err)
 {
     uint64_t offset = 0;
-    if (!strcmp(args[0], "archive") && n == 3) {
+    bool archive = !strcmp(args[0], "archive") && n == 3;
+    bool bound = n >= 5 && !strcmp(args[n - 1], "--bound");
+    if (bound)
+        --n;
+    if (archive || (n == 5 && !strcmp(args[0], "ledger"))) {
         char *end;
+        const char *start = args[n - 1];
         errno = 0;
-        offset = strtoull(args[2], &end, 10);
-        if (errno || *end || *args[2] < '0' || *args[2] > '9') {
+        offset = strtoull(start, &end, 10);
+        if (errno || *end || *start < '0' || *start > '9')
             return cc_fail(err, "Invalid archive offset");
-        }
-        return archive_rows(args[1], NULL, NULL, false, offset, NULL, err);
+        if (archive)
+            return archive_rows(args[1], NULL, NULL, false, offset, NULL, err);
+        --n;
     }
     bool check = !strcmp(args[0], "verify");
     bool audit = !strcmp(args[0], "audit-file");
-    bool bound = n == 5 && !strcmp(args[4], "--bound");
     if (bound && !*p->archive)
         return cc_fail(err, "No archive is bound to this project");
-    if (n != (check ? 3 : bound ? 5 : 4) || (!check && !audit && strcmp(args[0], "ledger"))) {
+    if (n != (check ? 3 : 4) || (!check && !audit && strcmp(args[0], "ledger"))) {
         return cc_fail(err, "Select a file, check and destination");
     }
     int id = cc_source_id(p, args[1]);
@@ -217,7 +222,7 @@ int cc_statistics_evidence(struct cc_project *p, int n, char **args, struct cc_e
         return cc_fail(err, "Select a regular file with a current catalog checksum");
     }
     int rc = check ? verify_one(p->sources + id, &e, err)
-                   : archive_rows(args[3], args[1], &e, audit, 0, bound ? p->archive : NULL, err);
+                   : archive_rows(args[3], args[1], &e, audit, offset, bound ? p->archive : NULL, err);
     cc_entry_clear(&e);
     return rc;
 }

@@ -3,7 +3,7 @@
 #ifdef G_OS_UNIX
 #include "path_check.h"
 
-/* One worker verifies the target. Subsequent pages are strictly local and
+/* One worker verifies the target. Subsequent reads are strictly local and
  * the anonymous result stream closes with its owning report. */
 struct loss_report {
     struct page *page;
@@ -11,7 +11,9 @@ struct loss_report {
     GtkWidget *box, *panel, *status, *destination;
     char *header, *path;
     GStrv roots;
-    GArray *pages;
+    off_t next;
+    guint64 shown;
+    GtkWidget *title;
     char *snapshot;
     guint64 count;
 };
@@ -20,7 +22,6 @@ static void free_report(gpointer data)
 {
     struct loss_report *r = data;
     fclose(r->stream);
-    g_array_unref(r->pages);
     g_strfreev(r->roots);
     g_free(r->header);
     g_free(r->path);
@@ -88,25 +89,15 @@ static void inspect_group(GtkWidget *button, gpointer data)
 static void show_groups(GtkWidget *button, gpointer data)
 {
     struct loss_report *r = data;
-    guint page = button ? GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "page")) : 0;
     g_autofree char *line = NULL;
     size_t size = 0;
-    if (r->path || page >= r->pages->len) {
+    if (r->path || r->shown >= r->count)
         return;
-    }
-    clear_box(r->box);
-    if (fseeko(r->stream, g_array_index(r->pages, off_t, page), SEEK_SET)) {
+    if (fseeko(r->stream, r->next, SEEK_SET))
         goto fail;
-    }
-    GtkWidget *bar = row(r->box, 8);
-    stretch(caption(bar, "small",
-                    "AFFECTED GROUPS    /    PAGE %u    /    %" G_GUINT64_FORMAT " TOTAL", page + 1,
-                    r->count));
-    if (page) {
-        GtkWidget *back = action(bar, "Previous", "border", G_CALLBACK(show_groups), r);
-        g_object_set_data(G_OBJECT(back), "page", GUINT_TO_POINTER(page - 1));
-    }
-    for (guint i = 0; i < 100 && (guint64)page * 100 + i < r->count; ++i) {
+    if (!button)
+        r->title = caption(r->box, "small", "%s", "");
+    for (guint i = 0; i < 100 && r->shown < r->count; ++i, ++r->shown) {
         if (getline(&line, &size, r->stream) < 0) {
             goto fail;
         }
@@ -133,16 +124,19 @@ static void show_groups(GtkWidget *button, gpointer data)
                                                                      : "Archive unknown";
         caption(r->box, "sub", "%s    /    %s    /    %s", risk, plan, archive_state);
     }
-    if (((guint64)page + 1) * 100 < r->count) {
-        off_t next = ftello(r->stream);
-        if (next < 0) {
+    {
+        g_autofree char *text = g_strdup_printf("AFFECTED GROUPS    /    %" G_GUINT64_FORMAT
+                                                " of %" G_GUINT64_FORMAT, r->shown, r->count);
+        gtk_label_set_text(GTK_LABEL(r->title), text);
+        gtk_widget_set_tooltip_text(r->title, text);
+    }
+    if (r->shown < r->count) {
+        r->next = ftello(r->stream);
+        if (r->next < 0)
             goto fail;
-        }
-        if (page + 1 == r->pages->len) {
-            g_array_append_val(r->pages, next);
-        }
-        GtkWidget *more = action(bar, "Next", "border", G_CALLBACK(show_groups), r);
-        g_object_set_data(G_OBJECT(more), "page", GUINT_TO_POINTER(page + 1));
+        cc_scroll_more(r->box, G_CALLBACK(show_groups), r);
+    } else {
+        caption(r->box, "sub", "All affected groups loaded.");
     }
     return;
 fail:
@@ -174,7 +168,7 @@ void cc_loss_groups(struct page *p, GtkWidget *box, char **lines)
     GtkWidget *button =
         action(line, "Export simulation (TSV)", "border", G_CALLBACK(export_loss), r);
     g_object_set_data(G_OBJECT(button), "file", r->destination);
-    r->status = caption(r->panel, "sub", "All pages. Report includes paths and content digests.");
+    r->status = caption(r->panel, "sub", "The complete report includes paths and content digests.");
     r->roots = cc_source_paths(p->desk);
     const char *targets[] = {p->desk->target, g_object_get_data(G_OBJECT(p->box), "loss-root")};
     for (guint i = 0; i < G_N_ELEMENTS(targets); ++i) {
@@ -200,9 +194,6 @@ void cc_loss_groups(struct page *p, GtkWidget *box, char **lines)
     r->stream = stream;
     r->snapshot = g_strdup(p->desk->snapshot);
     r->count = count;
-    r->pages = g_array_new(FALSE, FALSE, sizeof(off_t));
-    off_t first = 0;
-    g_array_append_val(r->pages, first);
     if (count)
         show_groups(NULL, r);
 #else

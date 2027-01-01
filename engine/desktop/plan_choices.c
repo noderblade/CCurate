@@ -5,7 +5,7 @@
 struct choices {
     struct page *page;
     char **args, *snapshot;
-    GtkWidget *window, *body;
+    GtkWidget *window, *body, *notices;
     gboolean *skip;
     guint count, first;
     guint64 offset;
@@ -83,6 +83,7 @@ static GtkWidget *dialog(struct choices *c)
         gtk_window_set_child(window, c->body);
         g_object_set_data(G_OBJECT(c->page->box), "plan-choices", c->window);
     }
+    c->notices = NULL;
     clear_box(c->body);
     gtk_window_present(GTK_WINDOW(c->window));
     return c->body;
@@ -121,7 +122,7 @@ static void run_selection(struct choices *c, gboolean apply)
     g_ptr_array_add(args, NULL);
     if (apply && c->window) {
         dismiss(NULL, c);
-    } else if (!apply) {
+    } else if (!apply && !c->offset) {
         caption(dialog(c), "sub", "Checking all destinations…");
     }
     submit(c->page->desk, c->page, apply ? changed : preview_result, (const char **)args->pdata);
@@ -136,8 +137,8 @@ static void confirm(GtkWidget *button, gpointer data)
 static void preview_page(GtkWidget *button, gpointer data)
 {
     struct choices *c = data;
-    int direction = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "direction"));
-    c->offset = direction > 0 ? c->offset + 100 : direction < 0 ? c->offset - 100 : 0;
+    (void)button;
+    c->offset = 0;
     run_selection(c, FALSE);
 }
 
@@ -154,19 +155,20 @@ static void edit_request(GtkEditable *entry, gpointer data)
     replace(data, gtk_editable_get_text(entry));
 }
 
+static void more_notices(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct choices *c = data;
+    c->offset += 100;
+    run_selection(c, FALSE);
+}
+
+static void more_requests(GtkWidget *button, gpointer data);
+
 static void request_rows(struct choices *c, GtkWidget *box)
 {
-    GtkWidget *heading = row(box, 8);
-    stretch(caption(heading, "small", "REQUESTS    /    %u – %u OF %u", c->first + 1,
-                    MIN(c->count, c->first + 50), c->count));
-    if (c->first) {
-        GtkWidget *b = action(heading, "Previous", "border", G_CALLBACK(edit_requests), c);
-        g_object_set_data(G_OBJECT(b), "direction", GINT_TO_POINTER(-1));
-    }
-    if (c->first + 50 < c->count) {
-        GtkWidget *b = action(heading, "Next", "border", G_CALLBACK(edit_requests), c);
-        g_object_set_data(G_OBJECT(b), "direction", GINT_TO_POINTER(1));
-    }
+    if (!c->first)
+        caption(box, "small", "REQUESTS    /    %u", c->count);
     for (guint i = c->first; i < MIN(c->count, c->first + 50); i++) {
         char **arg = c->args + 3 + i * 3;
         char **s = lookup(c->page->desk, arg[0]);
@@ -178,7 +180,7 @@ static void request_rows(struct choices *c, GtkWidget *box)
         stretch(caption(line, "mono", "%s    /    %s", s ? s[label] : arg[0], arg[1]));
         gboolean utf8 = g_utf8_validate(arg[2], -1, NULL);
         GtkWidget *dest = input(line, "Relative output path", utf8 ? arg[2] : "");
-        if (i == c->first) {
+        if (!i) {
             g_object_set_data(G_OBJECT(c->window), "first-request", dest);
         }
         gtk_widget_set_sensitive(dest, utf8);
@@ -187,13 +189,22 @@ static void request_rows(struct choices *c, GtkWidget *box)
         }
         g_signal_connect(dest, "changed", G_CALLBACK(edit_request), &arg[2]);
     }
+    if (c->first + 50 < c->count)
+        cc_scroll_more(box, G_CALLBACK(more_requests), c);
+}
+
+static void more_requests(GtkWidget *button, gpointer data)
+{
+    struct choices *c = data;
+    c->first += 50;
+    request_rows(c, gtk_widget_get_parent(button));
 }
 
 static void edit_requests(GtkWidget *button, gpointer data)
 {
     struct choices *c = data;
-    int direction = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "direction"));
-    c->first = direction > 0 ? c->first + 50 : direction < 0 ? c->first - 50 : 0;
+    (void)button;
+    c->first = 0;
     GtkWidget *body = dialog(c);
     caption(body, "strong", "Edit the requested output paths or untick a request to skip it.");
     GtkWidget *box = column(NULL, 6);
@@ -306,6 +317,19 @@ static void notice_rows(struct choices *c, GtkWidget *box, char **lines)
     }
 }
 
+static void requested_paths(GtkWidget *button, gpointer data)
+{
+    struct choices *c = data;
+    GtkWidget *box = gtk_widget_get_parent(button);
+    for (guint i = c->first; i < MIN(c->count, c->first + 50); i++) {
+        if (!c->skip[i])
+            caption(box, "mono", "%s   →   /%s", c->args[i * 3 + 4], c->args[i * 3 + 5]);
+    }
+    c->first += 50;
+    if (c->first < c->count)
+        cc_scroll_more(box, G_CALLBACK(requested_paths), c);
+}
+
 static void preview_result(struct desk *d, struct page *p, char **lines, const char *error)
 {
     struct choices *c = captured(p);
@@ -323,9 +347,17 @@ static void preview_result(struct desk *d, struct page *p, char **lines, const c
         message(d, "No preview was returned. Review your selection again.");
         return;
     }
+    guint64 n = g_ascii_strtoull(impact[3], NULL, 10) + g_ascii_strtoull(skipped[1], NULL, 10);
+    if (c->offset) {
+        if (c->notices) {
+            notice_rows(c, c->notices, lines + 3);
+            if (n > c->offset + 100)
+                cc_scroll_more(c->notices, G_CALLBACK(more_notices), c);
+        }
+        return;
+    }
     GtkWidget *body = dialog(c);
     gboolean added = strcmp(impact[1], "0");
-    guint64 n = g_ascii_strtoull(impact[3], NULL, 10) + g_ascii_strtoull(skipped[1], NULL, 10);
     guint64 total = g_ascii_strtoull(impact[4], NULL, 10);
     guint64 extra = g_ascii_strtoull(impact[2], NULL, 10);
     caption(body, "strong", "%s additions    /    %s repeats    /    %s omitted", impact[1],
@@ -341,30 +373,17 @@ static void preview_result(struct desk *d, struct page *p, char **lines, const c
     }
     GtkWidget *box = column(NULL, 8);
     scroll(body, box);
-    for (guint i = 0; i < c->count && i < 50; i++) {
-        if (!c->skip[i]) {
-            caption(box, "mono", "%s   →   /%s", c->args[i * 3 + 4], c->args[i * 3 + 5]);
-        }
-    }
-    if (c->count > 50) {
-        caption(box, "sub", "First 50 requests shown. Open Edit requests to review all paths.");
-    }
+    c->first = 0;
+    if (c->count)
+        cc_scroll_more(column(box, 4), G_CALLBACK(requested_paths), c);
     if (n) {
-        caption(box, "small",
-                "REPEATS AND OMISSIONS    /    %" G_GUINT64_FORMAT " – %" G_GUINT64_FORMAT
-                " OF %" G_GUINT64_FORMAT,
-                c->offset + 1, MIN(n, c->offset + 100), n);
-        notice_rows(c, box, lines + 3);
+        caption(box, "small", "REPEATS AND OMISSIONS    /    %" G_GUINT64_FORMAT, n);
+        c->notices = column(box, 6);
+        notice_rows(c, c->notices, lines + 3);
+        if (n > 100)
+            cc_scroll_more(c->notices, G_CALLBACK(more_notices), c);
     }
     GtkWidget *bar = row(body, 8);
-    if (c->offset) {
-        GtkWidget *b = action(bar, "Previous", "border", G_CALLBACK(preview_page), c);
-        g_object_set_data(G_OBJECT(b), "direction", GINT_TO_POINTER(-1));
-    }
-    if (n > c->offset + 100) {
-        GtkWidget *b = action(bar, "Next", "border", G_CALLBACK(preview_page), c);
-        g_object_set_data(G_OBJECT(b), "direction", GINT_TO_POINTER(1));
-    }
     action(bar, "Edit requests", "border", G_CALLBACK(edit_requests), c);
     if (added) {
         action(bar, "Add and keep existing paths", "primary", G_CALLBACK(confirm), c);

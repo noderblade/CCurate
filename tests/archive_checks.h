@@ -203,12 +203,21 @@ static void check_live_comparison(struct page *physical, const char *target_path
     await_widget(physical, "Source content verified in archive", FALSE);
     await_widget(physical, "Archive    Sorted/result-000", FALSE);
     g_assert_cmpint(rename(aside, item), ==, 0);
-    /* Original names and differences both have a second page. Navigation
-     * must preserve the observation without a second live verification. */
-    click(physical, "Next differences");
-    g_assert_false(physical->desk->busy);
-    await_widget(physical, "DIFFERENCES    /    PAGE 2", FALSE);
-    click(physical, "Previous differences");
+    /* The original fault remains visible after the payload is restored.
+     * Browsing must not start another live read. */
+    g_assert_null(find_widget(physical->content, "Next differences", TRUE));
+    GtkWidget *first = await_widget(physical, "Archive    Sorted/result-000", FALSE);
+    GtkWidget *list = gtk_widget_get_ancestor(first, GTK_TYPE_LIST_VIEW);
+    g_assert_nonnull(list);
+    GListModel *entries = G_LIST_MODEL(gtk_list_view_get_model(GTK_LIST_VIEW(list)));
+    g_assert_cmpuint(g_list_model_get_n_items(entries), >, 100);
+    GtkWidget *frame = gtk_widget_get_ancestor(list, GTK_TYPE_SCROLLED_WINDOW);
+    GtkAdjustment *y = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(frame));
+    do {
+        gtk_adjustment_set_value(y, gtk_adjustment_get_upper(y));
+        pump("archive differences scrolling");
+    } while (!gtk_adjustment_get_value(y));
+    gtk_adjustment_set_value(y, 0);
     g_assert_false(physical->desk->busy);
     await_widget(physical, "Archive    Sorted/result-000", FALSE);
 }
@@ -220,7 +229,7 @@ static void check_integrity(struct page *schedule, const char *target)
     g_assert_nonnull(find_widget(schedule->content, "Locate archive", TRUE));
     click(schedule, "Upcoming");
     await_widget(schedule, "Upcoming checks in deadline order", FALSE);
-    await_widget(schedule, "Showing 1–100 of 101", FALSE);
+    await_widget(schedule, "101 matching items", FALSE);
     click(schedule, "Defer check");
     await_widget(schedule, "Check deferred. Deadlines and results stay unchanged.", FALSE);
     click(schedule, "Offline status");
@@ -228,10 +237,10 @@ static void check_integrity(struct page *schedule, const char *target)
     click(schedule, "Needs attention");
     await_widget(schedule, "No matching items", FALSE);
     click(schedule, "Verified");
-    click(schedule, "Next");
-    await_widget(schedule, "Showing 101–101 of 101", FALSE);
-    click(schedule, "Previous");
-    await_widget(schedule, "Showing 1–100 of 101", FALSE);
+    await_widget(schedule, "101 matching items", FALSE);
+    scroll_to_widget(schedule, "Sorted/result-100", FALSE);
+    g_assert_nonnull(find_widget(schedule->content, "Sorted/result-000", FALSE));
+    g_assert_null(find_widget(schedule->content, "Next", TRUE));
 
     /* A missing archive item must lose its current verified status. Restoring
      * it externally and retrying just this row must leave its peers alone. */
@@ -240,7 +249,7 @@ static void check_integrity(struct page *schedule, const char *target)
     g_assert_cmpint(rename(item, aside), ==, 0);
     click(schedule, "Recheck all");
     settle();
-    await_widget(schedule, "Showing 1–100 of 100", FALSE);
+    await_widget(schedule, "100 matching items", FALSE);
     click(schedule, "Failed");
     await_widget(schedule, "Could not read the recorded object", FALSE);
     await_widget(schedule, "Sorted/result-000", FALSE);
@@ -325,6 +334,28 @@ static void check_removal_choices(GtkWidget *guard)
     g_assert_null(find_widget(guard, "Remove physical copy", TRUE));
 }
 
+/* Bring nested preview rows into both the dialog viewport and the
+ * surrounding archive tab without activating a confirmation button. */
+static void scroll_mappings(GtkWidget *box)
+{
+    GtkWidget *marker;
+    while ((marker = find_widget(box, "Loading…", TRUE))) {
+        if (gtk_widget_get_mapped(marker) && gtk_widget_get_height(marker)) {
+            GtkWidget *inner = gtk_widget_get_ancestor(marker, GTK_TYPE_SCROLLED_WINDOW);
+            GtkWidget *outer = gtk_widget_get_ancestor(inner, GTK_TYPE_SCROLLED_WINDOW);
+            g_assert_nonnull(outer);
+            GtkAdjustment *surround = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(outer));
+            GtkWidget *viewport = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(outer));
+            graphene_rect_t area;
+            if (gtk_widget_compute_bounds(inner, gtk_viewport_get_child(GTK_VIEWPORT(viewport)), &area))
+                gtk_adjustment_set_value(surround, area.origin.y - 60.);
+            GtkAdjustment *y = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(inner));
+            gtk_adjustment_set_value(y, gtk_adjustment_get_upper(y));
+        }
+        pump("scrolling archive mappings");
+    }
+}
+
 static void check_mapping_pages(struct page *physical)
 {
     GObject *obj = G_OBJECT(physical->box);
@@ -347,16 +378,13 @@ static void check_mapping_pages(struct page *physical)
     g_assert_null(g_object_get_data(obj, "maintenance-action"));
     g_signal_emit_by_name(action_button, "clicked");
     settle();
-    g_assert_nonnull(find_widget(guard, "1–25 of 101", FALSE));
+    g_assert_nonnull(find_widget(guard, "AFFECTED ORIGINALS", FALSE));
     g_assert_nonnull(g_object_get_data(obj, "management-links"));
     gpointer apply = g_object_get_data(obj, "maintenance-action");
     g_assert_nonnull(apply);
-    for (guint i = 0; i < 4; ++i)
-        click(physical, "Next originals");
-    g_assert_nonnull(find_widget(guard, "101–101 of 101", FALSE));
+    scroll_mappings(guard);
     g_assert_null(find_widget(guard, "Next originals", TRUE));
-    click(physical, "Previous originals");
-    g_assert_nonnull(find_widget(guard, "76–100 of 101", FALSE));
+    g_assert_nonnull(find_widget(guard, "AFFECTED ORIGINALS", FALSE));
     g_assert_true(g_object_get_data(obj, "maintenance-action") == apply);
     g_assert_false(physical->desk->busy);
     gtk_expander_set_expanded(panel, FALSE);
@@ -367,18 +395,18 @@ static void check_mapping_pages(struct page *physical)
 static void check_restore(struct page *physical, const char *target_path)
 {
     GObject *page_box = G_OBJECT(physical->box);
-    click(physical, "Verify this page");
-    click(physical, "Cancel page check");
-    await_widget(physical, "Page check cancelled", FALSE);
+    click(physical, "Verify names 1–100");
+    click(physical, "Cancel name check");
+    await_widget(physical, "Name check cancelled", FALSE);
     click(physical, "Show original names");
     g_autofree char *physical_file = g_build_filename(target_path, "Sorted", "result-000", NULL);
     g_autofree char *aside = g_strconcat(physical_file, ".aside", NULL);
     g_assert_cmpint(rename(physical_file, aside), ==, 0);
-    click(physical, "Verify this page");
+    click(physical, "Verify names 1–100");
     await_widget(physical, "Visible file mappings    /    100 checked    /    1 need attention", FALSE);
     await_widget(physical, "Missing or inaccessible copy", FALSE);
     g_assert_cmpint(rename(aside, physical_file), ==, 0);
-    click(physical, "Verify this page");
+    click(physical, "Verify names 1–100");
     await_widget(physical, "Visible file mappings    /    100 checked    /    0 need attention", FALSE);
     await_widget(physical, "Matches recorded facts", FALSE);
     g_autofree char *folder = g_strconcat(target_path, "-restore-test", NULL);
@@ -409,21 +437,15 @@ static void check_restore(struct page *physical, const char *target_path)
     g_assert_nonnull(title);
     GtkWidget *expander = gtk_widget_get_ancestor(title, GTK_TYPE_EXPANDER);
     gtk_expander_set_expanded(GTK_EXPANDER(expander), TRUE);
-    g_assert_nonnull(find_widget(physical->content, "Next restore paths", TRUE));
-    click(physical, "Next restore paths");
-    g_assert_nonnull(find_widget(physical->content, "26–50 of 101", FALSE));
+    scroll_mappings(expander);
+    g_assert_nonnull(find_widget(expander, "file    Sorted/result-100", FALSE));
     GtkWidget *list = find_widget(physical->content, "file    Sorted/result-025", FALSE);
     g_assert_nonnull(list);
     const char *details = gtk_label_get_text(GTK_LABEL(list));
     g_assert_nonnull(strstr(details, "private-025"));
     g_assert_nonnull(strstr(details, "Mode "));
     g_assert_nonnull(strstr(details, "UID "));
-    for (unsigned i = 0; i < 3; i++)
-        click(physical, "Next restore paths");
-    g_assert_nonnull(find_widget(physical->content, "101–101 of 101", FALSE));
     g_assert_null(find_widget(physical->content, "Next restore paths", TRUE));
-    click(physical, "Previous restore paths");
-    g_assert_nonnull(find_widget(physical->content, "76–100 of 101", FALSE));
     g_assert_nonnull(g_object_get_data(page_box, "checked-target"));
     g_assert_false(g_file_test(leaf, G_FILE_TEST_EXISTS));
     gtk_widget_grab_focus(cancel);

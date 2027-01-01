@@ -3,7 +3,7 @@
 #include "ccurate/coverage.h"
 
 struct controls {
-    GtkWidget *scope, *folder, *check, *target, *browse, *results;
+    GtkWidget *scope, *folder, *check, *target, *browse, *results, *heading;
     void (*open)(GtkWidget *, gpointer);
     char **ids;
 };
@@ -54,10 +54,8 @@ static void cancel(GtkWidget *button, gpointer data)
 
 static void calculate(GtkWidget *button, gpointer data);
 
-static void list_button(GtkWidget *parent, struct page *p, const char *text,
-                        enum cc_coverage_bucket category, guint64 offset)
+static void set_request(GtkWidget *button, enum cc_coverage_bucket category, guint64 offset)
 {
-    GtkWidget *button = action(parent, text, "link", G_CALLBACK(calculate), p);
     g_object_set_data(G_OBJECT(button), "category", GINT_TO_POINTER(category + 1));
     g_object_set_data_full(G_OBJECT(button), "offset",
                            g_strdup_printf("%" G_GUINT64_FORMAT, offset), g_free);
@@ -66,16 +64,14 @@ static void list_button(GtkWidget *parent, struct page *p, const char *text,
 static void page_items(struct page *p, const struct cc_coverage_page *page)
 {
     struct controls *c = controls(p);
-    GtkWidget *nav = row(c->results, 8);
     guint64 count = page->totals[page->filter].count;
-    if (page->offset)
-        list_button(nav, p, "Previous", page->filter, page->offset - CC_COVERAGE_LIMIT);
-    stretch(caption(nav, "strong", "%s   ·   %" G_GUINT64_FORMAT "–%" G_GUINT64_FORMAT
-                    " of %" G_GUINT64_FORMAT, titles[page->filter],
-                    (guint64)(page->offset + !!page->length),
-                    (guint64)(page->offset + page->length), count));
-    if (page->offset + page->length < count)
-        list_button(nav, p, "Next", page->filter, page->offset + page->length);
+    if (!page->offset)
+        c->heading = caption(c->results, "strong", "%s", "");
+    g_autofree char *title = g_strdup_printf(
+        "%s   ·   %u–%" G_GUINT64_FORMAT " of %" G_GUINT64_FORMAT, titles[page->filter],
+        !!page->length, (guint64)(page->offset + page->length), count);
+    gtk_label_set_text(GTK_LABEL(c->heading), title);
+    gtk_widget_set_tooltip_text(c->heading, title);
     for (size_t i = 0; i < page->length; ++i) {
         const struct cc_coverage_item *item = &page->rows[i];
         char **s = lookup(p->desk, item->uuid);
@@ -92,6 +88,10 @@ static void page_items(struct page *p, const struct cc_coverage_page *page)
             caption(line, "mono", "%s", size);
         }
     }
+    if (page->length && page->offset + page->length < count) {
+        cc_scroll_more(c->results, G_CALLBACK(calculate), p);
+        set_request(gtk_widget_get_last_child(c->results), page->filter, page->offset + page->length);
+    }
 }
 
 static void results(struct desk *d, struct page *p, char **lines, const char *error)
@@ -102,13 +102,17 @@ static void results(struct desk *d, struct page *p, char **lines, const char *er
         return;
     g_object_set_data(G_OBJECT(p->header), "directory-progress", NULL);
     GtkWidget *box = controls(p)->results;
-    clear_box(box);
     const struct cc_coverage_page *page = g_object_get_data(G_OBJECT(p->box), "coverage-page");
     if (error || !page) {
         g_object_set_data(G_OBJECT(p->box), "coverage-evidence", NULL);
         caption(box, "gold", "%s", error ? error : "Coverage unavailable");
         return;
     }
+    if (page->offset) {
+        page_items(p, page);
+        return;
+    }
+    clear_box(box);
     if (page->stale)
         caption(box, "gold", "Project references need review. Some catalogs changed or are missing.");
     if (page->archive)
@@ -137,7 +141,7 @@ static void results(struct desk *d, struct page *p, char **lines, const char *er
         const struct cc_coverage_total *t = &page->totals[b];
         GtkWidget *line = row(box, 10);
         if (t->count)
-            list_button(line, p, titles[b], b, 0);
+            set_request(action(line, titles[b], "link", G_CALLBACK(calculate), p), b, 0);
         else
             caption(line, "sub", "%s", titles[b]);
         stretch(gtk_widget_get_first_child(line));
@@ -190,11 +194,13 @@ static void calculate(GtkWidget *button, gpointer data)
     } else {
         g_object_set_data(G_OBJECT(p->box), "coverage-evidence", NULL);
     }
-    clear_box(c->results);
-    GtkWidget *bar = row(c->results, 8);
-    GtkWidget *progress = stretch(caption(bar, "sub", "Calculating coverage…"));
-    g_object_set_data(G_OBJECT(p->header), "directory-progress", progress);
-    action(bar, "Cancel", "border", G_CALLBACK(cancel), p);
+    if (!offset || !strcmp(offset, "0")) {
+        clear_box(c->results);
+        GtkWidget *bar = row(c->results, 8);
+        GtkWidget *progress = stretch(caption(bar, "sub", "Calculating coverage…"));
+        g_object_set_data(G_OBJECT(p->header), "directory-progress", progress);
+        action(bar, "Cancel", "border", G_CALLBACK(cancel), p);
+    }
     args[n] = NULL;
     submit(p->desk, p, results, args);
 }

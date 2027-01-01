@@ -1,4 +1,5 @@
 #include "usage_groups.h"
+#include "usage_index.h"
 #include "../compare/members.h"
 #include "directory.h"
 #include "internal.h"
@@ -155,6 +156,7 @@ struct projection {
 struct report {
     struct cc_project *p;
     const struct cc_usage_writer *writer;
+    struct cc_usage_index *index;
     int id;
     const char *dir, *filter, *child;
     enum dimension mode;
@@ -240,6 +242,10 @@ static int measure(void *data, size_t source, const struct cc_entry *row, uint64
         }
     } else if (r->filter) {
         if (!strcmp(r->filter, name)) {
+            if (r->index) {
+                free(copy);
+                return cc_usage_index_match(r->index, s->uuid, row->path, row->key.size, err);
+            }
             if (r->offset)
                 --r->offset;
             else {
@@ -396,7 +402,7 @@ static int collect(struct report *r, const char *expression, struct cc_error *er
     return 0;
 }
 
-static void output(const struct report *r)
+static int output(const struct report *r, struct cc_error *err)
 {
     const struct usage_table *t = &r->table;
     if (t->count)
@@ -408,8 +414,26 @@ static void output(const struct report *r)
         fprintf(cc_output(), "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64,
                 all->bytes - all->distinct - all->pending, all->growth, all->pending);
     fputc('\n', cc_output());
+    /* Keep chart work independent of list size. The tail sums individual
+     * bucket weights, not the independently deduplicated scope totals. */
+    enum { chart_labels = 60 };
+    struct cc_usage_bucket tail = {0};
     for (uint64_t i = r->offset; i < t->count && i - r->offset < r->limit; ++i) {
         const struct cc_usage_bucket *b = t->rows + i;
+        if (r->index) {
+            if (cc_cancelled)
+                return cc_fail(err, "Disk usage cancelled");
+            if (cc_usage_index_bucket(r->index, b, r->extended, err))
+                return -1;
+            if (i >= chart_labels) {
+                tail.bytes += b->bytes;
+                tail.files += b->files;
+                tail.distinct += b->distinct;
+                tail.growth += b->growth;
+                tail.pending += b->pending;
+                continue;
+            }
+        }
         fputs("bucket\t", cc_output());
         escaped(b->name);
         fprintf(cc_output(), "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64, b->bytes, b->files,
@@ -419,6 +443,12 @@ static void output(const struct report *r)
                     b->bytes - b->distinct - b->pending, b->growth, b->pending);
         fputc('\n', cc_output());
     }
+    if (r->index && t->count > chart_labels)
+        fprintf(cc_output(), "remainder\t%zu\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64
+                "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\n",
+                t->count - chart_labels, tail.bytes, tail.files, tail.distinct,
+                tail.bytes - tail.distinct - tail.pending, tail.growth, tail.pending);
+    return 0;
 }
 
 static int scoped_member(void *ctx, size_t source, const struct cc_entry *row, struct cc_error *err)
@@ -487,6 +517,15 @@ static int run_usage(struct cc_project *p, int id, const char *dir, const char *
     r.labels = calloc(p->count + 1, sizeof(*r.labels));
     if (!r.labels)
         return cc_fail(err, "Cannot allocate usage index");
+    if (!writer && cc_active_job && cc_active_job->index_usage) {
+        r.index = cc_usage_index_new(err);
+        if (!r.index) {
+            free(r.labels);
+            return -1;
+        }
+        r.offset = 0;
+        r.limit = UINT64_MAX;
+    }
     int rc =
         n ? cc_usage_walk(p, id, dir, eligible, n, args, scoped_member, &r, cc_usage_matches, err)
           : collect(&r, expression, err);
@@ -500,7 +539,11 @@ static int run_usage(struct cc_project *p, int id, const char *dir, const char *
         if (!rc)
             rc = writer->summary(writer->context, &r.total);
     } else if (!rc && !writer && !filter)
-        output(&r);
+        rc = output(&r, err);
+    if (!rc && r.index)
+        cc_active_job->usage_index = r.index;
+    else if (r.index)
+        cc_usage_index_free(r.index);
     for (size_t i = 0; i < r.table.count; ++i)
         free((char *)r.table.rows[i].name);
     free(r.table.rows);

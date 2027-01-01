@@ -113,19 +113,32 @@ static const char *check_label(const char *state)
     return "Changed during check";
 }
 
-static void cancel_page_check(GtkWidget *button, gpointer data)
+static GtkWidget *name_block(struct page *p, const char *offset)
+{
+    GtkWidget *list = g_object_get_data(G_OBJECT(p->box), "archive-list");
+    for (GtkWidget *w = gtk_widget_get_first_child(list); w; w = gtk_widget_get_next_sibling(w)) {
+        if (!g_strcmp0(offset, g_object_get_data(G_OBJECT(w), "name-start")))
+            return w;
+    }
+    GtkWidget *block = column(list, 6);
+    g_object_set_data_full(G_OBJECT(block), "name-start", g_strdup(offset), g_free);
+    return block;
+}
+
+static void cancel_name_check(GtkWidget *button, gpointer data)
 {
     (void)button;
     struct page *p = data;
     stop_directory(p);
     ++p->serial;
-    GtkWidget *list = g_object_get_data(G_OBJECT(p->box), "archive-list");
     char **scope = g_object_get_data(G_OBJECT(p->box), "archive-scope");
+    if (!scope)
+        return;
+    GtkWidget *list = name_block(p, scope[3]);
     clear_box(list);
-    caption(list, "sub", "Page check cancelled. No mappings changed.");
-    if (scope)
-        link_folder(list, "Show original names", p, scope[1], scope[2],
-                    g_ascii_strtoull(scope[3], NULL, 10));
+    caption(list, "sub", "Name check cancelled. No mappings changed.");
+    link_folder(list, "Show original names", p, scope[1], scope[2],
+                g_ascii_strtoull(scope[3], NULL, 10));
 }
 
 static void open_archive(GtkWidget *button, gpointer data)
@@ -135,15 +148,35 @@ static void open_archive(GtkWidget *button, gpointer data)
     cc_browse_folder(p->entry);
 }
 
+static void read_folder(struct page *p, const char *source, const char *path, const char *offset,
+                        const char *identity);
+
+static void more_names(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    char **scope = g_object_get_data(G_OBJECT(p->box), "archive-scope");
+    if (!scope)
+        return;
+    GtkWidget *block = gtk_widget_get_parent(button);
+    const char *start = g_object_get_data(G_OBJECT(block), "name-start");
+    g_autofree char *next = g_strdup_printf("%" G_GUINT64_FORMAT, g_ascii_strtoull(start, NULL, 10) + 100);
+    if (p->desk->busy || p->directory_request) {
+        link_folder(block, "Retry after the archive operation", p, scope[1], scope[2],
+                    g_ascii_strtoull(next, NULL, 10));
+        return;
+    }
+    read_folder(p, scope[1], scope[2], next, NULL);
+}
+
 static void names_ready(struct desk *d, struct page *p, char **lines, const char *error)
 {
     GObject *obj = G_OBJECT(p->box);
-    GtkWidget *list = g_object_get_data(obj, "archive-list");
     char **scope = g_object_get_data(obj, "archive-scope");
     (void)d;
     if (!scope) {
         return;
     }
+    GtkWidget *list = name_block(p, scope[3]);
     clear_box(list);
     gboolean complete = FALSE, mappings = FALSE, folders = FALSE;
     for (size_t i = 0; lines && lines[i]; ++i) {
@@ -157,17 +190,14 @@ static void names_ready(struct desk *d, struct page *p, char **lines, const char
     GtkWidget *nav = row(list, 6);
     GtkWidget *summary = column(list, 4);
     guint64 offset = g_ascii_strtoull(scope[3], NULL, 10);
-    if (*scope[1]) {
+    if (!offset && *scope[1]) {
         link_folder(nav, "Sources", p, "", "", 0);
     }
-    if (*scope[2]) {
+    if (!offset && *scope[2]) {
         g_autofree char *parent = g_path_get_dirname(scope[2]);
         link_folder(nav, "Up", p, scope[1], !strcmp(parent, ".") ? "" : parent, 0);
         g_autofree char *folder = cc_display_path(scope[2]);
         stretch(caption(nav, "strong", "%s", folder));
-    }
-    if (offset >= 100) {
-        link_folder(nav, "Previous", p, scope[1], scope[2], offset - 100);
     }
     for (size_t i = 0; lines[i]; ++i) {
         g_auto(GStrv) entry = fields(lines[i], 3);
@@ -176,27 +206,36 @@ static void names_ready(struct desk *d, struct page *p, char **lines, const char
         }
         if (!strcmp(entry[0], "page")) {
             guint64 total = g_ascii_strtoull(entry[1], NULL, 10);
-            caption(nav, "sub", "%s entries", entry[1]);
-            if (total > offset + 100) {
-                link_folder(nav, "Next", p, scope[1], scope[2], offset + 100);
+            if (!offset) {
+                caption(nav, "sub", "%s entries", entry[1]);
+                g_object_set_data_full(obj, "archive-uuid", g_strdup(entry[2]), g_free);
+                g_object_set_data_full(obj, "archive-count", g_strdup(entry[1]), g_free);
+                caption(summary, "mono", "Archive    %s", entry[2]);
+            } else if (g_strcmp0(entry[2], g_object_get_data(obj, "archive-uuid")) ||
+                       g_strcmp0(entry[1], g_object_get_data(obj, "archive-count"))) {
+                clear_box(list);
+                caption(list, "gold", "The archive changed. Browse the original names again.");
+                return;
             }
-            g_object_set_data_full(obj, "archive-uuid", g_strdup(entry[2]), g_free);
-            caption(summary, "mono", "Archive    %s", entry[2]);
+            if (total > offset + 100 && !gtk_widget_get_next_sibling(list))
+                cc_scroll_more(list, G_CALLBACK(more_names), p);
             if (!total && *scope[1] && !*scope[2]) {
                 caption(summary, "gold", "No original names are recorded here for this source.");
                 action(summary, "Open another archive", "border", G_CALLBACK(open_archive), p);
             }
             if (mappings) {
-                GtkWidget *verify = link_folder(nav, "Verify this page", p, scope[1], scope[2],
-                                                offset);
+                g_autofree char *title = g_strdup_printf("Verify names %" G_GUINT64_FORMAT
+                                                        "–%" G_GUINT64_FORMAT,
+                                                        offset + 1, MIN(total, offset + 100));
+                GtkWidget *verify = link_folder(nav, title, p, scope[1], scope[2], offset);
                 g_object_set_data_full(G_OBJECT(verify), "verify", g_strdup(entry[2]), g_free);
             }
             if (g_strv_length(entry) >= 5) {
                 caption(summary, error ? "gold" : "mint",
                         "%s    /    %s checked    /    %s need attention",
                         folders ? "Visible mappings" : "Visible file mappings", entry[3], entry[4]);
-                caption(summary, "sub", "One check per distinct output. Implied parents and other "
-                                        "pages are outside this check. Imports stay inactive.");
+                caption(summary, "sub", "Only the selected range is checked, once per distinct "
+                                        "output. Implied parents are excluded. Imports stay inactive.");
             }
             continue;
         }
@@ -274,20 +313,24 @@ static void read_folder(struct page *p, const char *source, const char *path, co
         return;
     }
     GObject *obj = G_OBJECT(p->box);
-    g_object_set_data(obj, "archive-verified", NULL);
-    g_object_set_data(obj, "archive-file", NULL);
-    clear_box(g_object_get_data(obj, "archive-preview"));
+    if (identity || !strcmp(offset, "0")) {
+        g_object_set_data(obj, "archive-verified", NULL);
+        g_object_set_data(obj, "archive-file", NULL);
+        clear_box(g_object_get_data(obj, "archive-preview"));
+    }
     stop_directory(p);
     char *args[] = {(char *)target, (char *)source, (char *)path, (char *)offset, NULL};
     char **scope = g_strdupv(args);
     g_autofree char *verify = g_strdup(identity);
     g_object_set_data_full(G_OBJECT(p->box), "archive-scope", scope, (GDestroyNotify)g_strfreev);
-    GtkWidget *list = g_object_get_data(G_OBJECT(p->box), "archive-list");
+    if (!verify && !strcmp(scope[3], "0"))
+        clear_box(g_object_get_data(obj, "archive-list"));
+    GtkWidget *list = name_block(p, scope[3]);
     clear_box(list);
     if (verify) {
         GtkWidget *bar = row(list, 6);
         caption(bar, "sub", "Checking visible mappings against the archive…");
-        action(bar, "Cancel page check", "border", G_CALLBACK(cancel_page_check), p);
+        action(bar, "Cancel name check", "border", G_CALLBACK(cancel_name_check), p);
     } else {
         caption(list, "sub", "Reading original names…");
     }

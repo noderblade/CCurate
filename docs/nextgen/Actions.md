@@ -56,7 +56,9 @@ The keys shown below describe the built-in layout or, in the historical appendix
 
 Right-click a Files, Find, virtual output or archive row to act on it. With keyboard focus on the row use the Menu key or `Shift+F10`. The shortcut is reserved for row menus. Opening a menu preserves existing marks. **Toggle mark** acts on the indicated row, while **Review marked batch in plan** opens the batch review. In the virtual output, focus the item first to use **Move or rename** (`F6`) in Actions, or choose **New folder** (`F7`) for the current directory. These operations only edit the draft.
 
-**Known locations** in Preview and File Details has its own order. Choose catalog order, relative path, source name, oldest first or newest first. The sort covers all known paths for the content and returns to the first page. It leaves the order of the parent result list unchanged.
+**Scroll results.** Files, Find and the virtual output tree load rows as you scroll. Changing the visible range keeps the applied filter, sort order and marks. In Files or Find choose **Selection → Mark visible rows** or **Invert visible rows** to act on the rows in view, including partly visible rows. **Mark all matching results** covers the entire filtered list.
+
+**Known locations** in Preview and File Details has its own order. Choose catalog order, relative path, source name, oldest first or newest first. The sort covers all known paths for the content and returns to the top of the list. It leaves the order of the parent result list unchanged.
 
 Each result pairs an icon with its action name, keyboard shortcut where available and typed command. In Files or Find, `add` follows the same selection and review rules as `F5`. Use `stats` to inspect the active subject, including a preview, scan or archive. The `file` and `appearance` commands open their workspace tabs.
 
@@ -82,7 +84,7 @@ On a source, `scan` focuses **Incremental scan** and `fullscan` focuses **Refres
 | GAP-07 | Folder → Compare folders | Pick a reference folder and a candidate, or find folders with the most matching content across sources. Inspect reference coverage, relative paths, renamed matches, extras and missing files. Swap the reference to reverse the question. |
 | GAP-08 | Compare → Differences | Inspect identical relative paths with different content, identical content under different names, and differences between recorded metadata fields. Open both occurrences side by side before placing anything. |
 | GAP-09 | Source → Statistics → Contribution | Compare this source with all other linked sources. Show added content, known content, additional names and groups gaining a second source. Open the corresponding results. |
-| GAP-10 | Context menu → Disk Usage | Choose grouping and measure independently. Group by folder, source, extension, detected type, year, size band, copies, plan status or verification. Inspect counts, logical, distinct, repeated or additional planned bytes. Open the members of a segment. |
+| GAP-10 | Context menu → Disk Usage | Choose grouping and measure independently. Group by folder, source, extension, detected type, year, size band, copies, plan status or verification. Inspect counts, logical, distinct, repeated or additional planned bytes. Scroll the sorted tree or group list without changing the chart or scope totals. Open a segment to scroll through its members. |
 | GAP-11 | Explorer → All Content | Browse one row per distinct verified nonempty content. Expand names, sources, status and placement. Keep zero-byte markers separate and offer unresolved items without claiming matches. Search, sort, inspect or add selected rows to the same plan. |
 | GAP-12 | Explorer → Collections or Selection → Add to collection | Create project collections and labels. Choose whether a tag follows one occurrence or the whole verified content group. Show the choice before applying. Membership in several collections adds no copies. |
 | GAP-16 | Virtual output → Preferred copy | Preview how source priority, metadata completeness, path and filename preferences select proposed originals. Inspect reasons and ties. Preserve manual choices unless explicitly changed. Review the affected items before applying the proposal. |
@@ -93,7 +95,7 @@ On a source, `scan` focuses **Incremental scan** and `fullscan` focuses **Refres
 |---|---|---|
 | GAP-13 | Virtual output or Copy job → Source order | Choose the number of available source ports. See what can be done now, required and replaceable sources, and the next useful connection. Distinguish no remaining reads in CCurate from an operating system eject. |
 | GAP-14 | Archive → Original paths → Restore original tree | Select a recorded subtree, inspect missing paths, metadata limitations and conflicts, then choose a separate work location. Review space requirements and explicitly start restoration. Never modify originals or add duplicates inside the archive. |
-| GAP-19 | Compare → Compare archive | Choose an existing archive and project scope. Inspect verified matches, project-only groups, archive-only groups, name differences and items awaiting verification. Open results without adding, removing or approving files. |
+| GAP-19 | Compare → Compare archive | Compare saved records offline or choose **Compare with live check** to verify the active archive’s outputs. Inspect matches, project-only groups, archive-only groups, path differences and unresolved evidence. Scrolling the report never repeats a live check. |
 | GAP-20 | Virtual output → Dependencies | Inspect which placements rely on each potential source. Separate essential reads, interchangeable donors, missing evidence and approved metadata origins. Follow a dependency to its affected files or source order. |
 | GAP-21 | Archive → Integrity | Inspect last successful verification and coverage. Choose the scope for a new check or plan a periodic check. A due date never counts as verification. Locate an unavailable target or defer the check. |
 | GAP-22 | Context menu → Export | Choose CSV, JSONL or HTML. Preview the scope, filters, counts, units, missing evidence and included paths before saving. The existing `F9` → `export` command still exports archive provenance. |
@@ -149,15 +151,15 @@ A stable change found during a scan or live copy check replaces the source entry
 |---|---|---|---|
 | ACT-17 | Source / archive history | `Ctrl+H` | Files ↔ Archive → Original paths. Open the executed archive’s original tree and return to the same source tab. If none is open, offer Open archive. |
 | ACT-18 | Show unsecured only | `Ctrl+F` | Files → Unsecured only. Include eligible empty directories, omit rejected paths and keep planned entries visible until verified on the destination. |
-| ACT-19 | Filter names | `/` | File list → Filter this folder. Edit in the pane header. Search every page of the directory, keeping the global search scope unchanged. |
+| ACT-19 | Filter names | `/` | File list → Filter this folder. Edit in the pane header. Search the whole directory while keeping the global search scope unchanged. |
 | ACT-20 | Clear name filter | — | File list → Clear filter. Restore the full directory and keep the focused path when possible. |
 | ACT-21 | Go to directory | `Ctrl+G` | File list → Editable breadcrumb. Enter a relative path or clear it for the root. Keep an invalid path in place for correction. |
 | ACT-22 | Open selected directory | `Enter` | File list → Open folder. On a regular file focus Preview. Show the active source, plan or archive in the breadcrumb. |
-| ACT-23 | Parent directory | `Backspace` | File list → Parent. Restore the child just left, its page and scroll position. |
+| ACT-23 | Parent directory | `Backspace` | File list → Parent. Restore focus to the child just left and return to its scroll position. |
 | ACT-24 | Sort by name | `Ctrl+F3` | File list → Name header → Ascending. Keep folders first and retain focus by path. |
 | ACT-25 | Sort by size | `Ctrl+F6` | File list → Size header → Descending. Use logical file lengths throughout the directory. |
-| ACT-26 | Previous list page | `Ctrl+PgUp` | File list → Previous page. Preserve marks and show the visible range within all results. |
-| ACT-27 | Next list page | `Ctrl+PgDn` | File list → Next page. Preserve marks and make the last partial page reachable. |
+| ACT-26 | Scroll up one screen | `Ctrl+PgUp` | File list → Scroll up one screen. Keep focus and marks. |
+| ACT-27 | Scroll down one screen | `Ctrl+PgDn` | File list → Scroll down one screen. Keep focus and marks. |
 | ACT-28 | Modified / created date | `Ctrl+T` | File list → Date header → Modified or Created. Keep the sort aligned with the displayed date. Mark missing creation times explicitly. |
 | ACT-29 | Activity log | `Ctrl+L` | Jobs → Activity. Show or hide the movable panel from any tab without losing the selection or interrupting logging. |
 | ACT-30 | Filter activity log | `Ctrl+Shift+L` | Activity → Level. Choose All, Info, Warnings, Errors or Debug. The saved log retains every level. |
@@ -171,8 +173,8 @@ A stable change found during a scan or live copy check replaces the source entry
 | ID | Original action | Original key or command | Proposed location and result |
 |---|---|---|---|
 | ACT-35 | Select / deselect file | `Space` | File list → Mark row. Keep marks separate from focus, review status and plan membership. |
-| ACT-36 | Invert selection on page | `*` | Selection bar → Invert this page. Show the affected count and keep marks on other pages unchanged. |
-| ACT-37 | Clear selection | — | Selection bar → Clear all marks in this pane. Include filtered and off-page marks. Leave comparison scope and plan intact. |
+| ACT-36 | Invert visible rows | `*` | Selection → Invert visible rows. Toggle each mark in view and leave all other marks unchanged. |
+| ACT-37 | Clear selection | — | Selection → Clear marks. Include hidden and offscreen marks in this pane. Leave comparison scope and plan intact. |
 | ACT-38 | Toggle reviewed | `Ctrl+P` | Files → Selection → Reviewed. Toggle the independent review indicator without copying or rejecting. |
 | ACT-39 | Mark reviewed | `F9` → `review` | Files → Selection → Mark reviewed. Apply to the confirmed marks in this tab only. |
 | ACT-40 | Mark unreviewed | `F9` → `unreview` | Files → Selection → Mark unreviewed. Clear review status without altering other decisions. |
@@ -185,11 +187,11 @@ A stable change found during a scan or live copy check replaces the source entry
 |---|---|---|---|
 | ACT-43 | Focus preview | `F3` | Inspector → Preview. Focus the viewer, then return to the same file pane on a second press. |
 | ACT-44 | Focus details / occurrences | `Ctrl+D` | Inspector → Details. Show the current path, metadata, separate verification times and matching locations. Distinguish current catalog entries from origins recorded on the archive. |
-| ACT-45 | Format / hex preview | `Ctrl+X` | Inspector → Preview → Format or Hex. Keep the same source and path. Offer hex for unsupported formats with accessible bytes. |
+| ACT-45 | Format / hex preview | `Ctrl+X` | Inspector → Preview → Show hex or Show preview. Keep the same source and path. Scroll through bytes read in the background in 256-byte ranges, or type a decimal or hexadecimal offset and press Enter. |
 | ACT-46 | Previous PDF page / frame | `[` | Preview → Previous page or frame. Move one PDF page or ten seconds back in video. Show the current position. |
 | ACT-47 | Next PDF page / frame | `]` | Preview → Next page or frame. Move one PDF page or ten seconds forward in video. |
-| ACT-48 | Previous occurrences | `Ctrl+Alt+PgUp` | Inspector → Locations → Previous. Page through distinct source and path pairs without changing the selected file. |
-| ACT-49 | Next occurrences | `Ctrl+Alt+PgDn` | Inspector → Locations → Next. Show scope, original names and availability for every match. |
+| ACT-48 | Previous occurrences | `Ctrl+Alt+PgUp` | Preview or Details → Scroll up one screen through the inspector. Keep the selected file. |
+| ACT-49 | Next occurrences | `Ctrl+Alt+PgDn` | Preview or Details → Scroll down one screen through the inspector. Inspect all known locations without changing the selected file. |
 | ACT-50 | Show / hide version history | `Ctrl+Shift+V` | **Retired.** The source catalog has only a current entry. A live mismatch leads to a review of the affected placement. |
 | ACT-51 | Previous version-history page | `Ctrl+Shift+PgUp` | **Retired.** No source timeline or paging command. |
 | ACT-52 | Next version-history page | `Ctrl+Shift+PgDn` | **Retired.** No source timeline or paging command. |
@@ -244,10 +246,10 @@ The [Appearance tab](Workspace.md#appearance) previews changes across the worksp
 | ACT-79 | fit column widths | `Ctrl+Alt+W` | Disk Usage → Columns → Fit visible rows. Fit all displayed analysis columns without scanning files. |
 | ACT-80 | sort column | `Ctrl+S` | Disk Usage → Tree → Sort. Select a metric and direction for the complete current directory. |
 | ACT-81 | reverse sort | `Ctrl+Shift+S` | Disk Usage → Tree → Reverse. Preserve selection and chart root. |
-| ACT-82 | previous list page | `Ctrl+PgUp` | Disk Usage → Tree → Previous page. Keep expansion state and scope. |
-| ACT-83 | next list page | `Ctrl+PgDn` | Disk Usage → Tree → Next page. Provide access to remaining children even when only a subset is expanded. |
-| ACT-84 | previous occurrences | `Ctrl+Alt+PgUp` | Disk Usage → Locations → Previous. Show earlier current occurrences for the chosen content. |
-| ACT-85 | next occurrences | `Ctrl+Alt+PgDn` | Disk Usage → Locations → Next. Include matching paths outside the chart subtree and identify their sources. |
+| ACT-82 | Scroll up one screen | `Ctrl+PgUp` | Disk Usage → Tree → Scroll up one screen. Keep expansion state and scope. |
+| ACT-83 | Scroll down one screen | `Ctrl+PgDn` | Disk Usage → Tree → Scroll down one screen. Keep the chart and scope totals unchanged. |
+| ACT-84 | previous occurrences | `Ctrl+Alt+PgUp` | Disk Usage → Selected file → Scroll the following Preview up one screen to review earlier locations. |
+| ACT-85 | next occurrences | `Ctrl+Alt+PgDn` | Disk Usage → Selected file → Scroll the following Preview down one screen. Show the source for each matching path. |
 | ACT-86 | reveal in Curation | `F3` | Disk Usage → Reveal in Files. Open the contributing source path or virtual output in its own context. Keep the pinned folder and unrelated marks unchanged. |
 | ACT-87 | panel proportions | `Ctrl+Alt+L` | Disk Usage → Layout. Cycle tree and chart proportions or drag the dividers. Retain a readable stacked view at large scales. |
 | ACT-88 | rebuild index | — | Disk Usage → Analysis → Recalculate. Use the saved catalog or plan without reading source files. Show progress and label affected totals as updating. |
@@ -260,14 +262,14 @@ The [Appearance tab](Workspace.md#appearance) previews changes across the worksp
 | AUX-01 | Home and folder chooser | `Alt+S` browses for a source. `Alt+D` browses for an archive or a target at the appropriate step. Scroll one continuous list with hidden folders, full paths and correction messages. The exclusions chooser also accepts files. `Ctrl+Enter` accepts the current choice. It never authorizes copying by itself. |
 | AUX-02 | Sources → Scan scope | Enter or browse to a path. Add or remove an exclusion by mouse or keyboard. Show paths already covered by a listed parent. Show the impact on linked projects before a shared catalog refresh or exclusion. Restoring coverage requires a scan. |
 | AUX-03 | Compare → Sources | Checking a source changes only the comparison scope. Opening a source changes only what is being browsed. Open a graph line, matrix value or group to inspect contributing files and return without losing scope. |
-| AUX-04 | File lists | Click to focus. Ctrl-click toggles a mark. `Insert` toggles and advances when possible. Mark all matching results through the explicit selection control. Show marked, hidden and total counts. Include hidden marks only by explicit choice. |
-| AUX-05 | File navigation | Up, Down, Page Up and Page Down navigate through page boundaries. Home and End reach the first and last entries. Right enters a folder. Left or the parent row returns to its parent. Double-click opens a folder or launches an available regular file. |
+| AUX-04 | File lists | Click to focus. Ctrl-click toggles a mark. `Insert` toggles and advances when possible. Mark or invert visible rows from Selection. Use Mark all matching results to include matches outside the viewport. Show marked, hidden and total counts. Include hidden marks only by explicit choice. |
+| AUX-05 | File navigation | Up and Down move focus one row. Page Up and Page Down move focus one screen. Home and End reach the first and last entries. Right enters a folder. Left or the parent row returns to its parent. Double-click opens a folder or launches an available regular file. |
 | AUX-06 | Quick inspection | Hover shows locations without taking focus, changing marks or replacing the selected preview. Keyboard selection exposes the same details. The inspector identifies original, alternate byte supplier, planned output and verified archive copy separately. |
 | AUX-07 | Lists and text panels | The wheel scrolls the pane under the pointer. Shift-wheel pans horizontally. `Alt+Left` and `Alt+Right` pan file tables. Drag a scrollbar or click its track to move a viewport. Long text and paths remain readable. |
 | AUX-08 | File headers and dividers | Click a heading to sort, then click again to reverse. Drag a column edge to resize. Double-click it to fit visible values. Drag a pane separator to resize or double-click to reset only that split. |
 | AUX-09 | Preview, Details and Activity | Arrows pan and scroll, page keys move by viewport, Home and End reach the limits. In Preview or Details, Escape restores the owning file pane. In Activity, hiding or filtering the panel leaves logging active. |
 | AUX-10 | Disk Usage tree and chart | Space or Right expands a branch. Left collapses or ascends. Enter or double-click enters a folder or reveals a file. Tab switches tree and details. `Ctrl+D` focuses details. `Ctrl+Enter` reveals in Files. `Alt+Left`, Up, the ring center and breadcrumbs navigate back. Hover shows size and share. |
-| AUX-11 | Appearance → Text and fonts | Type to filter. `Ctrl+U` clears the query and `F5` refreshes installed fonts while the tab has focus. Arrows preview faces. Double-click or Apply confirms all changes. Cancel preserves the previous choice. |
+| AUX-11 | Appearance → Text and fonts | Type to filter and scroll through matching faces. `Ctrl+U` clears the query and `F5` refreshes installed fonts in the background while the tab has focus. Arrows preview faces. Double-click or Apply confirms all changes. Cancel preserves the previous choice. |
 | AUX-12 | Menus and dialogs | Tab and Shift+Tab move focus. Arrow keys navigate choices. Enter activates the focused control. Escape cancels. In physical removal, Cancel starts focused, Left and Right change the choice and Space activates it. Keep buttons visible while long messages scroll. |
 | AUX-13 | Jobs and Recovery | Select a waiting source once for all affected files. Offer Locate, Retry, Work on available files and Pause. On restart show finished, uncertain and pending work separately. A disconnected target suspends writes until rechecked. |
 | AUX-14 | Archive → Open or rebuild | Open the tree of recorded original paths with sources disconnected. Import a nextgen portable index only into an empty nextgen archive. Display imported outputs as unchecked until audit. Show failed verification and missing mappings alongside their original paths. |

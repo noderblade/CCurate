@@ -6,7 +6,7 @@ Enter ordinary text to find a substring anywhere in a relative path. Spaces, quo
 
 ## Missing catalog files
 
-An offline disk can still have a complete local catalog. When a catalog file itself is missing, paged search can display the available matches. The page carries `partial-coverage` and counts describe the available catalogs only. A source-qualified unpaged query can still inspect an available source. Project-wide unpaged search and exact `paths:` or `sources:` predicates require the missing catalogs. Reconnect them before using a partial result for a whole-project decision.
+An offline disk can still have a complete local catalog. When a catalog file itself is missing, search can display the available matches. The CLI response carries `partial-coverage` and counts describe the available catalogs only. A source-qualified unpaged query can still inspect an available source. Project-wide unpaged search and exact `paths:` or `sources:` predicates require the missing catalogs. Reconnect them before using a partial result for a whole-project decision.
 
 ## Examples
 
@@ -51,7 +51,7 @@ Literal queries retain the original four tab-separated columns, `match`, source 
 
 Use `report PROJECT csv|jsonl|html --search QUERY` to export the complete result regardless of page size. Selection rows preserve matching paths, including aliases. The final row distinguishes file occurrences, logical bytes and distinct verified nonempty content. A source filter restricts the included source names and paths. Project-wide counts remain the basis of the query.
 
-Literal pages need only metadata. Narrow compound queries look up individual SHA-512 and length pairs. After 4,096 nonempty candidates in a multiplicity filter, a sorted merge computes the requested counts. Each queried catalog uses two bytes per local content group for source counts and eight for path counts, only when requested. An export uses one extra bit per group on contributing catalogs to count the exact union. These arrays live for one request and never associate a group position on one disk with a position on another.
+Literal search results need only metadata. Narrow compound queries look up individual SHA-512 and length pairs. After 4,096 nonempty candidates in a multiplicity filter, a sorted merge computes the requested counts. Each queried catalog uses two bytes per local content group for source counts and eight for path counts, only when requested. An export uses one extra bit per group on contributing catalogs to count the exact union. These arrays live for one request and never associate a group position on one disk with a position on another.
 
 ## Ordering complete results
 
@@ -80,19 +80,19 @@ By default, search returns every matching path. The other views emit one represe
 
 Ordered commands begin with a tab-separated `page` record. Its next fields give the exact result count twice, followed by the effective zero-based offset. Both counts describe the filtered result. With a positive page size an offset beyond the end selects the last page, or offset zero for an empty result. A zero limit returns only the header. Each `match` uses the full ten-field combined-search layout, including for literal queries.
 
-The desktop can reuse one complete order across pages while the query, order, scope and project snapshot stay unchanged. A stored result uses two 32-bit local references, about 130 MiB for 17 million matches. Natural content order on a lone catalog uses its existing digest index directly. Other orders may temporarily require additional memory for sort keys, work rows, count maps and the original matching path strings for a name sort. A failed allocation reports an error. Cached orders never authorize a copy.
+The desktop loads rows as you scroll and can reuse one complete order while the query, order, scope and project snapshot stay unchanged. A stored result uses two 32-bit local references, about 130 MiB for 17 million matches. Natural content order on a lone catalog uses its existing digest index directly. Other orders may temporarily require additional memory for sort keys, work rows, count maps and the original matching path strings for a name sort. A failed allocation reports an error. Cached orders never authorize a copy.
 
 On Linux, individual sort buffers of 16 MiB or more use reserved space in anonymous temporary files. This includes matching names, sort keys, merge buffers, dense group lookups and cached row references. The operating system can reclaim their memory pages. A large sort needs enough temporary disk space. Narrow the query or free space if allocation fails. Other platforms use memory for these buffers.
 
 For a synthetic benchmark, build with `make out/catalog-scale`, then run `CC_BENCH_RESULTS=1 out/catalog-scale 17000000`. It times the first 100 rows and a cached middle page against a flat, single-source catalog. These timings exclude disk enumeration, GTK drawing and multi-source merging.
 
-## Mark a page or the entire result
+## Mark visible rows or the entire result
 
-Clicking a path changes focus. **Ctrl+click** and **Space** toggle an individual mark. **Insert** toggles the focused row and advances. Use **Selection → Mark page** for the current page or **Mark all matching results** for the complete applied filter. Clear any previous selection first.
+Clicking a path changes focus. **Ctrl+click** and **Space** toggle an individual mark. **Insert** toggles the focused row and advances. Use **Selection → Mark visible rows** for the current view or **Mark all matching results** for the complete applied filter. Clear any previous selection first.
 
-The review strip counts marks, hidden marks and current matches. Individual marks stay with their tab when the filter, order or page changes. After navigation choose **Include hidden** to recover off-page marks for an action or **Keep visible only** to discard them. Statistics and Disk Usage follow the visible subset until you include hidden marks. Marked reports, plan edits, bulk review and manual analysis require an explicit choice when some marks are hidden.
+The review strip counts marks, hidden marks and current matches. Individual marks stay with their tab when you scroll, sort or filter results. After navigation choose **Include hidden** to recover marks outside the current view for an action or **Keep visible only** to discard them. Statistics and Disk Usage follow the visible subset until you include hidden marks. Marked reports, plan edits, bulk review and manual analysis require an explicit choice when some marks are hidden.
 
-For up to 512 matching paths and 4 MiB of raw names, **Mark all matching results** stores individual marks. Larger sets store the applied filter, the project snapshot and any individual paths you uncheck. You can uncheck and restore rows across pages, invert one page, or mark that page again. The review strip shows the marked count, the number excluded and how many marks are on other pages. Sorting keeps these exceptions. Each tab has its own selection. **Mark reviewed** and **Mark unreviewed** offer a separate confirmation before changing the project flags for every selected row. These flags apply to the exact paths, without recursively changing descendant flags.
+For up to 512 matching paths and 4 MiB of raw names, **Mark all matching results** stores individual marks. Larger sets store the applied filter, the project snapshot and any individual paths you uncheck. You can scroll to any row to change its mark, choose **Invert visible rows**, or mark the visible rows again. The review strip shows the marked count, the number excluded and how many marks lie outside the current view. Sorting keeps these exceptions. Each tab has its own selection. **Mark reviewed** and **Mark unreviewed** offer a separate confirmation before changing the project flags for every selected row. These flags apply to the exact paths, without recursively changing descendant flags.
 
 The active workspace restores this selection only if the catalog publications, project snapshot and applied filter still match. A live destination check must be repeated after reopening. Saved layout presets do not restore batch selections. A changed query, folder, eligibility filter or project revision clears a whole selection. After an edit, review the new selection before confirming any placements.
 

@@ -1,6 +1,6 @@
 # GUI reports after the Linux scope freeze
 
-Reported 1 January 2027. The six changes below are implemented in the Linux
+Reported 1 January 2027. The eight changes below are implemented in the Linux
 GTK workspace. Software checks use disposable data and virtual displays.
 Physical input devices, monitors and other operating systems have their own
 qualification work.
@@ -63,7 +63,7 @@ keyboard selection. Continue browsing long catalog directories by scrolling.
 
 **Checks** · `tests/archive_checks.h` reaches the end of a 311-entry chooser.
 `tests/folder_scroll.h` exercises multiple batches in Project Explorer,
-Files and Virtual output. Analytical tables retain their page controls.
+Files and Virtual output. See GUI-07 and GUI-08 for result lists.
 
 ## GUI-05 · Active scans in Sources
 
@@ -96,3 +96,34 @@ text. Make the full message available on hover.
 layout. With `CC_TEST_RESIZE=1`, a 4,096-character message was ellipsized,
 the tooltip retained all characters and the bar stayed 34 logical pixels
 high at the tested default scale.
+
+## GUI-07 · Stable Disk Usage measurements
+
+**Reported** · Moving to the next set of rows changed the chart's size
+context while looking at the same directory.
+
+**Acceptance** · Scroll to any entry without changing the folder, filters,
+sort, chart or denominator for size and count shares. Keep smaller entries
+accessible individually even when the chart combines them into a single
+segment. Restore the scroll position on return from a subfolder.
+
+**Checks** · `tests/usage_scroll.h` traverses 460 entries, verifies the same
+canvas and scope totals and checks the final file's share before exercising
+folder history. `tests/usage_group_scroll.h` covers grouped results.
+`tests/usage_index.h` compares the underlying index with bounded engine reads.
+
+## GUI-08 · Continuous navigation throughout the desktop
+
+**Reported** · Files and other views required numbered results or explicit
+previous and next commands.
+
+**Acceptance** · Scroll through all rows. Keep ordering, marks and the
+active scope across reads. Make the full result reachable without a manual
+load command. Invert visible rows separately from marking the full filter.
+Preserve direct byte seeks, PDF document navigation and video frame controls.
+
+**Checks** · `tests/folder_scroll.h` exercises both ends of Files, Find and
+Virtual output. `tests/desktop_jobs.c` exercises long review, archive and
+analysis lists. `tests/wide_comparison.py` covers both axes of a 70-source
+matrix. `tests/statistics_ui.h` covers contributors and known locations.
+The command line retains offsets and limits for scripts.

@@ -36,7 +36,7 @@ enum { job_page = 100 };
 
 static void preflight(GtkWidget *button, gpointer data);
 
-static void read_local(GtkWidget *button, gpointer data);
+static void more_queue(GtkWidget *button, gpointer data);
 
 static void checkpoint_totals(GtkWidget *box, const char *line)
 {
@@ -57,49 +57,46 @@ static void checkpoint_totals(GtkWidget *box, const char *line)
 static void local_evidence(struct desk *d, struct page *p, char **lines, const char *error)
 {
     GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
-    clear_box(box);
+    if (!p->offset)
+        clear_box(box);
     g_auto(GStrv) result = !error && lines[0] ? fields(lines[0], 12) : NULL;
     if (!result || strcmp(result[0], "history")) {
         caption(box, "gold", "%s", error ? error : "No local copy evidence.");
         return;
     }
-    g_autoptr(GDateTime) stamp = g_date_time_new_from_unix_local(g_ascii_strtoll(result[2], NULL, 10));
-    g_autofree char *when = stamp ? g_date_time_format(stamp, "%Y-%m-%d %H:%M:%S %Z") : NULL;
-    caption(box, "small", "LAST LOCAL COPY RECORD    /    %s", when ? when : "Unknown date");
-    caption(box, "mono", "Archive    %s    /    %s", result[1], result[4]);
-    if (strcmp(result[3], "same-revision")) {
-        caption(box, "gold", "These totals belong to an earlier project revision.");
-    }
     guint64 planned = g_ascii_strtoull(result[5], NULL, 10);
     guint64 count = g_ascii_strtoull(result[7], NULL, 10) + g_ascii_strtoull(result[9], NULL, 10) +
                     g_ascii_strtoull(result[11], NULL, 10);
-    guint64 bytes = g_ascii_strtoull(result[6], NULL, 10);
-    guint64 recorded = g_ascii_strtoull(result[8], NULL, 10) + g_ascii_strtoull(result[10], NULL, 10);
-    caption(box, "strong", "%" G_GUINT64_FORMAT " of %" G_GUINT64_FORMAT " placements recorded",
-            count, planned);
-    caption(box, "sub", "%s copied    /    %s reused    /    %s folders", result[7], result[9], result[11]);
-    caption(box, "sub", "%" G_GUINT64_FORMAT " unfinished    /    %" G_GUINT64_FORMAT " bytes remaining",
-            planned - count, bytes - recorded);
-    checkpoint_totals(box, lines[1]);
-    cc_checkpoint_phase(box, result[4]);
-    caption(box, "gold", "Historical evidence only. Reconnect and verify the current migration.");
-    if (count == planned || strcmp(result[3], "same-revision")) {
+    if (!p->offset) {
+        g_object_set_data_full(G_OBJECT(box), "queue-state", g_strdup(lines[0]), g_free);
+        g_autoptr(GDateTime) stamp = g_date_time_new_from_unix_local(g_ascii_strtoll(result[2], NULL, 10));
+        g_autofree char *when = stamp ? g_date_time_format(stamp, "%Y-%m-%d %H:%M:%S %Z") : NULL;
+        caption(box, "small", "LAST LOCAL COPY RECORD    /    %s", when ? when : "Unknown date");
+        caption(box, "mono", "Archive    %s    /    %s", result[1], result[4]);
+        if (strcmp(result[3], "same-revision")) {
+            caption(box, "gold", "These totals belong to an earlier project revision.");
+        }
+        guint64 bytes = g_ascii_strtoull(result[6], NULL, 10);
+        guint64 recorded = g_ascii_strtoull(result[8], NULL, 10) + g_ascii_strtoull(result[10], NULL, 10);
+        caption(box, "strong", "%" G_GUINT64_FORMAT " of %" G_GUINT64_FORMAT " placements recorded",
+                count, planned);
+        caption(box, "sub", "%s copied    /    %s reused    /    %s folders", result[7], result[9], result[11]);
+        caption(box, "sub", "%" G_GUINT64_FORMAT " unfinished    /    %" G_GUINT64_FORMAT " bytes remaining",
+                planned - count, bytes - recorded);
+        checkpoint_totals(box, lines[1]);
+        cc_checkpoint_phase(box, result[4]);
+        caption(box, "gold", "Historical evidence only. Reconnect and verify the current migration.");
+        if (count == planned || strcmp(result[3], "same-revision")) {
+            return;
+        }
+        if (d->approved && p->entry)
+            cc_waiting_actions(p, box, NULL);
+        caption(box, "small", "UNFINISHED AT LAST CHECKPOINT");
+        caption(box, "sub", "Sources listed at approval. Check their current eligibility before copying.");
+    } else if (g_strcmp0(lines[0], g_object_get_data(G_OBJECT(box), "queue-state"))) {
+        caption(box, "gold", "The queue changed. Check its current state again.");
         return;
     }
-    if (d->approved && p->entry)
-        cc_waiting_actions(p, box, NULL);
-    GtkWidget *nav = row(box, 8);
-    stretch(caption(nav, "small", "UNFINISHED AT LAST CHECKPOINT    /    PAGE %" G_GUINT64_FORMAT,
-                    1 + p->offset / job_page));
-    if (p->offset) {
-        GtkWidget *back = action(nav, "Previous", "border", G_CALLBACK(read_local), p);
-        g_object_set_data(G_OBJECT(back), "back", GINT_TO_POINTER(1));
-    }
-    if (p->offset + job_page < planned - count) {
-        GtkWidget *next = action(nav, "Next", "border", G_CALLBACK(read_local), p);
-        g_object_set_data(G_OBJECT(next), "next", GINT_TO_POINTER(1));
-    }
-    caption(box, "sub", "Sources listed at approval. Check their current eligibility before copying.");
     for (guint i = 1; lines[i]; ++i) {
         g_auto(GStrv) entry = fields(lines[i], 7);
         if (!entry || strcmp(entry[0], "unfinished")) {
@@ -139,6 +136,8 @@ static void local_evidence(struct desk *d, struct page *p, char **lines, const c
             }
         }
     }
+    if (p->offset + job_page < planned - count)
+        cc_scroll_more(box, G_CALLBACK(more_queue), p);
 }
 
 static void read_local(GtkWidget *button, gpointer data)
@@ -148,13 +147,9 @@ static void read_local(GtkWidget *button, gpointer data)
         message(p->desk, "Wait for the current operation to finish first.");
         return;
     }
-    if (g_object_get_data(G_OBJECT(button), "next")) {
-        p->offset += job_page;
-    } else if (g_object_get_data(G_OBJECT(button), "back")) {
-        p->offset -= MIN(p->offset, job_page);
-    } else {
-        p->offset = 0;
-    }
+    (void)button;
+    p->offset = 0;
+    g_object_set_data(G_OBJECT(p->box), "queue-root", NULL);
     g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
     g_object_set_data(G_OBJECT(p->box), "checked-target", NULL);
     clear_box(g_object_get_data(G_OBJECT(p->box), "report"));
@@ -192,79 +187,74 @@ void cc_waiting_actions(struct page *p, GtkWidget *box, const char *source)
         g_object_set_data_full(G_OBJECT(pause), "supplier", g_strdup(source), g_free);
 }
 
-static void check_queue(GtkWidget *button, gpointer data);
-
 static void queue_result(struct desk *d, struct page *p, char **lines, const char *error)
 {
     GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
-    clear_box(box);
+    if (!p->offset)
+        clear_box(box);
     g_auto(GStrv) result = !error && lines[0] ? fields(lines[0], 11) : NULL;
     if (!result || strcmp(result[0], "job")) {
         caption(box, "gold", "%s", error ? error : "Cannot read the copy queue");
         return;
     }
-    caption(box, "small", "COPY QUEUE    /    RECORDED OPERATIONS ONLY");
-    caption(box, "sub", "No payload reads. Use Verify migration to confirm physical files.");
-    const char *labels[] = {"Planned", "Recorded", "Pending", "Conflicts", "Outside plan"};
-    for (guint i = 0; i < G_N_ELEMENTS(labels); ++i) {
-        const char *count = result[i * 2 + 1];
-        g_autofree char *bytes = size_text(result[i * 2 + 2]);
-        GtkWidget *line = row(box, 12);
-        stretch(caption(line, i >= 2 && strcmp(count, "0") ? "gold" : "sub", "%s", labels[i]));
-        caption(line, "mono", "%s items    /    %s", count, bytes);
-    }
     guint64 total = g_ascii_strtoull(result[5], NULL, 10) + g_ascii_strtoull(result[7], NULL, 10);
-    gboolean suppliers = FALSE;
-    char **next_source = NULL;
-    guint64 most = 0;
-    for (guint i = 1; lines[i]; ++i) {
-        g_auto(GStrv) entry = fields(lines[i], 4);
-        if (!entry || strcmp(entry[0], "supplier"))
-            continue;
-        if (!suppliers) {
-            caption(box, "small", "POTENTIAL SUPPLIERS    /    COUNTS MAY OVERLAP");
-            suppliers = TRUE;
+    if (!p->offset) {
+        g_object_set_data_full(G_OBJECT(box), "queue-state", g_strdup(lines[0]), g_free);
+        caption(box, "small", "COPY QUEUE    /    RECORDED OPERATIONS ONLY");
+        caption(box, "sub", "No payload reads. Use Verify migration to confirm physical files.");
+        const char *labels[] = {"Planned", "Recorded", "Pending", "Conflicts", "Outside plan"};
+        for (guint i = 0; i < G_N_ELEMENTS(labels); ++i) {
+            const char *count = result[i * 2 + 1];
+            g_autofree char *bytes = size_text(result[i * 2 + 2]);
+            GtkWidget *line = row(box, 12);
+            stretch(caption(line, i >= 2 && strcmp(count, "0") ? "gold" : "sub", "%s", labels[i]));
+            caption(line, "mono", "%s items    /    %s", count, bytes);
         }
-        char **s = lookup(d, entry[1]);
-        g_autofree char *size = size_text(entry[3]);
-        GtkWidget *line = row(box, 10);
-        if (s)
-            stretch(link_view(line, d, scan, s[uuid], s[label], "link"));
-        else
-            stretch(caption(line, "mono", "%s", entry[1]));
-        const char *state = binding_conflict(s) ? "Mount conflict"
-                            : s && *s[root]     ? "Bound"
-                                                : "Offline";
-        caption(line, "sub", "%s    /    %s items    /    %s", state, entry[2], size);
-        cc_source_reads(line, p, entry[1], "Affected outputs");
-        if (s && (!*s[root] || binding_conflict(s))) {
-            link_view(line, d, scan, s[uuid], "Locate", "link");
-            if (*s[note]) {
-                caption(box, "sub", "%s", s[note]);
+        gboolean suppliers = FALSE;
+        char **next_source = NULL;
+        guint64 most = 0;
+        for (guint i = 1; lines[i]; ++i) {
+            g_auto(GStrv) entry = fields(lines[i], 4);
+            if (!entry || strcmp(entry[0], "supplier"))
+                continue;
+            if (!suppliers) {
+                caption(box, "small", "POTENTIAL SUPPLIERS    /    COUNTS MAY OVERLAP");
+                suppliers = TRUE;
             }
-            guint64 available = g_ascii_strtoull(entry[3], NULL, 10);
-            if (!next_source || available > most) {
-                next_source = s;
-                most = available;
+            char **s = lookup(d, entry[1]);
+            g_autofree char *size = size_text(entry[3]);
+            GtkWidget *line = row(box, 10);
+            if (s)
+                stretch(link_view(line, d, scan, s[uuid], s[label], "link"));
+            else
+                stretch(caption(line, "mono", "%s", entry[1]));
+            const char *state = binding_conflict(s) ? "Mount conflict"
+                                : s && *s[root]     ? "Bound"
+                                                    : "Offline";
+            caption(line, "sub", "%s    /    %s items    /    %s", state, entry[2], size);
+            cc_source_reads(line, p, entry[1], "Affected outputs");
+            if (s && (!*s[root] || binding_conflict(s))) {
+                link_view(line, d, scan, s[uuid], "Locate", "link");
+                if (*s[note]) {
+                    caption(box, "sub", "%s", s[note]);
+                }
+                guint64 available = g_ascii_strtoull(entry[3], NULL, 10);
+                if (!next_source || available > most) {
+                    next_source = s;
+                    most = available;
+                }
             }
         }
-    }
-    if (next_source) {
-        caption(box, "strong", "Most pending bytes on an offline source    /    %s", next_source[label]);
-    }
-    if (!total)
+        if (next_source) {
+            caption(box, "strong", "Most pending bytes on an offline source    /    %s", next_source[label]);
+        }
+        if (!total)
+            return;
+        cc_waiting_actions(p, box, NULL);
+        caption(box, "small", "UNFINISHED");
+    } else if (g_strcmp0(lines[0], g_object_get_data(G_OBJECT(box), "queue-state"))) {
+        caption(box, "gold", "The queue changed. Check its current state again.");
         return;
-    cc_waiting_actions(p, box, NULL);
-    GtkWidget *nav = row(box, 8);
-    stretch(caption(nav, "small", "UNFINISHED    /    PAGE %" G_GUINT64_FORMAT,
-                    1 + p->offset / job_page));
-    if (p->offset) {
-        GtkWidget *back = action(nav, "Previous", "border", G_CALLBACK(check_queue), p);
-        g_object_set_data(G_OBJECT(back), "back", GINT_TO_POINTER(1));
-    }
-    if (p->offset + job_page < total) {
-        GtkWidget *next = action(nav, "Next", "border", G_CALLBACK(check_queue), p);
-        g_object_set_data(G_OBJECT(next), "next", GINT_TO_POINTER(1));
     }
     for (guint i = 1; lines[i]; ++i) {
         g_auto(GStrv) entry = fields(lines[i], 5);
@@ -290,6 +280,8 @@ static void queue_result(struct desk *d, struct page *p, char **lines, const cha
             caption(box, "sub", "%s", names->str);
         }
     }
+    if (p->offset + job_page < total)
+        cc_scroll_more(box, G_CALLBACK(more_queue), p);
 }
 
 static void check_queue(GtkWidget *button, gpointer data)
@@ -301,18 +293,33 @@ static void check_queue(GtkWidget *button, gpointer data)
         message(d, "Wait for pending changes, approve the plan and select the archive root first.");
         return;
     }
-    if (g_object_get_data(G_OBJECT(button), "next"))
-        p->offset += job_page;
-    else if (g_object_get_data(G_OBJECT(button), "back"))
-        p->offset -= MIN(p->offset, job_page);
-    else
-        p->offset = 0;
+    (void)button;
+    p->offset = 0;
+    g_object_set_data_full(G_OBJECT(p->box), "queue-root", g_strdup(path), g_free);
     g_object_set_data(G_OBJECT(p->box), "checked-target", NULL);
     GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
     clear_box(box);
     caption(box, "sub", "Reading the saved plan and archive ledger…");
     g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
     request(d, p, queue_result, "job-status", d->project, path, start, "100", NULL);
+}
+
+static void more_queue(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    struct desk *d = p->desk;
+    const char *path = g_object_get_data(G_OBJECT(p->box), "queue-root");
+    if (d->busy || d->loading ||
+        (path && strcmp(path, gtk_editable_get_text(GTK_EDITABLE(p->entry))))) {
+        caption(gtk_widget_get_parent(button), "gold", "Check the queue again after the change.");
+        return;
+    }
+    p->offset += job_page;
+    g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
+    if (path)
+        request(d, p, queue_result, "job-status", d->project, path, start, "100", NULL);
+    else
+        request(d, p, local_evidence, "job-progress", d->project, start, "100", "--states", NULL);
 }
 
 static void clear_restore_selection(GtkWidget *button, gpointer data)
@@ -852,15 +859,7 @@ static GtkWidget *command(GtkWidget *box, struct page *p, const char *name, cons
     return button;
 }
 
-static void page_plan(GtkWidget *button, gpointer data)
-{
-    struct page *p = data;
-    if (g_object_get_data(G_OBJECT(button), "next"))
-        p->offset += 100;
-    else
-        p->offset -= MIN(p->offset, 100);
-    render(p);
-}
+static void more_placements(GtkWidget *button, gpointer data);
 
 static void plan_rows(struct desk *d, struct page *p, char **lines, const char *error)
 {
@@ -908,13 +907,17 @@ static void plan_rows(struct desk *d, struct page *p, char **lines, const char *
         stretch(caption(line, "mono", "%s", display));
         output_actions(line, p, entry[1], NULL);
     }
-    GtkWidget *line = row(box, 6);
-    if (p->offset)
-        action(line, "Previous", "border", G_CALLBACK(page_plan), p);
-    if (p->offset + 100 < d->placements) {
-        GtkWidget *next = action(line, "Next", "border", G_CALLBACK(page_plan), p);
-        g_object_set_data(G_OBJECT(next), "next", GINT_TO_POINTER(1));
-    }
+    if (p->offset + 100 < d->placements)
+        cc_scroll_more(box, G_CALLBACK(more_placements), p);
+}
+
+static void more_placements(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct page *p = data;
+    p->offset += 100;
+    g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
+    request(p->desk, p, plan_rows, "plan-details", p->desk->project, start, "100", NULL);
 }
 
 static void pin_path(GtkWidget *button, gpointer data)
@@ -1152,8 +1155,8 @@ void transfer(struct page *p)
                 g_object_set_data(G_OBJECT(p->box), "validation", column(box, 6));
             }
             if (p->output_details) {
-                g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
-                request(d, p, plan_rows, "plan-details", d->project, offset, "100", NULL);
+                p->offset = 0;
+                request(d, p, plan_rows, "plan-details", d->project, "0", "100", NULL);
             } else
                 output_tree(p);
         }

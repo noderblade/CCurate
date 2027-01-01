@@ -10,7 +10,7 @@ The commands below assume a source build. When using the prebuilt archive, subst
 
 ## Scan a Windows source
 
-Open **Scan or refresh a source into a new catalog**. Choose an ordinary source folder and an unused catalog filename outside it. Give the source a name and optional comment. Select **Whole root**, or open **Browse scope**, expand individual folders and uncheck names to omit. Unchecked folders exclude their descendants. Mixed folders contain an explicit exclusion. The preview includes hidden items and pages through each requested folder. Review the paths and exclusions, then select **Confirm scan**. The resulting catalog opens for offline browsing.
+Open **Scan or refresh a source into a new catalog**. Choose an ordinary source folder and an unused catalog filename outside it. Give the source a name and optional comment. Select **Whole root**, or open **Browse scope**, expand individual folders and uncheck names to omit. Unchecked folders exclude their descendants. Mixed folders contain an explicit exclusion. The preview includes hidden items and loads more entries as you scroll through an expanded folder. Review the paths and exclusions, then select **Confirm scan**. The resulting catalog opens for offline browsing.
 
 The Windows command accepts the same scope choices.
 
@@ -130,7 +130,7 @@ For each review, use BASE from that draft's **project-info** and REVIEW from the
 
 ### Choose a metadata source
 
-Continue the saved draft and confirm its original catalogs. Open a nonempty file under **Virtual output** and choose **Compare metadata origins**. The paged view compares verified occurrences of the same bytes across the confirmed catalogs. It identifies the saved choice, rejected paths and entries missing required attributes. **Use this metadata** queues a preference for the new version. Review the draft, then save it to an unused filename. The output path and planned size stay the same. Approval is separate.
+Continue the saved draft and confirm its original catalogs. Open a nonempty file under **Virtual output** and choose **Compare metadata origins**. The list compares verified occurrences of the same bytes across the confirmed catalogs. It identifies the saved choice, rejected paths and entries missing required attributes. **Use this metadata** queues a preference for the new version. Review the draft, then save it to an unused filename. The output path and planned size stay the same. Approval is separate.
 
 ~~~powershell
 .\out\ccurate-reader.exe draft-origins C:\Plans\trip.ccp BASE Photos/Family/river.jpg 0 100 --catalog C:\Catalogs\photos.cci TOKEN
@@ -195,7 +195,7 @@ For batch review, video or PDF samples, detailed embedded-date checks and resuma
 
 ## Browse in GTK
 
-Select **Browse** and choose a source catalog, then **Open catalog**. The first column shows source details, content totals and exclusions. Select **Open folder** to descend into a folder, **Up** to return or **Root** to start over. Pages contain up to 100 entries. Select a name to inspect metadata, permissions and a recorded SHA-512. **Known locations** lists occurrences within this catalog. **Verify catalog** checks the database offline. It cannot verify the current contents of a disconnected source.
+Select **Browse** and choose a source catalog, then **Open catalog**. The first column shows source details, content totals and exclusions. Select **Open folder** to descend into a folder, **Up** to return or **Root** to start over. Scroll through the list to load more entries. Earlier rows remain available as you scroll back. Select a name to inspect metadata, permissions and a recorded SHA-512. **Known locations** lists occurrences within this catalog. **Verify catalog** checks the database offline. It cannot verify the current contents of a disconnected source.
 
 Choose a saved project and select **Open project**. The first column shows the approval state saved in that file, notes, totals and recorded aliases. **Virtual output** opens the plan tree, including implicit parent directories. Select a planned file for its original, destination, hash and saved metadata. **Recorded originals** shows the preferred source name and alternate paths retained at approval. **Source contributions** compares the planned bytes, recorded origin counts, represented bytes and sole-source bytes. **Decisions** lists reviews, rejections, tags and collections. **Verify project** runs structural, checksum and plan validation entirely offline.
 
@@ -219,7 +219,7 @@ Path arguments use the escaped values printed by the reader. A literal percent s
 
 ### Compare live file bytes and optional file times
 
-Supply a separate local drive path under **Optional live check**. Choose **Check all file bytes** for the whole ledger. In a recorded folder choose **Check folder bytes** for this branch, including files beyond the visible page. Select a recorded file and choose **Check this file's bytes** for one file. **Cancel** stops a pending read. **Inspect first failure** opens the recorded placement when a file fails. Check **Also check file times** to compare modification and recorded creation times for the selected scope. Changing the option or editing the root clears earlier results.
+Supply a separate local drive path under **Optional live check**. Choose **Check all file bytes** for the whole ledger. In a recorded folder choose **Check folder bytes** for this branch, including entries outside the current view. Select a recorded file and choose **Check this file's bytes** for one file. **Cancel** stops a pending read. **Inspect first failure** opens the recorded placement when a file fails. Check **Also check file times** to compare modification and recorded creation times for the selected scope. Changing the option or editing the root clears earlier results.
 
 ~~~powershell
 .\out\ccurate-reader.exe archive-payload offline.ccr 'Pictures/100%25.jpg' E:\Archive
@@ -268,7 +268,7 @@ A matching completion record describes what was recorded. To examine live bytes,
 .\out\ccurate-reader.exe --publication LEDGER_TOKEN archive-reconcile offline.ccr approved.ccp --project-publication PROJECT_TOKEN --live E:\Archive --all 0 100
 ~~~
 
-The default view lists only issues. Choose **All placements** or add <code>--all</code> to include matching records. Each page or filter change repeats the requested check. A successful command means that the comparison ran. Inspect the result, issue count and evidence type before drawing conclusions about the destination.
+The default view lists only issues. Choose **All placements** or add <code>--all</code> to include matching records. The desktop loads more rows as you scroll. A live check keeps one report until you leave the list or reach its end. Changing the filter explicitly repeats the check. For a single complete CLI report, use <code>--stream</code> in place of the offset and limit. A successful command means that the comparison ran. Inspect the result, issue count and evidence type before drawing conclusions about the destination.
 
 - **recorded** counts matching completion records without live evidence. **matched** counts freshly checked file contents. **directory** counts observed directories. **complete_records** also includes completed records whose live files failed verification.
 - **pending** counts paths without a completion record. **different** identifies a different saved approval at that location. **missing**, **changed** and **unreadable** distinguish a missing live entry, differing bytes or type, and evidence that could not be obtained.
@@ -293,7 +293,7 @@ The executables use the UCRT64 runtime and shared libraries. Run them in that en
 
 Open a catalog and select **Add to comparison**. Repeat for the other catalogs. Under **Compare catalogs**, check the sources to include and select **Compare sources**. The browser, draft and comparison have separate selections. **Use saved plan in comparison** adds coverage from a specifically opened project. Each checked catalog must then match a source UUID and publication in that project. You can compare a subset. Its size and the saved project's source count are shown separately.
 
-The verified union, matrix, weighted graph, pair list and distributions all use nonempty files with a full SHA-512 and matching length. Select a matrix cell, graph link, pair difference, source or path count, or exact combination to open its matching groups. Select a group for the recorded names and metadata. **All verified groups** pages through the entire checked union. A pending hash or a required scan makes coverage partial. Overlapping recorded paths are flagged. The reader cannot establish how many independent physical copies exist.
+The verified union, matrix, weighted graph, pair list and distributions all use nonempty files with a full SHA-512 and matching length. Select a matrix cell, graph link, pair difference, source or path count, or exact combination to open its matching groups. Select a group for the recorded names and metadata. **All verified groups** lets you scroll through the entire checked union. A pending hash or a required scan makes coverage partial. Overlapping recorded paths are flagged. The reader cannot establish how many independent physical copies exist.
 
 Use the publication from each catalog's **info** and the plan's **project-info** in these commands.
 
@@ -313,7 +313,7 @@ Use **Find across sources** under **Compare catalogs**. Check any set of catalog
 
 Enter a path fragment or a [combined expression](../../docs/nextgen/Search.md). **Matching paths** includes aliases. **Distinct nonempty files** applies the path filters before choosing one matching representative, so searching for a secondary name still finds it. **Unverified files** shows recorded read problems. The latter two modes add a filter automatically. Use **Matching paths** for an expression that already contains that filter. Blank input lists all regular files in the chosen mode.
 
-Choose **Search catalogs** or press Enter. Each page keeps the displayed expression until you apply a new search. Select a verified nonempty match for all recorded locations and choose **Back to search** to restore the page. Unverified entries never receive an inferred hash or copy count. Empty files keep separate path identities.
+Choose **Search catalogs** or press Enter. Scrolling keeps the applied expression while you edit the next search. Select a verified nonempty match for all recorded locations and choose **Back to search** to reopen the same search. Unverified entries never receive an inferred hash or copy count. Empty files keep separate path identities.
 
 ~~~powershell
 .\out\ccurate-reader.exe search-catalogs 'Summer trip/' 0 100 @links
@@ -326,7 +326,7 @@ Choose **Search catalogs** or press Enter. Each page keeps the displayed express
 
 ## Measure offline Disk Usage
 
-Add catalogs to **Compare catalogs**, check the ones to measure and select **Disk Usage**. Each selected source has one root in the combined view. Open a source or folder to zoom in. Use **Rings**, **Treemap**, or the sortable tree. Adjust **Levels** to inspect up to five levels and **Size by files** to change the area measure. **Next** and **Previous** page through wide folders while totals still include every sibling. Select a verified nonempty file to see matching locations across the checked catalogs. **Back to Disk Usage** restores the branch and page.
+Add catalogs to **Compare catalogs**, check the ones to measure and select **Disk Usage**. Each selected source has one root in the combined view. Open a source or folder to zoom in. Use **Rings**, **Treemap**, or the sortable tree. Adjust **Levels** to inspect up to five levels and **Size by files** to change the area measure. Scroll through wide folders while the chart and totals stay anchored to the entire selection. Select a verified nonempty file to see matching locations across the checked catalogs. **Back to Disk Usage** restores the branch.
 
 A checked project adds coverage from its saved plan. **Saved plan usage** measures the virtual output alone, even without any attached catalog files. Selecting a file here shows the origins recorded in that project. The display measures logical lengths. Repeated paths contribute to logical bytes, each verified nonempty group contributes once to distinct bytes per scope, and unresolved bytes are reported separately. A verified group can appear in several children and still count once in their parent.
 
@@ -399,4 +399,4 @@ python tests/windows_reader.py check out/ccurate-reader.exe fixture
 make check-reader-gui
 ```
 
-The GTK test compares two Linux catalogs against their saved project, opens matching groups and locations, checks metadata, visits multiple pages and rejects an unexpected publication. A second fixture checks offline projects, placement details, source totals and decisions. The Windows job also creates fresh catalogs and tests exclusion previews, Unicode names, busy files, indexed hashes, empty files, no-replace publication and temporary-file cleanup.
+The GTK test compares two Linux catalogs against their saved project, opens matching groups and locations, checks metadata, scrolls across large result sets and rejects an unexpected publication. A second fixture checks offline projects, placement details, source totals and decisions. The Windows job also creates fresh catalogs and tests exclusion previews, Unicode names, busy files, indexed hashes, empty files, no-replace publication and temporary-file cleanup.

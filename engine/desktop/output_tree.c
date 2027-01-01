@@ -1,5 +1,6 @@
 #include "context.h"
 #include "issues.h"
+#include "row_window.h"
 #include "typography.h"
 #include "ui.h"
 
@@ -8,16 +9,6 @@ static void enter_folder(GtkWidget *button, gpointer data)
     struct page *p = data;
     replace(&p->path, g_object_get_data(G_OBJECT(button), "path"));
     p->offset = 0;
-    render(p);
-}
-
-static void step_folder(GtkWidget *button, gpointer data)
-{
-    struct page *p = data;
-    if (g_object_get_data(G_OBJECT(button), "next"))
-        p->offset += 100;
-    else
-        p->offset -= MIN(p->offset, 100);
     render(p);
 }
 
@@ -329,44 +320,15 @@ void output_actions(GtkWidget *parent, struct page *p, const char *path, const c
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);
 }
 
-static void tree_rows(struct desk *d, struct page *p, char **lines, const char *error)
+static guint output_lines(struct desk *d, struct page *p, GtkWidget *rows, char **lines,
+                          const char *focus)
 {
-    GtkWidget *box = p->content;
-    g_autofree char *focus = g_object_steal_data(G_OBJECT(p->box), "reveal-placement");
-    g_auto(GStrv) head = !error && lines[0] ? fields(lines[0], 2) : NULL;
-    if (!head || strcmp(head[0], "folder")) {
-        caption(box, "gold", "%s", error ? error : "Virtual folder unavailable");
-        return;
-    }
-    if (!d->approved)
-        gtk_widget_set_sensitive(g_object_get_data(G_OBJECT(p->box), "validate"), TRUE);
-    guint64 total = g_ascii_strtoull(head[1], NULL, 10);
-    if (head[2]) {
-        p->offset = g_ascii_strtoull(head[2], NULL, 10);
-    }
-    if (p->offset && p->offset >= total) {
-        p->offset = total ? (total - 1) / 100 * 100 : 0;
-        render(p);
-        return;
-    }
-    GtkWidget *nav = row(box, 8);
-    stretch(caption(nav, "small", "%" G_GUINT64_FORMAT " ENTRIES    /    PAGE %" G_GUINT64_FORMAT,
-                    total, p->offset / 100 + 1));
-    GtkWidget *previous = NULL, *next = NULL;
-    if (p->offset)
-        previous = action(nav, "Previous", "border", G_CALLBACK(step_folder), p);
-    if (total - p->offset > 100) {
-        next = action(nav, "Next", "border", G_CALLBACK(step_folder), p);
-        g_object_set_data(G_OBJECT(next), "next", GINT_TO_POINTER(1));
-    }
-    GtkWidget *rows = column(box, 2);
-    gtk_widget_add_css_class(rows, "file-tree");
-    if (previous || next)
-        cc_folder_scroll(p, rows, previous, next);
+    guint length = 0;
     for (guint i = 1; lines[i]; ++i) {
         g_auto(GStrv) entry = fields(lines[i], 7);
         if (!entry || strcmp(entry[0], "child"))
             continue;
+        ++length;
         GtkWidget *line = row(rows, 8);
         gboolean folder = !strcmp(entry[1], "dir");
         g_autofree char *leaf = g_path_get_basename(entry[2]);
@@ -406,6 +368,55 @@ static void tree_rows(struct desk *d, struct page *p, char **lines, const char *
             gtk_widget_grab_focus(open);
         }
     }
+    return length;
+}
+
+static void more_outputs(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    g_auto(GStrv) head = !error && lines[0] ? fields(lines[0], 2) : NULL;
+    char **args = g_object_get_data(G_OBJECT(p->box), "listing-request");
+    if (!head || strcmp(head[0], "folder") || !args) {
+        cc_rows_error(p, error);
+        return;
+    }
+    guint64 offset = g_ascii_strtoull(head[2] ? head[2] : args[4], NULL, 10);
+    GtkWidget *rows = column(NULL, 2);
+    guint length = output_lines(d, p, rows, lines, NULL);
+    cc_rows_merge(p, rows, offset, length);
+}
+
+static void tree_rows(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    GtkWidget *box = p->content;
+    g_autofree char *focus = g_object_steal_data(G_OBJECT(p->box), "reveal-placement");
+    g_auto(GStrv) head = !error && lines[0] ? fields(lines[0], 2) : NULL;
+    if (!head || strcmp(head[0], "folder")) {
+        caption(box, "gold", "%s", error ? error : "Virtual folder unavailable");
+        return;
+    }
+    if (!d->approved)
+        gtk_widget_set_sensitive(g_object_get_data(G_OBJECT(p->box), "validate"), TRUE);
+    guint64 total = g_ascii_strtoull(head[1], NULL, 10);
+    if (head[2]) {
+        p->offset = g_ascii_strtoull(head[2], NULL, 10);
+    }
+    if (p->offset && p->offset >= total) {
+        p->offset = total ? (total - 1) / 100 * 100 : 0;
+        render(p);
+        return;
+    }
+    caption(box, "small", "%" G_GUINT64_FORMAT " ENTRIES", total);
+    GtkWidget *rows = column(NULL, 2);
+    gtk_widget_add_css_class(rows, "file-tree");
+    guint length = output_lines(d, p, rows, lines, focus);
+    cc_rows_start(p, rows, total, length, more_outputs);
+    if (focus)
+        for (GtkWidget *line = gtk_widget_get_first_child(rows); line;
+             line = gtk_widget_get_next_sibling(line)) {
+            GtkWidget *button = gtk_widget_get_first_child(line);
+            if (gtk_widget_has_css_class(button, "primary"))
+                gtk_widget_grab_focus(button);
+        }
 }
 
 void output_tree(struct page *p)

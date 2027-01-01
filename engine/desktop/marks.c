@@ -316,7 +316,7 @@ void cc_mark_matches(GtkWidget *button, gpointer data)
     p->impact_pending = TRUE;
     p->impact_valid = FALSE;
     gtk_widget_set_visible(p->review, TRUE);
-    gtk_label_set_text(GTK_LABEL(p->summary), "Marking matches across all pages…");
+    gtk_label_set_text(GTK_LABEL(p->summary), "Marking all matches…");
     g_object_set_data(G_OBJECT(p->header), "directory-progress", p->summary);
     g_autoptr(GPtrArray) args = g_ptr_array_new();
     g_ptr_array_add(args, p->desk->cli);

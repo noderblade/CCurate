@@ -337,8 +337,11 @@ static int emit_pairs(const struct cursor *c, const struct total *pairs, size_t 
                 print_pair(c, pairs, count, i, j, exact);
             } else if (pairs[i * count + j].groups) {
                 uint64_t bytes = pairs[i * count + j].bytes;
-                fprintf(cc_output(), "link\t%zu\t%zu\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\n", i,
+                fprintf(cc_output(), "link\t%zu\t%zu\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64, i,
                         j, bytes, bytes - pairs[j * count + i].bytes, pairs[i * count + j].groups);
+                if (cc_active_job && cc_active_job->matrix_counts)
+                    fprintf(cc_output(), "\t%" PRIu64, pairs[j * count + i].groups);
+                fputc('\n', cc_output());
             }
         }
     }

@@ -289,7 +289,11 @@ int cc_archive_reconcile(const struct cc_book *book, int n, char **args, struct 
         --n;
     }
     uint64_t offset = 0, limit = 100;
-    if (n && (n != 2 || cc_reader_decimal(args[0], &offset) ||
+    /* One complete result for a desktop live check. Scrolling must not
+     * trigger another read of the archive or combine different runs. */
+    if (n == 1 && !strcmp(args[0], "--stream"))
+        limit = UINT64_MAX;
+    else if (n && (n != 2 || cc_reader_decimal(args[0], &offset) ||
               cc_reader_decimal(args[1], &limit) || !limit || limit > 10000))
         return cc_fail(err, "Supply the offset and page size after the comparison options");
     struct cc_project p = {0};

@@ -61,6 +61,22 @@ static GtkWidget *await_widget(struct page *p, const char *text, gboolean button
     return match;
 }
 
+static GtkWidget *scroll_to_widget(struct page *p, const char *text, gboolean button)
+{
+    GtkWidget *match;
+    GtkAdjustment *y = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(p->scroller));
+    while (!(match = find_widget(p->content, text, button))) {
+        GtkWidget *more = find_widget(p->content, "Loading…", TRUE);
+        graphene_rect_t area;
+        double target = gtk_adjustment_get_upper(y);
+        if (more && gtk_widget_get_height(more) && gtk_widget_compute_bounds(more, p->content, &area))
+            target = MAX(0., area.origin.y - 60.);
+        gtk_adjustment_set_value(y, target);
+        pump(text);
+    }
+    return match;
+}
+
 static void click(struct page *p, const char *title)
 {
     GtkWidget *button = await_widget(p, title, TRUE);
@@ -150,11 +166,7 @@ static void check_decisions(struct desk *d)
     click(labels, "Calculate coverage");
     await_widget(labels, "Plan only. No archive checked.", FALSE);
     click(labels, "Planned");
-    await_widget(labels, "Planned   ·   1–100 of 101", FALSE);
-    click(labels, "Next");
-    await_widget(labels, "Planned   ·   101–101 of 101", FALSE);
-    click(labels, "Previous");
-    await_widget(labels, "Planned   ·   1–100 of 101", FALSE);
+    scroll_to_widget(labels, "Planned   ·   1–101 of 101", FALSE);
     click(labels, "Family");
     await_widget(labels, "original", TRUE);
     click(labels, "alias");
@@ -199,6 +211,8 @@ static void check_usage(struct desk *d)
     close_tab(NULL, tab);
 }
 
+#include "usage_group_scroll.h"
+
 static void check_nested_usage(struct desk *d)
 {
     g_autofree char *before = g_strdup(d->dest);
@@ -240,7 +254,7 @@ static void check_nested_usage(struct desk *d)
     await_widget(tab, "refresh-test/", TRUE);
     g_assert_cmpstr(tab->selection, ==, "refresh-test");
     g_assert_true(cc_usage_key(tab, GDK_KEY_S, GDK_CONTROL_MASK | GDK_SHIFT_MASK));
-    /* The selected folder sorts off page one when the whole directory is reversed. */
+    /* The selected folder sorts beyond the initial ranking when the whole directory is reversed. */
     await_widget(tab, "alias", TRUE);
     g_assert_cmpstr(tab->selection, ==, "refresh-test");
     g_assert_cmpint(tab->sort_key, ==, 8);
@@ -263,8 +277,9 @@ static void check_nested_usage(struct desk *d)
     close_tab(NULL, revealed);
     g_assert_true(cc_usage_key(tab, GDK_KEY_Home, GDK_CONTROL_MASK));
     click(tab, "Primary/");
-    click(tab, "Next");
-    click(tab, "Previous");
+    await_widget(tab, "Rings", TRUE);
+    g_assert_null(find_widget(tab->content, "Next", TRUE));
+    g_assert_null(find_widget(tab->content, "Previous", TRUE));
     click(tab, "Rings");
     g_assert_false(tab->usage_treemap);
     close_tab(NULL, tab);
@@ -343,8 +358,7 @@ static void check_priorities(struct page *plan, struct page *choice)
         GtkWidget *review = find_widget(choice->actions, "Review plan", TRUE);
         g_assert_nonnull(review);
         g_signal_emit_by_name(review, "clicked");
-        click(choice, "Next");
-        GtkWidget *apply = await_widget(choice, "Use checked originals", TRUE);
+        GtkWidget *apply = scroll_to_widget(choice, "Use checked originals", TRUE);
         GPtrArray *choices = g_object_get_data(G_OBJECT(apply), "choices");
         g_assert_cmpuint(choices->len, ==, 1);
         GtkCheckButton *item = g_ptr_array_index(choices, 0);
@@ -679,6 +693,8 @@ static void check_edge_drop(struct desk *d)
     g_assert_true(GTK_WIDGET(from) == gtk_widget_get_ancestor(moving->box, GTK_TYPE_NOTEBOOK));
 }
 
+#include "retry_selection.h"
+
 static void check_scan_exclusion(struct desk *d)
 {
     char **second = g_ptr_array_index(d->sources, 1);
@@ -743,6 +759,7 @@ static void check_scan_exclusion(struct desk *d)
     settle();
     g_assert_cmpstr(lookup(d, id)[pending], ==, "1");
     await_widget(tab, "Retry file", TRUE);
+    check_retry_selection(tab);
     g_assert_cmpint(fclose(locked), ==, 0);
     click(tab, "Retry file");
     settle();
@@ -1134,7 +1151,7 @@ static void check_search(struct desk *d)
     check_typography(p);
     check_reports(p);
     await_widget(p, "private-000", TRUE);
-    GtkWidget *all = find_widget(p->actions, "Review files on all pages", TRUE);
+    GtkWidget *all = find_widget(p->actions, "Review all matching files", TRUE);
     g_assert_nonnull(all);
     g_signal_emit_by_name(all, "clicked");
     while (p->impact_pending) {
@@ -1178,8 +1195,8 @@ static void check_search(struct desk *d)
                     ==, "private-100");
     gtk_widget_grab_focus(await_widget(p, "private-100", TRUE));
     g_assert_true(browser_key(p, GDK_KEY_Page_Down, GDK_CONTROL_MASK));
-    await_widget(p, "private-000", TRUE);
-    g_assert_null(find_widget(p->content, "private-100", TRUE));
+    scroll_to_widget(p, "private-000", TRUE);
+    g_assert_nonnull(find_widget(p->content, "private-100", TRUE));
     GtkEditable *entry = g_object_get_data(G_OBJECT(p->header), "query");
     gtk_editable_set_text(entry, "? sources:2 paths:2 status:verified");
     g_signal_emit_by_name(entry, "activate");
@@ -1214,7 +1231,16 @@ static void check_search(struct desk *d)
     g_assert_cmpstr(d->selected, ==, "original");
     g_assert_cmpstr(inspector->path, !=, d->selected_id);
     click(inspector, "Show hex");
-    await_widget(inspector, "00000000  73 68 61 72 65 64", FALSE);
+    GtkWidget *bytes = await_widget(inspector, "00000000  73 68 61 72 65 64", FALSE);
+    GtkWidget *hex_frame = gtk_widget_get_ancestor(bytes, GTK_TYPE_SCROLLED_WINDOW);
+    g_assert_true(hex_frame != inspector->scroller);
+    GtkAdjustment *hex_y = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(hex_frame));
+    while (!find_widget(hex_frame, "00000200  00 00", FALSE)) {
+        gtk_adjustment_set_value(hex_y, gtk_adjustment_get_upper(hex_y));
+        pump("continuous hex preview");
+    }
+    g_assert_true(bytes == find_widget(hex_frame, "00000000  73 68", FALSE));
+    g_assert_null(find_widget(hex_frame, "Loading…", TRUE));
     click(inspector, "Show preview");
     await_widget(inspector, "Show hex", TRUE);
     g_assert_cmpstr(inspector->selection, ==, "alias");
@@ -1248,8 +1274,9 @@ static void check_folder_focus(struct page *source)
     GtkWidget *first = await_widget(source, "future-000", TRUE);
     gtk_widget_grab_focus(first);
     g_assert_true(browser_key(source, GDK_KEY_Page_Down, GDK_CONTROL_MASK));
+    scroll_to_widget(source, "future-100", TRUE);
     click(source, "future-100");
-    g_assert_cmpuint(source->offset, ==, 100);
+    g_assert_nonnull(find_widget(source->content, "future-000", TRUE));
     g_assert_true(browser_key(source, GDK_KEY_F6, GDK_CONTROL_MASK));
     await_widget(source, "future-100", TRUE);
     g_assert_cmpuint(source->offset, ==, 0);
@@ -1783,10 +1810,12 @@ static void check_utility_undo(struct desk *d)
     settle();
 }
 
+#include "font_scroll.h"
 #include "toolbar_ui.h"
 #include "appearance_ui.h"
 #include "shortcuts_ui.h"
 #include "folder_scroll.h"
+#include "usage_scroll.h"
 
 static void check_appearance_open(struct desk *d)
 {
@@ -1839,7 +1868,7 @@ static void check_appearance_open(struct desk *d)
     g_print("Appearance opened in %.2f ms before discovery of %u installed styles\n",
             opened / 1000., index->len);
 
-    /* Exercise paging even on a minimal runner. Borrow built-in entries
+    /* Exercise scrolling even on a minimal runner. Borrow built-in entries
      * from this list, which owns them for the lifetime of the fixture. */
     GPtrArray *defaults = g_object_get_data(list, "defaults");
     GPtrArray *fixture = g_ptr_array_new();
@@ -1847,19 +1876,7 @@ static void check_appearance_open(struct desk *d)
         g_ptr_array_add(fixture, defaults->pdata[i % defaults->len]);
     g_object_set_data_full(list, "index", fixture, (GDestroyNotify)g_ptr_array_unref);
     gtk_editable_set_text(filter, "");
-    GtkWidget *next = g_object_get_data(list, "next");
-    GtkWidget *prev = g_object_get_data(list, "prev");
-    g_assert_true(gtk_widget_get_sensitive(next));
-    g_assert_false(gtk_widget_get_sensitive(prev));
-    g_assert_nonnull(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), 23));
-    g_assert_null(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), 24));
-    g_signal_emit_by_name(next, "clicked");
-    g_assert_true(gtk_widget_get_sensitive(prev));
-    g_assert_false(gtk_widget_get_sensitive(next));
-    g_assert_nonnull(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), 0));
-    g_assert_null(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), defaults->len));
-    g_signal_emit_by_name(prev, "clicked");
-    g_assert_nonnull(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), 23));
+    check_font_scroll(GTK_LIST_BOX(list), defaults->len + fixture->len);
     GtkSpinButton *grip = g_object_get_data(G_OBJECT(popup), "grip");
     guint accepted_grip = d->grip;
     gtk_spin_button_set_value(grip, accepted_grip == 16 ? 12 : 16);
@@ -1933,6 +1950,11 @@ static gboolean exercise(gpointer data)
         gtk_window_destroy(GTK_WINDOW(d->window));
         return G_SOURCE_REMOVE;
     }
+    if (g_getenv("CC_TEST_PLACEMENTS")) {
+        check_placement_scroll(d);
+        gtk_window_destroy(GTK_WINDOW(d->window));
+        return G_SOURCE_REMOVE;
+    }
     if (g_getenv("CC_TEST_CONTRIBUTORS")) {
         check_contributor_pages(d);
         gtk_window_destroy(GTK_WINDOW(d->window));
@@ -1940,6 +1962,7 @@ static gboolean exercise(gpointer data)
     }
     if (g_getenv("CC_TEST_BROWSE_FOLDERS")) {
         check_folder_scroll(d);
+        check_usage_scroll(d);
         gtk_window_destroy(GTK_WINDOW(d->window));
         return G_SOURCE_REMOVE;
     }
@@ -2003,6 +2026,7 @@ static gboolean exercise(gpointer data)
     close_tab(NULL, current(d, main_group));
     close_tab(NULL, graph);
     check_usage(d);
+    check_usage_group_scroll(d);
     check_nested_usage(d);
     check_statistics(d);
     check_manual_resume(d);
@@ -2016,7 +2040,7 @@ static gboolean exercise(gpointer data)
     g_assert_cmpstr(plan->path, ==, "Sorted");
     click(plan, "Pin here");
     g_assert_cmpstr(d->dest, ==, "Sorted");
-    click(plan, "Next");
+    scroll_to_widget(plan, "result-100", TRUE);
     click(plan, "result-100");
     struct page *inspector = current(d, lower_group);
     g_assert_cmpint(inspector->type, ==, preview);
@@ -2066,22 +2090,21 @@ static gboolean exercise(gpointer data)
     await_widget(queue, "101 OUTPUTS", FALSE);
     click(queue, "Primary");
     await_widget(queue, "101 OUTPUTS    /    Primary", FALSE);
-    click(queue, "Next");
-    await_widget(queue, "Sorted/result-100", FALSE);
+    scroll_to_widget(queue, "Sorted/result-100", FALSE);
     click(queue, "Offline progress");
     await_widget(queue, "Sorted/result-000", FALSE);
     await_widget(queue, "Source offline. Reconnect and retry", FALSE);
     GtkWidget *donor = await_widget(queue, "Supplier    Primary", FALSE);
     g_assert_true(g_str_has_suffix(gtk_label_get_text(GTK_LABEL(donor)), "private-000"));
-    click(queue, "Next");
-    await_widget(queue, "Sorted/result-100", FALSE);
-    donor = await_widget(queue, "Supplier    Primary", FALSE);
+    GtkWidget *last_output = scroll_to_widget(queue, "Sorted/result-100", FALSE);
+    GtkWidget *supplier = gtk_widget_get_next_sibling(
+        gtk_widget_get_next_sibling(gtk_widget_get_parent(last_output)));
+    donor = find_widget(supplier, "Supplier    Primary", FALSE);
+    g_assert_nonnull(donor);
     g_assert_true(g_str_has_suffix(gtk_label_get_text(GTK_LABEL(donor)), "private-100"));
     click(queue, "Inspect queue");
     await_widget(queue, "POTENTIAL SUPPLIERS", FALSE);
-    click(queue, "Next");
-    await_widget(queue, "Sorted/result-100", FALSE);
-    click(queue, "Previous");
+    scroll_to_widget(queue, "Sorted/result-100", FALSE);
     await_widget(queue, "Sorted/result-000", FALSE);
     check_waiting_controls(queue);
     char **source = g_ptr_array_index(d->sources, 0);
@@ -2161,12 +2184,11 @@ static gboolean exercise(gpointer data)
     gtk_check_button_set_active(GTK_CHECK_BUTTON(gtk_widget_get_first_child(checks)), TRUE);
     g_signal_emit_by_name(measure, "clicked");
     settle();
-    await_widget(loss, "AFFECTED GROUPS    /    PAGE 1", FALSE);
+    await_widget(loss, "AFFECTED GROUPS", FALSE);
     await_widget(loss, "No source left    /    In plan    /    Archive verified at check", FALSE);
     g_autofree char *unmounted = g_strconcat(target, ".offline", NULL);
     g_assert_cmpint(rename(target, unmounted), ==, 0);
-    click(loss, "Next");
-    await_widget(loss, "AFFECTED GROUPS    /    PAGE 2", FALSE);
+    scroll_to_widget(loss, "All affected groups loaded.", FALSE);
     GtkWidget *save_loss = await_widget(loss, "Export simulation (TSV)", TRUE);
     g_autofree char *loss_file = g_canonicalize_filename("source-loss.tsv", NULL);
     gtk_editable_set_text(g_object_get_data(G_OBJECT(save_loss), "file"), loss_file);
@@ -2178,8 +2200,7 @@ static gboolean exercise(gpointer data)
     g_assert_nonnull(strstr(saved_loss, "lost-after-verified\t"));
     g_auto(GStrv) exported_groups = g_strsplit(saved_loss, "affected\t", -1);
     g_assert_cmpuint(g_strv_length(exported_groups), >, 101);
-    click(loss, "Previous");
-    await_widget(loss, "AFFECTED GROUPS    /    PAGE 1", FALSE);
+    await_widget(loss, "AFFECTED GROUPS", FALSE);
     g_assert_cmpint(rename(unmounted, target), ==, 0);
     GtkDropDown *population = g_object_get_data(G_OBJECT(loss->box), "population-picker");
     gtk_drop_down_set_selected(population, 3);
@@ -2268,9 +2289,7 @@ static gboolean exercise(gpointer data)
         g_autofree char *file = g_strdup_printf("%s/unknown-%03d", target, i);
         g_assert_cmpint(remove(file), ==, 0);
     }
-    click(physical, "Next");
-    await_widget(physical, "unknown-100", FALSE);
-    click(physical, "Previous");
+    scroll_to_widget(physical, "unknown-100", FALSE);
     await_widget(physical, "unknown-000", FALSE);
     click(physical, "Schedule verification");
     struct page *schedule = current(d, main_group);
@@ -2293,10 +2312,11 @@ static gboolean exercise(gpointer data)
     g_assert_true(gtk_widget_get_sensitive(physical->stop));
     g_assert_false(gtk_widget_get_sensitive(queue->stop));
     await_widget(physical, "OFFLINE COMPARISON", FALSE);
-    click(physical, "Next");
-    await_widget(physical, "DIFFERENCES    /    PAGE 2", FALSE);
-    click(physical, "Previous");
-    await_widget(physical, "DIFFERENCES    /    PAGE 1", FALSE);
+    GtkWidget *differences = await_widget(physical, "DIFFERENCES    /    ", FALSE);
+    GtkWidget *frame = gtk_widget_get_next_sibling(differences);
+    g_assert_true(GTK_IS_SCROLLED_WINDOW(frame));
+    GtkAdjustment *diff_scroll = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(frame));
+    gtk_adjustment_set_value(diff_scroll, gtk_adjustment_get_upper(diff_scroll));
     check_live_comparison(physical, target);
     g_autofree char *ledger = g_build_filename(target, ".ccurate", "archive.ccr", NULL);
     gtk_editable_set_text(GTK_EDITABLE(physical->entry), ledger);

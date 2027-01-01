@@ -2,13 +2,13 @@
 
 Use **Report** on a [Statistics file list or Contribution summary](Statistics.md#source-contribution), in a Disk Usage chart, the comparison scope, an open group, an applied global search or a source directory with marked paths. Choose a new file outside source and archive trees. The desktop stages output before publishing a completed file and refuses to replace an existing file. Reports may contain private names, paths and SHA-512 digests. Source disks can stay offline. Every selected catalog file must be accessible.
 
-Open **Report** to check the applied scope before choosing a file. The preview samples up to five included paths and calculates totals for every page, including empty and unresolved counts. A changed filter, selection or publication requires a new preview. In the CLI, `preview` accepts the same scope as any report format.
+Open **Report** to check the applied scope before choosing a file. The preview samples up to five included paths and calculates totals for the full selection, including empty and unresolved counts. A changed filter, selection or publication requires a new preview. In the CLI, `preview` accepts the same scope as any report format.
 
 ## Export a grouped chart
 
 1. Open **Usage** from Find with a query such as `? ext:raw,cr2 year:2008..2015 sources:1 plan:out`. Choose **Modified year (UTC)** and **Distinct bytes**, then press **Apply**.
 2. Open **Report** on the chart for all buckets. To limit the report to one bucket, open that group first. The preview shows the applied filters, measure, count, byte totals, unresolved files, estimated growth and up to five example paths.
-3. Choose CSV, JSONL or HTML. The report includes all matching paths across all pages. Apply any pending chart edits before saving.
+3. Choose CSV, JSONL or HTML. The report includes all matching paths, including rows you have yet to scroll to. Apply any pending chart edits before saving.
 
 The folder tree also offers **Report**. Its export groups the entire current scope by containing folder, regardless of chart depth or the highlighted row. Zoom into a folder before exporting to restrict the result. Grouping and export also work for checked sources, marked paths, comparison results and the virtual output. Comparison results use the same representative per content group as Find. A marked directory contributes its descendants to a Disk Usage report. Direct Files reports keep the marked directory row itself.
 

@@ -793,7 +793,9 @@ static void retry_files(GtkWidget *button, gpointer data)
     for (GtkWidget *line = gtk_widget_get_first_child(p->table); line;
          line = gtk_widget_get_next_sibling(line)) {
         char *path = g_object_get_data(G_OBJECT(line), "pending-path");
-        if (path && (!one || !strcmp(one, path))) {
+        GtkCheckButton *selected = g_object_get_data(G_OBJECT(line), "pending-select");
+        if (path && (one ? !strcmp(one, path) :
+                     selected && gtk_check_button_get_active(selected))) {
             g_ptr_array_add(args, path);
         }
     }
@@ -819,9 +821,35 @@ static void retry_attributes(GtkWidget *button, gpointer data)
 
 static void load_pending(GtkWidget *button, gpointer data);
 
+/* A retry accepts at most 64 explicitly chosen files. Scrolling never
+ * broadens that choice or discards marks made higher up the list. */
+static void select_retry(GtkCheckButton *item, gpointer data)
+{
+    struct page *p = data;
+    GtkWidget *retry = g_object_get_data(G_OBJECT(p->table), "retry-selected");
+    guint n = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(retry), "selected"));
+    if (gtk_check_button_get_active(item)) {
+        if (n >= 64) {
+            g_signal_handlers_block_by_func(item, select_retry, p);
+            gtk_check_button_set_active(item, FALSE);
+            g_signal_handlers_unblock_by_func(item, select_retry, p);
+            message(p->desk, "Choose up to 64 unresolved files for one retry.");
+            return;
+        }
+        ++n;
+    } else if (n) {
+        --n;
+    }
+    g_object_set_data(G_OBJECT(retry), "selected", GUINT_TO_POINTER(n));
+    g_autofree char *text = g_strdup_printf("Retry selected (%u/64)", n);
+    gtk_button_set_label(GTK_BUTTON(retry), text);
+    gtk_widget_set_sensitive(retry, n > 0);
+}
+
 static void pending_loaded(struct desk *d, struct page *p, char **lines, const char *error)
 {
-    clear_box(p->table);
+    if (!p->offset)
+        clear_box(p->table);
     gtk_widget_set_sensitive(p->apply, TRUE);
     if (error) {
         scan_warning(p->table, "gold", error);
@@ -832,14 +860,20 @@ static void pending_loaded(struct desk *d, struct page *p, char **lines, const c
         return;
     }
     gboolean online = *s[root] && !binding_conflict(s) && strcmp(s[field_count], "changed");
-    guint count = 0, retryable = 0;
+    guint count = 0;
     guint64 next = 0;
-    GtkWidget *toolbar = row(p->table, 5);
-    stretch(caption(toolbar, "small", "UNVERIFIED FILES AND INCOMPLETE METADATA"));
-    scan_warning(
-        p->table, "sub",
-        online ? "Last observed causes. Retrying a file requires a fresh, stable read."
-               : "Reconnect the same source and refresh any changed catalog before retrying.");
+    if (!p->offset) {
+        GtkWidget *toolbar = row(p->table, 5);
+        stretch(caption(toolbar, "small", "UNVERIFIED FILES AND INCOMPLETE METADATA"));
+        GtkWidget *retry = action(toolbar, "Retry selected (0/64)", "border",
+                                  G_CALLBACK(retry_files), p);
+        gtk_widget_set_sensitive(retry, FALSE);
+        g_object_set_data(G_OBJECT(p->table), "retry-selected", retry);
+        scan_warning(
+            p->table, "sub",
+            online ? "Last observed causes. Retrying a file requires a fresh, stable read."
+                   : "Reconnect the same source and refresh any changed catalog before retrying.");
+    }
     for (char **line = lines; *line; ++line) {
         g_auto(GStrv) record = fields(*line, 2);
         if (!record) {
@@ -871,7 +905,13 @@ static void pending_loaded(struct desk *d, struct page *p, char **lines, const c
             gtk_widget_set_sensitive(retry, online);
             g_object_set_data_full(G_OBJECT(item), "pending-path", g_strdup(record[2]), g_free);
             g_object_set_data_full(G_OBJECT(retry), "path", g_strdup(record[2]), g_free);
-            ++retryable;
+            GtkWidget *select = gtk_check_button_new();
+            gtk_box_prepend(GTK_BOX(line_box), select);
+            gtk_widget_set_sensitive(select, online);
+            cc_control_name(select, "Select for retry");
+            gtk_widget_set_tooltip_text(select, "Select up to 64 unresolved files for one retry");
+            g_object_set_data(G_OBJECT(item), "pending-select", select);
+            g_signal_connect(select, "toggled", G_CALLBACK(select_retry), p);
         } else {
             g_autofree char *parent = g_path_get_dirname(record[2]);
             const char *scope = strcmp(parent, ".") ? parent : "";
@@ -888,20 +928,13 @@ static void pending_loaded(struct desk *d, struct page *p, char **lines, const c
         }
         ++count;
     }
-    if (retryable > 1) {
-        GtkWidget *retry = action(toolbar, "Retry page", "border", G_CALLBACK(retry_files), p);
-        gtk_widget_set_sensitive(retry, online);
-    }
-    if (p->offset) {
-        action(toolbar, "First page", "link", G_CALLBACK(load_pending), p);
-    }
-    if (next) {
-        GtkWidget *more = action(toolbar, "Next page", "link", G_CALLBACK(load_pending), p);
+    if (next > p->offset) {
+        cc_scroll_more(p->table, G_CALLBACK(load_pending), p);
+        GtkWidget *more = gtk_widget_get_last_child(p->table);
         g_object_set_data_full(G_OBJECT(more), "offset",
                                g_strdup_printf("%" G_GUINT64_FORMAT, next), g_free);
-    }
-    if (!count) {
-        caption(p->table, "sub", "No pending issues in this part of the catalog.");
+    } else if (!count && !p->offset) {
+        caption(p->table, "sub", "No pending issues in this catalog.");
     }
 }
 
@@ -913,8 +946,10 @@ static void load_pending(GtkWidget *button, gpointer data)
     gtk_widget_set_sensitive(p->apply, FALSE);
     request(p->desk, p, pending_loaded, "unverified", p->desk->project, p->id,
             offset ? offset : "0", "--details", NULL);
-    clear_box(p->table);
-    caption(p->table, "sub", "Loading unverified files…");
+    if (!offset) {
+        clear_box(p->table);
+        caption(p->table, "sub", "Loading unverified files…");
+    }
 }
 
 static void review_details(struct desk *d, struct page *p, char **lines, const char *error)

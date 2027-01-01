@@ -112,23 +112,20 @@ static void check_pager(GtkWidget *box, struct page *p, char **run)
         gtk_widget_set_sensitive(upcoming, FALSE);
         caption(box, "sub", "Upcoming checks in deadline order. Earliest first.");
     }
-    guint64 n = g_ascii_strtoull(run[9], NULL, 10);
-    if (p->offset)
-        schedule_button(pager, p, "Previous", "back");
-    if (p->offset < n)
-        caption(pager, "sub", "Showing %" G_GUINT64_FORMAT "–%" G_GUINT64_FORMAT " of %s",
-                p->offset + 1, MIN(p->offset + 100, n), run[9]);
+    if (strcmp(run[9], "0"))
+        caption(pager, "sub", "%s matching items", run[9]);
     else
-        caption(pager, "sub", "No matching items on this page.");
-    if (p->offset + 100 < n)
-        schedule_button(pager, p, "Next", "next");
+        caption(pager, "sub", "No matching items.");
 }
+
+static void more_checks(GtkWidget *button, gpointer data);
 
 static void checks(struct desk *d, struct page *p, char **lines, const char *error)
 {
     (void)d;
     GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "checks");
-    clear_box(box);
+    if (!p->offset)
+        clear_box(box);
     const char *problem = g_object_get_data(G_OBJECT(p->box), "check-error");
     if (problem)
         caption(box, "gold", "%s", problem);
@@ -138,39 +135,57 @@ static void checks(struct desk *d, struct page *p, char **lines, const char *err
     g_auto(GStrv) run = h && lines[1] ? fields(lines[1], 15) : NULL;
     if (!h || strcmp(h[0], "schedule") || !run || strcmp(run[0], "run"))
         return;
-    g_autofree char *scope = cc_display_path(h[3]);
-    caption(box, "mono", "Archive %s    /    %s    /    every %s days", h[1],
-            *scope ? scope : "All outputs", h[2]);
-    caption(box, "strong",
-            "%s items    ·    %s due    ·    %s failed    ·    %s skipped    ·    %s verified",
-            h[4], h[5], h[6], h[7], h[8]);
-    if (strcmp(run[1], "configured")) {
-        g_autofree char *start = local_timestamp(run[2]);
-        g_autofree char *end = local_timestamp(run[3]);
-        gboolean stopped = !strcmp(run[8], "1");
-        caption(box, stopped ? "gold" : "sub",
-                "Last run (%s) %s to %s    /    %s of %s processed    /    %s failed    /    %s skipped",
-                run[1], start, end, run[5], run[4], run[6], run[7]);
-        if (stopped)
-            caption(box, "gold", "Interrupted. Unfinished items retain their previous results.");
+    g_autofree char *identity = g_strconcat(lines[0], "\n", lines[1], NULL);
+    if (!p->offset) {
+        g_object_set_data_full(G_OBJECT(box), "schedule-state", g_strdup(identity), g_free);
+        g_autofree char *scope = cc_display_path(h[3]);
+        caption(box, "mono", "Archive %s    /    %s    /    every %s days", h[1],
+                *scope ? scope : "All outputs", h[2]);
+        caption(box, "strong",
+                "%s items    ·    %s due    ·    %s failed    ·    %s skipped    ·    %s verified",
+                h[4], h[5], h[6], h[7], h[8]);
+        if (strcmp(run[1], "configured")) {
+            g_autofree char *start = local_timestamp(run[2]);
+            g_autofree char *end = local_timestamp(run[3]);
+            gboolean stopped = !strcmp(run[8], "1");
+            caption(box, stopped ? "gold" : "sub",
+                    "Last run (%s) %s to %s    /    %s of %s processed    /    %s failed    /    %s skipped",
+                    run[1], start, end, run[5], run[4], run[6], run[7]);
+            if (stopped)
+                caption(box, "gold", "Interrupted. Unfinished items retain their previous results.");
+        }
+        g_autofree char *next = local_timestamp(run[10]);
+        g_autofree char *oldest = local_timestamp(run[12]);
+        caption(box, "sub", "Previously verified %s of %s    /    Oldest success %s    /    Next deadline %s",
+                run[11], h[4], oldest, next);
+        g_autofree char *full_success = local_timestamp(run[13]);
+        g_autofree char *full_read = local_timestamp(run[14]);
+        caption(box, "sub", "Last full-scope success %s    /    Last full payload read %s",
+                full_success, full_read);
+        caption(box, "sub", "Recorded outcomes only. Run a check to confirm current bytes and metadata.");
+        if (problem)
+            caption(box, "gold", "For an unavailable archive, locate it or defer until it returns.");
+        check_pager(box, p, run);
+    } else if (g_strcmp0(identity, g_object_get_data(G_OBJECT(box), "schedule-state"))) {
+        caption(box, "gold", "The schedule changed. Open Offline status again.");
+        return;
     }
-    g_autofree char *next = local_timestamp(run[10]);
-    g_autofree char *oldest = local_timestamp(run[12]);
-    caption(box, "sub", "Previously verified %s of %s    /    Oldest success %s    /    Next deadline %s",
-            run[11], h[4], oldest, next);
-    g_autofree char *full_success = local_timestamp(run[13]);
-    g_autofree char *full_read = local_timestamp(run[14]);
-    caption(box, "sub", "Last full-scope success %s    /    Last full payload read %s",
-            full_success, full_read);
-    caption(box, "sub", "Recorded outcomes only. Run a check to confirm current bytes and metadata.");
-    if (problem)
-        caption(box, "gold", "For an unavailable archive, locate it or defer until it returns.");
-    check_pager(box, p, run);
     for (guint i = 2; lines[i] && i < 102; ++i) {
         g_auto(GStrv) f = fields(lines[i], 10);
         if (f && !strcmp(f[0], "check"))
             check_item(box, p, f);
     }
+    if (p->offset + 100 < g_ascii_strtoull(run[9], NULL, 10))
+        cc_scroll_more(box, G_CALLBACK(more_checks), p);
+}
+
+static void more_checks(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct page *p = data;
+    p->offset += 100;
+    g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
+    request(p->desk, p, checks, "audit-status", p->path, start, "100", check_filter(p), NULL);
 }
 
 /* Read the published file even after an interrupted run or disconnected target.
@@ -214,12 +229,7 @@ static void schedule_command(GtkWidget *button, gpointer data)
                           g_object_get_data(G_OBJECT(button), "filter"));
     else if (create || !strcmp(op, "status"))
         g_object_set_data(G_OBJECT(p->box), "check-filter", NULL);
-    if (!strcmp(op, "back"))
-        p->offset -= MIN(p->offset, 100);
-    else if (!strcmp(op, "next"))
-        p->offset += 100;
-    else
-        p->offset = 0;
+    p->offset = 0;
     replace(&p->path, state);
     GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "checks");
     clear_box(box);

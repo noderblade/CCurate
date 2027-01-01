@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "usage_model.h"
 
 static const struct {
     const char *key, *title;
@@ -18,7 +19,7 @@ static const struct {
                   {"live-metadata", "Output metadata not verified"},
                   {"live-unstable", "Outputs replaced during verification"}};
 
-enum { offline_totals = 9, comparison_batch = 1000 };
+enum { offline_totals = 9 };
 
 static const char *category_name(const char *key)
 {
@@ -28,7 +29,35 @@ static const char *category_name(const char *key)
     return key;
 }
 
-static void compare_ledger(GtkWidget *button, gpointer data);
+static void bind_difference(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data)
+{
+    (void)factory;
+    struct desk *d = data;
+    GtkWidget *box = column(NULL, 4);
+    gtk_list_item_set_child(item, box);
+    g_auto(GStrv) entry = cc_usage_item(item, 6);
+    if (!entry || strcmp(entry[0], "diff")) {
+        caption(box, "gold", "Cannot read comparison row.");
+        return;
+    }
+    GtkWidget *line = row(box, 8);
+    char **s = lookup(d, entry[2]);
+    stretch(caption(line, "gold", "%s", category_name(entry[1])));
+    g_autofree char *size = size_text(entry[5]);
+    caption(line, "mono", "%s", size);
+    if (s)
+        link_view(line, d, scan, s[uuid], s[label], "link");
+    else if (*entry[2])
+        caption(line, "mono", "%s", entry[2]);
+    if (*entry[3]) {
+        g_autofree char *source_name = cc_display_path(entry[3]);
+        caption(box, "mono", "Source    %s", source_name);
+    }
+    if (*entry[4]) {
+        g_autofree char *destination = cc_display_path(entry[4]);
+        caption(box, "mono", "Archive    %s", destination);
+    }
+}
 
 static void differences(struct desk *d, struct page *p, char **lines, const char *error)
 {
@@ -44,9 +73,6 @@ static void differences(struct desk *d, struct page *p, char **lines, const char
         caption(box, "small", "LIVE COMPARISON    /    %s", head[1]);
         caption(box, "sub", "Verified archive bytes against saved catalogs. Source files were not read.");
         caption(box, "sub", "A metadata issue can coexist with a successful byte check.");
-        if (lines != g_object_get_data(G_OBJECT(box), "live-batch"))
-            g_object_set_data_full(G_OBJECT(box), "live-batch", g_strdupv(lines),
-                                   (GDestroyNotify)g_strfreev);
     } else {
         caption(box, "small", "OFFLINE COMPARISON    /    %s", head[1]);
         caption(box, "sub", "Recorded observations only. No live payloads were checked.");
@@ -97,53 +123,28 @@ static void differences(struct desk *d, struct page *p, char **lines, const char
         caption(box, "gold", "Missing comparison totals. Refresh this view.");
         return;
     }
-    GtkWidget *nav = row(box, 8);
-    stretch(
-        caption(nav, "small", "DIFFERENCES    /    PAGE %" G_GUINT64_FORMAT, 1 + p->offset / 100));
-    guint skip = live ? p->offset % comparison_batch : 0;
-    if (p->offset) {
-        const char *page_title =
-            live && !skip ? "Recheck all for previous page" : "Previous differences";
-        GtkWidget *previous = action(nav, page_title, "border", G_CALLBACK(compare_ledger), p);
-        g_object_set_data(G_OBJECT(previous), "back", GINT_TO_POINTER(1));
-        g_object_set_data(G_OBJECT(previous), "live", GINT_TO_POINTER(live));
+    struct cc_usage_index *index = g_object_steal_data(G_OBJECT(p->content), "usage-index");
+    if (!index) {
+        caption(box, "gold", "Incomplete archive comparison.");
+        return;
     }
-    guint rows = 0;
-    for (guint i = 1; lines[i]; ++i) {
-        g_auto(GStrv) entry = fields(lines[i], 6);
-        if (!entry || strcmp(entry[0], "diff"))
-            continue;
-        if (++rows <= skip)
-            continue;
-        if (rows > skip + 100) {
-            const char *page_title = live && skip + 100 == comparison_batch
-                                         ? "Recheck all for next page"
-                                         : "Next differences";
-            GtkWidget *next = action(nav, page_title, "border", G_CALLBACK(compare_ledger), p);
-            g_object_set_data(G_OBJECT(next), "next", GINT_TO_POINTER(1));
-            g_object_set_data(G_OBJECT(next), "live", GINT_TO_POINTER(live));
-            break;
-        }
-        GtkWidget *line = row(box, 8);
-        char **s = lookup(d, entry[2]);
-        stretch(caption(line, "gold", "%s", category_name(entry[1])));
-        g_autofree char *size = size_text(entry[5]);
-        caption(line, "mono", "%s", size);
-        if (s)
-            link_view(line, d, scan, s[uuid], s[label], "link");
-        else if (*entry[2])
-            caption(line, "mono", "%s", entry[2]);
-        if (*entry[3]) {
-            g_autofree char *source_name = cc_display_path(entry[3]);
-            caption(box, "mono", "Source    %s", source_name);
-        }
-        if (*entry[4]) {
-            g_autofree char *destination = cc_display_path(entry[4]);
-            caption(box, "mono", "Archive    %s", destination);
-        }
+    guint64 n = cc_usage_index_count(index);
+    caption(box, "small", "DIFFERENCES    /    %" G_GUINT64_FORMAT, n);
+    if (!n) {
+        caption(box, "sub", "No recorded differences.");
+        cc_usage_index_free(index);
+        return;
     }
-    if (rows <= skip)
-        caption(box, "sub", "No recorded differences on this page.");
+    /* Browsing results must never rerun a live payload verification. */
+    GtkListItemFactory *factory = gtk_signal_list_item_factory_new();
+    g_signal_connect(factory, "bind", G_CALLBACK(bind_difference), d);
+    GtkNoSelection *selection = gtk_no_selection_new(cc_usage_model(index));
+    GtkWidget *list = gtk_list_view_new(GTK_SELECTION_MODEL(selection), factory);
+    cc_control_name(list, "Archive differences");
+    gtk_widget_add_css_class(list, "path-list");
+    GtkWidget *frame = scroll(box, list);
+    gtk_widget_set_size_request(frame, 240, 320);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(frame), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
 }
 
 static void compare_ledger(GtkWidget *button, gpointer data)
@@ -156,34 +157,11 @@ static void compare_ledger(GtkWidget *button, gpointer data)
         return;
     }
     gboolean live = g_object_get_data(G_OBJECT(button), "live") != NULL;
-    guint64 previous = p->offset;
-    gboolean next = g_object_get_data(G_OBJECT(button), "next") != NULL;
-    gboolean back = g_object_get_data(G_OBJECT(button), "back") != NULL;
-    if (next)
-        p->offset += 100;
-    else if (back)
-        p->offset -= MIN(p->offset, 100);
-    else
-        p->offset = 0;
     GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
-    /* Ten pages share one check. Any further pass needs a labelled action
-     * so normal navigation cannot silently start another full read. */
-    if (live && (next || back) && previous / comparison_batch == p->offset / comparison_batch) {
-        char **saved = g_object_get_data(G_OBJECT(box), "live-batch");
-        if (saved)
-            differences(d, p, saved, NULL);
-        else
-            message(d, "Results expired. Start a new live comparison.");
-        return;
-    }
     clear_box(box);
-    g_object_set_data(G_OBJECT(box), "live-batch", NULL);
     caption(box, "sub", "%s", live ? "Verifying recorded archive outputs. Use Stop archive job to cancel."
                                      : "Comparing source catalogs and recorded origins…");
-    guint64 start = live ? p->offset - p->offset % comparison_batch : p->offset;
-    g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, start);
-    g_autofree char *limit = g_strdup_printf("%u", live ? comparison_batch + 1 : 101);
-    request(d, p, differences, "compare-archive", d->project, path, offset, limit,
+    request(d, p, differences, "compare-archive", d->project, path, "0", "0",
             live ? "--verify" : NULL, NULL);
 }
 

@@ -32,7 +32,7 @@ Aim for five of six in each group to finish each applicable task without coachin
 
 ## Everyday decisions
 
-**09 · Focus and batches.** “Inspect the fourth item, then add only the two you marked.” Mark items on separate pages, hover another row, filter one mark out and switch panes. Before running the action, the participant must predict its exact scope. Require explicit recovery of hidden marks. Both intended paths must enter the plan in under 45 seconds with zero other additions.
+**09 · Focus and batches.** “Inspect the fourth item, then add only the two you marked.” Mark items far enough apart to require scrolling, hover another row, filter one mark out and switch panes. Before running the action, the participant must predict its exact scope. Require explicit recovery of hidden marks. Both intended paths must enter the plan in under 45 seconds with zero other additions.
 
 **10 · Refresh a current entry.** “The photographer edited this photo. Check whether it still matches B.” Start with two identical images. Change the date on A, refresh, then change the bytes without changing the length and force a full check. Within one minute explain the shift from one shared group to two distinct files. A has a single current entry with its latest metadata and checksum. Reopen offline to confirm. A late preview for A must never replace B’s preview. A failed or unstable read leaves the current content unresolved.
 

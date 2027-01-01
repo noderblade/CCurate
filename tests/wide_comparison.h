@@ -253,6 +253,25 @@ static void check_wide_comparison(struct desk *d)
         g_assert_null(find_widget(graph->content, "Only these two", TRUE));
         g_assert_null(find_widget(graph->content, "Exactly 1", TRUE));
     }
+    if (!missing) {
+        GtkWidget *matrix = gtk_widget_get_parent(gtk_widget_get_parent(go));
+        GtkScrolledWindow *frame = g_object_get_data(G_OBJECT(matrix), "matrix-scroll");
+        g_assert_true(GTK_IS_SCROLLED_WINDOW(frame));
+        GtkAdjustment *x = gtk_scrolled_window_get_hadjustment(frame);
+        GtkAdjustment *y = gtk_scrolled_window_get_vadjustment(frame);
+        guint serial = graph->serial;
+        do {
+            gtk_adjustment_set_value(x, gtk_adjustment_get_upper(x));
+            gtk_adjustment_set_value(y, gtk_adjustment_get_upper(y));
+            pump("matrix bottom right corner");
+        } while (!find_widget(matrix, "70 / 70", TRUE));
+        gtk_adjustment_set_value(y, 0);
+        await_widget(graph, "A / 70", TRUE);
+        await_widget(graph, "Disk 1    ↔    Disk 70", TRUE);
+        g_assert_cmpuint(graph->serial, ==, serial);
+        gtk_adjustment_set_value(x, 0);
+        await_widget(graph, "A / A", TRUE);
+    }
     GtkDropDown *columns = g_object_get_data(G_OBJECT(go), "columns");
     gtk_drop_down_set_selected(columns, 5);
     g_signal_emit_by_name(go, "clicked");

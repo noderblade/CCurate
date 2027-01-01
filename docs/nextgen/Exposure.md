@@ -12,7 +12,7 @@ ccurate donors PROJECT
 
 In **Analysis**, choose **Population** independently of **Sources to lose together**. Use **Refresh populations** to capture the applied filters, folders, file lists and marks in open tabs. Select an entry again after refreshing. The picker offers the whole project, a source, the current virtual output, open virtual folders, applied Files and Find results, marked subsets and available Statistics file lists. A group and tab number distinguish similar results. A captured selection stays fixed when focus moves. Refresh after changing a query or selection. A changed project publication requires a fresh selection.
 
-A selected folder includes its descendants. Marking all matches preserves cleared exceptions across pages. For explicit marks, check the selected and total counts. Choose **Include hidden** in Files or Find before refreshing populations to include hidden marks. The virtual output selects the planned content in the chosen folder, including draft placements. It establishes no evidence that a copy has finished.
+A selected folder includes its descendants. Marking all matches preserves cleared exceptions as you scroll. For explicit marks, check the selected and total counts. Choose **Include hidden** in Files or Find before refreshing populations to include hidden marks. The virtual output selects the planned content in the chosen folder, including draft placements. It establishes no evidence that a copy has finished.
 
 The CLI accepts the same Disk Usage scope after the UUIDs to lose. Use `--scope FOCUS DIRECTORY all|eligible [--bucket DIMENSION LABEL] KIND [ARGS...]`. Supply `-` for no source focus and an empty string for the root. Without `--scope`, the population is the whole project.
 
@@ -53,9 +53,9 @@ The **unverified** row counts unresolved files on removed and remaining sources,
 
 ## Inspect every affected group
 
-In **Analysis**, select the sources to lose and run the simulation. The result names the selected sources. Each group shows whether any source remains, whether the plan represents it and what the optional archive check found. Select the representative path to inspect known locations. **Previous** and **Next** read a private temporary report in pages of 100. They work after disconnecting the archive. Rerun the simulation for fresh evidence. Temporary storage grows with the number and path lengths of affected groups.
+In **Analysis**, select the sources to lose and run the simulation. The result names the selected sources. Each group shows whether any source remains, whether the plan represents it and what the optional archive check found. Select the representative path to inspect known locations. Scrolling reads the next 100 groups from a private temporary report. Earlier groups remain available and you can keep browsing after disconnecting the archive. Rerun the simulation for fresh evidence. Temporary storage grows with the number and path lengths of affected groups.
 
-On Linux, choose **Export simulation (TSV)** to save the complete result from this run. The file includes the population label, removed source UUIDs, counts, archive evidence and every affected group, including those outside the visible page. The export works after disconnecting the archive and also saves totals when there are no affected groups. Choose a new file outside source and archive trees. Treat it as private. The population label and raw paths use percent escaping.
+On Linux, choose **Export simulation (TSV)** to save the complete result from this run. The file includes the population label, removed source UUIDs, counts, archive evidence and every affected group, including groups you have yet to view. The export works after disconnecting the archive and also saves totals when there are no affected groups. Choose a new file outside source and archive trees. Treat it as private. The population label and raw paths use percent escaping.
 
 ~~~sh
 ccurate exposure PROJECT --details 0 100 UUID_A UUID_B

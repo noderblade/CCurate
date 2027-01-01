@@ -14,7 +14,7 @@ static void check_usage_report(struct page *p)
     GtkWidget *save;
     while (!(save = find_widget(popover, "Export jsonl", TRUE)))
         pump("filtered usage report preview");
-    g_assert_nonnull(find_widget(popover, "1 files    /    6 logical bytes", FALSE));
+    g_assert_nonnull(find_widget(popover, "1 files    /    526 logical bytes", FALSE));
     g_assert_nonnull(find_widget(popover, "Secondary    /    alias", FALSE));
     g_assert_nonnull(find_widget(popover, "Only this group", FALSE));
     GtkEditable *file = g_object_get_data(G_OBJECT(save), "file");
@@ -55,7 +55,7 @@ static void check_unsecured_views(struct page *p)
     d->active = main_group;
     cc_inspect_usage(p);
     struct page *chart = current(d, main_group);
-    await_widget(chart, "12 logical bytes", FALSE);
+    await_widget(chart, "532 logical bytes", FALSE);
     g_assert_nonnull(find_widget(chart->header, "Unsecured at Files check", FALSE));
     apply_grouped_usage(chart, 8, 2);
     await_widget(chart, "Primary    [", TRUE);
@@ -71,7 +71,7 @@ static void check_unsecured_views(struct page *p)
     GtkWidget *save;
     while (!(save = find_widget(popover, "Export jsonl", TRUE)))
         pump("unsecured chart preview");
-    g_assert_nonnull(find_widget(popover, "2 files    /    12 logical bytes", FALSE));
+    g_assert_nonnull(find_widget(popover, "2 files    /    532 logical bytes", FALSE));
     g_assert_nonnull(find_widget(popover, "Primary    /    original", FALSE));
     GtkEditable *file = g_object_get_data(G_OBJECT(save), "file");
     g_autofree char *path = g_canonicalize_filename("unsecured.jsonl", NULL);
@@ -192,7 +192,7 @@ static void check_statistics(struct desk *d)
     cc_capture_folders(d, saved);
     g_assert_cmpint(g_key_file_get_integer(saved, "ui", "source-units", NULL), ==, 2);
     gtk_drop_down_set_selected(units, 1);
-    g_autofree char *bytes = size_text("6");
+    g_autofree char *bytes = size_text("526");
     g_autofree char *size_label = g_strdup_printf("Shared    %s", bytes);
     g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(shared)), ==, size_label);
     g_assert_cmpstr(gtk_widget_get_tooltip_text(shared), ==, both);
@@ -228,7 +228,7 @@ static void check_statistics(struct desk *d)
     struct page *contributors = current(d, main_group);
     g_assert_cmpint(contributors->type, ==, usage);
     g_assert_true(contributors->pinned);
-    await_widget(contributors, "6 logical bytes", FALSE);
+    await_widget(contributors, "526 logical bytes", FALSE);
     apply_grouped_usage(contributors, 8, 2);
     await_widget(contributors, "Primary    [", TRUE);
     g_assert_null(find_widget(contributors->content, "Secondary    [", TRUE));
@@ -267,7 +267,7 @@ static void check_statistics(struct desk *d)
     g_signal_emit_by_name(inspect, "clicked");
     struct page *filtered = current(d, main_group);
     g_assert_cmpint(filtered->type, ==, usage);
-    await_widget(filtered, "6 logical bytes", FALSE);
+    await_widget(filtered, "526 logical bytes", FALSE);
     g_assert_cmpstr(cc_usage_child(filtered), ==, "alias");
     close_tab(NULL, filtered);
     d->active = side_group;
@@ -315,8 +315,8 @@ static void check_statistics(struct desk *d)
     d->active = side_group;
     click(tab, "File paths");
     drill = current(d, main_group);
-    click(drill, "Next");
-    await_widget(drill, "Output    /    Sorted/result-100", TRUE);
+    scroll_to_widget(drill, "Output    /    Sorted/result-100", TRUE);
+    g_assert_nonnull(find_widget(drill->content, "Output    /    Sorted/result-000", TRUE));
     close_tab(NULL, drill);
     close_tab(NULL, tab);
     close_tab(NULL, src);
@@ -360,6 +360,43 @@ static void export_contributors(struct page *p, const char *metric, const char *
     g_assert_true(g_file_test(path, G_FILE_TEST_IS_REGULAR));
 }
 
+static void check_placement_scroll(struct desk *d)
+{
+    char **first = g_ptr_array_index(d->sources, 0);
+    g_autofree char *target = g_canonicalize_filename("out", NULL);
+    struct page *info = cc_new_tab(d, file_details, NULL, main_group);
+    info->pinned = TRUE;
+    replace(&info->path, first[uuid]);
+    replace(&info->selection, "marker");
+    render(info);
+    await_widget(info, "Indexed original    A    /    marker", FALSE);
+    gtk_expander_set_expanded(g_object_get_data(G_OBJECT(info->header), "copy-evidence"), TRUE);
+    GtkWidget *proof = g_object_get_data(G_OBJECT(info->header), "archive-proof");
+    GtkEditable *entry = g_object_get_data(G_OBJECT(proof), "target");
+    gtk_editable_set_text(entry, target);
+    click(info, "Read archive history");
+    scroll_to_widget(info, "Archive output    /marker-102", FALSE);
+    g_assert_nonnull(find_widget(proof, "Archive output    /marker-000", FALSE));
+    g_assert_null(find_widget(proof, "Next", TRUE));
+    gtk_editable_set_text(entry, "/a/different/target");
+    g_assert_null(find_widget(proof, "Archive output", FALSE));
+    close_tab(NULL, info);
+
+    struct page *stats = cc_new_tab(d, statistics, NULL, main_group);
+    stats->pinned = TRUE;
+    stats->usage_scope = ENTRY;
+    replace(&stats->selection_id, first[uuid]);
+    replace(&stats->path, "marker");
+    render(stats);
+    await_widget(stats, "Read history", TRUE);
+    gtk_editable_set_text(GTK_EDITABLE(stats->entry), target);
+    click(stats, "Read history");
+    scroll_to_widget(stats, "recorded    /    marker-102", FALSE);
+    g_assert_nonnull(find_widget(stats->content, "recorded    /    marker-000", FALSE));
+    g_assert_null(find_widget(stats->content, "Next", TRUE));
+    close_tab(NULL, stats);
+}
+
 static void check_contributor_pages(struct desk *d)
 {
     struct page *comparison = show(d, compare, NULL, main_group);
@@ -372,9 +409,9 @@ static void check_contributor_pages(struct desk *d)
         d->active = side_group;
         click(summary, metrics[i]);
         struct page *list = current(d, main_group);
-        click(list, "Next");
-        g_autofree char *later = g_strdup_printf("%s    101–130 of 130", metrics[i]);
-        await_widget(list, later, FALSE);
+        g_autofree char *later = g_strdup_printf("%s    1–130 of 130", metrics[i]);
+        scroll_to_widget(list, later, FALSE);
+        g_assert_null(find_widget(list->content, "Next", TRUE));
         export_contributors(list, keys[i], "jsonl");
         GtkWidget *open = find_widget(list->actions, "Usage", TRUE);
         g_assert_nonnull(open);
@@ -391,6 +428,15 @@ static void check_contributor_pages(struct desk *d)
         g_assert_false(cc_usage_scope_args(chart, scope));
         d->snapshot[0] = saved;
         close_tab(NULL, chart);
+        if (!i) {
+            d->active = main_group;
+            click(list, "A    /    name-000");
+            struct page *file = current(d, side_group);
+            scroll_to_widget(file, "Catalog locations    1–133 of 133", FALSE);
+            g_assert_nonnull(find_widget(file->content, "A    /    name-000", TRUE));
+            g_assert_nonnull(find_widget(file->content, "A    /    name-129", TRUE));
+            close_tab(NULL, file);
+        }
         close_tab(NULL, list);
     }
 }

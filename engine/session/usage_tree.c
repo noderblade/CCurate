@@ -5,6 +5,7 @@
 #include "internal.h"
 #include "search.h"
 #include "usage_groups.h"
+#include "usage_index.h"
 
 #include <inttypes.h>
 #include <stdlib.h>
@@ -47,6 +48,7 @@ struct tree {
     struct cc_project *p;
     struct cc_error *err;
     struct node line[LEVELS + 1];
+    struct cc_usage_index *index;
     struct mark *marks;
     size_t n_marks;
     struct probe sparse[SPARSE_LIMIT];
@@ -134,6 +136,24 @@ static int retain(struct tree *t, struct node *child)
     struct node *parent = t->line + t->level;
     size_t limit = widths[t->level];
     parent->count++;
+    /* All metrics and scope filters are final here. Save a compact copy
+     * before cursor filtering and the chart's bounded ranking. */
+    if (!t->level && t->index) {
+        const struct cc_selection *origin = child->origin;
+        bool linked = origin && origin->source < t->p->count;
+        struct cc_usage_node row = {.id = child->id,
+                                    .path = child->path,
+                                    .original_id = linked ? t->p->sources[origin->source].uuid : "",
+                                    .original_path = linked ? origin->path : "",
+                                    .bytes = child->total.bytes,
+                                    .files = child->total.files,
+                                    .distinct = child->total.distinct,
+                                    .unverified = child->total.unverified,
+                                    .children = child->count,
+                                    .directory = child->directory};
+        if (cc_usage_index_node(t->index, &row, weight(t, child), t->err))
+            return -1;
+    }
     if (!t->level && t->after && !behind(t, child)) {
         t->before++;
         return 0;
@@ -1006,6 +1026,11 @@ int cc_usage_tree_resolved(struct cc_project *p, int n, char **args, cc_resolve_
     if ((t.combined && *t.dir) || (t.scope == PLAN && (n != 7 || t.focus >= 0 || t.eligible))) {
         return cc_fail(err, "Select a source before a folder or choose the entire plan");
     }
+    if (cc_active_job && cc_active_job->index_usage) {
+        t.index = cc_usage_index_new(err);
+        if (!t.index)
+            return -1;
+    }
     struct node *root = t.line;
     root->first = 1;
     uint64_t covered = 0;
@@ -1019,6 +1044,8 @@ int cc_usage_tree_resolved(struct cc_project *p, int n, char **args, cc_resolve_
     if (!rc && cc_cancelled) {
         rc = cc_fail(err, "Disk usage cancelled");
     }
+    if (!rc && t.index)
+        rc = cc_usage_index_sort(t.index, t.reverse, err);
     if (!rc) {
         struct amount *a = &root->total;
         fprintf(cc_output(),
@@ -1037,6 +1064,10 @@ int cc_usage_tree_resolved(struct cc_project *p, int n, char **args, cc_resolve_
             rc = cc_fail(err, "Cannot write usage results");
         }
     }
+    if (!rc && t.index)
+        cc_active_job->usage_index = t.index;
+    else
+        cc_usage_index_free(t.index);
     for (unsigned i = 0; i <= t.level; ++i) {
         clear(t.line + i);
     }

@@ -400,7 +400,7 @@ void cc_usage_button(GtkWidget *box, struct page *p)
 {
     GtkWidget *open = action(box, "Usage", "link", G_CALLBACK(inspect), p);
     gtk_widget_set_tooltip_text(
-        open, "Measure this scope, or all marked paths including marks on other pages.");
+        open, "Measure this scope or all marked paths, including those outside the current view.");
 }
 
 static void switch_subject(GtkWidget *button, gpointer data)
@@ -554,7 +554,6 @@ void cc_usage_open(struct page *p, const char *id, const char *path)
  * millions of children. Loading the first page cannot restore a deep visit. */
 struct visit {
     char *source, *path, *filter;
-    GPtrArray *cursors;
     double y;
 };
 
@@ -564,7 +563,6 @@ static void free_visit(gpointer data)
     g_free(v->source);
     g_free(v->path);
     g_free(v->filter);
-    g_ptr_array_unref(v->cursors);
     g_free(v);
 }
 
@@ -588,9 +586,7 @@ void cc_usage_navigate(struct page *p, const char *id, const char *path)
         v->source = g_strdup(current_id);
         v->path = g_strdup(child);
         v->filter = g_strdup(p->folder_filter);
-        v->cursors = p->back;
         v->y = cc_usage_scroll(p);
-        p->back = g_ptr_array_new_with_free_func(g_free);
         if (history->len == 128) {
             g_ptr_array_remove_index(history, 0);
         }
@@ -617,8 +613,6 @@ void cc_usage_navigate(struct page *p, const char *id, const char *path)
             struct visit *v = g_ptr_array_index(history, history->len - 1);
             gboolean found = !strcmp(v->source, to_id) && !strcmp(v->path, to_path);
             if (found) {
-                g_ptr_array_unref(p->back);
-                p->back = g_ptr_array_ref(v->cursors);
                 replace(&p->folder_filter, v->filter);
                 replace(&p->selection, child);
                 p->offset = (guint64)MAX(v->y, 0);
@@ -666,17 +660,6 @@ void cc_usage_reveal_at(struct page *p, const char *id, const char *selection)
         render(tab);
     }
     p->pinned = pinned;
-}
-
-void cc_usage_page(struct page *p, const char *cursor)
-{
-    p->offset = 0;
-    if (cursor && *cursor) {
-        g_ptr_array_add(p->back, g_strdup(cursor));
-    } else if (p->back->len) {
-        g_ptr_array_remove_index(p->back, p->back->len - 1);
-    }
-    render(p);
 }
 
 static void jump(GtkWidget *button, gpointer data)
@@ -729,7 +712,7 @@ static void breadcrumbs(struct page *p)
         }
     }
     if (subject(p) == MARKED) {
-        caption(line, "gold", "%u marks including off-page items", g_hash_table_size(p->marks));
+        caption(line, "gold", "%u marks including items outside the current view", g_hash_table_size(p->marks));
     } else if (subject(p) == CHECKED) {
         caption(line, "sub", "%u selected", g_hash_table_size(p->omit));
     } else if (subject(p) == LOCAL && p->folder_filter && *p->folder_filter) {
@@ -862,7 +845,6 @@ void cc_usage_start(struct page *p)
     }
     struct desk *d = p->desk;
     const char *id = cc_usage_source(p);
-    const char *cursor = p->back->len ? g_ptr_array_index(p->back, p->back->len - 1) : "-";
     g_autoptr(GPtrArray) args = g_ptr_array_new_with_free_func(g_free);
     g_autofree char *depth = g_strdup_printf("%u", p->usage_depth);
     g_autofree char *order = g_strconcat(p->sort_key & REVERSE_ORDER ? "reverse-" : "",
@@ -875,7 +857,7 @@ void cc_usage_start(struct page *p)
                             depth,
                             order,
                             p->sort_key & ELIGIBLE ? "eligible" : "all",
-                            cursor,
+                            "-",
                             *expression ? modes[FIND_RESULTS] : modes[subject(p)],
                             *id ? id : "-",
                             p->path};
@@ -946,11 +928,12 @@ gboolean cc_usage_key(struct page *p, guint key, GdkModifierType state)
     } else if (ctrl && key == GDK_KEY_Home) {
         cc_usage_navigate(p, subject(p) == LOCAL ? cc_usage_source(p) : "", "");
     } else if (ctrl && (key == GDK_KEY_Page_Down || key == GDK_KEY_Page_Up)) {
-        const char *next = g_object_get_data(G_OBJECT(p->content), "next-page");
-        if (key == GDK_KEY_Page_Down && next && *next) {
-            cc_usage_page(p, next);
-        } else if (key == GDK_KEY_Page_Up && p->back->len) {
-            cc_usage_page(p, NULL);
+        GtkWidget *list = g_object_get_data(G_OBJECT(p->content), "usage-scroll");
+        if (!p->directory_request && list) {
+            GtkAdjustment *y = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(list));
+            double direction = key == GDK_KEY_Page_Down ? 1 : -1;
+            gtk_adjustment_set_value(y, gtk_adjustment_get_value(y) +
+                                           direction * gtk_adjustment_get_page_increment(y));
         }
     } else if (!ctrl && key == GDK_KEY_BackSpace) {
         g_autofree char *dir = g_path_get_dirname(p->path);

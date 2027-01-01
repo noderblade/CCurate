@@ -35,13 +35,14 @@ struct catalog_view {
     GtkWidget *archive_root, *payload_result, *payload_times, *approved_project, *restore;
     char *project_publication;
     gboolean all_placements, compared_live;
-    char *reader, *file, *token, *directory, *item, *pattern;
+    char *reader, *file, *token, *directory, *item, *pattern, *subject;
     guint64 offset;
     enum reader_op op;
     GSubprocess *child;
     gboolean stopped, project, ledger;
     GtkWidget *scan, *root_path, *new_catalog, *name, *comment, *whole, *restricted;
-    GtkWidget *tree, *branch, *review, *confirm, *open, *more;
+    GtkWidget *tree, *branch, *review, *confirm, *open;
+    gboolean extending_scope;
     GtkWidget *refresh, *incremental, *identity_fields, *scope_fields, *tree_scroll;
     GtkWidget *retry_back;
     char *ticket, *retry_path;
@@ -104,6 +105,7 @@ static void free_catalog_view(gpointer data)
     g_free(v->directory);
     g_free(v->item);
     g_free(v->pattern);
+    g_free(v->subject);
     g_free(v);
 }
 
@@ -176,14 +178,13 @@ static void reader_clicked(GtkWidget *button, gpointer data)
         replace(&v->directory, ".");
         v->offset = 0;
     } else if (op == reader_reconcile || op == reader_reverify) {
-        guint64 *offset = g_object_get_data(G_OBJECT(button), "offset");
         if (g_object_get_data(G_OBJECT(button), "toggle")) {
             v->all_placements = !v->all_placements;
-        } else if (!offset) {
+        } else {
             v->all_placements = FALSE;
             g_clear_pointer(&v->project_publication, g_free);
         }
-        v->offset = offset ? *offset : 0;
+        v->offset = 0;
     } else if (op == reader_show)
         replace(&v->item, path);
     else if (op == reader_list || op == reader_locations || op == reader_sources ||
@@ -191,8 +192,7 @@ static void reader_clicked(GtkWidget *button, gpointer data)
              op == reader_issues || op == reader_matches) {
         if (op == reader_list)
             replace(&v->directory, path);
-        guint64 *offset = g_object_get_data(G_OBJECT(button), "offset");
-        if (op == reader_find && !offset) {
+        if (op == reader_find) {
             const char *term = gtk_editable_get_text(GTK_EDITABLE(v->term));
             if (!*term) {
                 gtk_label_set_text(GTK_LABEL(v->status), "Type part of a path to find.");
@@ -200,7 +200,7 @@ static void reader_clicked(GtkWidget *button, gpointer data)
             }
             replace(&v->pattern, term);
         }
-        v->offset = offset ? *offset : 0;
+        v->offset = 0;
     }
     read_catalog(v, op, op == reader_payloads ? path : NULL);
 }
@@ -215,12 +215,23 @@ static GtkWidget *reader_button(struct catalog_view *v, GtkWidget *box, const ch
     return b;
 }
 
-static void page_button(struct catalog_view *v, GtkWidget *box, const char *title, guint64 start)
+/* Selecting a row changes the inspector operation but not the request
+ * that owns the trailing marker. Freeze the operation on the list. */
+static void extend_rows(GtkWidget *marker, gpointer data)
 {
-    GtkWidget *b = reader_button(v, box, title, v->op, v->directory);
-    guint64 *offset = g_new(guint64, 1);
-    *offset = start;
-    g_object_set_data_full(G_OBJECT(b), "offset", offset, g_free);
+    struct catalog_view *v = data;
+    enum reader_op op = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(marker), "operation"));
+    v->offset += 100;
+    read_catalog(v, op, NULL);
+}
+
+static void more_rows(struct catalog_view *v, guint64 count)
+{
+    if (v->offset < count && count - v->offset > 100) {
+        cc_scroll_more(v->table, G_CALLBACK(extend_rows), v);
+        GtkWidget *marker = gtk_widget_get_last_child(v->table);
+        g_object_set_data(G_OBJECT(marker), "operation", GINT_TO_POINTER(v->op));
+    }
 }
 
 static void property(GtkWidget *box, const char *key, const char *value)
@@ -1123,7 +1134,7 @@ static void show_file(struct catalog_view *v, char **lines)
 static void show_ledger_rows(struct catalog_view *v, char **lines)
 {
     GtkWidget *box = v->table;
-    if (v->op != reader_locations) {
+    if (!v->offset && v->op != reader_locations) {
         clear_box(v->properties);
         caption(v->properties, "strong", v->op == reader_sources ? "Recorded suppliers"
                                                                  : "Recorded changes");
@@ -1198,7 +1209,7 @@ static void show_matches(struct catalog_view *v, char **lines)
         property(item, "Attribute bytes", entry[8]);
         if (!strcmp(entry[0], "eligible")) {
             GtkWidget *use = action(item, "Use this metadata", "border", G_CALLBACK(draft_preference), v);
-            char *choice[] = {v->item, entry[1], raw[3], NULL};
+            char *choice[] = {v->subject, entry[1], raw[3], NULL};
             g_object_set_data_full(G_OBJECT(use), "preference", g_strdupv(choice),
                                    (GDestroyNotify)g_strfreev);
         } else {
@@ -1215,7 +1226,7 @@ static void show_project_rows(struct catalog_view *v, char **lines)
         return;
     }
     GtkWidget *box = v->table;
-    if (v->op == reader_sources) {
+    if (!v->offset && v->op == reader_sources) {
         clear_box(v->properties);
         caption(v->properties, "strong", "Reading these totals");
         caption(v->properties, "sub", "Selected counts preferred placements in the saved plan.");
@@ -1223,7 +1234,7 @@ static void show_project_rows(struct catalog_view *v, char **lines)
                 "recorded origins. Sole counts bytes recorded on only one source.");
         caption(v->properties, "gold", "These totals cannot establish current availability "
                 "or eligibility to supply a copy.");
-    } else if (v->op == reader_decisions) {
+    } else if (!v->offset && v->op == reader_decisions) {
         clear_box(v->properties);
         caption(v->properties, "sub", "Path decisions belong to one source. Content labels "
                 "refer to a SHA-512 and byte count.");
@@ -1310,20 +1321,22 @@ static void retry_issues(GtkWidget *button, gpointer data)
 static void issue_page(struct catalog_view *v, char **lines, guint64 count)
 {
     GtkWidget *box = v->table;
-    clear_box(v->properties);
+    if (!v->offset)
+        clear_box(v->properties);
     if (!count) {
         caption(box, "sub", "No unverified files or incomplete metadata recorded.");
         return;
     }
-    caption(v->properties, "sub", "Select a path to inspect the recorded details. A metadata "
-                                   "issue alone does not invalidate a verified SHA-512.");
-    if (v->can_refresh) {
+    if (!v->offset)
+        caption(v->properties, "sub", "Select a path to inspect the recorded details. A metadata "
+                                       "issue alone does not invalidate a verified SHA-512.");
+    if (!v->offset && v->can_refresh) {
         action(box, "Prepare retry by refresh", "border", G_CALLBACK(retry_issues), v);
         caption(box, "sub", "Recheck the source after closing writers or restoring access. "
                             "A refresh visits the full saved scope.");
         if (!v->can_reuse)
             caption(box, "sub", "Without volume evidence, retry requires a full rehash.");
-    } else {
+    } else if (!v->offset) {
         caption(box, "sub", "Refresh on the original platform. This catalog has no Windows root evidence.");
     }
     for (guint i = 1; lines[i]; ++i) {
@@ -1355,26 +1368,23 @@ static void comparison_page(struct catalog_view *v, char **lines)
     if (!h || strcmp(h[0], "page"))
         return;
     GtkWidget *box = v->table;
-    guint64 count = g_ascii_strtoull(h[1], NULL, 10);
-    caption(box, "strong", v->compared_live ? "Live comparison" : "Recorded comparison");
-    GtkWidget *nav = row(box, 6);
-    GtkWidget *toggle = reader_button(v, nav, v->all_placements ? "Only issues" : "All placements",
-                                      v->op, NULL);
-    g_object_set_data(G_OBJECT(toggle), "toggle", GINT_TO_POINTER(1));
-    stretch(caption(nav, "sub", "%s results    /    Page %" G_GUINT64_FORMAT, h[1],
-                    v->offset / 100 + 1));
-    if (v->offset)
-        page_button(v, nav, v->compared_live ? "Recheck previous" : "Previous",
-                    v->offset - MIN(v->offset, 100));
-    if (v->offset < count && count - v->offset > 100)
-        page_button(v, nav, v->compared_live ? "Recheck next" : "Next", v->offset + 100);
-    if (v->compared_live)
-        caption(box, "sub", "Each page or filter change repeats the live check.");
+    if (!v->offset) {
+        caption(box, "strong", v->compared_live ? "Live comparison" : "Recorded comparison");
+        GtkWidget *nav = row(box, 6);
+        GtkWidget *toggle = reader_button(v, nav, v->all_placements ? "Only issues" : "All placements",
+                                          v->op, NULL);
+        g_object_set_data(G_OBJECT(toggle), "toggle", GINT_TO_POINTER(1));
+        stretch(caption(nav, "sub", "%s results", h[1]));
+        if (v->compared_live)
+            caption(box, "sub", "Scrolling uses this check. Changing the filter repeats the live check.");
+    }
     for (guint i = 1; lines[i]; ++i) {
         g_auto(GStrv) part = fields(lines[i], 2);
         if (!part)
             continue;
         guint width = g_strv_length(part);
+        if (v->offset && strcmp(part[0], "entry"))
+            continue;
         if (!strcmp(part[0], "publication")) {
             replace(&v->project_publication, part[1]);
         } else if (!strcmp(part[0], "evidence")) {
@@ -1410,19 +1420,71 @@ static void comparison_page(struct catalog_view *v, char **lines)
             }
         }
     }
+    if (!v->compared_live)
+        more_rows(v, g_ascii_strtoull(h[1], NULL, 10));
+}
+
+/* One live comparison is a single observation. Keep its original response
+ * on the marker and split only the next visible block in place. */
+struct live_results {
+    char *text, *header, *next;
+};
+
+static void free_live_results(gpointer data)
+{
+    struct live_results *results = data;
+    g_free(results->text);
+    g_free(results);
+}
+
+static void show_live_results(GtkWidget *marker, gpointer data)
+{
+    struct catalog_view *v = data;
+    struct live_results *results = g_object_steal_data(G_OBJECT(marker), "live-results");
+    g_autoptr(GPtrArray) lines = g_ptr_array_new();
+    if (results->header) {
+        g_ptr_array_add(lines, results->header);
+        v->offset += 100;
+    }
+    for (guint entries = 0; *results->next && entries < 100;) {
+        char *line = results->next;
+        char *end = strchr(line, '\n');
+        if (end) {
+            *end = 0;
+            if (end != line && end[-1] == '\r')
+                end[-1] = 0;
+        }
+        results->next = end ? end + 1 : line + strlen(line);
+        entries += g_str_has_prefix(line, "entry\t");
+        g_ptr_array_add(lines, line);
+    }
+    g_ptr_array_add(lines, NULL);
+    results->header = lines->pdata[0];
+    comparison_page(v, (char **)lines->pdata);
+    if (*results->next) {
+        cc_scroll_more(v->table, G_CALLBACK(show_live_results), v);
+        GtkWidget *more = gtk_widget_get_last_child(v->table);
+        g_object_set_data_full(G_OBJECT(more), "live-results", results, free_live_results);
+    } else {
+        free_live_results(results);
+    }
 }
 
 static void show_page(struct catalog_view *v, char **lines)
 {
-    g_clear_pointer(&v->project_publication, g_free);
     GtkWidget *box = v->table;
-    clear_box(box);
+    if (!v->offset) {
+        g_clear_pointer(&v->project_publication, g_free);
+        clear_box(box);
+    }
     g_auto(GStrv) h = lines[0] ? fields(lines[0], 3) : NULL;
     if (!h || strcmp(h[0], "page"))
         return;
     guint64 count = g_ascii_strtoull(h[1], NULL, 10);
     gboolean locations = v->op == reader_locations;
     gboolean filtered = v->op == reader_find || v->op == reader_repeats;
+    if (v->offset)
+        goto append;
     if (filtered) {
         clear_box(v->properties);
         caption(box, "strong", "%s", v->op == reader_find ? v->pattern : "Repeated files");
@@ -1461,26 +1523,25 @@ static void show_page(struct catalog_view *v, char **lines)
         reader_button(v, nav, "Up", reader_list, slash ? parent : ".");
         if (v->ledger && count) {
             reader_button(v, box, "Check folder bytes", reader_payloads, v->directory);
-            payload_hint(box, "Includes all pages and subfolders. Choose the archive root "
+            payload_hint(box, "Includes every entry and subfolder. Choose the archive root "
                               "under Optional live check.");
         }
     }
-    stretch(caption(nav, "sub", "%s entries    /    Page %" G_GUINT64_FORMAT, h[1],
-                    v->offset / 100 + 1));
-    if (v->offset)
-        page_button(v, nav, "Previous", v->offset - MIN(v->offset, 100));
-    if (v->offset < count && count - v->offset > 100)
-        page_button(v, nav, "Next", v->offset + 100);
+    stretch(caption(nav, "sub", "%s entries", h[1]));
+append:
     if (v->op == reader_matches) {
         show_matches(v, lines);
+        more_rows(v, count);
         return;
     }
     if (v->op == reader_issues) {
         issue_page(v, lines, count);
+        more_rows(v, count);
         return;
     }
     if ((v->project || v->ledger) && v->op != reader_list && !filtered) {
         show_project_rows(v, lines);
+        more_rows(v, count);
         return;
     }
     for (guint i = 1; lines[i]; ++i) {
@@ -1517,6 +1578,7 @@ static void show_page(struct catalog_view *v, char **lines)
                         atoi(entry[3]) ? "Hashed" : "Unverified");
         }
     }
+    more_rows(v, count);
 }
 
 static void show_scope(struct catalog_view *v, char **lines);
@@ -1655,6 +1717,13 @@ static void reader_complete(GObject *source, GAsyncResult *result, gpointer data
         g_signal_emit_by_name(v->open, "clicked");
         return;
     }
+    if (v->op == reader_reverify) {
+        struct live_results *results = g_new0(struct live_results, 1);
+        results->next = results->text = g_steal_pointer(&response);
+        g_object_set_data_full(G_OBJECT(v->table), "live-results", results, free_live_results);
+        show_live_results(v->table, v);
+        return;
+    }
     g_auto(GStrv) lines = g_strsplit(response, "\n", -1);
     for (guint i = 0; lines[i]; ++i) {
         size_t n = strlen(lines[i]);
@@ -1670,7 +1739,7 @@ static void reader_complete(GObject *source, GAsyncResult *result, gpointer data
         cc_win_compare_result(v->comparison, lines);
         return;
     }
-    if (v->op == reader_reconcile || v->op == reader_reverify) {
+    if (v->op == reader_reconcile) {
         comparison_page(v, lines);
         return;
     }
@@ -1759,6 +1828,16 @@ static void scan_line(GObject *source, GAsyncResult *result, gpointer data)
 
 static void launch_reader(struct catalog_view *v, const char *const *args, enum reader_op op)
 {
+    /* A read-only chart continuation may be superseded by navigation.
+     * reader_complete ignores replies whose process is no longer current. */
+    if (v->child) {
+        if (!g_object_get_data(G_OBJECT(v->child), "usage-continuation"))
+            return;
+        g_subprocess_force_exit(v->child);
+        g_clear_object(&v->child);
+    }
+    gboolean extend = op == reader_compare && !strcmp(args[1], "disk-usage") &&
+                      strcmp(args[!strcmp(args[2], "--plan") ? 7 : 4], "-");
     v->op = op;
     v->stopped = FALSE;
     g_autoptr(GError) error = NULL;
@@ -1767,13 +1846,19 @@ static void launch_reader(struct catalog_view *v, const char *const *args, enum 
                                          (op == reader_scan ? G_SUBPROCESS_FLAGS_STDERR_MERGE
                                                             : G_SUBPROCESS_FLAGS_STDERR_PIPE), &error);
     if (!v->child) {
+        if (op == reader_compare)
+            cc_win_compare_result(v->comparison, NULL);
         gtk_label_set_text(GTK_LABEL(v->status),
                            error ? error->message : "Cannot locate the CCurate reader.");
         return;
     }
     gtk_widget_set_sensitive(v->cancel, TRUE);
-    gtk_widget_grab_focus(v->cancel);
-    gtk_widget_set_sensitive(v->body, FALSE);
+    if (extend) {
+        g_object_set_data(G_OBJECT(v->child), "usage-continuation", GINT_TO_POINTER(1));
+    } else {
+        gtk_widget_grab_focus(v->cancel);
+        gtk_widget_set_sensitive(v->body, FALSE);
+    }
     gtk_spinner_start(GTK_SPINNER(v->spinner));
     gtk_label_set_text(GTK_LABEL(v->status),
                        op == reader_relocate_review ? "Verifying the recorded and new locations…"
@@ -1799,8 +1884,10 @@ static void launch_reader(struct catalog_view *v, const char *const *args, enum 
 
 static void read_catalog(struct catalog_view *v, enum reader_op op, const char *folder)
 {
+    if (!v->offset && (op == reader_locations || op == reader_matches))
+        replace(&v->subject, v->item);
     if (op == reader_matches) {
-        if (!active_base(v) || !v->item)
+        if (!active_base(v) || !v->subject)
             return;
         g_autoptr(GPtrArray) request = g_ptr_array_new();
         g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, v->offset);
@@ -1808,7 +1895,7 @@ static void read_catalog(struct catalog_view *v, enum reader_op op, const char *
         g_ptr_array_add(request, "draft-origins");
         g_ptr_array_add(request, v->base_file);
         g_ptr_array_add(request, v->base_token);
-        g_ptr_array_add(request, v->item);
+        g_ptr_array_add(request, v->subject);
         g_ptr_array_add(request, start);
         g_ptr_array_add(request, "100");
         for (guint i = 0; i < v->draft_sources->len; ++i) {
@@ -1842,8 +1929,10 @@ static void read_catalog(struct catalog_view *v, enum reader_op op, const char *
         const char *project = gtk_editable_get_text(GTK_EDITABLE(v->approved_project));
         const char *live_root = gtk_editable_get_text(GTK_EDITABLE(v->archive_root));
         v->compared_live = op == reader_reverify;
-        clear_box(v->table);
-        clear_box(v->properties);
+        if (!v->offset) {
+            clear_box(v->table);
+            clear_box(v->properties);
+        }
         if (!g_path_is_absolute(project) || (v->compared_live && !g_path_is_absolute(live_root))) {
             gtk_label_set_text(GTK_LABEL(v->status), v->compared_live
                     ? "Choose an approved project and an absolute live archive root."
@@ -1864,8 +1953,12 @@ static void read_catalog(struct catalog_view *v, enum reader_op op, const char *
         if (v->all_placements)
             args[i++] = "--all";
         g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, v->offset);
-        args[i++] = start;
-        args[i++] = "100";
+        if (v->compared_live) {
+            args[i++] = "--stream";
+        } else {
+            args[i++] = start;
+            args[i++] = "100";
+        }
         launch_reader(v, args, op);
         return;
     }
@@ -1899,7 +1992,7 @@ static void read_catalog(struct catalog_view *v, enum reader_op op, const char *
     args[i++] = v->file;
     g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, v->offset);
     if (op == reader_list || op == reader_locations || op == reader_show)
-        args[i++] = op == reader_list ? v->directory : v->item;
+        args[i++] = op == reader_list ? v->directory : op == reader_locations ? v->subject : v->item;
     if (op == reader_find)
         args[i++] = v->pattern;
     gboolean paged = op != reader_info && op != reader_show && op != reader_verify;
@@ -1907,9 +2000,9 @@ static void read_catalog(struct catalog_view *v, enum reader_op op, const char *
         args[i++] = offset;
         args[i++] = "100";
     }
-    if (paged)
+    if (paged && !v->offset)
         clear_box(v->table);
-    if (op == reader_list || op == reader_show)
+    if ((op == reader_list && !v->offset) || op == reader_show)
         clear_box(v->properties);
     launch_reader(v, args, op);
 }
@@ -2039,18 +2132,16 @@ static void expand_scope(GtkWidget *button, gpointer data)
     }
     const char *path = g_object_get_data(G_OBJECT(v->branch), "relative");
     const char *args[] = {v->reader, "scope", base, path ? path : ".", offset ? offset : "0", NULL};
-    v->more = offset ? button : NULL;
-    g_object_set_data(G_OBJECT(v->branch), "trigger", button);
+    v->extending_scope = offset != NULL;
+    if (!offset)
+        g_object_set_data(G_OBJECT(v->branch), "trigger", button);
     launch_reader(v, args, reader_scope);
 }
 
 static void show_scope(struct catalog_view *v, char **lines)
 {
     const char *base = g_object_get_data(G_OBJECT(v->branch), "relative");
-    if (v->more) {
-        gtk_box_remove(GTK_BOX(v->branch), v->more);
-        v->more = NULL;
-    } else {
+    if (!v->extending_scope) {
         GtkButton *button = g_object_get_data(G_OBJECT(v->branch), "trigger");
         gtk_button_set_label(button, "Collapse");
     }
@@ -2060,7 +2151,8 @@ static void show_scope(struct catalog_view *v, char **lines)
             continue;
         }
         if (!strcmp(entry[0], "next")) {
-            GtkWidget *more = action(v->branch, "Show more", "link", G_CALLBACK(expand_scope), v);
+            cc_scroll_more(v->branch, G_CALLBACK(expand_scope), v);
+            GtkWidget *more = gtk_widget_get_last_child(v->branch);
             g_object_set_data(G_OBJECT(more), "branch", v->branch);
             g_object_set_data_full(G_OBJECT(more), "offset", g_strdup(entry[1]), g_free);
             continue;

@@ -61,7 +61,8 @@ static const char *const help[] = {
     "  For contribution use second, new-names and new-paths in addition to shared and exclusive.\n"
     "  matches [--except COUNT UUID:PATH ...] SCOPE replays a marked result.\n",
     "ccurate scope PROJECT --statistics verify UUID PATH\n",
-    "ccurate scope PROJECT --statistics ledger|audit-file UUID PATH TARGET [--bound]\n",
+    "ccurate scope PROJECT --statistics ledger UUID PATH TARGET [OFFSET] [--bound]\n",
+    "ccurate scope PROJECT --statistics audit-file UUID PATH TARGET [--bound]\n",
     "ccurate scope PROJECT --statistics archive TARGET OFFSET\n",
     "ccurate scope PROJECT --analysis similarity|quality [--kind image|video|pdf] [--checks LIST | --samples 1|3|5|9] UUID PATH "
     "[UUID PATH ...]\n",

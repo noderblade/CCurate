@@ -100,7 +100,7 @@ This mode reads all recorded, completed outputs and checks their bytes, selected
 
 A metadata discrepancy preserves evidence of successfully checked bytes. A damaged or missing copy remains a recorded key, so it does not inflate **new-content**. Its detail row identifies the affected output and original name. Live failures appear before catalog differences. An incomplete read of the archive itself, cancellation or a changed ledger invalidates the comparison. A completed comparison returns zero even if it reports differences.
 
-The CLI checks every completed output on each explicit live invocation, including a totals-only request. The desktop retains ten pages of differences from one check. Moving beyond those pages requires an explicit recheck and may reflect a changed archive.
+The CLI checks every completed output on each explicit live invocation, including a totals-only request. The desktop retains the complete list of differences from one check. Scroll through this snapshot without reading payloads again. Start a new check to observe later changes.
 
 ## Inspecting a job after restart
 
@@ -142,7 +142,7 @@ New explicit directories stay private while descendants are waiting. On supporte
 
 During plan validation, choose local ownership for newly approved outputs when the original account is unavailable. The CLI equivalent is `ccurate approve PROJECT --local-owner`. The selection uses the copying account and the group assigned by the destination. Original numeric owners remain available in the ledger. An already frozen decision retains its policy. Re-approving a saved project cannot silently change earlier outputs.
 
-Use **Issues from this check** to page through 50 findings at a time, filter by path or reason, or save the complete TSV to a new file outside source and archive trees. Filtering searches the entire result and starts at page one. Search for controls and non-UTF-8 bytes using the displayed escapes such as `\x09` or `\xFF`. Export includes every issue from that check, independent of filters. A plan edit makes old review controls obsolete. Check the revised plan again. The desktop keeps the stream privately for the lifetime of the result.
+Use **Issues from this check** to scroll through findings, filter by path or reason, or save the complete TSV to a new file outside source and archive trees. Filtering searches the entire result and starts at the first match. Search for controls and non-UTF-8 bytes using the displayed escapes such as `\x09` or `\xFF`. Export includes every issue from that check, independent of filters. A plan edit makes old review controls obsolete. Check the revised plan again. The desktop keeps the stream privately for the lifetime of the result.
 
 ~~~sh
 ccurate validate PROJECT --issues
@@ -221,7 +221,7 @@ ccurate restore --available-only --local-owner TARGET SOURCE_UUID NEW_ROOT Camer
 
 All three switches are optional. A changed set of eligible paths invalidates the review even when the number of eligible files stays the same. A destination without a strong root identity requires the desktop's open-directory review for these switches. Copying rechecks the selection and archive. An interruption after publication may leave files in place.
 
-Expand **Review restore paths and metadata** to inspect every mapping from the archive to the working folder, including originals whose content is filed elsewhere. Pages contain up to 25 paths. Moving between pages reads a private temporary file and does not start another check. Each path includes logical bytes, mode, owner and group IDs, modification time, archive availability, name conflicts and metadata support. A blocked review can still show the full list. A failed read of the list invalidates confirmation.
+Expand **Review restore paths and metadata** to inspect every mapping from the archive to the working folder, including originals whose content is filed elsewhere. Scrolling reads the checked paths from a private temporary file without starting another check. Each path includes logical bytes, mode, owner and group IDs, modification time, archive availability, name conflicts and metadata support. A blocked review can still show the full list. A failed read of the list invalidates confirmation.
 
 The equivalent CLI command `restore-preview` adds a tab-separated `restore-path` row for each selected original. Fields after the tag are kind, escaped original path, escaped archive path, bytes, octal mode, numeric UID, numeric GID, Unix modification time in nanoseconds, archive availability, destination status and metadata status. Require the final `restore-summary` and check the exit code. The program can report paths before discovering a blocker. Neither review command restores any files.
 
@@ -286,7 +286,7 @@ Use the publication value from **archive-info** with **ccurate-reader --publicat
 
 ## Compare live file bytes in the portable reader
 
-Open a portable index, enter an absolute path under **Optional live check** and select **Check all file bytes**. Inside a recorded folder, select **Check folder bytes** for its entire subtree, including files beyond the visible page. This excludes siblings with a similar name. For one file, open its recorded placement and select **Check this file's bytes**. The first failing name links back to its ledger details. **Cancel** stops the read. A changed root clears the displayed results.
+Open a portable index, enter an absolute path under **Optional live check** and select **Check all file bytes**. Inside a recorded folder, select **Check folder bytes** for its entire subtree, including files outside the visible rows. This excludes siblings with a similar name. For one file, open its recorded placement and select **Check this file's bytes**. The first failing name links back to its ledger details. **Cancel** stops the read. A changed root clears the displayed results.
 
 ~~~powershell
 ccurate-reader archive-payload offline.ccr 'Pictures/100%25.jpg' E:\Archive
@@ -302,7 +302,7 @@ Results identify the archive, selected root, matched and failed counts, and firs
 
 ## Browse, export and reactivate a portable index
 
-In **Archive → Original names and portable index**, choose **Browse original names**. The first page lists source identifiers and recorded labels. Open a source and its folders to see which physical path holds each original. A date beside an entry is the copy completion time. A detached index can be browsed with all drives disconnected. On an active archive, choose **Select for restore** beside a source, folder or file. The restore form keeps the exact source identity and original bytes. An escaped path is read-only until cleared. Choose a separate folder and review the restore before writing.
+In **Archive → Original names and portable index**, choose **Browse original names**. The top level lists source identifiers and recorded labels. Scroll to load more names. Open a source and its folders to see which physical path holds each original. A date beside an entry is the copy completion time. A detached index can be browsed with all drives disconnected. On an active archive, choose **Select for restore** beside a source, folder or file. The restore form keeps the exact source identity and original bytes. An escaped path is read-only until cleared. Choose a separate folder and review the restore before writing.
 
 ~~~sh
 ccurate archive-names TARGET_OR_INDEX
@@ -313,7 +313,7 @@ ccurate archive-import OTHER_TARGET NEW_FILE
 ccurate archive-activate OTHER_TARGET
 ~~~
 
-Pass an empty folder string for the root of a source. **Verify this page** checks the visible files and explicitly mapped folders against the selected archive. It reads each distinct output once, even when several original names refer to it. Missing copies, incomplete publication, changed bytes, metadata mismatches and unstable reads appear next to the original names. Folders listed only as parents have no destination of their own. They and entries on other pages remain outside the check.
+Pass an empty folder string for the root of a source. Each **Verify names** button checks its labeled range of up to 100 names against the selected archive. Scrolling loads recorded mappings without starting a live check. It reads each distinct output once, even when several original names refer to it. Missing copies, incomplete publication, changed bytes, metadata mismatches and unstable reads appear next to the original names. Folders listed only as parents have no destination of their own. They and entries outside the selected range remain unchecked.
 
 For a CLI page check, pass the archive UUID from the previous page report and request 1 to 100 names. Each mapped file or directory row includes its output path and appends the live result after the copy completion time. A directory with several recorded placements has one row for each destination. The final page row adds the number of distinct outputs checked and the number needing attention. Exit 2 reports findings. A missing final page row means the check was incomplete. A detached ledger has no payload root. An unchecked import stays inactive even when the visible files match. Only a separate full audit can activate it.
 

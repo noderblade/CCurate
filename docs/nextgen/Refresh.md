@@ -131,7 +131,7 @@ The same merge handles offline exclusions and donor corrections. The tests in `t
 
 ## Retry unresolved files
 
-Use **Scan and details** for the selected source. The catalog retains every unverified regular file across restarts. Retry a single unresolved file, a file with incomplete metadata, or the files on the current page. Each retry reads the selected files again and checks for stable content. A new lock or missing file replaces an earlier verified observation with an unresolved one, so an outdated digest cannot be offered as a verified copy. If identity is uncertain, the application can check a separate file for evidence of the original root. A missing path stays unresolved until a successful listing confirms its absence.
+Use **Scan and details** for the selected source. The catalog retains every unverified regular file across restarts. Retry a single unresolved file or a file with incomplete metadata. For a batch, select up to 64 files and choose **Retry selected**. The list loads more issues as you scroll. Earlier choices stay selected, and scrolling alone never selects or retries another file. Each retry reads the selected files again and checks for stable content. A new lock or missing file replaces an earlier verified observation with an unresolved one, so an outdated digest cannot be offered as a verified copy. If identity is uncertain, the application can check a separate file for evidence of the original root. A missing path stays unresolved until a successful listing confirms its absence.
 
 ```sh
 ccurate unverified PROJECT SOURCE_UUID 0

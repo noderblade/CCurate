@@ -28,7 +28,7 @@ Choose **File** or **CCurate** in the top bar. Both focus the same File tab, kee
 
 ## Review activity
 
-The **Attention** menu in the status bar lists missing or changed catalogs, conflicting mounts, scopes awaiting a scan, unverified files and incomplete metadata. The last two figures count separate issues that can affect the same path. Open a row to inspect paths and reasons in **Scan**. **Jobs** also links to the affected source, including when a removed exclusion requires a new scan.
+The **Attention** menu in the status bar lists missing or changed catalogs, conflicting mounts, scopes awaiting a scan, unverified files and incomplete metadata. The last two figures count separate issues that can affect the same path. Open a row to inspect paths and reasons in **Scan**. With the source connected, you can retry an eligible file individually or check up to 64 files and choose **Retry selected**. The checks stay in place as you scroll. **Jobs** also links to the affected source, including when a removed exclusion requires a new scan.
 
 Press **Ctrl+L** to open Activity. Scrolling down pauses the visible records. Filtering or refreshing Jobs preserves that snapshot while new messages continue to reach the log. Press **Ctrl+Shift+End** to follow the latest messages. If the private log becomes unavailable, a warning appears even while paused. Check the indicated directory and disk space, then reopen the project to resume saving new messages. Messages recorded only in memory will be lost on close.
 
@@ -41,7 +41,7 @@ For example, split a source folder to the right, navigate to a different directo
 | Action | Keyboard |
 | --- | --- |
 | Split the current view at a chosen edge | `Ctrl+Alt+Arrow` |
-| Focus the next or previous occupied group | `Ctrl+Alt+Page Down` or `Ctrl+Alt+Page Up` |
+| Focus the next or previous occupied group outside Preview, Details and Disk Usage | `Ctrl+Alt+Page Down` or `Ctrl+Alt+Page Up` |
 | Move the current tab to the next group | `Ctrl+M` |
 | Search installed monospace families and faces | Ctrl+Alt+F, then type to filter. Ctrl+U clears, F5 refreshes and arrows preview the choice. Enter or double-click to apply, Esc to cancel. |
 | Inspect project, catalog and planned payload sizes | `Ctrl+Alt+I` or Index in the status bar |
@@ -68,9 +68,19 @@ Drag dividers to resize panes. Drag a tab to another group's tab strip to move i
 
 Save with `Ctrl+Alt+S`. Reopening a project restores its split directions, divider positions, occupied tabs, active group, maximized view, locks and floating groups. If the window size changes between sessions, CCurate scales horizontal and vertical dividers to the available space. Explorer normally keeps its width. **Layout → Save as** also stores these arrangements as named layouts within the project.
 
-In **Project Explorer**, expand a source and then **Folders** to browse the offline catalog. Use the disclosure arrow to load child folders or click the folder name to open Files. Scrolling near the end of a branch loads more folders automatically. In Files, Find and the virtual output tree, scroll past either end with a wheel or touchpad to change batches. The page controls remain available for direct navigation. Right-click a source heading or press **Shift+F10** there to open Files, Disk Usage, Scan or Details in the main group or in a new side tab. Source details show the catalog path, source UUID, mount identity and inventory without changing the catalog. A missing catalog keeps its identity and a link to Locate.
+In **Project Explorer**, expand a source and then **Folders** to browse the offline catalog. Use the disclosure arrow to load child folders or click the folder name to open Files. Scrolling near the end of a branch loads more folders automatically. Right-click a source heading or press **Shift+F10** there to open Files, Disk Usage, Scan or Details in the main group or in a new side tab. Source details show the catalog path, source UUID, mount identity and inventory without changing the catalog. A missing catalog keeps its identity and a link to Locate.
 
 Use **Project** to save notes with the project or switch directly to a different project. The switch saves your current layout first. A remembered destination only fills in the path. Review it again before copying.
+
+## Scroll results and mark files
+
+In **Files**, **Find** and the **virtual output tree**, scroll with the wheel, touchpad or scrollbar. More rows load automatically. In Find, the applied search and sort order cover the full result set. Scrolling keeps the same query, scope and marks.
+
+In Files and Find, use **Up** and **Down** to move focus by one row or **Page Up** and **Page Down** to move it by one screen. **Home** and **End** reach the first and last results. Use **Ctrl+Page Up** or **Ctrl+Page Down** to scroll one screen without moving focus.
+
+- Press **Space** to toggle the focused row’s mark. **Insert** also advances to the next row when possible.
+- **Selection → Mark visible rows** includes partly visible rows. **Invert visible rows** (`*`) toggles marks in that same area. Both leave offscreen marks alone.
+- **Mark all matching results** includes every match for the current filter, even those you have yet to scroll to. **Clear marks** removes all marks in the active tab, including hidden ones.
 
 ## Appearance
 
@@ -79,7 +89,7 @@ Use **Project** to save notes with the project or switch directly to a different
 Click **Appearance** or press `Ctrl+,` to open a settings tab. Opening it again returns to the same tab. Changes preview across the workspace. **Apply** or `Ctrl+Enter` accepts them. **Cancel**, Escape or closing the tab discards them. Saving the workspace during a preview keeps the last accepted settings.
 
 - **Colors and layout** offers fourteen themes. Use the theme's accent or choose Blue, Deep red, Teal or Amber. Adjust **Divider width** from 8 to 20 pixels (default 12). Turn on stronger panel borders, alternating file rows or compact spacing independently. The sample rows show how the colors work together.
-- **Text and fonts** offers text scale and a searchable typeface picker. It starts with the built-in choices and the active family. Use **Browse fonts**, press `F5` or type in the filter to load installed monospace styles in the background. **Previous** and **Next** page through 24 results at a time. `Ctrl+U` clears the filter. Arrow keys preview a face. Double-clicking a face applies the entire preview.
+- **Text and fonts** offers text scale and a searchable typeface picker. It starts with the built-in choices and the active family. Use **Browse fonts**, press `F5` or type in the filter to load installed monospace styles in the background. Scroll through matching faces without changing the preview. `Ctrl+U` clears the filter. Arrow keys preview a face. Double-clicking a face applies the entire preview.
 
 The **Shortcuts** list expands and contracts with the window. Use **Toolbar** to arrange commands, **Shortcuts** to [remap the keyboard](Actions.md#customize-keyboard-shortcuts) and **Theme editor** to [create a palette](Themes.md). **Import & export** transfers the complete preview, including keyboard and toolbar settings, in a separate file.
 
@@ -117,11 +127,13 @@ Use **+** to pin a command and the up and down arrows to move it. **−** return
 
 Open **Decisions** for the project, choose **Whole project** or a source and optionally enter a relative folder. **Calculate coverage** compares that scope with the plan. To check completed copies, select **Verify archive** and choose the archive root before calculating. This explicitly reads the matching files. The archive result describes the time of the check. Open a nonzero count to inspect paths or recalculate to update the evidence. Missing catalogs and unresolved observations can leave coverage unknown.
 
+In the archive view, **Compare archive** uses recorded observations and works offline with a detached ledger. **Compare with live check** reads the active archive’s outputs and checks them against saved catalogs. The source disks can stay offline. A file can pass the byte check and still have metadata differences. Missing catalogs or unverified source files can leave archive-only counts unknown. Scroll through **Differences** to inspect the same report. Run the comparison again to refresh it.
+
 **Capacity Planner** accepts GB, TB, GiB and TiB. The archive and other allowances stay in GB for decimal drive sizes and GiB for binary drive sizes. The free-space reserve is a percentage.
 
 ## Review one file at a time
 
-Enable **Selection → Advance after adding** in a Files tab. A successful single addition selects the next row in this folder, including across page boundaries. The Unsecured only filter keeps newly planned rows visible. A collision, unchanged plan or marked batch leaves the cursor in place.
+Enable **Selection → Advance after adding** in a Files tab. A successful single addition selects the next row in this folder, scrolling it into view if needed. The Unsecured only filter keeps newly planned rows visible. A collision, unchanged plan or marked batch leaves the cursor in place.
 
 Use **Undo** in Virtual output immediately after adding to return the same live Files tab to the previous folder, filter and selected path. The advance setting and Unsecured only filter are saved per view. This shortcut to the last review position lasts for the current session.
 
@@ -129,7 +141,7 @@ Use **Undo** in Virtual output immediately after adding to return the same live 
 
 In **Files**, press **Ctrl+F** or choose **Selection → Unsecured only**. Rejected paths and their descendants disappear. The view keeps regular files, unresolved rows and empty directories, along with folders needed to reach them. Planning an output does not secure an original.
 
-To check actual copies, open **Selection**, choose the bound archive root and press **Verify destination before filtering**. The tab reads matching outputs again on each page. The source disks can stay offline. A file or empty folder disappears only when the archive records a completed placement for its current original and the destination passes the metadata and content checks. An unavailable archive, a changed record or an unsuccessful check leaves the affected entries visible. The check applies at page load. Refresh to check again. Choose **Stop checking destination** to keep the filter without reading the archive. Closing the tab ends live checks.
+To check actual copies, open **Selection**, choose the bound archive root and press **Verify destination before filtering**. While checking is enabled, loading more rows as you scroll can reread matching outputs. The source disks can stay offline. A file or empty folder disappears only when the archive records a completed placement for its current original and the destination passes the metadata and content checks. An unavailable archive, a changed record or an unsuccessful check leaves the affected entries visible. Each result reflects the time of its check. Refresh to check again. Choose **Stop checking destination** to keep the filter without reading the archive. Closing the tab ends live checks.
 
 **Mark all matching results** and the selection's **Report** use the filtered rows. A whole selection requires another review when destination evidence changes. Folder Statistics, Disk Usage and chart exports follow the same point-in-time selection. They show **Unsecured at Files check** and leave project totals alone. Pin a view to keep that selection when Files is refreshed. Switching to all entries or navigating above the checked folder removes the destination filter. A changed project or catalog requires a fresh check. Saved layouts retain the rejection filter only. Live check results stay in memory and never authorize a copy.
 
@@ -163,7 +175,7 @@ The one-step undo is local to this open workspace. A project status reload, swit
 
 ## Navigate large projects
 
-In Files, press **Ctrl+G** or choose **Path**, enter a folder relative to the source root and press **Enter**. An empty field returns to the root. The catalog lookup works offline. A file name or unknown folder stays editable and leaves the current page and history intact. Change the text or press **Esc** to cancel the lookup.
+In Files, press **Ctrl+G** or choose **Path**, enter a folder relative to the source root and press **Enter**. An empty field returns to the root. The catalog lookup works offline. A file name or unknown folder stays editable and leaves the current folder, scroll position and history intact. Change the text or press **Esc** to cancel the lookup.
 
 Reopening a saved workspace restores the state of inactive Files, Overview, Disk Usage and Compare tabs without issuing their initial folder and chart queries. Selecting one starts its query against the current catalog publications. Each [Compare](Statistics.md) tab restores its checked sources, selected pair, graph focus, minimum overlap and matrix position independently, including while the drives are offline. A new combined chart opens at one level in projects with at least one million files. Open a source or increase the depth to rank the folders below it. A saved depth wins over this initial setting.
 
@@ -171,17 +183,17 @@ Reopening a saved workspace restores the state of inactive Files, Overview, Disk
 
 In Files or Find, hover over a **Status** cell to explain the row. Click it, choose **Legend** or run the **legend** command to see all status symbols and their meanings. The same key appears in **F1** help. A verified file has a recorded read in the catalog. Check the archive separately to confirm the copy.
 
-The **Sources** column in Files and Find shows the count and up to three Explorer labels. Hover over the count for the first twelve source names and connection states. Details lists the remaining paths in pages. The labels follow the current project order and carry no identity outside it.
+The **Sources** column in Files and Find shows the count and up to three Explorer labels. Hover over the count for the first twelve source names and connection states. Scroll through **Known locations** in Details for all recorded paths. The labels follow the current project order and carry no identity outside it.
 
 In **Files** and **Find**, hover over a repeated file name to see a sample of up to six paths across available project catalogs. This lookup runs on demand and reads the catalogs only. It leaves the selection, destination and current tab alone. The total shown in the tooltip is project-wide, even when the row belongs to a comparison of selected sources.
 
-At 150% zoom and above, the hover panel is limited to three lines so it fits the workspace. A repeated name shows an alternate source and path when the lookup completes. Choose a file for the full, paginated list of known locations. Select a path there to pin its indexed metadata. In a split workspace, pins stay on their selected originals and an unpinned Preview follows the current selection. Press **F3** on a file to explicitly bring up a following view. For an eligible original outside the plan, edit the suggested output name before choosing **Add this original to plan**.
+At 150% zoom and above, the hover panel is limited to three lines so it fits the workspace. A repeated name shows an alternate source and path when the lookup completes. Choose a file to inspect all known locations. Sorting this list returns it to the top and leaves the parent list in its current order. Select a path there to pin its indexed metadata. In a split workspace, pins stay on their selected originals and an unpinned Preview follows the current selection. Press **F3** on a file to explicitly bring up a following view. For an eligible original outside the plan, edit the suggested output name before choosing **Add this original to plan**.
 
 In Preview and Details, **Open original** or **Ctrl+Enter** hands the live file to its default application, which may edit it. Hover over the button to see the absolute path before opening it. For an offline source, use **Locate source** to review the mount first.
 
 Preview and Details distinguish the indexed original, its planned output, the chosen original for metadata and an eligible potential byte supplier. Expand **Archive copy**. **Read archive history** shows the recorded output and actual supplier, including when a different original provided the bytes. This check also works with a detached ledger. **Check archive copy** reads the connected output and verifies the digest, length and recorded metadata. When the project is bound, the archive UUID must match before reading the file. Changing the path or selection removes the result.
 
-Expand **Indexed metadata** to copy the recorded digest or inspect the original times and ownership. On a connected source, **Show hex** displays up to 256 bytes of the live file. The arrows move by 256 bytes. For a direct jump, type a decimal byte offset or a hexadecimal offset such as `0x1000` and press Enter. **Ctrl+X** switches views outside editable fields. The byte view reports differences in size or timestamps, but reading a range cannot confirm the full digest. A missing source leaves the indexed details available.
+Expand **Indexed metadata** to copy the recorded digest or inspect the original times and ownership. On a connected source, **Show hex** reads the live file in 256-byte ranges in the background as you scroll. For a direct jump, type a decimal byte offset or a hexadecimal offset such as `0x1000` and press Enter. **Ctrl+X** switches views outside editable fields. The byte view reports differences in size or timestamps, but reading a range cannot confirm the full digest. A missing source leaves the indexed details available.
 
 ```sh
 ccurate locations PROJECT UUID RELATIVE_PATH 0 100 --details
@@ -212,13 +224,13 @@ Use **F2** to find actions by name, shortcut or effect. A disabled action explai
 3. Select a group to review its matching paths. **Back to groups** retains the expression. An empty query measures all files under the selected folder.
 4. **Potential plan growth** counts distinct verified nonempty content missing from the plan. **Repeated bytes** excludes unverified lengths. A single content group can appear in several buckets. Read the overall totals for the union.
 
-In Files, Right opens the focused folder and Left returns to its parent. Alt+Left and Alt+Right pan the file table. Use Alt+Shift+Left and Alt+Shift+Right for folder history. In Preview and Details, arrows pan the view, Page Up and Page Down move by a viewport, Home and End reach the limits and Esc returns to the owning tab. The same scrolling keys work on the focused activity log.
+In Files, Right opens the focused folder and Left returns to its parent. Alt+Left and Alt+Right pan the file table. Use Alt+Shift+Left and Alt+Shift+Right for folder history. In Preview and Details, arrows pan the view, Page Up and Page Down move by a viewport, Home and End reach the limits and Esc returns to the owning tab. The same scrolling keys work on the focused activity log. **Ctrl+Alt+Page Up** and **Ctrl+Alt+Page Down** scroll Preview or Details one screen. In Disk Usage, select a file and use those shortcuts to inspect its locations in a following Preview.
 
-In the folder tree, press **Ctrl+S** to choose an order and **Ctrl+Shift+S** to reverse the whole directory. **Ctrl+Alt+C** chooses columns and **Ctrl+Alt+W** fits visible rows without reading source files. **Ctrl+Alt+L** cycles split sizes and stacked mode. **Backspace** restores the parent page and **F3** opens the contributing context. A selected item can be off the current page after a sort.
+In the folder tree, press **Ctrl+S** to choose an order and **Ctrl+Shift+S** to reverse the whole directory. **Ctrl+Alt+C** chooses columns and **Ctrl+Alt+W** fits visible rows without reading source files. **Ctrl+Alt+L** cycles split sizes and stacked mode. **Backspace** returns to the parent folder and **F3** opens the contributing context. A selected item may be outside the visible rows after a sort. Use **Ctrl+Page Up** and **Ctrl+Page Down** to scroll the tree one screen at a time.
 
-Use **Right** or **Space** on a tree entry to expand its children. **Right** on an expanded entry focuses its first child. **Left** collapses the branch or returns to its parent. **Enter** opens the folder or shows a file's locations. **Ctrl+Enter** reveals the focused entry in Files or the virtual output. **Ctrl+D** focuses the chart details. **Tab** moves between a focused branch and its details. **Shift+Tab** leaves the pair in reverse focus order.
+Use **Right** or **Space** on a branch with an expander to show its children. Open the folder to scroll through all its entries. **Right** on an expanded entry focuses its first child. **Left** collapses the branch or returns to its parent. **Enter** opens the folder or shows a file's locations. **Ctrl+Enter** reveals the focused entry in Files or the virtual output. **Ctrl+D** focuses the chart details. **Tab** moves between a focused branch and its details. **Shift+Tab** leaves the pair in reverse focus order.
 
-The chart and tree show the share of the parent in the active measure, either bytes or file count. Hovering over a branch leaves the selected path intact. Click **Up**, press **Backspace**, or click the center of the rings to go up one level. **Alt+Left** returns to the preceding chart scope when a drill-down skipped intermediate levels.
+The chart and tree show the share of the parent in the active measure, either bytes or file count. The chart and scope totals remain fixed while you scroll the tree, groups or member list. Gray represents the share outside the labeled segments. Hovering over a branch leaves the selected path intact. Click **Up**, press **Backspace**, or click the center of the rings to go up one level. **Alt+Left** returns to the preceding chart scope when a drill-down skipped intermediate levels.
 
 ## Reviewing the scope of a new scan
 

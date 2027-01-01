@@ -1149,6 +1149,12 @@ void render(struct page *p)
     g_object_set_data(G_OBJECT(p->box), "deferred-view", NULL);
     struct desk *d = p->desk;
     stop_directory(p);
+    g_object_set_data(G_OBJECT(p->header), "rows-window", NULL);
+    if (p->type == usage) {
+        g_object_set_data(G_OBJECT(p->content), "usage-scroll", NULL);
+        g_object_set_data(G_OBJECT(p->content), "usage-canvas", NULL);
+        g_object_set_data(G_OBJECT(p->content), "usage-index", NULL);
+    }
     p->stop = p->job_label = p->activity_text = p->log_filter = NULL;
     clear_box(p->content);
     clear_box(p->header);
@@ -3678,7 +3684,7 @@ static GtkWidget *context_help(struct desk *d)
         shortcut_help(d, box, "sub", "Backspace    Parent   ·   {Ctrl+Home}    Root   ·   {F3}    Reveal");
         shortcut_help(d, box, "sub", "Space / Right    Expand   ·   Left    Collapse   ·   {Alt+Left}    Back");
         shortcut_help(d, box, "sub", "{Ctrl+D}    Details   ·   {Tab}    Tree or details   ·   {Ctrl+Enter}    Reveal");
-        shortcut_help(d, box, "sub", "{Ctrl+S}    Sort   ·   {Ctrl+Shift+S}    Reverse   ·   {Ctrl+PgUp} / {Ctrl+PgDn}    Page");
+        shortcut_help(d, box, "sub", "{Ctrl+S}    Sort   ·   {Ctrl+Shift+S}    Reverse   ·   {Ctrl+PgUp} / {Ctrl+PgDn}    Scroll one screen");
         shortcut_help(d, box, "sub", "{Ctrl+Alt+C}    Columns   ·   {Ctrl+Alt+W}    Fit   ·   {Ctrl+Alt+L}    Layout");
     } else if (p && p->type == output) {
         shortcut_help(d, box, "sub",

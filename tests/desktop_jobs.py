@@ -61,6 +61,31 @@ def manual_scope_case(folder, binaries):
           f'for both tools across {count + 1} inputs.')
 
 
+def placement_case(folder, binaries):
+    project = folder / 'placements.ccp'
+    env = dict(os.environ, XDG_CONFIG_HOME=str(folder / 'config'), GTK_A11Y='none',
+               XDG_STATE_HOME=str(folder / 'state'), G_DEBUG='fatal-criticals',
+               GSK_RENDERER='cairo', CC_TEST_PLACEMENTS='1')
+
+    def command(*args, data=None):
+        return subprocess.check_output((binaries / 'ccurate', *args), cwd=folder, env=env,
+                                       input=data, timeout=30, text=True).strip()
+
+    source = folder / 'source'
+    source.mkdir()
+    (source / 'marker').touch()
+    target = folder / 'out'
+    target.mkdir()
+    command('init', project, 'Repeated empty marker')
+    uid = command('scan', project, folder / 'marker.cci', source, 'A', '')
+    command('add', project, uid, *(v for i in range(103) for v in ('marker', f'marker-{i:03d}')))
+    command('approve', project)
+    command('execute', project, target, '--interactive', data='COPY\n')
+    subprocess.run((binaries / 'desktop-jobs', project), cwd=folder, env=env,
+                   check=True, timeout=desktop_timeout(60))
+    print('GTK 103 empty-file placements in File Details and Statistics passed.')
+
+
 def contributor_case(folder, binaries):
     import json
 
@@ -73,7 +98,7 @@ def contributor_case(folder, binaries):
         return subprocess.check_output((binaries / 'ccurate', *args), cwd=folder, env=env,
                                        timeout=30, text=True).strip()
 
-    command('init', project, 'All contributor pages')
+    command('init', project, 'Complete contributor list')
     names = {f'name-{i:03d}' for i in range(130)}
     uuids = []
     for label in ('A', 'B', 'C'):
@@ -97,7 +122,7 @@ def contributor_case(folder, binaries):
             text = (folder / f'{key}.{format_name}').read_text()
             assert all(text.count(name) == 1 for name in names)
             assert 'unrelated' not in text and key in text
-    print('GTK 130 contributors across two pages, pinning and all three report formats passed.')
+    print('GTK 130 contributors with continuous scrolling, pinning and all three report formats passed.')
 
 
 def browsing_case(folder, binaries):
@@ -145,7 +170,7 @@ def issue_case(folder, binaries):
         (source / name).write_bytes(f'file-{i}'.encode())
         copy2(source / name, target / ('found-' + name))
     project = folder / 'project.ccp'
-    command('init', project, 'Paged actions')
+    command('init', project, 'Continuous lists')
     uid = command('scan', project, folder / 'source.cci', source, 'Source', '')
     command('add', project, uid, *(path for n in names for path in (n, 'plan-' + n)))
     command('approve', project)
@@ -169,8 +194,8 @@ def exercise(project_root, binaries):
     target = project_root / 'target'
     for folder in (first, second, target):
         folder.mkdir()
-    (first / 'original').write_bytes(b'shared')
-    (second / 'alias').write_bytes(b'shared')
+    (first / 'original').write_bytes(b'shared' + bytes(520))
+    (second / 'alias').write_bytes(b'shared' + bytes(520))
     (second / 'skip').mkdir()
     (second / 'skip' / 'nested').write_bytes(b'leave on source')
     for i in range(101):
@@ -207,7 +232,7 @@ def exercise(project_root, binaries):
     activity = (logs[0].parent / log_names[0]).read_text(encoding='utf-8')
     assert '\tWARN\tMigration incomplete' in activity
     assert '\tINFO\tAll approved placements verified' in activity
-    print('GTK scan, compound search, cross-page export, supplier rounds, scoped graph, '
+    print('GTK scan, compound search, full selection export, supplier rounds, scoped graph, '
           'grouped usage, folder comparison, decisions, originals, '
           'virtual tree, '
           'job isolation, validation, waiting, paging, resume, migration check, audit schedule '
@@ -449,6 +474,8 @@ if __name__ == '__main__':
                                 GSK_RENDERER='cairo'), check=True, timeout=30)
         with tempfile.TemporaryDirectory(prefix='ccurate-manual-') as tmp:
             manual_scope_case(Path(tmp), Path(sys.argv[1]).resolve())
+        with tempfile.TemporaryDirectory(prefix='ccurate-placements-') as tmp:
+            placement_case(Path(tmp), Path(sys.argv[1]).resolve())
         with tempfile.TemporaryDirectory(prefix='ccurate-contributors-') as tmp:
             contributor_case(Path(tmp), Path(sys.argv[1]).resolve())
         with tempfile.TemporaryDirectory(prefix='ccurate-folders-') as tmp:

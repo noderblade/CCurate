@@ -1,8 +1,8 @@
 # Mixed folders in Files
 
 This optional Linux benchmark measures the engine work behind the first 100
-rows of an unfiltered Files tab sorted by name. It also checks that changing
-pages or reversing the name order reuses the same index and keeps folders
+rows of an unfiltered Files tab sorted by name. It also checks that fetching
+another range or reversing the name order reuses the same index and keeps folders
 first.
 
 ## Run a small check

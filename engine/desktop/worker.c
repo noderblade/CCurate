@@ -2,6 +2,7 @@
 #include "ccurate/folders.h"
 #include "ccurate/coverage.h"
 #include "ui.h"
+#include "row_window.h"
 #include "usage.h"
 #include "order_watch.h"
 #include "attempts.h"
@@ -23,16 +24,18 @@ struct operation {
     struct cc_scan_batch *batch;
     char *tag, *visible;
     response_fn done;
-    GWeakRef page;
+    GWeakRef page, rows;
     guint serial, generation, token;
     enum view origin;
     int result;
     guint64 project_bytes;
     char **args, *text, *error;
     gboolean mutation, hint, advance;
+    double advance_scroll;
     GSubprocess *helper;
 #ifdef G_OS_UNIX
     struct aggregate_cache *aggregate;
+    struct cc_usage_index *usage_index;
     int manual_fd;
     struct cc_manual_progress item;
 #endif
@@ -561,6 +564,8 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
     (void)source;
     (void)g_task_propagate_boolean(G_TASK(result), NULL);
     d->operations = g_slist_remove(d->operations, op);
+    if (widget && g_object_get_data(widget, "pending-read") == op)
+        g_object_set_data(widget, "pending-read", NULL);
     if (p && p->directory_request == op) {
         p->directory_request = NULL;
         if (op->directory && p->serial == op->serial && d->generation == op->generation)
@@ -628,7 +633,7 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
             d->project_bytes = op->project_bytes;
         }
         if (op->done == changed && !op->error) {
-            cc_review_edit(d, current && op->advance ? p : NULL, op->args);
+            cc_review_edit(d, current && op->advance ? p : NULL, op->args, op->advance_scroll);
         }
         if (!op->error && p && (p->type == files || p->type == search) &&
             (!strcmp(op->args[1], "add-mixed") || !strcmp(op->args[1], "add-eligible"))) {
@@ -697,6 +702,8 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
             g_object_set_data(widget, "folder-page", &op->folders);
         if (current && p && op->listing.items && !op->error)
             g_object_set_data(widget, "listing-page", &op->listing);
+        if (current && p && (op->listing.items || !strcmp(op->args[1], "plan-tree")))
+            g_object_set_data(widget, "listing-request", op->args);
         if (current && p && op->coverage && !op->error) {
             g_object_set_data(widget, "coverage-page", op->coverage);
             if (op->coverage->observed) {
@@ -714,6 +721,12 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
             d->status_reply = &op->status_reply;
         if (*op->binding_reply.token)
             d->binding_reply = &op->binding_reply;
+#ifdef G_OS_UNIX
+        if (current && p && op->usage_index && !op->error)
+            g_object_set_data_full(G_OBJECT(p->content), "usage-index",
+                                   g_steal_pointer(&op->usage_index),
+                                   (GDestroyNotify)cc_usage_index_free);
+#endif
         if (op->tag)
             scan_finished(op, lines);
         else
@@ -724,13 +737,16 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
         d->binding_reply = NULL;
         if (current && p && op->folders.ready)
             g_object_set_data(widget, "folder-page", NULL);
-        if (current && p && op->listing.items)
+        if (current && p && (op->listing.items || !strcmp(op->args[1], "plan-tree"))) {
             g_object_set_data(widget, "listing-page", NULL);
+            g_object_set_data(widget, "listing-request", NULL);
+        }
         if (current && p && op->coverage)
             g_object_set_data(widget, "coverage-page", NULL);
     }
 cleanup:
 #ifdef G_OS_UNIX
+    cc_usage_index_free(op->usage_index);
     release_aggregate(op->aggregate);
     cc_coverage_clear(op->coverage);
     cc_status_clear(&op->status_reply);
@@ -746,6 +762,10 @@ cleanup:
     g_clear_pointer(&op->source_rows, g_array_unref);
     g_clear_pointer(&op->mask, g_bytes_unref);
     release_review(op->target);
+    g_autoptr(GtkWidget) rows = g_weak_ref_get(&op->rows);
+    if (rows)
+        cc_rows_finished(rows);
+    g_weak_ref_clear(&op->rows);
     g_weak_ref_clear(&op->page);
 #ifdef G_OS_UNIX
     if (op->manual_fd >= 0)
@@ -963,7 +983,12 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                     (op->args[2] && op->args[3] && !strcmp(op->args[3], "--explorer")))
                     job.overview = &op->overview;
             }
+            job.matrix_counts = op->origin == compare;
+            job.index_usage = (op->origin == usage && (!strcmp(op->args[1], "usage") ||
+                               !strcmp(op->args[1], "usage-groups"))) ||
+                              (op->origin == archive && !strcmp(op->args[1], "compare-archive"));
             int rc = cc_run(&job, g_strv_length(op->args), op->args, &err);
+            op->usage_index = job.usage_index;
             if (op->issues && (fflush(op->issues) || ferror(op->issues))) {
                 g_clear_pointer(&op->issues, release_inventory);
                 rc = cc_fail(&err, "Issue list incomplete. Check temporary storage and repeat the check.");
@@ -1259,6 +1284,9 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
     op->args = g_strdupv((char **)argv);
     op->advance = p && p->type == files && p->advance && !strcmp(argv[1], "add-mixed") &&
                   g_strv_length(op->args) == 6 && !g_hash_table_size(p->marks);
+    if (op->advance)
+        op->advance_scroll = gtk_adjustment_get_value(
+            gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(p->scroller)));
     op->report = g_strdup(report);
     if (report)
         op->report_root = g_strdup(!strcmp(argv[1], "export") ? argv[2] : d->target);
@@ -1271,6 +1299,11 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         op->mask = g_bytes_ref(mask);
     op->hint = hint != NULL;
     g_weak_ref_init(&op->page, hint ? hint : p ? p->box : NULL);
+    g_weak_ref_init(&op->rows, p && p->header
+                                   ? g_object_get_data(G_OBJECT(p->header), "fetching-rows")
+                                   : NULL);
+    if (p && p->box)
+        g_object_set_data(G_OBJECT(p->box), "pending-read", op);
     g_mutex_init(&op->mutex);
     atomic_init(&op->cancelled, 0);
     if (report_preview || folder_probe) {
@@ -1284,9 +1317,11 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
          * its private order when it finishes, even if its tab was closed. */
         if (p->type == files && !strcmp(argv[1], "directory") &&
             !g_strcmp0(p->id, p->selection_id) &&
+            !g_object_get_data(G_OBJECT(p->header), "fetching-rows") &&
             !g_object_get_data(G_OBJECT(p->header), "advance-target"))
             op->focus = g_strdup(p->selection);
-        if (p->type == search && p->reordering && p->selection && *p->selection) {
+        if (p->type == search && p->reordering && p->selection && *p->selection &&
+            !g_object_get_data(G_OBJECT(p->header), "fetching-rows")) {
             op->focus = g_strdup(p->selection);
             op->focus_source = g_strdup(p->selection_id);
         }

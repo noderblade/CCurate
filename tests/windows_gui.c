@@ -42,6 +42,28 @@ static void reader_click(struct catalog_view *v, const char *text)
     wait_reader(v);
 }
 
+static void reader_scroll(struct catalog_view *v, GtkWidget *box)
+{
+    g_assert_null(find_control(box, "Next", TRUE));
+    g_assert_null(find_control(box, "Previous", TRUE));
+    g_assert_null(find_control(box, "Next matches", TRUE));
+    g_assert_null(find_control(box, "Previous matches", TRUE));
+    g_assert_null(find_control(box, "Recheck next", TRUE));
+    GtkWidget *trailing = find_control(box, "Loading…", TRUE);
+    g_assert_nonnull(trailing);
+    g_autoptr(GtkWidget) marker = g_object_ref(trailing);
+    GtkWidget *frame = gtk_widget_get_ancestor(marker, GTK_TYPE_SCROLLED_WINDOW);
+    GtkAdjustment *vertical = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(frame));
+    gint64 end = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+    while (gtk_widget_get_parent(marker)) {
+        g_assert_true(g_get_monotonic_time() < end);
+        gtk_adjustment_set_value(vertical, gtk_adjustment_get_upper(vertical));
+        if (!g_main_context_iteration(NULL, FALSE))
+            g_usleep(2000);
+    }
+    wait_reader(v);
+}
+
 static void open_reader_folder(struct catalog_view *v, const char *name)
 {
     GtkWidget *folder = find_control(v->table, name, TRUE);
@@ -72,7 +94,7 @@ static void check_folder_payloads(struct catalog_view *v, const char *chosen)
     reader_click(v, "Up");
     reader_click(v, "Pictures");
     open_reader_folder(v, "Chosen");
-    reader_click(v, "Next");
+    reader_scroll(v, v->table);
     reader_click(v, "photo-125");
     reader_click(v, "Check folder bytes");
     g_assert_cmpuint(v->offset, ==, 100);
@@ -159,7 +181,11 @@ static void check_live_payload(struct catalog_view *v, const char *ledger)
     g_assert_nonnull(find_control(v->table, "Live comparison", FALSE));
     g_assert_nonnull(find_control(v->properties, "Live bytes and names only. Metadata not checked.", FALSE));
     g_assert_nonnull(find_control(v->properties, "missing", FALSE));
-    reader_click(v, "Recheck next");
+    /* Scrolling a completed live result does not open the archive again. */
+    g_assert_cmpint(g_remove(active), ==, 0);
+    reader_scroll(v, v->table);
+    g_assert_nonnull(find_control(v->table, "Pictures/Chosen/photo-125", TRUE));
+    g_assert_true(g_file_set_contents(active, contents, length, NULL));
     g_assert_cmpuint(v->offset, ==, 100);
     gtk_editable_set_text(GTK_EDITABLE(v->archive_root), "");
     g_assert_null(gtk_widget_get_first_child(v->payload_result));
@@ -184,6 +210,36 @@ static GtkWidget *pair_control(GtkWidget *widget)
             return button;
     }
     return NULL;
+}
+
+static void check_reader_usage_scroll(struct catalog_view *v)
+{
+    GtkWidget *first = find_control(v->body, "photo-100", TRUE);
+    g_assert_nonnull(first);
+    GtkWidget *frame = gtk_widget_get_ancestor(first, GTK_TYPE_SCROLLED_WINDOW);
+    g_assert_nonnull(frame);
+    GtkWidget *content = gtk_widget_get_parent(frame);
+    while (content && !g_object_get_data(G_OBJECT(content), "usage-canvas"))
+        content = gtk_widget_get_parent(content);
+    g_assert_nonnull(content);
+    g_autoptr(GtkWidget) canvas = g_object_ref(g_object_get_data(G_OBJECT(content), "usage-canvas"));
+    GtkAdjustment *vertical = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(frame));
+    g_assert_null(find_control(content, "Next", TRUE));
+    g_assert_null(find_control(content, "Previous", TRUE));
+    gint64 end = g_get_monotonic_time() + 30 * G_TIME_SPAN_SECOND;
+    /* 300 photos, ordered by descending byte length then ascending name. */
+    for (guint i = 0; i < 2; ++i) {
+        const char *target = i ? "photo-100" : "photo-009";
+        do {
+            g_assert_true(g_get_monotonic_time() < end);
+            gtk_adjustment_set_value(vertical, i ? 0 : gtk_adjustment_get_upper(vertical));
+            if (!g_main_context_iteration(NULL, FALSE))
+                g_usleep(2000);
+            g_assert_true(g_object_get_data(G_OBJECT(content), "usage-canvas") == canvas);
+        } while (!find_control(frame, target, TRUE) || v->child);
+        g_assert_nonnull(find_control(content, "790 logical bytes    =    790 distinct    +    "
+                                              "0 repeated    +    0 unverified", FALSE));
+    }
 }
 
 static void check_compare(struct catalog_view *v, const char *file)
@@ -216,9 +272,10 @@ static void check_compare(struct catalog_view *v, const char *file)
     reader_click(v, "Back to groups");
     reader_click(v, "Back to overlap");
     reader_click(v, "All verified groups");
-    reader_click(v, "Next matches");
-    g_assert_nonnull(find_control(v->body, "101–200", FALSE));
-    reader_click(v, "Previous matches");
+    GtkWidget *first_result = find_control(v->body, "Matching files", FALSE);
+    g_assert_nonnull(first_result);
+    reader_scroll(v, v->body);
+    g_assert_true(find_control(v->body, "Matching files", FALSE) == first_result);
     GtkWidget *find = find_control(v->body, "Search catalogs", TRUE);
     g_assert_nonnull(find);
     GtkEditable *expression = g_object_get_data(G_OBJECT(find), "expression");
@@ -241,7 +298,7 @@ static void check_compare(struct catalog_view *v, const char *file)
     gtk_editable_set_text(expression, "photo-");
     reader_click(v, "Search catalogs");
     gtk_editable_set_text(expression, "? format:png");
-    reader_click(v, "Next matches");
+    reader_scroll(v, v->body);
     g_assert_nonnull(find_control(v->body, "300 results", FALSE));
     g_assert_nonnull(find_control(v->body, "dir/photo-101", TRUE));
     reader_click(v, "Search catalogs");
@@ -259,10 +316,7 @@ static void check_compare(struct catalog_view *v, const char *file)
     g_assert_nonnull(find_control(v->body, "3 paths   ·   2 sources", FALSE));
     reader_click(v, "Back to Disk Usage");
     reader_click(v, "dir/");
-    g_assert_nonnull(find_control(v->body, "photo-100", TRUE));
-    reader_click(v, "Next");
-    g_assert_nonnull(find_control(v->body, "photo-132", TRUE));
-    reader_click(v, "Previous");
+    check_reader_usage_scroll(v);
     reader_click(v, "Up one level");
     reader_click(v, "Size by files");
     g_assert_nonnull(find_control(v->body, "Size by bytes", TRUE));
@@ -486,7 +540,7 @@ int main(int argc, char **argv)
     g_assert_true(g_str_has_prefix(gtk_label_get_text(GTK_LABEL(v->status)), "Catalog verified"));
     gtk_editable_set_text(GTK_EDITABLE(v->term), "photo-");
     reader_click(v, "Find paths");
-    reader_click(v, "Next");
+    reader_scroll(v, v->table);
     reader_click(v, "dir/photo-125");
     reader_click(v, "Repeated files");
     g_assert_nonnull(find_control(v->table, "Alias.bin", TRUE));
@@ -634,12 +688,12 @@ int main(int argc, char **argv)
     reader_click(v, "Linux-%FF-%09-%0A-%25");
     g_assert_nonnull(find_control(v->properties, "Linux-%FF-%09-%0A-%25", FALSE));
     open_reader_folder(v, "dir");
-    reader_click(v, "Next");
+    reader_scroll(v, v->table);
     reader_click(v, "photo-125");
     g_assert_nonnull(find_control(v->properties, "dir/photo-125", FALSE));
-    reader_click(v, "Next");
+    reader_scroll(v, v->table);
     reader_click(v, "photo-299");
-    reader_click(v, "Previous");
+    g_assert_nonnull(find_control(v->table, "photo-001", TRUE));
     reader_click(v, "Up");
     replace(&v->token, "previous-publication");
     reader_click(v, "Verify catalog");
@@ -668,7 +722,7 @@ int main(int argc, char **argv)
     g_assert_nonnull(find_control(v->table, "other", FALSE));
     reader_click(v, "Back to folder");
     open_reader_folder(v, "Chosen");
-    reader_click(v, "Next");
+    reader_scroll(v, v->table);
     reader_click(v, "photo-125");
     g_assert_nonnull(find_control(v->properties, "Pictures/Chosen/photo-125", FALSE));
     reader_click(v, "Source contributions");
@@ -696,7 +750,7 @@ int main(int argc, char **argv)
     g_assert_nonnull(v->project_publication);
     g_assert_nonnull(find_control(v->table, "Pictures/Chosen/renamed-photo", TRUE));
     reader_click(v, "All placements");
-    reader_click(v, "Next");
+    reader_scroll(v, v->table);
     g_assert_cmpuint(v->offset, ==, 100);
     reader_click(v, "Only issues");
     g_assert_cmpuint(v->offset, ==, 0);
@@ -854,6 +908,6 @@ int main(int argc, char **argv)
 #endif
     gtk_window_destroy(GTK_WINDOW(d.window));
     g_print("Reader GTK catalogs, projects, ledger, search, comparisons, Disk Usage, decisions, "
-            "paging, byte escapes and stale publication checks passed.\n");
+            "scrolling, byte escapes and stale publication checks passed.\n");
     return 0;
 }

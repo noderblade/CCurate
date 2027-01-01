@@ -149,35 +149,33 @@ static void incomplete_links(struct page *p)
 }
 
 #ifdef G_OS_UNIX
-/* The worker streams every affected path exactly once. Paging this view
+/* The worker streams every affected path exactly once. Scrolling this view
  * cannot recheck the archive, change the token or perform a write. */
 struct mapping_pages {
     struct page *owner;
-    GArray *offsets;
     FILE *restore;
-    guint64 count;
-    guint index;
-    GtkWidget *text, *scope, *previous, *next;
+    guint64 count, shown;
+    GtkWidget *body;
 };
 
 static void free_pages(gpointer data)
 {
     struct mapping_pages *pages = data;
-    g_array_unref(pages->offsets);
     if (pages->restore)
         fclose(pages->restore);
     g_free(pages);
 }
 
-static gboolean show_mappings(struct mapping_pages *pages, guint index)
+static void more_mappings(GtkWidget *button, gpointer data);
+
+static gboolean show_mappings(struct mapping_pages *pages)
 {
     enum { batch = 25 };
     FILE *stream = pages->restore ? pages->restore
                                   : g_object_get_data(G_OBJECT(pages->owner->box), "management-links");
-    guint64 start = (guint64)index * batch;
+    guint64 start = pages->shown;
     guint64 end = MIN(start + batch, pages->count);
-    if (!stream || index >= pages->offsets->len || start >= end ||
-        fseeko(stream, g_array_index(pages->offsets, off_t, index), SEEK_SET))
+    if (!stream || start >= end || (!start && fseeko(stream, 0, SEEK_SET)))
         return FALSE;
     g_autoptr(GString) text = g_string_new(NULL);
     g_autofree char *line = NULL;
@@ -208,30 +206,25 @@ static gboolean show_mappings(struct mapping_pages *pages, guint index)
             g_string_append_printf(text, "%s    %s → %s\n", entry[1], path, target);
         }
     }
-    off_t next = ftello(stream);
-    if (next < 0 || ferror(stream))
+    if (ferror(stream))
         return FALSE;
-    if (end < pages->count && index + 1 == pages->offsets->len)
-        g_array_append_val(pages->offsets, next);
-    pages->index = index;
-    g_autofree char *scope = g_strdup_printf(
-        "%" G_GUINT64_FORMAT "–%" G_GUINT64_FORMAT " of %" G_GUINT64_FORMAT,
-        start + 1, end, pages->count);
-    gtk_label_set_text(GTK_LABEL(pages->scope), scope);
-    gtk_label_set_text(GTK_LABEL(pages->text), text->str);
-    GtkWidget *pane = gtk_widget_get_ancestor(pages->text, GTK_TYPE_SCROLLED_WINDOW);
-    if (pane)
-        gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(pane)), 0);
-    gtk_widget_set_sensitive(pages->previous, index > 0);
-    gtk_widget_set_sensitive(pages->next, end < pages->count);
+    GtkWidget *label_widget = caption(pages->body, "mono", "%s", text->str);
+    gtk_label_set_selectable(GTK_LABEL(label_widget), TRUE);
+    gtk_label_set_ellipsize(GTK_LABEL(label_widget), PANGO_ELLIPSIZE_NONE);
+    gtk_label_set_wrap(GTK_LABEL(label_widget), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(label_widget), PANGO_WRAP_WORD_CHAR);
+    gtk_label_set_max_width_chars(GTK_LABEL(label_widget), 65);
+    pages->shown = end;
+    if (end < pages->count)
+        cc_scroll_more(pages->body, G_CALLBACK(more_mappings), pages);
     return TRUE;
 }
 
-static void page_mappings(GtkWidget *button, gpointer data)
+static void more_mappings(GtkWidget *button, gpointer data)
 {
+    (void)button;
     struct mapping_pages *pages = data;
-    guint index = button == pages->next ? pages->index + 1 : pages->index - 1;
-    if (show_mappings(pages, index))
+    if (show_mappings(pages))
         return;
     if (pages->restore) {
         GObject *obj = G_OBJECT(pages->owner->box);
@@ -252,21 +245,11 @@ static gboolean mapping_pages_new(struct page *p, GtkWidget *panel, GtkWidget *b
     pages->owner = p;
     pages->restore = restore;
     pages->count = count;
-    pages->offsets = g_array_new(FALSE, FALSE, sizeof(off_t));
-    off_t start = 0;
-    g_array_append_val(pages->offsets, start);
-    caption(body, "small", "%s", restore ? "RESTORE PATHS    /    ARCHIVE → ORIGINAL"
-                                          : "AFFECTED ORIGINALS    /    SOURCE AND ARCHIVE PATH");
-    pages->text = caption(body, "mono", "%s", "");
-    gtk_label_set_selectable(GTK_LABEL(pages->text), TRUE);
-    gtk_label_set_ellipsize(GTK_LABEL(pages->text), PANGO_ELLIPSIZE_NONE);
-    GtkWidget *nav = row(panel, 6);
-    pages->scope = stretch(caption(nav, "sub", "%s", ""));
-    pages->previous = action(nav, restore ? "Previous restore paths" : "Previous originals",
-                             "border", G_CALLBACK(page_mappings), pages);
-    pages->next = action(nav, restore ? "Next restore paths" : "Next originals",
-                         "border", G_CALLBACK(page_mappings), pages);
-    return show_mappings(pages, 0);
+    pages->body = body;
+    caption(body, "small", "%s    /    %" G_GUINT64_FORMAT,
+            restore ? "RESTORE PATHS    /    ARCHIVE → ORIGINAL"
+                    : "AFFECTED ORIGINALS    /    SOURCE AND ARCHIVE PATH", count);
+    return show_mappings(pages);
 }
 
 static gboolean mapping_list(struct page *p, GtkWidget *panel, GtkWidget *body, char **lines)
@@ -372,6 +355,8 @@ static void reviewed(struct desk *d, struct page *p, char **lines, const char *e
     }
     for (GtkWidget *child = gtk_widget_get_first_child(body); child;
          child = gtk_widget_get_next_sibling(child)) {
+        if (!GTK_IS_LABEL(child))
+            continue;
         gtk_label_set_selectable(GTK_LABEL(child), TRUE);
         gtk_label_set_ellipsize(GTK_LABEL(child), PANGO_ELLIPSIZE_NONE);
         gtk_label_set_wrap(GTK_LABEL(child), TRUE);

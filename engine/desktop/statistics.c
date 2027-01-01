@@ -281,7 +281,6 @@ static GStrv statistics_request(struct page *p)
 {
     struct desk *d = p->desk;
     guint scope = p->usage_scope;
-    g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
     g_autoptr(GPtrArray) args = g_ptr_array_new();
     g_autoptr(GPtrArray) owned = g_ptr_array_new_with_free_func(g_free);
     g_auto(GStrv) parts = NULL;
@@ -296,10 +295,10 @@ static GStrv statistics_request(struct page *p)
         }
         g_ptr_array_add(args, "archive");
         g_ptr_array_add(args, p->path);
-        g_ptr_array_add(args, offset);
+        g_ptr_array_add(args, "0");
     } else {
         g_ptr_array_add(args, (char *)cc_statistics_key(p->usage_mode));
-        g_ptr_array_add(args, offset);
+        g_ptr_array_add(args, "0");
         if (scope < G_N_ELEMENTS(subjects)) {
             g_ptr_array_add(args, (char *)subjects[scope]);
         }
@@ -366,6 +365,8 @@ static void submit_scope(struct page *p)
         return;
     cc_statistics_stop(p->summary, p, "Reading indexed evidence…");
     submit(p->desk, p, cc_statistics_display, (const char **)args);
+    g_object_set_data_full(G_OBJECT(p->summary), "statistics-request", g_steal_pointer(&args),
+                           (GDestroyNotify)g_strfreev);
 }
 
 /* Pin the worker predicate, not a page of displayed paths. The original

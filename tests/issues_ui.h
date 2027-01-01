@@ -38,18 +38,15 @@ static void check_issue_pages(struct page *queue, const char *target)
     click(queue, "Verify migration");
     settle();
     GtkWidget *panel = gtk_widget_get_parent(await_widget(queue, "Issues from this check", FALSE));
-    await_widget(queue, "Page 1    /    50 issues", FALSE);
-    for (int i = 2; i <= 3; ++i) {
-        GtkWidget *next = find_widget(panel, "Next", TRUE);
-        g_assert_nonnull(next);
-        g_signal_emit_by_name(next, "clicked");
-        await_widget(queue, i == 2 ? "Page 2    /    50 issues" : "Page 3    /    3 issues", FALSE);
-    }
+    await_widget(queue, "50 issues loaded", FALSE);
+    g_assert_null(find_widget(panel, "Next", TRUE));
+    scroll_to_widget(queue, "103 issues loaded", FALSE);
+    g_assert_null(find_widget(panel, "Previous", TRUE));
     GtkWidget *filter = issue_entry(panel, "Filter paths or reasons");
     g_assert_nonnull(filter);
     gtk_editable_set_text(GTK_EDITABLE(filter), "unexpected-%102");
     g_signal_emit_by_name(filter, "activate");
-    await_widget(queue, "Page 1    /    1 issue", FALSE);
+    await_widget(queue, "1 issue loaded", FALSE);
     await_widget(queue, "Unexpected-%102", FALSE);
     g_autofree char *dest = g_strconcat(target, "-issues.tsv", NULL);
     GtkWidget *entry = issue_entry(panel, "New issue list path");
@@ -86,11 +83,11 @@ static void check_plan_issues(struct desk *d)
         gtk_editable_set_text(GTK_EDITABLE(p->entry), target);
     click(p, validation ? "Validate plan" : "Check target");
     GtkWidget *panel = gtk_widget_get_parent(await_widget(p, "Issues from this check", FALSE));
-    await_widget(p, "Page 1    /    50 issues", FALSE);
+    await_widget(p, "50 issues loaded", FALSE);
     GtkWidget *filter = issue_entry(panel, "Filter paths or reasons");
     gtk_editable_set_text(GTK_EDITABLE(filter), display);
     g_signal_emit_by_name(filter, "activate");
-    await_widget(p, "Page 1    /    1 issue", FALSE);
+    await_widget(p, "1 issue loaded", FALSE);
     g_autofree char *dest = g_strconcat(target, "-issues.tsv", NULL);
     gtk_editable_set_text(GTK_EDITABLE(issue_entry(panel, "New issue list path")), dest);
     click(p, "Export all issues");

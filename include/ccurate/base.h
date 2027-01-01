@@ -218,6 +218,14 @@ struct cc_scan_progress {
     double seconds, bytes_per_second, file_eta;
 };
 
+/* An opt-in, immutable Disk Usage snapshot. Positions are zero based. Each
+ * row is a caller-owned, escaped TSV string with no terminating newline.
+ * Out-of-range positions return NULL. The snapshot owns all path bytes. */
+struct cc_usage_index;
+size_t cc_usage_index_count(const struct cc_usage_index *index);
+char *cc_usage_index_row(const struct cc_usage_index *index, size_t position);
+void cc_usage_index_free(struct cc_usage_index *index);
+
 struct cc_job {
     bool history_unavailable; /* Output for execute, independent of archive success. */
     struct cc_verification *verification; /* Filled only on a complete check. */
@@ -229,6 +237,9 @@ struct cc_job {
     struct cc_project_cache *project_cache;
     struct cc_directory_cache *directory;
     struct cc_compare_cache *comparisons;
+    bool matrix_counts; /* Include exact two-source counts in every positive link. */
+    bool index_usage; /* index siblings, buckets, members or archive differences */
+    struct cc_usage_index *usage_index; /* initialize to NULL, caller frees after use */
     struct cc_overview *overview; /* Explorer and capacity, without CLI rows */
     struct cc_folder_page *folders; /* optional folder ranking or difference page */
     struct cc_listing *listing; /* optional output for directory and ordered views */

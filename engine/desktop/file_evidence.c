@@ -23,6 +23,110 @@ static void edited_target(GtkWidget *entry, gpointer data)
         reset_proof(entry, p);
 }
 
+static void placement_rows(GtkWidget *proof, char **lines)
+{
+    for (char **s = lines; *s; ++s) {
+        g_auto(GStrv) item = fields(*s, 9);
+        if (!item || strcmp(item[0], "placement"))
+            continue;
+        g_autofree char *path = cc_display_path(item[2]);
+        caption(proof, "strong", "Archive output    /%s    /    %s", path, item[1]);
+        if (*item[6]) {
+            g_autofree char *donor = cc_display_path(item[8]);
+            g_autofree char *name = cc_display_path(item[7]);
+            caption(proof, "sub", "Actual byte supplier    %s    /    %s    (%s)", name, donor,
+                    item[6]);
+        } else if (!strcmp(item[1], "recorded")) {
+            caption(proof, "sub", "Reused an existing verified output.");
+        } else {
+            caption(proof, "sub", "No byte supplier recorded.");
+        }
+    }
+}
+
+/* Empty markers may have many output paths. More placements must belong to
+ * the original archive and match the original totals, even after scrolling. */
+struct placement_stream {
+    char *summary, *target;
+    guint64 count, offset;
+    void (*display)(GtkWidget *, char **);
+};
+
+static void release_placements(gpointer data)
+{
+    struct placement_stream *stream = data;
+    g_free(stream->summary);
+    g_free(stream->target);
+    g_free(stream);
+}
+
+static void more_placements(GtkWidget *button, gpointer data);
+
+static void append_placements(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    (void)d;
+    GtkWidget *proof = g_object_get_data(G_OBJECT(p->header), "archive-proof");
+    struct placement_stream *stream = g_object_get_data(G_OBJECT(proof), "placement-stream");
+    if (!stream)
+        return;
+    g_object_set_data(G_OBJECT(proof), "running", NULL);
+    guint returned = 0;
+    gboolean same = FALSE;
+    for (char **line = lines; !error && line && *line; ++line) {
+        same |= !strcmp(*line, stream->summary);
+        returned += g_str_has_prefix(*line, "placement\t");
+    }
+    if (!same || returned != MIN(stream->count - stream->offset, 100)) {
+        caption(proof, "gold", "%s", error ? error : "Archive changed. Read the history again.");
+        return;
+    }
+    stream->display(proof, lines);
+    stream->offset += returned;
+    if (stream->offset < stream->count)
+        cc_scroll_more(proof, G_CALLBACK(more_placements), p);
+}
+
+static void more_placements(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    GtkWidget *proof = gtk_widget_get_parent(button);
+    struct placement_stream *stream = g_object_get_data(G_OBJECT(proof), "placement-stream");
+    gboolean stats = p->type == statistics;
+    gboolean bound = g_object_get_data(G_OBJECT(proof), "bound") != NULL;
+    g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, stream->offset);
+    g_object_set_data(G_OBJECT(proof), "running", GINT_TO_POINTER(1));
+    if (stats)
+        g_object_set_data(G_OBJECT(p->header), "proof", proof);
+    request(p->desk, p, append_placements, "scope", p->desk->project, "--statistics", "ledger",
+            stats ? p->selection_id : p->path, stats ? p->path : p->selection, stream->target,
+            offset, bound ? "--bound" : NULL, NULL);
+}
+
+void cc_file_placements(struct page *p, GtkWidget *proof, char **lines,
+                        void (*display)(GtkWidget *, char **))
+{
+    g_object_set_data(G_OBJECT(proof), "placement-stream", NULL);
+    display(proof, lines);
+    for (char **line = lines; *line; ++line) {
+        if (!g_str_has_prefix(*line, "ledger\t"))
+            continue;
+        g_auto(GStrv) ledger = fields(*line, 9);
+        guint64 count = ledger ? g_ascii_strtoull(ledger[3], NULL, 10) : 0;
+        if (count <= 100)
+            return;
+        gpointer value = g_object_get_data(G_OBJECT(proof), "target");
+        struct placement_stream *stream = g_new0(struct placement_stream, 1);
+        stream->target = g_strdup(p->type == statistics ? value : gtk_editable_get_text(value));
+        stream->summary = g_strdup(*line);
+        stream->display = display;
+        stream->offset = 100;
+        stream->count = count;
+        g_object_set_data_full(G_OBJECT(proof), "placement-stream", stream, release_placements);
+        cc_scroll_more(proof, G_CALLBACK(more_placements), p);
+        return;
+    }
+}
+
 static void checked_copy(struct desk *d, struct page *p, char **lines, const char *error)
 {
     (void)d;
@@ -56,25 +160,7 @@ static void checked_copy(struct desk *d, struct page *p, char **lines, const cha
         caption(proof, "mint", "Verified archive copy    /    %s", when ? when : "Unknown date");
         caption(proof, "sub", "SHA-512, byte count and recorded metadata matched at this check.");
     }
-    if (g_ascii_strtoull(ledger[3], NULL, 10) > 100)
-        caption(proof, "sub", "Showing the first 100 of %s placements.", ledger[3]);
-    for (char **s = lines; *s; ++s) {
-        g_auto(GStrv) item = fields(*s, 9);
-        if (!item || strcmp(item[0], "placement"))
-            continue;
-        g_autofree char *path = cc_display_path(item[2]);
-        caption(proof, "strong", "Archive output    /%s    /    %s", path, item[1]);
-        if (*item[6]) {
-            g_autofree char *donor = cc_display_path(item[8]);
-            g_autofree char *name = cc_display_path(item[7]);
-            caption(proof, "sub", "Actual byte supplier    %s    /    %s    (%s)", name, donor,
-                    item[6]);
-        } else if (!strcmp(item[1], "recorded")) {
-            caption(proof, "sub", "Reused an existing verified output.");
-        } else {
-            caption(proof, "sub", "No byte supplier recorded.");
-        }
-    }
+    cc_file_placements(p, proof, lines, placement_rows);
 }
 
 static void read_proof(GtkWidget *button, gpointer data)

@@ -189,6 +189,8 @@ static void scan(char id[37], char *file, char *root)
     id[36] = 0;
 }
 
+#include "usage_index.h"
+
 /* Reopen the project and source files between pages, as a GTK worker does.
  * The retained order must match a new query, including counts on visible rows. */
 static void check_directory(struct cc_directory_cache *cache, char *source, char *folder,
@@ -1041,6 +1043,7 @@ int main(void)
     check(!strcmp(bytes, "verified bytes"));
     test_cache(uuid);
     test_directory_cache();
+    test_usage_index();
     test_mixed_approval();
     test_shared_exclusion();
     test_plan_history();

@@ -113,7 +113,7 @@ static void usage_scope(struct page *p, GtkWidget *box)
         caption(box, "sub", "Complete tree scope grouped by containing folder.");
     if (p->usage_mode && p->selection && *p->selection)
         caption(box, "sub", "Only this group    /    %s", p->selection);
-    caption(box, "sub", "All matching paths across all pages. First five shown below.");
+    caption(box, "sub", "All matching paths. First five shown below.");
 }
 
 /* Preview and export share the exact same arguments. Freeze a copy so a
@@ -305,10 +305,10 @@ static void report_options(GtkWidget *menu, gpointer data)
     if (p->type == usage)
         usage_scope(p, box);
     else if (p->type == statistics)
-        caption(box, "strong", "%s    /    All contributing files across all pages",
+        caption(box, "strong", "%s    /    All contributing files",
                 cc_statistics_metric(p->usage_mode ? cc_statistics_key(p->usage_mode) : "logical"));
     else if (marked && cc_whole_marks(p)) {
-        caption(box, "strong", "%" G_GUINT64_FORMAT " marked paths across all pages · %u excluded",
+        caption(box, "strong", "%" G_GUINT64_FORMAT " marked paths · %u excluded",
                 cc_whole_count(p), cc_whole_excluded(p));
         if (p->type == files) {
             char **s = lookup(p->desk, p->id);
@@ -325,11 +325,11 @@ static void report_options(GtkWidget *menu, gpointer data)
         else
             caption(box, "sub", "One representative path per verified group");
     } else if (marked)
-        caption(box, "strong", "%u marked paths, including marks outside this page",
+        caption(box, "strong", "%u marked paths, including marks outside the current view",
                 g_hash_table_size(p->marks));
     else if (p->type == search && !*p->id) {
         if (*p->path) {
-            caption(box, "strong", "All matching paths across all pages");
+            caption(box, "strong", "All matching paths");
             caption(box, "sub", "%s", p->path);
         } else
             caption(box, "strong", "Distinct content across all available catalogs");

@@ -5,7 +5,7 @@ The project saves the draft. You can work from the linked catalogs with the orig
 ## Place a selection
 
 1. Open **Virtual output** and use **Pin here** to choose where new selections go. A batch that is already marked keeps its previous destination.
-2. In Files or Find, select a row or mark several paths. Review the output name. **F5** places a simple selection directly. For a marked batch, review the additions and explicitly confirm. Check the marks outside the visible page.
+2. In Files or Find, select a row or mark several paths. Review the output name. **F5** places a simple selection directly. For a marked batch, review the additions and explicitly confirm. Check the marks outside the current view.
 3. For identical verified content, open **Review choices**. Keep the existing location, reveal the placement, inspect its [preferred original](Preferred.md), or explicitly move that one placement. Moving it leaves the other proposed additions pending. Two repeated names in the same batch share the first proposed output.
 4. For competing names, compare both requests. Change the proposed relative path or untick a request. **Check destinations** runs the full check again before allowing additions. A request for a directory applies to its tree.
 5. Focus a row in the output and use **F6** to review moving or renaming it. **F7** creates an explicit virtual folder, including an empty one. **Remove from plan** drops the selected placement and descendants. Review the affected folders and confirm the edit.
@@ -51,7 +51,7 @@ ccurate redo PROJECT
 
 ## Validate and approve
 
-**Validate plan** checks the catalogs and the selected decisions. It reports dependencies, alternate suppliers, empty entries, stored metadata and files without a bound reader. **Issues from this check** pages, filters and exports the [complete list](Archive.md#owner-selection-and-complete-issue-lists). Use **Find in plan** to focus the exact entry, even on a later page. **Preview original** opens the recorded source and path. For a changed file, use **Changed file** to compare the catalog evidence and review a replacement or omission. Resolve issues and validate again. **Approve this plan** freezes the current decision. A changed project or catalog requires a fresh review.
+**Validate plan** checks the catalogs and the selected decisions. It reports dependencies, alternate suppliers, empty entries, stored metadata and files without a bound reader. **Issues from this check** lets you scroll through, filter and export the [complete list](Archive.md#owner-selection-and-complete-issue-lists). Use **Find in plan** to focus the exact entry, even if it is outside the current view. **Preview original** opens the recorded source and path. For a changed file, use **Changed file** to compare the catalog evidence and review a replacement or omission. Resolve issues and validate again. **Approve this plan** freezes the current decision. A changed project or catalog requires a fresh review.
 
 ~~~sh
 ccurate validate PROJECT
@@ -103,7 +103,7 @@ Opening **Copy jobs** for an approved project checks for a local checkpoint in t
 | `incomplete` | The active record has no final checkpoint and no current writer. Counts may lag behind the archive. |
 | `recorded` | Copy completed. Use **Verify migration** to check the current files. |
 
-Open **Copy jobs → Offline progress** or run `ccurate job-progress PROJECT 0 100 --states` for the first page. Each `unfinished` row contains the destination, byte count, reason with a suggested action, comma-separated eligible source IDs, affected supplier UUID and supplier-relative path. Both paths use percent-escaped bytes. The last two fields are empty for folders and rows without a supplier wait. **Review originals** opens the exact placement. **Inspect** or **Locate** opens the source. After resolving the issue, check the target and confirm **Start or resume copy**.
+Open **Copy jobs → Offline progress** and scroll through the outstanding paths. In the CLI, run `ccurate job-progress PROJECT 0 100 --states` for the first 100 rows. Each `unfinished` row contains the destination, byte count, reason with a suggested action, comma-separated eligible source IDs, affected supplier UUID and supplier-relative path. Both paths use percent-escaped bytes. The last two fields are empty for folders and rows without a supplier wait. **Review originals** opens the exact placement. **Inspect** or **Locate** opens the source. After resolving the issue, check the target and confirm **Start or resume copy**.
 
 | Observation | Recovery |
 | --- | --- |
@@ -121,9 +121,9 @@ Each new completion or deferral appends a checksummed 64-byte update. A new snap
 
 ## Coverage for a project, source or folder
 
-Open **Project decisions** in the sidebar and select the whole project or a source. A relative folder restricts that source to the named folder and its descendants. Select **Calculate coverage**. Open a nonzero total to inspect up to 100 examples per page. Content examples represent distinct verified nonempty keys. Path examples identify individual source names. Exclusions count rules with unknown sizes. Empty files and directories count separately.
+Open **Project decisions** in the sidebar and select the whole project or a source. A relative folder restricts that source to the named folder and its descendants. Select **Calculate coverage**. Open a nonzero total and scroll through the examples. The list loads up to 100 more rows at a time. Content examples represent distinct verified nonempty keys. Path examples identify individual source names. Exclusions count rules with unknown sizes. Empty files and directories count separately.
 
-The default calculation uses the saved plan. A key placed under another name can cover the source bytes. Enable **Verify archive** and choose a live archive root to test the actual outputs and their recorded original names. The check reads each relevant output once. Opening another result page uses the same observations while the project, scope and ledger remain current. Recalculate to observe external file changes. A detached ledger alone cannot prove live coverage.
+The default calculation uses the saved plan. A key placed under another name can cover the source bytes. Enable **Verify archive** and choose a live archive root to test the actual outputs and their recorded original names. The check reads each relevant output once. Scrolling through the results reuses the same observations while the project, scope and ledger remain current. Recalculate to observe external file changes. A detached ledger alone cannot prove live coverage.
 
 The three goal indicators concern distinct content in the selected scope. The first requires verified bytes for all known keys. The second requires verified bytes for every planned key in scope. The third requires a placement or deliberate omission for each group. Reviewing a file alone leaves a decision open. Rejection settles a group only when it covers every occurrence in scope. Missing catalogs, unresolved reads and exclusions limit conclusions about the whole collection. A completed copy and a met content goal can still leave original name, empty entry or metadata gaps. No indicator authorizes deletion.
 

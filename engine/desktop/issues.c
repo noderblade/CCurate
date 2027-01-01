@@ -23,17 +23,17 @@ gboolean cc_issue_current(struct page *p, GtkWidget *control)
 #include <glib/gstdio.h>
 #include <unistd.h>
 
-/* One private stream per completed check, not a fresh inspection on every
- * page. GTK owns the panel, and a task holds it for the duration of a read. */
+/* Scroll and export share the private result stream from one completed
+ * check. GTK owns the panel and a task holds it throughout each read. */
 enum { page_size = 50 };
 struct issue_panel {
-    GtkWidget *filter, *destination, *status, *rows, *controls, *previous, *next, *save;
+    GtkWidget *filter, *destination, *status, *rows, *controls, *save;
     char **roots;
     FILE *stream;
-    GArray *pages;
+    off_t next;
     char *query, *export_path;
-    guint page;
-    gboolean busy;
+    guint shown;
+    gboolean busy, deferred;
 };
 
 static void release(gpointer data)
@@ -41,7 +41,6 @@ static void release(gpointer data)
     struct issue_panel *a = data;
     fclose(a->stream);
     g_strfreev(a->roots);
-    g_array_unref(a->pages);
     g_free(a->query);
     g_free(a->export_path);
     g_free(a);
@@ -62,7 +61,8 @@ static void read_issues(GTask *task, gpointer source, gpointer data, GCancellabl
         return;
     }
     g_autoptr(GPtrArray) rows = g_ptr_array_new_with_free_func((GDestroyNotify)g_strfreev);
-    gboolean ok = !fseeko(a->stream, g_array_index(a->pages, off_t, a->page), SEEK_SET);
+    gboolean ok = !fseeko(a->stream, a->next, SEEK_SET);
+    a->next = -1;
     g_autofree char *line = NULL;
     size_t cap = 0;
     while (ok) {
@@ -87,8 +87,7 @@ static void read_issues(GTask *task, gpointer source, gpointer data, GCancellabl
                 continue;
         }
         if (rows->len == page_size) {
-            if (a->page + 1 == a->pages->len)
-                g_array_append_val(a->pages, at);
+            a->next = at;
             break;
         }
         g_free(item[0]);
@@ -100,6 +99,18 @@ static void read_issues(GTask *task, gpointer source, gpointer data, GCancellabl
     else
         g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED,
                                 "Could not read the issue list.");
+}
+
+static void load(GtkWidget *button, gpointer data);
+
+static void read_more(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct issue_panel *a = g_object_get_data(G_OBJECT(data), "list");
+    if (a->busy)
+        a->deferred = TRUE;
+    else
+        load(NULL, data);
 }
 
 static void finished(GObject *panel, GAsyncResult *result, gpointer data)
@@ -114,18 +125,21 @@ static void finished(GObject *panel, GAsyncResult *result, gpointer data)
         gboolean ok = g_task_propagate_boolean(G_TASK(result), &error);
         gtk_label_set_text(GTK_LABEL(a->status), ok ? "All issues exported." : error->message);
         g_clear_pointer(&a->export_path, g_free);
+        if (a->deferred) {
+            a->deferred = FALSE;
+            cc_scroll_more(a->rows, G_CALLBACK(read_more), panel);
+        }
         return;
     }
     g_autoptr(GPtrArray) rows = g_task_propagate_pointer(G_TASK(result), &error);
-    clear_box(a->rows);
     if (!rows) {
         gtk_label_set_text(GTK_LABEL(a->status), error->message);
         return;
     }
-    gtk_widget_set_sensitive(a->previous, a->page > 0);
-    gtk_widget_set_sensitive(a->next, a->page + 1 < a->pages->len);
-    g_autofree char *count = g_strdup_printf("Page %u    /    %u issues", a->page + 1, rows->len);
-    gtk_label_set_text(GTK_LABEL(a->status), rows->len ? count : "No matching issues.");
+    a->shown += rows->len;
+    g_autofree char *count = g_strdup_printf("%u issue%s loaded", a->shown,
+                                            a->shown == 1 ? "" : "s");
+    gtk_label_set_text(GTK_LABEL(a->status), a->shown ? count : "No matching issues.");
     /* Resolve the owning page only after the asynchronous read. A closed
      * tab has no ancestor page, even if the task still holds the panel. */
     struct page *p = NULL;
@@ -139,11 +153,13 @@ static void finished(GObject *panel, GAsyncResult *result, gpointer data)
         if (p && g_strv_length(item) == 8) {
             if (!cc_issue_current(p, a->rows)) {
                 caption(a->rows, "gold", "The plan changed. Run the check again.");
-                break;
+                return;
             }
             cc_issue_actions(p, a->rows, item);
         }
     }
+    if (a->next >= 0)
+        cc_scroll_more(a->rows, G_CALLBACK(read_more), panel);
 }
 
 static void load(GtkWidget *button, gpointer data)
@@ -159,15 +175,12 @@ static void load(GtkWidget *button, gpointer data)
             return;
         }
         a->export_path = g_strdup(path);
-    } else if (button == a->previous && a->page)
-        --a->page;
-    else if (button == a->next && a->page + 1 < a->pages->len)
-        ++a->page;
-    else {
+    } else if (button || !a->query) {
+        clear_box(a->rows);
         g_free(a->query);
         a->query = g_utf8_casefold(gtk_editable_get_text(GTK_EDITABLE(a->filter)), -1);
-        a->page = 0;
-        g_array_set_size(a->pages, 1);
+        a->next = 0;
+        a->shown = 0;
     }
     a->busy = TRUE;
     gtk_label_set_text(GTK_LABEL(a->status), a->export_path ? "Exporting…" : "Reading…");
@@ -189,7 +202,6 @@ void cc_issue_list(struct page *p, GtkWidget *parent)
     GtkWidget *panel = column(parent, 5);
     struct issue_panel *a = g_new0(struct issue_panel, 1);
     a->stream = stream;
-    a->pages = g_array_new(FALSE, TRUE, sizeof(off_t));
     a->roots = cc_source_paths(p->desk);
     const char *roots[] = {p->desk->target, g_object_get_data(G_OBJECT(p->box), "migration-root"),
                            GTK_IS_EDITABLE(p->entry) ? gtk_editable_get_text(GTK_EDITABLE(p->entry))
@@ -211,8 +223,6 @@ void cc_issue_list(struct page *p, GtkWidget *parent)
     a->filter = input(nav, "Filter paths or reasons", NULL);
     g_signal_connect(a->filter, "activate", G_CALLBACK(load), panel);
     action(nav, "Filter", "border", G_CALLBACK(load), panel);
-    a->previous = action(nav, "Previous", "border", G_CALLBACK(load), panel);
-    a->next = action(nav, "Next", "border", G_CALLBACK(load), panel);
     GtkWidget *save = row(a->controls, 6);
     a->destination = input(save, "New issue list path", NULL);
     choose(save, a->destination, GTK_FILE_CHOOSER_ACTION_SAVE);

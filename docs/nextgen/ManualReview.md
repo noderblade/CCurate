@@ -2,7 +2,7 @@
 
 The project-wide workflow below applies to the POSIX desktop. For the separate Windows commands, see [Preview and manual review](../../engine/windows/README.md#preview-and-manual-review). Windows supports an explicit image pair and checks one catalog entry at a time.
 
-Open **Analysis** and select sources, folders or individual files. **Add path** includes another item from the same source. **Use marks from all open Files and Search tabs** includes marked items on other pages. Overlapping selections count each source path once.
+Open **Analysis** and select sources, folders or individual files. **Add path** includes another item from the same source. **Use marks from all open Files and Search tabs** includes marked items outside the current view. Overlapping selections count each source path once.
 
 A tab marked with **Mark all matching results** contributes the complete applied set, even beyond 512 paths. Unchecked rows stay excluded from that tab. A folder contributes its descendants. Another tab can independently include the same path. The file type and metadata check options still apply to the combined scope. Changing the selection, its exceptions or the project requires another review.
 

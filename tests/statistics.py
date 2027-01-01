@@ -157,6 +157,26 @@ with tempfile.TemporaryDirectory() as temp:
 
 with tempfile.TemporaryDirectory() as temp:
     os.chdir(temp)
+    run('init', 'p', 'Repeated empty marker')
+    Path('a').mkdir()
+    Path('a/marker').touch()
+    Path('out').mkdir()
+    uid = scan('p', 'a')
+    names = [f'marker-{i:03d}' for i in range(103)]
+    run('add', 'p', uid, *(v for name in names for v in ('marker', name)))
+    run('approve', 'p')
+    first_copy('p', 'out')
+    first = stats('ledger', uid, 'marker', 'out', '--bound')
+    last = stats('ledger', uid, 'marker', 'out', '100', '--bound')
+    assert first[-1] == last[-1] and first[-1][3] == '103'
+    assert len(first) == 101 and len(last) == 4
+    assert sorted(row[2] for row in first[:-1] + last[:-1]) == names
+    assert stats('ledger', uid, 'marker', 'out', '103') == [first[-1]]
+    stats('ledger', uid, 'marker', 'out', '-1', '--bound', expected=1)
+    stats('audit-file', uid, 'marker', 'out', '100', expected=1)
+
+with tempfile.TemporaryDirectory() as temp:
+    os.chdir(temp)
     run('init', 'p', 'Wide search')
     ids = []
     for name in ('one', 'two'):

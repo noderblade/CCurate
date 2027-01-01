@@ -205,10 +205,9 @@ static void check_scan_attempts(struct desk *d)
     close_tab(NULL, activity);
     activity = show(d, jobs, NULL, main_group);
     await_widget(activity, "PAST ATTEMPTS    /    1–12 of 14", FALSE);
-    click(activity, "Older");
-    await_widget(activity, "PAST ATTEMPTS    /    13–14 of 14", FALSE);
-    click(activity, "Newer");
-    await_widget(activity, "PAST ATTEMPTS    /    1–12 of 14", FALSE);
+    scroll_to_widget(activity, "PAST ATTEMPTS    /    1–14 of 14", FALSE);
+    g_assert_null(find_widget(activity->content, "Older", TRUE));
+    g_assert_null(find_widget(activity->content, "Newer", TRUE));
     close_tab(NULL, activity);
     for (guint i = 0; i < notices->len; ++i) {
         g_assert_cmpint(g_unlink(g_ptr_array_index(notices, i)), ==, 0);

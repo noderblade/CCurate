@@ -13,5 +13,6 @@ struct cc_compare_actions {
     gboolean plan;
 };
 void cc_compare_rows(struct desk *d, struct page *p, char **lines);
+void cc_append_combinations(struct page *p, char **lines);
 
 #endif

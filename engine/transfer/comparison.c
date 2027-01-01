@@ -4,6 +4,7 @@
 #include "ccurate/embedded.h"
 
 #ifndef _WIN32
+#include "../session/usage_index.h"
 
 /* Count nonempty bytes once per exact key. Names, including empty markers,
  * are source-specific. Live verification never opens a source path. */
@@ -61,6 +62,7 @@ struct comparison {
     bool incomplete, live;
     bool *unreadable;
     FILE *page;
+    struct cc_usage_index *index;
     uint64_t offset, limit;
 };
 
@@ -83,7 +85,11 @@ static int record(struct comparison *c, enum category kind, const char *uuid, co
         return cc_fail(err, "Archive comparison totals overflow");
     total->records++;
     total->bytes += size;
-    if (kind == covered || kind == unconfirmed || kind == live_ok || !c->limit)
+    if (kind == covered || kind == unconfirmed || kind == live_ok)
+        return 0;
+    if (c->index)
+        return cc_usage_index_diff(c->index, labels[kind], uuid, path, dest, size, err);
+    if (!c->limit)
         return 0;
     if (c->offset) {
         c->offset--;
@@ -524,7 +530,11 @@ int cc_compare_archive(struct cc_project *p, const char *target, uint64_t offset
     int rc = cc_book_snapshot(&c.book, target, err);
     if (!rc && live && c.book.root < 0)
         rc = cc_fail(err, "Choose an active archive root for live comparison");
-    if (!rc && !(c.page = open_memstream(&page, &bytes)))
+    if (!rc && cc_active_job && cc_active_job->index_usage) {
+        c.index = cc_usage_index_new(err);
+        if (!c.index)
+            rc = -1;
+    } else if (!rc && !(c.page = open_memstream(&page, &bytes)))
         rc = cc_fail(err, "Cannot create archive comparison page");
     if (!rc && (index_ledger(&c, err) || prepare(&c, p, err) || compare_groups(&c, err) ||
                 compare_names(&c, err) || cc_snapshot_check(&c.book, err)))
@@ -542,6 +552,10 @@ int cc_compare_archive(struct cc_project *p, const char *target, uint64_t offset
         if ((bytes && fwrite(page, 1, bytes, out) != bytes) || fflush(out) || ferror(out))
             rc = cc_fail(err, "Cannot write archive comparison");
     }
+    if (!rc && c.index)
+        cc_active_job->usage_index = c.index;
+    else if (c.index)
+        cc_usage_index_free(c.index);
     free(page);
     for (size_t i = 0; i < c.sources; i++)
         free(c.cursors[i].hits);

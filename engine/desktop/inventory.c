@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-/* A page change must never trigger another physical read of the volume. */
+/* Scrolling must never trigger another physical read of the volume. */
 static void use_candidate(GtkWidget *button, gpointer data)
 {
     cc_select_archive_item(data, g_object_get_data(G_OBJECT(button), "from"),
@@ -17,24 +17,17 @@ static void inventory_page(GtkWidget *button, gpointer data)
     struct page *p = data;
     GObject *obj = G_OBJECT(p->box);
     FILE *in = g_object_get_data(obj, "inventory");
-    GArray *pages = g_object_get_data(obj, "inventory-pages");
     GtkWidget *box = g_object_get_data(obj, "inventory-details");
-    guint index = button ? GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "page")) : 0;
-    GtkWidget *rows;
+    off_t *at = g_object_get_data(obj, "inventory-position");
     g_autofree char *line = NULL;
     size_t size = 0;
-    if (!in || !pages || index >= pages->len)
+    if (!in || !at || !box)
         return;
-    clear_box(box);
-    if (fseeko(in, g_array_index(pages, off_t, index), SEEK_SET))
+    if (fseeko(in, *at, SEEK_SET))
         goto fail;
-    GtkWidget *nav = row(box, 8);
-    caption(nav, "small", "FINDINGS    /    PAGE %u", index + 1);
-    if (index) {
-        GtkWidget *back = action(nav, "Previous", "border", G_CALLBACK(inventory_page), p);
-        g_object_set_data(G_OBJECT(back), "page", GUINT_TO_POINTER(index - 1));
-    }
-    rows = column(box, 6);
+    if (!button)
+        caption(box, "small", "FINDINGS");
+    GtkWidget *rows = column(box, 6);
     for (guint i = 0; i < 100; ++i) {
         if (getline(&line, &size, in) < 0) {
             if (feof(in))
@@ -68,10 +61,8 @@ static void inventory_page(GtkWidget *button, gpointer data)
     if (next < 0)
         goto fail;
     if (fgetc(in) != EOF) {
-        if (index + 1 == pages->len)
-            g_array_append_val(pages, next);
-        GtkWidget *more = action(nav, "Next", "border", G_CALLBACK(inventory_page), p);
-        g_object_set_data(G_OBJECT(more), "page", GUINT_TO_POINTER(index + 1));
+        *at = next;
+        cc_scroll_more(box, G_CALLBACK(inventory_page), p);
     } else if (ferror(in))
         goto fail;
     return;
@@ -103,9 +94,9 @@ static void inspected(struct desk *d, struct page *p, char **lines, const char *
     caption(box, "sub", "Results reflect one inspection. A matching checksum cannot prove a move.");
     if (error)
         caption(box, "gold", "%s", error);
-    GArray *pages = g_array_new(FALSE, FALSE, sizeof(off_t));
-    g_array_append_val(pages, start);
-    g_object_set_data_full(obj, "inventory-pages", pages, (GDestroyNotify)g_array_unref);
+    off_t *at = g_new(off_t, 1);
+    *at = start;
+    g_object_set_data_full(obj, "inventory-position", at, g_free);
     /* Store the result widget on the current report, not on a previous tab. */
     GtkWidget *details = column(box, 5);
     g_object_set_data(obj, "inventory-details", details);

@@ -152,35 +152,21 @@ static void member_clicked(GtkWidget *button, gpointer data)
               g_object_get_data(G_OBJECT(button), "path"));
 }
 
-static void page_members(GtkWidget *button, gpointer data)
-{
-    struct page *p = data;
-    if (g_object_get_data(G_OBJECT(button), "next"))
-        p->offset += 100;
-    else
-        p->offset -= MIN(p->offset, 100);
-    render(p);
-}
+static void page_members(GtkWidget *button, gpointer data);
 
 static void members_result(struct desk *d, struct page *p, char **lines, const char *error)
 {
-    clear_box(p->content);
     if (error) {
         caption(p->content, "gold", "%s", error);
         return;
     }
-    GtkWidget *nav = row(p->content, 8);
-    if (p->offset)
-        action(nav, "Previous", "border", G_CALLBACK(page_members), p);
-    caption(nav, "sub", "Page %" G_GUINT64_FORMAT, p->offset / 100 + 1);
     guint n = 0;
     for (char **it = lines; it && *it; ++it) {
         g_auto(GStrv) v = fields(*it, 4);
         if (!v || strcmp(v[0], "match"))
             continue;
         if (++n > 100) {
-            GtkWidget *next = action(nav, "Next", "border", G_CALLBACK(page_members), p);
-            g_object_set_data(G_OBJECT(next), "next", GINT_TO_POINTER(1));
+            cc_scroll_more(p->content, G_CALLBACK(page_members), p);
             break;
         }
         char **source = lookup(d, v[1]);
@@ -193,7 +179,21 @@ static void members_result(struct desk *d, struct page *p, char **lines, const c
         caption(line, "mono", "%s", size);
     }
     if (!n)
-        caption(p->content, "sub", "No current members on this page.");
+        caption(p->content, "sub", "No current members.");
+}
+
+static void page_members(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    p->offset = button ? p->offset + 100 : 0;
+    g_auto(GStrv) scope = g_strsplit(p->path, ":", 2);
+    if (!scope[0] || !scope[1])
+        return;
+    if (!button)
+        caption(p->header, "strong", "%s    /    %s", scope[0], scope[1]);
+    g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
+    request(p->desk, p, members_result, "members", p->desk->project, scope[0], scope[1],
+            start, "101", NULL);
 }
 
 static void select_label(GtkWidget *button, gpointer data)
@@ -259,13 +259,7 @@ void decisions_page(struct page *p)
             request(d, p, item_result, "decisions", d->project, p->id, p->path, NULL);
     } else if (*p->path) {
         action(p->header, "All labels", "border", G_CALLBACK(all_labels), d);
-        g_auto(GStrv) scope = g_strsplit(p->path, ":", 2);
-        if (scope[0] && scope[1]) {
-            caption(p->header, "strong", "%s    /    %s", scope[0], scope[1]);
-            g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
-            request(d, p, members_result, "members", d->project, scope[0], scope[1], start, "101",
-                    NULL);
-        }
+        page_members(NULL, p);
     } else {
         caption(p->header, "strong", "Project decisions");
         request(d, p, labels_result, "labels", d->project, NULL);

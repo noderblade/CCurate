@@ -1,4 +1,5 @@
 #include "statistics.h"
+#include "file_evidence.h"
 #include "usage.h"
 
 /* Each summary category links to the same worker query and predicate, with a
@@ -52,32 +53,45 @@ static char *timestamp(const char *value, gboolean nanos)
     return dt ? g_date_time_format(dt, "%Y-%m-%d %H:%M:%S %Z") : g_strdup("unknown");
 }
 
-static void page_step(GtkWidget *button, gpointer data)
+struct stats_stream {
+    GtkWidget *title, *body;
+    const char *name;
+    guint64 total, loaded;
+    gboolean requested;
+    char *revision;
+};
+
+static void free_stream(gpointer data)
 {
-    struct page *p = data;
-    if (g_object_get_data(G_OBJECT(button), "next")) {
-        p->offset += 100;
-    } else {
-        p->offset -= MIN(p->offset, 100);
-    }
-    render(p);
+    struct stats_stream *s = data;
+    g_free(s->revision);
+    g_free(s);
 }
 
-static void pager(GtkWidget *box, struct page *p, const char *title, guint64 total)
+static void more_rows(GtkWidget *button, gpointer data);
+
+static void progress(struct page *p, struct stats_stream *s)
 {
-    GtkWidget *line = row(box, 6);
-    guint64 start = p->offset < total ? p->offset + 1 : 0;
-    guint64 end = start ? MIN(p->offset + 100, total) : 0;
-    stretch(caption(line, "strong",
-                    "%s    %" G_GUINT64_FORMAT "–%" G_GUINT64_FORMAT " of %" G_GUINT64_FORMAT,
-                    title, start, end, total));
-    if (p->offset) {
-        action(line, "Previous", "border", G_CALLBACK(page_step), p);
-    }
-    if (end && end < total) {
-        GtkWidget *next = action(line, "Next", "border", G_CALLBACK(page_step), p);
-        g_object_set_data(G_OBJECT(next), "next", GINT_TO_POINTER(1));
-    }
+    s->loaded = MIN(s->total, s->loaded + 100);
+    g_autofree char *text = g_strdup_printf("%s    %u–%" G_GUINT64_FORMAT " of %" G_GUINT64_FORMAT,
+                                            s->name, !!s->loaded, s->loaded, s->total);
+    gtk_label_set_text(GTK_LABEL(s->title), text);
+    gtk_widget_set_tooltip_text(s->title, text);
+    if (s->loaded < s->total)
+        cc_scroll_more(gtk_widget_get_parent(s->body), G_CALLBACK(more_rows), p);
+}
+
+static GtkWidget *row_list(GtkWidget *box, struct page *p, const char *title, guint64 total)
+{
+    struct stats_stream *s = g_new0(struct stats_stream, 1);
+    s->name = title;
+    s->total = total;
+    s->revision = g_strdup(p->desk->snapshot);
+    s->title = caption(box, "strong", "%s", title);
+    s->body = column(column(box, 4), 4);
+    g_object_set_data_full(G_OBJECT(p->summary), "statistics-stream", s, free_stream);
+    progress(p, s);
+    return s->body;
 }
 
 static void detail(GtkWidget *button, gpointer data)
@@ -114,6 +128,30 @@ static void location(GtkWidget *box, struct desk *d, char **r, GHashTable *state
     caption(line, "sub", "%s    %s", state ? state : "", size);
 }
 
+static void ledger_rows(GtkWidget *box, char **lines)
+{
+    for (char **line = lines; *line; ++line) {
+        if (!g_str_has_prefix(*line, "placement\t")) {
+            continue;
+        }
+        g_auto(GStrv) r = fields(*line, 9);
+        if (!r) {
+            continue;
+        }
+        g_autofree char *path = cc_display_path(r[2]);
+        g_autofree char *when = timestamp(r[3], FALSE);
+        g_autofree char *size = size_text(r[5]);
+        caption(box, "strong", "%s    /    %s    /    %s", r[1], path, size);
+        caption(box, "sub", "%s    /    completed %s", r[4], when);
+        if (*r[6]) {
+            g_autofree char *donor = cc_display_path(r[8]);
+            caption(box, NULL, "Actual donor    %s    /    %s    (%s)", r[7], donor, r[6]);
+        } else {
+            caption(box, "sub", "No donor recorded for this operation.");
+        }
+    }
+}
+
 static void ledger(GtkWidget *box, struct page *p, char **lines)
 {
     for (char **line = lines; *line; ++line) {
@@ -139,36 +177,97 @@ static void ledger(GtkWidget *box, struct page *p, char **lines)
         }
         guint64 count = g_ascii_strtoull(r[3], NULL, 10);
         if (p->usage_scope == ARCHIVE) {
-            pager(box, p, "Placements", count);
+            box = row_list(box, p, "Placements", count);
         } else if (!count) {
             caption(box, "gold", "No recorded placement for this content.");
         }
     }
+    if (p->usage_scope == ARCHIVE)
+        ledger_rows(box, lines);
+    else
+        cc_file_placements(p, box, lines, ledger_rows);
+}
+
+static void append_statistics(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    struct stats_stream *s = g_object_get_data(G_OBJECT(p->summary), "statistics-stream");
+    if (!s)
+        return;
+    s->requested = FALSE;
+    if (error || g_strcmp0(s->revision, d->snapshot)) {
+        caption(s->body, "gold", "%s", error ? error : "Scope changed. Refresh Statistics.");
+        return;
+    }
+    g_autoptr(GHashTable) states = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+    guint64 total = 0;
     for (char **line = lines; *line; ++line) {
-        if (!g_str_has_prefix(*line, "placement\t")) {
+        g_auto(GStrv) r = fields(*line, 4);
+        if (!r)
             continue;
+        if (!strcmp(r[0], "observed"))
+            g_hash_table_insert(states, g_strdup(r[1]), g_strdup(r[3]));
+        /* A file summary has one selected path but its location count is
+         * stored in the row, independently of the trailing summary totals. */
+        else if ((!strcmp(r[0], "complete") && p->usage_mode) || !strcmp(r[0], "ledger"))
+            total = g_ascii_strtoull(r[3], NULL, 10);
+        else if (!strcmp(r[0], "row") && !p->usage_mode && g_strv_length(r) >= 6)
+            total = g_ascii_strtoull(r[5], NULL, 10);
+    }
+    if (total != s->total) {
+        caption(s->body, "gold", "Totals changed. Refresh Statistics.");
+        return;
+    }
+    if (p->usage_scope == ARCHIVE) {
+        ledger_rows(s->body, lines);
+    } else {
+        const char *prefix = p->usage_mode ? "item\t" : "match\t";
+        for (char **line = lines; *line; ++line) {
+            if (g_str_has_prefix(*line, prefix)) {
+                g_auto(GStrv) m = fields(*line, 4);
+                if (m)
+                    location(s->body, d, m, states);
+            }
         }
-        g_auto(GStrv) r = fields(*line, 9);
-        if (!r) {
-            continue;
-        }
-        g_autofree char *path = cc_display_path(r[2]);
-        g_autofree char *when = timestamp(r[3], FALSE);
-        g_autofree char *size = size_text(r[5]);
-        caption(box, "strong", "%s    /    %s    /    %s", r[1], path, size);
-        caption(box, "sub", "%s    /    completed %s", r[4], when);
-        if (*r[6]) {
-            g_autofree char *donor = cc_display_path(r[8]);
-            caption(box, NULL, "Actual donor    %s    /    %s    (%s)", r[7], donor, r[6]);
-        } else {
-            caption(box, "sub", "No donor recorded for this operation.");
-        }
+    }
+    progress(p, s);
+}
+
+static void more_rows(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct page *p = data;
+    struct stats_stream *s = g_object_get_data(G_OBJECT(p->summary), "statistics-stream");
+    GStrv args = g_object_get_data(G_OBJECT(p->summary), "statistics-request");
+    if (!s || !args)
+        return;
+    if (g_strcmp0(s->revision, p->desk->snapshot)) {
+        caption(s->body, "gold", "Scope changed. Refresh Statistics.");
+        return;
+    }
+    s->requested = TRUE;
+    if (p->directory_request)
+        return;
+    guint pos = p->usage_scope == ARCHIVE ? 6 : 5;
+    g_free(args[pos]);
+    args[pos] = g_strdup_printf("%" G_GUINT64_FORMAT, s->loaded);
+    submit(p->desk, p, append_statistics, (const char **)args);
+}
+
+/* Live checks share the reader with location enumeration. Resume a
+ * pending range after a check, still only when it is close to the viewport. */
+static void resume_locations(struct page *p)
+{
+    struct stats_stream *s = g_object_get_data(G_OBJECT(p->summary), "statistics-stream");
+    if (s && s->requested) {
+        s->requested = FALSE;
+        cc_scroll_more(gtk_widget_get_parent(s->body), G_CALLBACK(more_rows), p);
     }
 }
 
 static void proof(struct desk *d, struct page *p, char **lines, const char *error)
 {
     (void)d;
+    resume_locations(p);
     g_object_set_data(G_OBJECT(p->header), "directory-progress", NULL);
     GtkWidget *box = g_object_get_data(G_OBJECT(p->header), "proof");
     g_object_set_data(G_OBJECT(box), "running", NULL);
@@ -216,6 +315,7 @@ static void check(GtkWidget *button, gpointer data)
     clear_box(box);
     const char *target = live ? NULL : gtk_editable_get_text(GTK_EDITABLE(p->entry));
     if (target && !*target) {
+        resume_locations(p);
         caption(box, "gold", "Choose an archive root or detached index.");
         return;
     }
@@ -275,7 +375,7 @@ static void file_info(GtkWidget *box, struct page *p, char **r, char **lines, GH
     } else {
         caption(box, "gold", "Unverified file. Refresh its source before checking content.");
     }
-    pager(box, p, "Catalog locations", verified ? g_ascii_strtoull(r[5], NULL, 10) : 1);
+    box = row_list(box, p, "Catalog locations", verified ? g_ascii_strtoull(r[5], NULL, 10) : 1);
     for (char **match_line = lines; *match_line; ++match_line) {
         if (g_str_has_prefix(*match_line, "match\t")) {
             g_auto(GStrv) m = fields(*match_line, 4);
@@ -388,12 +488,12 @@ void cc_statistics_display(struct desk *d, struct page *p, char **lines, const c
                                 ? "Seen on one available source"
                                 : cc_statistics_metric(key);
         action(p->header, "Summary", "link", G_CALLBACK(cc_statistics_drill), p);
-        pager(box, p, title, total);
+        GtkWidget *rows = row_list(box, p, title, total);
         for (char **line = lines; *line; ++line) {
             if (g_str_has_prefix(*line, "item\t")) {
                 g_auto(GStrv) m = fields(*line, 4);
                 if (m) {
-                    location(box, d, m, states);
+                    location(rows, d, m, states);
                 }
             }
         }
