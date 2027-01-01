@@ -367,9 +367,9 @@ static void append_command(struct page *p, const char *why, const struct command
     GtkWidget *content = stretch(column(band, 3));
     GtkWidget *line = row(content, 10);
     GtkWidget *heading = stretch(caption(line, "strong", "%s", title));
-    gtk_label_set_wrap(GTK_LABEL(heading), TRUE);
-    gtk_label_set_ellipsize(GTK_LABEL(heading), PANGO_ELLIPSIZE_NONE);
-    gtk_label_set_wrap_mode(GTK_LABEL(heading), PANGO_WRAP_WORD_CHAR);
+    /* Keep shortcut and command on the same baseline. The description
+     * below wraps independently, even with large text in a narrow split. */
+    gtk_label_set_single_line_mode(GTK_LABEL(heading), TRUE);
     if (op) {
         if (*op->shortcut)
             gtk_widget_set_valign(caption(line, "shortcut", "%s", op->shortcut), GTK_ALIGN_CENTER);

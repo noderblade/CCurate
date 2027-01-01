@@ -89,6 +89,8 @@ if [[ ${2:-} == --docking ]]; then
         xdotool mousemove "$x" "$y" sleep 0.25 click 1
         wait "$client"
         grep -F "Appearance opened" "$log"
-        grep -q "get_popup(" "$runtime/menu-client.log"
+        # The GTK test verifies that the settings page is mapped inside
+        # the workspace. The pointer event must have reached this client.
+        grep -Eq "wl_pointer[@#][0-9]+\.button\(" "$runtime/menu-client.log"
     ' _ "$runtime" "$bin"
 fi

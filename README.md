@@ -164,7 +164,9 @@ The desktop planner defaults to an illustrative 500 GB drive, 20% free space, 2 
 
 An ordinary refresh stops if there is no evidence for the original source or if at least two previously indexed file paths disappear and they represent at least half the eligible set. Check the physical mount first. In **Scan and details**, expand the exceptional replacement section and confirm the exact bound root. In the CLI, only use `ccurate refresh-confirmed PROJECT SOURCE_UUID` after independently confirming the correct source and the expected removals. This command replaces the current index and bypasses both coverage checks. It does not keep a previous version.
 
-A missing file during transfer never deletes a catalog row. A changed donor triggers a targeted reread under the pinned root. The program can still use another approved path if its bytes pass the full check. In the desktop app the checked target is pinned across the two buttons. For the first CLI write use `execute PROJECT TARGET --interactive` or pass the review token from preflight with `--review TOKEN`. An unconfirmed first write stops. Once bound, resume with `execute PROJECT TARGET`. Every resume checks the archive UUID.
+A missing file during transfer never deletes a catalog row. A changed donor triggers a targeted reread under the pinned root. CCurate saves a confirmed correction before trying another approved path. That path must still pass full verification. In the desktop app the checked target is pinned across the two buttons. For the first CLI write use `execute PROJECT TARGET --interactive` or pass the review token from preflight with `--review TOKEN`. An unconfirmed first write stops. Once bound, resume with `execute PROJECT TARGET`. Every resume checks the archive UUID.
+
+During a copy, **Pause copy** and **Cancel copy** stop at a safe boundary and keep verified outputs. Both require explicit resumption. The [local progress record](docs/nextgen/Planning.md) distinguishes a deliberate stop from an interrupted run. After an abrupt shutdown it can lag behind the archive.
 
 ### What stays fixed after approval
 

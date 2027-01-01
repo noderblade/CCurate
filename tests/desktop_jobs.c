@@ -1659,6 +1659,40 @@ static void check_floating_group(struct desk *d)
     settle();
 }
 
+/* A preset retires both temporary tabs. Undo must leave their newly
+ * opened replacements in place without reviving either old form. */
+static void check_utility_undo(struct desk *d)
+{
+    g_autoptr(GKeyFile) key = capture_layout(d, FALSE);
+    g_hash_table_replace(d->layouts, g_strdup("Utility tabs"), g_key_file_to_data(key, NULL, NULL));
+    g_autoptr(GtkWidget) apply = g_object_ref_sink(gtk_button_new());
+    g_object_set_data(G_OBJECT(apply), "name", "Utility tabs");
+    GtkWidget *file = g_object_get_data(G_OBJECT(d->window), "file-button");
+    g_signal_emit_by_name(file, "clicked");
+    cc_open_appearance(d, "scale");
+    settle();
+    apply_preset(apply, d);
+    settle();
+    g_assert_nonnull(d->layout_undo);
+    g_assert_nonnull(d->layout_undo->appearance);
+    g_signal_emit_by_name(file, "clicked");
+    struct page *replacement = current(d, d->active);
+    cc_open_appearance(d, "scale");
+    struct page *settings = current(d, d->active);
+    settle();
+    undo_layout(d);
+    settle();
+    g_assert_null(d->layout_undo);
+    cc_open_appearance(d, "scale");
+    g_assert_true(current(d, d->active) == settings);
+    g_assert_true(cc_appearance_escape(d));
+    g_assert_false(cc_appearance_escape(d));
+    g_assert_true(cc_file_tab(d) == replacement);
+    close_tab(NULL, replacement);
+    g_hash_table_remove(d->layouts, "Utility tabs");
+    settle();
+}
+
 static void check_appearance_open(struct desk *d)
 {
     GtkWidget *menu = g_object_get_data(G_OBJECT(d->window), "appearance");
@@ -1783,6 +1817,7 @@ static gboolean exercise(gpointer data)
     settle();
     if (g_getenv("CC_TEST_APPEARANCE")) {
         check_appearance_open(d);
+        check_utility_undo(d);
         gtk_window_destroy(GTK_WINDOW(d->window));
         return G_SOURCE_REMOVE;
     }
@@ -1805,6 +1840,7 @@ static gboolean exercise(gpointer data)
         return G_SOURCE_REMOVE;
     }
     g_assert_cmpuint(d->sources->len, ==, 1);
+    check_utility_undo(d);
     check_scan_attempts(d);
     check_project_notes(d);
     g_assert_false(d->approved);
@@ -1885,6 +1921,10 @@ static gboolean exercise(gpointer data)
     click(queue, "Start or resume copy");
     g_assert_cmpstr(d->target, ==, target);
     g_assert_true(gtk_widget_get_sensitive(queue->stop));
+    g_assert_true(queue->stop == find_widget(queue->header, "Pause copy", TRUE));
+    GtkWidget *cancel_copy = find_widget(queue->header, "Cancel copy", TRUE);
+    g_assert_nonnull(cancel_copy);
+    g_assert_true(gtk_widget_get_visible(cancel_copy));
     g_assert_false(gtk_widget_get_sensitive(advisory->stop));
     g_signal_emit_by_name(advisory->stop, "clicked");
     settle();
@@ -1894,6 +1934,7 @@ static gboolean exercise(gpointer data)
     await_widget(queue, "101 pending reads", FALSE);
     click(queue, "Offline progress");
     await_widget(queue, "0 of 101 placements recorded", FALSE);
+    await_widget(queue, "Waiting for a verified source. Check the queue", FALSE);
     await_widget(queue, "Recorded finished", FALSE);
     await_widget(queue, "Waiting for a source or child files", FALSE);
     await_widget(queue, "Pending verification", FALSE);
@@ -1935,6 +1976,7 @@ static gboolean exercise(gpointer data)
     g_assert_nonnull(find_widget(queue->content, "All approved placements verified", FALSE));
     render(queue);
     await_widget(queue, "101 finished    /    0 waiting    /    0 pending verification", FALSE);
+    await_widget(queue, "Copy completed. Verify migration", FALSE);
     g_assert_null(g_object_get_data(G_OBJECT(queue->box), "follow-order"));
     g_assert_null(g_object_get_data(G_OBJECT(queue->box), "checked-target"));
     click(queue, "Dismiss");

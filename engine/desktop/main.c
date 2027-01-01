@@ -2399,6 +2399,11 @@ static void undo_layout(struct desk *d)
         struct layout_slot slot = g_array_index(edit->slots, struct layout_slot, i);
         GtkNotebook *to = GTK_NOTEBOOK(d->books[slot.group]);
         GtkWidget *from = gtk_widget_get_ancestor(slot.view, GTK_TYPE_NOTEBOOK);
+        struct page *p = g_object_get_data(G_OBJECT(slot.view), "page");
+        /* A preset closes temporary forms. Reopening one creates a new
+         * singleton whose preview and cancellation belong to it alone. */
+        if (!from && utility_tab(p->type))
+            continue;
         if (from != GTK_WIDGET(to)) {
             if (from)
                 gtk_notebook_remove_page(GTK_NOTEBOOK(from),
@@ -2407,7 +2412,6 @@ static void undo_layout(struct desk *d)
             gtk_notebook_set_tab_reorderable(to, slot.view, TRUE);
             gtk_notebook_set_tab_detachable(to, slot.view, TRUE);
             if (!from) {
-                struct page *p = g_object_get_data(G_OBJECT(slot.view), "page");
                 sync_job(p);
                 if (p->activity_text)
                     display_log(p);
