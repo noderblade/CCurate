@@ -75,4 +75,5 @@ def check(root):
 
 
 if __name__ == "__main__":
-    sys.exit(check(Path(__file__).resolve().parents[1]))
+    root = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parents[1]
+    sys.exit(check(root))

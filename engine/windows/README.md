@@ -6,7 +6,7 @@
 
 Extract the complete **windows-catalog-reader** artifact. Keep the **bin** and **share** directories together. Start **bin/ccurate-gui.exe** or use **bin/ccurate-reader.exe --help** in a terminal. The Windows GUI requests Cairo by default to support virtual graphics adapters. An explicit GSK_RENDERER environment setting takes precedence.
 
-The commands below assume a source build. When using the prebuilt archive, substitute the bin directory for out. A Windows source build can create the same application directory with **make package** from a UCRT64 shell. The build refuses to merge a previous runtime with the new one. The native CI check opens the bundled reader and starts GTK without the UCRT64 binary directory on the search path.
+The commands below assume a source build. When using the prebuilt archive, substitute the bin directory for out. A Windows source build can create the same application directory with **make package** from a UCRT64 shell. Packaging uses Python 3 to verify the offline manuals. The build refuses to merge a previous runtime with the new one. The native CI check opens the bundled reader and starts GTK without the UCRT64 binary directory on the search path.
 
 ## Scan a Windows source
 
@@ -279,7 +279,7 @@ The default view lists only issues. Choose **All placements** or add <code>--all
 In an MSYS2 UCRT64 terminal, from the repository root, run
 
 ```sh
-pacman -S --needed make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-zstd mingw-w64-ucrt-x86_64-gdk-pixbuf2 mingw-w64-ucrt-x86_64-pkgconf
+pacman -S --needed make diffutils mingw-w64-ucrt-x86_64-python mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-zstd mingw-w64-ucrt-x86_64-gdk-pixbuf2 mingw-w64-ucrt-x86_64-pkgconf
 make -j4 reader
 out/ccurate-reader.exe --help
 pacman -S --needed mingw-w64-ucrt-x86_64-gtk4 mingw-w64-ucrt-x86_64-pkgconf

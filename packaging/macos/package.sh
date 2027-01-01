@@ -16,11 +16,11 @@ app="$stage/CCurate.app"
 bin="$app/Contents/MacOS"
 resources="$app/Contents/Resources"
 mkdir -p "$bin" "$resources/share/ccurate" "$(dirname "$archive")"
-install -m 644 assets/roboto-mono/{RobotoMono-Regular-subset.ttf,LICENSE} "$resources/share/ccurate/"
+python3 packaging/manual.py macos "$resources"
+python3 tests/links.py "$resources"
 plutil -lint packaging/macos/Info.plist
 install -m 644 packaging/macos/Info.plist "$app/Contents/Info.plist"
-install -m 644 README.md THIRD_PARTY.md packaging/macos/fonts.conf "$resources/"
-cp -R docs/nextgen "$resources/"
+install -m 644 packaging/macos/fonts.conf "$resources/"
 for tool in ccurate ccurate-media ccurate-gui; do
     install -m 755 "$out/$tool" "$bin/$tool"
 done

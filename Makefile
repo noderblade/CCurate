@@ -193,7 +193,11 @@ package: all
 else
 package: all
 	mkdir -p dist
-	tar -czf dist/ccurate-$(shell uname -s)-$(shell uname -m).tar.gz README.md THIRD_PARTY.md packaging/linux docs/nextgen engine/catalog/FORMAT.md engine/project/FORMAT.md engine/windows/README.md -C $(OUT) $(notdir $(programs)) -C $(abspath $(fonts)) RobotoMono-Regular-subset.ttf LICENSE
+	@set -eu; stage=$$(mktemp -d); trap 'rm -rf -- "$$stage"' EXIT; \
+	    python3 packaging/manual.py linux "$$stage"; \
+	    python3 tests/links.py "$$stage"; \
+	    tar -czf dist/ccurate-$(shell uname -s)-$(shell uname -m).tar.gz packaging/linux \
+	        -C "$(abspath $(OUT))" $(notdir $(programs)) -C "$$stage" .
 endif
 clean:
 	$(RM) -r -- "$(OUT)"

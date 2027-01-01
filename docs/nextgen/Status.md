@@ -26,6 +26,7 @@ The workspace, approval and archive operations below are integrated on `nextgen`
 - Appearance builds a small initial list. Installed styles load in a worker on request. Five isolated Linux Xvfb starts with 1,600 additional local typefaces found 6,429 styles. Median time from opening the menu to GTK mapping it was 66 ms (range 58–154 ms). Two concurrent workloads produced 557 and 806 ms. Mapping excludes subsequent font discovery and does not measure paint latency on a physical monitor. See the [workspace controls](Workspace.md).
 - Overview and Capacity Planner consume one typed record per available source. Above 128 sources they skip the pair matrix and multiplicity histogram. The dedicated matrix and CLI comparison still collect those results.
 - Catalog extraction samples up to 1 MiB from supported file headers and records at most 256 fields in 65,535 bytes. The manual embedded-date check has its own smaller live input budget. Neither limit applies to full SHA-512.
+- Each native package includes offline manuals and illustrations. Packaging checks relative links in its staging directory. Links to the source code use the CI commit when available.
 - The retired renderer snapshot was removed. The [bundled font and license](../../assets/roboto-mono/LICENSE) remain in the distribution. Archived measurements below describe the revisions on which they were collected.
 
 ### Earlier integration work

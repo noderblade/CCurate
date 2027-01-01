@@ -17,8 +17,8 @@ stage=$(mktemp -d "$package.tmp.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 mkdir -p "$stage/bin" "$stage/share/glib-2.0/schemas" "$stage/share/icons"
 cp "$out/ccurate-reader.exe" "$out/ccurate-gui.exe" "$stage/bin/"
-cp engine/windows/README.md THIRD_PARTY.md "$stage/"
-cp assets/roboto-mono/{RobotoMono-Regular-subset.ttf,LICENSE} "$stage/bin/"
+python packaging/manual.py windows "$stage"
+python tests/links.py "$stage"
 
 # Only import libraries resolved from this UCRT64 installation. The
 # Windows loader supplies system components. Read each import table once.
