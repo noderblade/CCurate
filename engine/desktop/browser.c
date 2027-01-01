@@ -1346,7 +1346,8 @@ static void heading(struct page *p, int i, const char *title, int width)
     g_object_set_data(G_OBJECT(btn), "column", GINT_TO_POINTER(i + 1));
     gtk_widget_set_size_request(cell, column_pixels(p, i), -1);
     GtkWidget *handle = put(cell, gtk_separator_new(GTK_ORIENTATION_VERTICAL), NULL);
-    gtk_widget_set_size_request(handle, 4, 16);
+    gtk_widget_add_css_class(handle, "column-grip");
+    gtk_widget_set_size_request(handle, 9, 16);
     gtk_widget_set_cursor_from_name(handle, "col-resize");
     GtkGesture *drag = gtk_gesture_drag_new();
     g_object_set_data(G_OBJECT(drag), "key", GINT_TO_POINTER(i));
@@ -2290,6 +2291,7 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
                 "Partial coverage. Counts include only the available catalogs.");
     result_scope(p, matches == 0);
     p->headings = row(p->content, 8);
+    gtk_widget_add_css_class(p->headings, "column-head");
     heading(p, 0, "NAME", 160);
     if (p->type == search)
         heading(p, 1, "SOURCE", 120);
@@ -2310,6 +2312,7 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
     /* Build the bounded page off the widget tree. Rooting every cell during
      * insertion triggers style, focus and size work for incomplete rows. */
     GtkWidget *list = p->table = column(NULL, 0);
+    gtk_widget_add_css_class(list, "file-rows");
     GtkEventController *keys = gtk_event_controller_key_new();
     gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
     g_signal_connect(keys, "key-pressed", G_CALLBACK(activate_name), p);

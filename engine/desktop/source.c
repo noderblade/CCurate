@@ -168,6 +168,11 @@ static void open_project(GtkWidget *button, gpointer data)
         form_error(button, location_field, "Choose an existing project file.");
         return;
     }
+    if (g_object_get_data(G_OBJECT(button), "file-tab")) {
+        cc_switch_project(d, file, entry ? gtk_editable_get_text(entry) : NULL,
+                          g_object_get_data(G_OBJECT(button), "status"));
+        return;
+    }
     gtk_window_set_focus(GTK_WINDOW(d->window), NULL);
     gtk_widget_set_sensitive(d->home, FALSE);
     if (entry) {
@@ -192,14 +197,46 @@ static void next_field(GtkEntry *entry, gpointer data)
     }
 }
 
+static void cancel_file_form(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    GtkWidget *form = data;
+    gtk_widget_grab_focus(g_object_get_data(G_OBJECT(form), "opener"));
+    clear_box(form);
+    gtk_widget_set_visible(form, FALSE);
+}
+
+static void confirm_close(GtkWidget *button, gpointer data)
+{
+    cc_switch_project(data, "", NULL, g_object_get_data(G_OBJECT(button), "status"));
+}
+
 static void show_form(GtkWidget *button, gpointer data)
 {
     struct desk *d = data;
     const char *mode = g_object_get_data(G_OBJECT(button), "mode");
     gboolean standalone = mode && !strcmp(mode, "--archive");
     gboolean create = !standalone && (mode || g_object_get_data(G_OBJECT(button), "create"));
-    GtkWidget *form = g_object_get_data(G_OBJECT(d->home), "form");
+    GtkWidget *form = g_object_get_data(G_OBJECT(button), "file-form");
+    gboolean in_project = form != NULL;
+    if (!in_project)
+        form = g_object_get_data(G_OBJECT(d->home), "form");
     clear_box(form);
+    if (in_project) {
+        g_object_set_data(G_OBJECT(form), "opener", button);
+        gtk_widget_set_visible(form, TRUE);
+        if (g_object_get_data(G_OBJECT(button), "close-project")) {
+            caption(form, "strong", "Save this workspace and return to Home?");
+            GtkWidget *controls = row(form, 6);
+            GtkWidget *cancel =
+                action(controls, "Cancel", "border", G_CALLBACK(cancel_file_form), form);
+            GtkWidget *confirm =
+                action(controls, "Save and close", "primary", G_CALLBACK(confirm_close), d);
+            g_object_set_data(G_OBJECT(confirm), "status", caption(form, "gold", "%s", ""));
+            gtk_widget_grab_focus(cancel);
+            return;
+        }
+    }
     GtkWidget *name = NULL, *file = NULL, *subject = NULL;
     const char *title = create ? "New project" : "Open project";
     const char *submit_text = create ? "Create project" : "Open project";
@@ -213,7 +250,9 @@ static void show_form(GtkWidget *button, gpointer data)
         title = "Index a mounted source";
         submit_text = "Create project and review scope";
     }
-    caption(form, "title", "%s", title);
+    if (in_project)
+        submit_text = create ? "Save and create project" : "Save and switch";
+    caption(form, in_project ? "strong" : "title", "%s", title);
     if (mode) {
         gboolean is_catalog = !strcmp(mode, "--catalog");
         subject = location(form,
@@ -236,14 +275,20 @@ static void show_form(GtkWidget *button, gpointer data)
         file = location(form, create ? "NEW PROJECT FILE" : "PROJECT FILE", NULL,
                         create ? GTK_FILE_CHOOSER_ACTION_SAVE : GTK_FILE_CHOOSER_ACTION_OPEN);
     }
-    GtkWidget *run = action(form, submit_text, "primary", G_CALLBACK(open_project), d);
+    GtkWidget *buttons = in_project ? row(form, 6) : form;
+    GtkWidget *run = action(buttons, submit_text, "primary", G_CALLBACK(open_project), d);
     GtkWidget *status = caption(form, "gold", "%s", "");
     gtk_label_set_wrap(GTK_LABEL(status), TRUE);
     gtk_label_set_max_width_chars(GTK_LABEL(status), 50);
     gtk_label_set_ellipsize(GTK_LABEL(status), PANGO_ELLIPSIZE_NONE);
-    g_object_set_data(G_OBJECT(d->home), "form-status", status);
-    g_object_set_data(G_OBJECT(d->home), "home-location", subject);
-    g_object_set_data(G_OBJECT(d->home), "home-mode", (gpointer)mode);
+    if (in_project) {
+        g_object_set_data(G_OBJECT(run), "file-tab", GINT_TO_POINTER(1));
+        action(buttons, "Cancel", "border", G_CALLBACK(cancel_file_form), form);
+    } else {
+        g_object_set_data(G_OBJECT(d->home), "form-status", status);
+        g_object_set_data(G_OBJECT(d->home), "home-location", subject);
+        g_object_set_data(G_OBJECT(d->home), "home-mode", (gpointer)mode);
+    }
     g_object_set_data(G_OBJECT(run), "status", status);
     g_object_set_data(G_OBJECT(run), "file", file);
     g_object_set_data(G_OBJECT(run), "name", name);
@@ -264,6 +309,71 @@ static void show_form(GtkWidget *button, gpointer data)
 static void resume(GtkWidget *button, gpointer data)
 {
     load_project(data, g_object_get_data(G_OBJECT(button), "recent"));
+}
+
+static void save_current(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct desk *d = data;
+    if (d->busy || d->restoring || d->loading)
+        message(d, "Wait for the current operation to finish.");
+    else
+        save_layout(d);
+}
+
+/* A File tab owns its form. Returning via the title strip preserves the
+ * current fields, selection and live project, including unsaved notes. */
+void cc_file_page(struct page *p)
+{
+    if (!p || gtk_widget_get_first_child(p->content))
+        return;
+    struct desk *d = p->desk;
+    gtk_widget_set_visible(p->actions, FALSE);
+    caption(p->header, "strong", "File");
+    caption(p->header, "sub", "Current project");
+    GtkWidget *project = column(p->content, 10);
+    gtk_widget_add_css_class(project, "card");
+    caption(project, "strong", "%s", d->name);
+    GtkWidget *location_label = caption(project, "mono", "%s", d->project);
+    gtk_label_set_selectable(GTK_LABEL(location_label), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(location_label), 48);
+    GtkWidget *tools = row(project, 8);
+    gtk_box_set_homogeneous(GTK_BOX(tools), TRUE);
+    GtkWidget *save = action(tools, "Save workspace", "border", G_CALLBACK(save_current), d);
+    cc_button_icon(save, "document-save-symbolic");
+    cc_control_name(save, "Save workspace    Ctrl+Alt+S");
+    GtkWidget *source = link_view(tools, d, add_source, NULL, "Add source", "border");
+    cc_button_icon(source, "list-add-symbolic");
+    cc_control_name(source, "Index a mounted folder or attach a catalog");
+    GtkWidget *browse = link_view(tools, d, archive, NULL, "Open archive", "border");
+    cc_button_icon(browse, "folder-open-symbolic");
+    GtkWidget *projects = column(p->content, 10);
+    gtk_widget_add_css_class(projects, "card");
+    caption(projects, "strong", "Projects");
+    GtkWidget *line = row(projects, 8);
+    gtk_box_set_homogeneous(GTK_BOX(line), TRUE);
+    GtkWidget *form = column(p->content, 8);
+    gtk_widget_add_css_class(form, "card");
+    gtk_widget_set_visible(form, FALSE);
+    g_object_set_data(G_OBJECT(p->box), "file-form", form);
+    GtkWidget *create = action(line, "New project", "border", G_CALLBACK(show_form), d);
+    cc_button_icon(create, "document-new-symbolic");
+    cc_control_name(create, "New project    Ctrl+N");
+    g_object_set_data(G_OBJECT(create), "create", GINT_TO_POINTER(1));
+    g_object_set_data(G_OBJECT(p->box), "file-new", create);
+    GtkWidget *open = action(line, "Open project", "border", G_CALLBACK(show_form), d);
+    cc_button_icon(open, "document-open-symbolic");
+    cc_control_name(open, "Open project    Ctrl+O");
+    g_object_set_data(G_OBJECT(p->box), "file-open", open);
+    GtkWidget *close = action(line, "Close project", "border", G_CALLBACK(show_form), d);
+    cc_button_icon(close, "window-close-symbolic");
+    g_object_set_data(G_OBJECT(close), "close-project", GINT_TO_POINTER(1));
+    g_object_set_data(G_OBJECT(create), "file-form", form);
+    g_object_set_data(G_OBJECT(open), "file-form", form);
+    g_object_set_data(G_OBJECT(close), "file-form", form);
+    gtk_scrollable_set_hscroll_policy(
+        GTK_SCROLLABLE(gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(p->scroller))),
+        GTK_SCROLL_NATURAL);
 }
 
 void home_screen(struct desk *d)
@@ -293,12 +403,13 @@ void home_screen(struct desk *d)
     GtkWidget *left = column(columns, 12);
     caption(left, "brand", "CCurate");
     caption(left, "lead", "Organize drives into one verified collection.");
-    caption(left, NULL, " ");
-    GtkWidget *new_button = action(left, "＋    New project", "link", G_CALLBACK(show_form), d);
+    GtkWidget *new_button = action(left, "New project", "border", G_CALLBACK(show_form), d);
+    cc_button_icon(new_button, "document-new-symbolic");
     g_object_set_data(G_OBJECT(new_button), "create", GINT_TO_POINTER(1));
     g_object_set_data(G_OBJECT(d->home), "home-new", new_button);
     caption(left, "sub", "        Name the collection and choose where to save your work.");
-    GtkWidget *open = action(left, "▱    Open project", "link", G_CALLBACK(show_form), d);
+    GtkWidget *open = action(left, "Open project", "border", G_CALLBACK(show_form), d);
+    cc_button_icon(open, "document-open-symbolic");
     g_object_set_data(G_OBJECT(d->home), "home-open", open);
     caption(left, "sub", "        Restore its tabs, decisions and pending work.");
     g_autofree char *last = NULL;
@@ -308,16 +419,19 @@ void home_screen(struct desk *d)
         g_file_get_contents(d->recent, &last, NULL, NULL);
     }
     if (last && *last) {
-        GtkWidget *reopen = action(left, "↪    Reopen project", "link", G_CALLBACK(resume), d);
+        GtkWidget *reopen = action(left, "Reopen project", "border", G_CALLBACK(resume), d);
+        cc_button_icon(reopen, "document-open-recent-symbolic");
         GtkWidget *recent = caption(left, "sub", "        %s", last);
         gtk_label_set_max_width_chars(GTK_LABEL(recent), 44);
         g_object_set_data_full(G_OBJECT(reopen), "recent", g_steal_pointer(&last), g_free);
     }
     put(left, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
     const char *titles[] = {"Index a mounted source", "Open catalog", "Open archive"};
+    const char *icons[] = {"list-add-symbolic", "document-open-symbolic", "folder-open-symbolic"};
     const char *modes[] = {"--source", "--catalog", "--archive"};
     for (guint i = 0; i < G_N_ELEMENTS(titles); ++i) {
-        GtkWidget *quick = action(left, titles[i], "link", G_CALLBACK(show_form), d);
+        GtkWidget *quick = action(left, titles[i], "border", G_CALLBACK(show_form), d);
+        cc_button_icon(quick, icons[i]);
         g_object_set_data(G_OBJECT(quick), "mode", (gpointer)modes[i]);
         g_autofree char *key = g_strdup_printf("home-%u", i + 1);
         g_object_set_data(G_OBJECT(d->home), key, quick);
@@ -328,6 +442,8 @@ void home_screen(struct desk *d)
     put(columns, gtk_separator_new(GTK_ORIENTATION_VERTICAL), NULL);
     GtkWidget *right = column(columns, 15);
     gtk_widget_set_size_request(right, 420, -1);
+    gtk_widget_set_valign(right, GTK_ALIGN_START);
+    gtk_widget_add_css_class(right, "card");
     g_object_set_data(G_OBJECT(d->home), "form", right);
     caption(right, "title", "What is a project?");
     caption(right, "sub",
@@ -1537,7 +1653,8 @@ void edit_source(struct page *p)
             caption(box, "gold", "Catalog missing. Locate the file for this source UUID.");
             return;
         }
-        command(options, p, "Verify database", "verify", NULL);
+        GtkWidget *verify = command(options, p, "Verify database", "verify", NULL);
+        g_object_set_data(G_OBJECT(verify), "palette-verify", GINT_TO_POINTER(1));
         scan_warning(box, "sub", "Refreshing, editing details and changing exclusions update "
                                  "the shared catalog in every linked project.");
         catalog_move_form(p, box);
@@ -1584,8 +1701,10 @@ void edit_source(struct page *p)
         g_signal_connect_object(mount, "changed", G_CALLBACK(clear_binding_review), locate, 0);
         cc_source_mount_changed(p);
         command(line, p, "Disconnect", "unbind", NULL);
-        command(line, p, "Refresh", "refresh", NULL);
-        command(line, p, "Incremental", "incremental", NULL);
+        GtkWidget *full = command(line, p, "Refresh and rehash all", "refresh", NULL);
+        GtkWidget *quick = command(line, p, "Incremental scan", "incremental", NULL);
+        g_object_set_data(G_OBJECT(full), "palette-fullscan", GINT_TO_POINTER(1));
+        g_object_set_data(G_OBJECT(quick), "palette-scan", GINT_TO_POINTER(1));
         link_view(line, d, files, p->id, "Browse files", "link");
         replacement_review(p, mount, s);
         caption(box, "small", "REFRESH ONE FOLDER    /    Updates every linked project");
@@ -1596,6 +1715,7 @@ void edit_source(struct page *p)
         caption(box, "small", "EXCLUDE LATER    /    Removes matching catalog entries only");
         line = row(box, 6);
         p->entry = input(line, "Relative path or subtree", NULL);
+        g_object_set_data(G_OBJECT(p->entry), "palette-exclude", GINT_TO_POINTER(1));
         p->apply = command(line, p, "Review exclusion", "exclude", p->entry);
         gtk_widget_set_sensitive(p->apply, FALSE);
         p->summary = column(box, 4);

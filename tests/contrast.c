@@ -3,10 +3,24 @@
 #include "../engine/desktop/ui.h"
 #include <math.h>
 
+/* The contrast fixture only builds widgets, without a desktop session. */
+struct page *cc_settings_tab(struct desk *d)
+{
+    (void)d;
+    g_assert_not_reached();
+}
+
+void cc_close_settings(struct page *p)
+{
+    (void)p;
+    g_assert_not_reached();
+}
+
 struct measurements {
     double text, controls;
     unsigned failed;
-    guint palette, scale;
+    guint palette, accent, scale;
+    gboolean compact;
 };
 
 static double linear(double x)
@@ -31,8 +45,8 @@ static void check(struct measurements *m, const char *role, const char *surface,
     double *minimum = text ? &m->text : &m->controls;
     *minimum = MIN(*minimum, value);
     if (value < (text ? 4.5 : 3.)) {
-        g_printerr("palette %u at %u%%   %s on %s   %.3f\n", m->palette, m->scale, role, surface,
-                   value);
+        g_printerr("palette %u accent %u at %u%% (%s)   %s on %s   %.3f\n", m->palette, m->accent,
+                   m->scale, m->compact ? "compact" : "normal", role, surface, value);
         ++m->failed;
     }
 }
@@ -167,17 +181,20 @@ int main(void)
     unsigned failed = 0;
     for (d.palette = 0; d.palette < 10; ++d.palette) {
         struct measurements m = {.palette = d.palette, .text = 21, .controls = 21};
-        for (d.scale = 50; d.scale <= 400; d.scale += 50) {
-            m.scale = d.scale;
-            for (int compact = 0; compact < 2; ++compact) {
-                d.compact = compact;
-                theme(&d);
-                d.window = gtk_window_new();
-                gtk_widget_add_css_class(d.window, "cc");
-                GtkWidget *box = column(NULL, 4);
-                gtk_window_set_child(GTK_WINDOW(d.window), box);
-                run(box, &m);
-                gtk_window_destroy(GTK_WINDOW(d.window));
+        for (d.accent = 0; d.accent <= 4; ++d.accent) {
+            m.accent = d.accent;
+            for (d.scale = 50; d.scale <= 400; d.scale += 50) {
+                m.scale = d.scale;
+                for (int compact = 0; compact < 2; ++compact) {
+                    m.compact = d.compact = compact;
+                    theme(&d);
+                    d.window = gtk_window_new();
+                    gtk_widget_add_css_class(d.window, "cc");
+                    GtkWidget *box = column(NULL, 4);
+                    gtk_window_set_child(GTK_WINDOW(d.window), box);
+                    run(box, &m);
+                    gtk_window_destroy(GTK_WINDOW(d.window));
+                }
             }
         }
         g_print("palette %u   minimum text %.3f   controls %.3f\n", d.palette, m.text, m.controls);

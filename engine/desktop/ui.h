@@ -34,6 +34,8 @@ enum view {
     file_details,
     source_details,
     statistics,
+    file_menu_view,
+    appearance_view,
     view_count
 };
 enum field {
@@ -131,7 +133,8 @@ struct desk {
     guint64 planned, placements, project_bytes;
     unsigned generation, revision, busy, loading;
     int active;
-    guint palette, family, font_weight;
+    guint palette, family, font_weight, grip, accent;
+    gboolean high_edges, stripes;
     PangoStyle font_style;
     double scale;
     void (*rescale)(struct desk *d);
@@ -176,6 +179,7 @@ struct page {
     GHashTable *omit;
     GPtrArray *back, *forward;
     GHashTable *marks;
+    guint hidden_excluded;
     GtkWidget *review, *summary, *apply, *table, *headings;
     gboolean impact_pending, impact_valid;
     int widths[file_column_count], sort_key;
@@ -252,6 +256,15 @@ void cc_activity_focus(struct page *p, guint key);
 void cc_review_selection(struct page *p, gboolean on);
 void cc_columns(struct page *p, gboolean fit);
 void cc_toggle_explorer(struct desk *d);
+void cc_button_icon(GtkWidget *button, const char *name);
+struct page *cc_file_tab(struct desk *d);
+void cc_file_page(struct page *p);
+void cc_switch_project(struct desk *d, const char *path, const char *name, GtkWidget *warning);
+struct page *cc_settings_tab(struct desk *d);
+void cc_close_settings(struct page *p);
+void cc_appearance_closed(struct page *p);
+gboolean cc_appearance_escape(struct desk *d);
+void cc_load_default_appearance(struct desk *d);
 void cc_open_appearance(struct desk *d, const char *control);
 void theme(struct desk *desk);
 void saved_searches(struct page *p, GtkWidget *parent, GtkWidget *entry);

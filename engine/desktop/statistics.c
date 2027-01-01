@@ -23,6 +23,7 @@ static void reset(struct page *p, guint scope, const char *id, const char *path)
     replace(&p->folder_filter, "");
     g_clear_pointer(&p->publication, g_free);
     g_hash_table_remove_all(p->marks);
+    p->hidden_excluded = 0;
     g_hash_table_remove_all(p->omit);
 }
 
@@ -49,6 +50,7 @@ static void copy_scope(struct page *p, struct page *src)
     cc_copy_filter(p, src);
     replace(&p->folder_filter, src->folder_filter);
     replace(&p->publication, src->publication);
+    p->hidden_excluded = src->hidden_excluded;
     copy_set(p->marks, src->marks, NULL);
     copy_set(p->omit, src->omit, NULL);
 }
@@ -98,6 +100,7 @@ static void capture(struct page *p, struct page *src)
             if (token && *token && !g_strcmp0(src->publication, token)) {
                 g_autoptr(GHashTable) visible = cc_visible_marks(src);
                 copy_set(p->marks, visible, src->type == files ? src->id : NULL);
+                p->hidden_excluded = g_hash_table_size(src->marks) - g_hash_table_size(visible);
             }
         } else if (!cc_whole_marks(src) && src->selection && *src->selection &&
                    src->selection_id && *src->selection_id) {
@@ -246,10 +249,6 @@ void cc_statistics_stop(GtkWidget *parent, struct page *p, const char *text)
 
 static gboolean selection_args(struct page *p, GPtrArray *args, GPtrArray *owned)
 {
-    g_autofree char *token = search_publication(p->desk);
-    if (!*token || g_strcmp0(token, p->publication) || !g_hash_table_size(p->marks)) {
-        return FALSE;
-    }
     GHashTableIter iter;
     gpointer value;
     g_hash_table_iter_init(&iter, p->marks);
@@ -370,8 +369,24 @@ void cc_statistics_page(struct page *p)
                 : p->usage_treemap ? "Eligible paths" : "All paths");
     }
     if (scope == MARKS) {
-        caption(p->content, "strong", "%u marked paths   /   nested marks count once",
-                g_hash_table_size(p->marks));
+        g_autofree char *token = search_publication(p->desk);
+        guint included = g_hash_table_size(p->marks);
+        if (!*token || g_strcmp0(token, p->publication) || (!included && !p->hidden_excluded)) {
+            caption(p->content, "gold", "Selection expired. Mark paths in the current catalogs.");
+            return;
+        }
+        if (p->hidden_excluded) {
+            caption(p->content, "gold", "Visible marks    %u    /    Hidden marks excluded    %u",
+                    included, p->hidden_excluded);
+            GtkWidget *hint = caption(p->content, "sub",
+                                      "Choose Include hidden in Files or Find. Reopen Statistics "
+                                      "if this panel is pinned.");
+            gtk_label_set_wrap(GTK_LABEL(hint), TRUE);
+            gtk_label_set_ellipsize(GTK_LABEL(hint), PANGO_ELLIPSIZE_NONE);
+            if (!included)
+                return;
+        }
+        caption(p->content, "strong", "%u marked paths   /   nested marks count once", included);
     } else if (scope == SOURCES) {
         caption(p->content, "strong", "%u selected sources", g_hash_table_size(p->omit));
     } else if (scope == COMPARED && g_str_has_prefix(p->path, "@groups:")) {

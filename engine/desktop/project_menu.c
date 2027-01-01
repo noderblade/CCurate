@@ -119,9 +119,8 @@ static void switch_project(GtkWidget *button, gpointer data)
         gtk_label_set_text(GTK_LABEL(p->summary), "Choose an existing project file.");
         return;
     }
-    replace(&d->next_project, file);
+    cc_switch_project(d, file, NULL, p->summary);
     gtk_popover_popdown(GTK_POPOVER(d->project_menu));
-    save_layout(d);
 }
 
 static void populate(GtkWidget *menu, gpointer data)

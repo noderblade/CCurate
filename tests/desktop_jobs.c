@@ -31,6 +31,12 @@ static GtkWidget *find_widget(GtkWidget *w, const char *text, gboolean button)
         return w;
     if (text && button && GTK_IS_BUTTON(w)) {
         const char *title = gtk_button_get_label(GTK_BUTTON(w));
+        GtkWidget *line = gtk_button_get_child(GTK_BUTTON(w));
+        if (!title && GTK_IS_BOX(line)) {
+            GtkWidget *label_widget = gtk_widget_get_last_child(line);
+            if (GTK_IS_LABEL(label_widget))
+                title = gtk_label_get_text(GTK_LABEL(label_widget));
+        }
         if (title && g_str_has_prefix(title, text) && gtk_widget_is_sensitive(w))
             return w;
     }
@@ -731,10 +737,62 @@ static GtkWidget *home_form(struct desk *d, const char *title, const char *submi
 
 static GtkWidget *folder_dialog(void);
 
+static struct page *open_file_tab(struct desk *d)
+{
+    unsigned generation = d->generation;
+    struct page *previous = current(d, d->active);
+    g_assert_nonnull(previous);
+    GtkWidget *file = g_object_get_data(G_OBJECT(d->window), "file-button");
+    GtkWidget *brand = g_object_get_data(G_OBJECT(d->window), "brand-button");
+    g_signal_emit_by_name(file, "clicked");
+    struct page *tab = current(d, d->active);
+    g_assert_cmpint(tab->type, ==, file_menu_view);
+    g_signal_emit_by_name(brand, "clicked");
+    g_assert_true(current(d, d->active) == tab);
+    g_assert_cmpuint(d->generation, ==, generation);
+    g_assert_true(gtk_widget_get_visible(d->workspace));
+    g_assert_false(gtk_widget_get_visible(d->home));
+    g_assert_nonnull(gtk_widget_get_root(previous->box));
+    g_assert_false(d->busy);
+    return tab;
+}
+
+static void check_file_tab(struct desk *d)
+{
+    settle();
+    g_autofree char *original = g_strdup(d->project);
+    unsigned generation = d->generation;
+    struct page *tab = open_file_tab(d);
+    click(tab, "Open project");
+    GtkWidget *run = await_widget(tab, "Save and switch", TRUE);
+    GtkEditable *entry = g_object_get_data(G_OBJECT(run), "file");
+    g_autofree char *invalid = g_canonicalize_filename("one/original", NULL);
+    gtk_editable_set_text(entry, invalid);
+    g_signal_emit_by_name(run, "clicked");
+    settle();
+    g_assert_cmpstr(d->project, ==, original);
+    g_assert_cmpuint(d->generation, ==, generation);
+    g_assert_true(gtk_widget_is_sensitive(d->body));
+    g_assert_cmpstr(gtk_editable_get_text(entry), ==, invalid);
+    GtkLabel *warning = g_object_get_data(G_OBJECT(run), "status");
+    g_assert_true(*gtk_label_get_text(warning));
+    click(tab, "Cancel");
+    click(tab, "Close project");
+    click(tab, "Cancel");
+    close_tab(NULL, tab);
+    g_assert_cmpstr(d->project, ==, original);
+    g_assert_cmpuint(d->generation, ==, generation);
+    tab = open_file_tab(d);
+    click(tab, "Close project");
+    click(tab, "Save and close");
+    settle();
+    g_assert_true(gtk_widget_get_visible(d->home));
+    g_assert_cmpstr(d->project, ==, "");
+}
+
 static void check_home_shortcuts(struct desk *d, const char *target)
 {
-    home_clicked(NULL, d);
-    settle();
+    check_file_tab(d);
     const guint keys[] = {GDK_KEY_s, GDK_KEY_d};
     const char *modes[] = {"--source", "--archive"};
     for (guint i = 0; i < G_N_ELEMENTS(keys); ++i) {
@@ -775,7 +833,17 @@ static void check_home_shortcuts(struct desk *d, const char *target)
     g_assert_cmpint(browser->type, ==, files);
     await_widget(browser, "alias", TRUE);
     g_assert_cmpstr(lookup(d, browser->id)[root], ==, "");
-    home_clicked(NULL, d);
+    struct page *file_tab = open_file_tab(d);
+    click(file_tab, "Open project");
+    GtkWidget *switch_button = await_widget(file_tab, "Save and switch", TRUE);
+    g_autofree char *old_project = g_canonicalize_filename("collection.ccp", NULL);
+    gtk_editable_set_text(g_object_get_data(G_OBJECT(switch_button), "file"), old_project);
+    g_signal_emit_by_name(switch_button, "clicked");
+    settle();
+    g_assert_cmpstr(d->project, ==, old_project);
+    file_tab = open_file_tab(d);
+    click(file_tab, "Close project");
+    click(file_tab, "Save and close");
     settle();
 
     g_autofree char *folder = g_canonicalize_filename("two", NULL);
@@ -853,15 +921,16 @@ static void check_preferences(struct desk *d)
         g_assert_cmpuint(d->palette, ==, palette);
     }
     cc_open_appearance(d, "scale");
-    GtkMenuButton *styles = g_object_get_data(G_OBJECT(d->window), "appearance");
-    GtkPopover *popup = gtk_menu_button_get_popover(styles);
+    struct page *styles = current(d, d->active);
+    g_assert_cmpint(styles->type, ==, appearance_view);
+    GtkWidget *popup = styles->box;
     GtkSpinButton *scale = g_object_get_data(G_OBJECT(popup), "scale");
     while (!gtk_widget_get_mapped(GTK_WIDGET(scale))) {
         pump("appearance preview");
     }
     gtk_spin_button_set_value(scale, 137.5);
     g_assert_cmpfloat(d->scale, ==, 137.5);
-    gtk_menu_button_popdown(styles);
+    close_tab(NULL, styles);
     while (d->scale != 100) {
         pump("discard preview");
     }
@@ -1413,7 +1482,7 @@ static void check_drained(GObject *source, GAsyncResult *result, gpointer data)
 static void check_accessible_controls(struct desk *d)
 {
     GtkWidget *rail = gtk_widget_get_first_child(d->workspace);
-    GtkWidget *find = find_widget(rail, "⌕", TRUE);
+    GtkWidget *find = g_object_get_data(G_OBJECT(rail), "find");
     g_assert_nonnull(find);
     gtk_test_accessible_assert_property(find, GTK_ACCESSIBLE_PROPERTY_LABEL, "Find");
     GtkNotebook *book = GTK_NOTEBOOK(d->books[main_group]);
@@ -1545,6 +1614,7 @@ static void large_workspace(struct desk *d)
 }
 
 #include "scan_attempts.h"
+#include "actions_ui.h"
 #include "statistics_ui.h"
 #include "wide_comparison.h"
 #include "manual_resume.h"
@@ -1591,8 +1661,11 @@ static void check_floating_group(struct desk *d)
 
 static void check_appearance_open(struct desk *d)
 {
-    GtkMenuButton *menu = g_object_get_data(G_OBJECT(d->window), "appearance");
-    GtkPopover *popup = gtk_menu_button_get_popover(menu);
+    GtkWidget *menu = g_object_get_data(G_OBJECT(d->window), "appearance");
+    g_assert_true(GTK_IS_BUTTON(menu));
+    struct page *before = current(d, d->active);
+    guint generation = d->generation;
+    g_autoptr(GKeyFile) original = capture_layout(d, TRUE);
     gboolean pointer = g_getenv("CC_TEST_APPEARANCE_POINTER") != NULL;
     if (pointer)
         first_paint(d->window);
@@ -1604,10 +1677,18 @@ static void check_appearance_open(struct desk *d)
                 (int)(bounds.origin.y + bounds.size.height / 2));
         fflush(stdout);
     } else {
-        gtk_menu_button_popup(menu);
+        g_signal_emit_by_name(menu, "clicked");
     }
-    while (!gtk_widget_get_mapped(GTK_WIDGET(popup)))
+    struct page *settings;
+    while (!(settings = current(d, d->active)) || settings->type != appearance_view ||
+           !gtk_widget_get_mapped(settings->box))
         pump("appearance");
+    GtkWidget *popup = settings->box;
+    g_assert_true(gtk_widget_is_ancestor(popup, d->workspace));
+    g_signal_emit_by_name(menu, "clicked");
+    g_assert_true(settings == current(d, d->active));
+    g_assert_cmpuint(d->generation, ==, generation);
+    g_assert_nonnull(gtk_widget_get_root(before->box));
     GObject *list = g_object_get_data(G_OBJECT(popup), "typefaces");
     g_assert_null(g_object_get_data(list, "index"));
     g_assert_null(g_object_get_data(list, "lookup"));
@@ -1650,15 +1731,41 @@ static void check_appearance_open(struct desk *d)
     g_assert_null(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), defaults->len));
     g_signal_emit_by_name(prev, "clicked");
     g_assert_nonnull(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), 23));
-    /* Wayland requires a fresh input serial for each popup grab. Use
-     * the open menu for the cancellation check there. X11 also reopens. */
-    if (!pointer)
-        gtk_menu_button_popdown(menu);
+    GtkSpinButton *grip = g_object_get_data(G_OBJECT(popup), "grip");
+    guint accepted_grip = d->grip;
+    gtk_spin_button_set_value(grip, accepted_grip == 16 ? 12 : 16);
+    g_assert_cmpuint(d->grip, !=, accepted_grip);
+    g_autoptr(GKeyFile) preview_state = capture_layout(d, TRUE);
+    g_assert_cmpint(g_key_file_get_integer(preview_state, "ui", "grip", NULL), ==, accepted_grip);
+    g_assert_cmpint(g_key_file_get_integer(preview_state, "group0", "tabs", NULL), ==,
+                    g_key_file_get_integer(original, "group0", "tabs", NULL));
+    g_assert_true(cc_appearance_escape(d));
+    g_assert_cmpuint(d->grip, ==, accepted_grip);
     cc_open_appearance(d, "font");
-    list = g_object_get_data(G_OBJECT(popup), "typefaces");
+    settings = current(d, d->active);
+    list = g_object_get_data(G_OBJECT(settings->box), "typefaces");
     g_autoptr(GCancellable) lookup = g_object_ref(g_object_get_data(list, "lookup"));
-    gtk_menu_button_popdown(menu);
+    close_tab(NULL, settings);
     g_assert_true(g_cancellable_is_cancelled(lookup));
+
+    cc_open_appearance(d, "scale");
+    settings = current(d, d->active);
+    GObject *form = G_OBJECT(settings->box);
+    gtk_spin_button_set_value(g_object_get_data(form, "grip"), 18);
+    gtk_check_button_set_active(g_object_get_data(form, "stripes"), TRUE);
+    gtk_check_button_set_active(g_object_get_data(form, "high-edges"), TRUE);
+    gtk_drop_down_set_selected(g_object_get_data(form, "accent"), 2);
+    g_signal_emit_by_name(g_object_get_data(form, "apply"), "clicked");
+    g_assert_cmpuint(d->grip, ==, 18);
+    g_assert_true(d->stripes && d->high_edges);
+    g_assert_cmpuint(d->accent, ==, 2);
+    g_autoptr(GKeyFile) saved = capture_layout(d, TRUE);
+    restore_appearance(d, original);
+    restore_appearance(d, saved);
+    g_assert_cmpuint(d->grip, ==, 18);
+    g_assert_true(d->stripes && d->high_edges);
+    g_assert_cmpuint(d->accent, ==, 2);
+    restore_appearance(d, original);
 }
 
 static gboolean exercise(gpointer data)
@@ -1721,6 +1828,7 @@ static gboolean exercise(gpointer data)
     g_assert_true(g_uuid_string_is_valid(live_scan->id));
     g_assert_false(gtk_widget_get_sensitive(live_scan->stop));
     g_autofree char *secondary_id = g_strdup(live_scan->id);
+    check_action_palette(live_scan);
     check_folder_updates(d, secondary_id);
     check_advance(d, secondary_id);
     check_search(d);

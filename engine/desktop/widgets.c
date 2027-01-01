@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "icons.h"
 #include <fcntl.h>
 #include <glib/gstdio.h>
 #ifdef G_OS_UNIX
@@ -7,8 +8,13 @@
 
 GtkWidget *put(GtkWidget *parent, GtkWidget *widget, const char *style)
 {
-    if (style)
-        gtk_widget_add_css_class(widget, style);
+    /* GTK reserves link for hyperlinks and title for window decorations.
+     * Keep our in-app actions and section headings out of those selectors. */
+    if (style) {
+        const char *role = !strcmp(style, "link") ? "navigate" :
+                           !strcmp(style, "title") ? "section-title" : style;
+        gtk_widget_add_css_class(widget, role);
+    }
     if (parent)
         gtk_box_append(GTK_BOX(parent), widget);
     return widget;
@@ -90,6 +96,21 @@ GtkWidget *action(GtkWidget *parent, const char *title, const char *style, GCall
     if (fn)
         g_signal_connect(button, "clicked", fn, context);
     return put(parent, button, style);
+}
+
+void cc_button_icon(GtkWidget *button, const char *name)
+{
+    GtkWidget *label_widget = gtk_button_get_child(GTK_BUTTON(button));
+    g_return_if_fail(GTK_IS_LABEL(label_widget));
+    GtkWidget *line = row(NULL, 8);
+    put(line, cc_icon(name), "action-icon");
+    g_object_ref(label_widget);
+    gtk_button_set_child(GTK_BUTTON(button), line);
+    put(line, label_widget, NULL);
+    g_object_unref(label_widget);
+    gtk_widget_set_can_target(line, FALSE);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(button), GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   gtk_label_get_text(GTK_LABEL(label_widget)), -1);
 }
 
 void cc_control_name(GtkWidget *control, const char *name)
@@ -499,7 +520,7 @@ void theme(struct desk *d)
     const char *style =
         "window.cc, .cc notebook, .cc stack {background:@bg;color:@fg;font:14px Sans;}"
         ".cc * {border-radius:0;box-shadow:none;text-shadow:none;}"
-        ".cc button, .cc entry {border:1px solid transparent;padding:6px 10px;"
+        ".cc button, .cc entry {border:1px solid transparent;padding:4px 8px;"
         "min-height:19px;background:transparent;color:@fg;}"
         ".cc entry text, .cc spinbutton text {color:@fg;caret-color:@fg;}"
         ".cc entry placeholder {color:@sub;opacity:1;}"
@@ -513,8 +534,8 @@ void theme(struct desk *d)
         ".cc checkbutton:focus-visible, .cc dropdown:focus-within, .cc scale:focus-visible,"
         ".cc notebook tab:focus-visible, .cc expander:focus-visible"
         "{outline:2px solid @blue;outline-offset:-2px;}"
-        ".cc .link, .cc button.link {color:@blue;font-weight:bold;}"
-        ".cc .title {font-size:26px;font-weight:bold;}"
+        ".cc .navigate {color:@blue;font-weight:600;}"
+        ".cc .section-title {font-size:21px;font-weight:bold;}"
         ".cc .brand {font-size:48px;font-weight:bold;}"
         ".cc .lead {font-size:20px; color:@sub;}"
         ".cc .strong, .cc button.strong {font-size:16px;font-weight:bold;}"
@@ -524,11 +545,11 @@ void theme(struct desk *d)
         ".cc .command-list {background:@bg;color:@fg;}"
         ".cc .command-list row:selected,.cc .command-list row:selected .band "
         "{background:@hover;box-shadow:inset 4px 0 @rose;}"
-        ".cc .accent {color:@rose;} .cc .pad {padding:18px;}"
-        ".cc .card {background:@surf;border:1px solid @line;padding:16px;}"
-        ".cc .top, .cc .side {background:@panel;padding:8px;border-bottom:1px solid @line;}"
-        ".cc .side {padding:12px;border-right:1px solid @line;}"
-        ".cc .band {background:@surf;padding:8px 12px;border-bottom:1px solid @line;}"
+        ".cc .accent {color:@rose;} .cc .pad {padding:14px;}"
+        ".cc .card {background:@surf;border:1px solid @frame;padding:16px;}"
+        ".cc .top {background:@tab;padding:5px 8px;border-bottom:1px solid @frame;}"
+        ".cc .side {background:@panel;padding:10px;border-right:1px solid @frame;}"
+        ".cc .band {background:@surf;padding:6px 10px;border-bottom:1px solid @frame;}"
         ".cc spinbutton, .cc entry, .cc button.border, .cc dropdown > button,"
         ".cc checkbutton check, .cc checkbutton radio"
         "{background:@tab;color:@fg;border:1px solid @edge;}"
@@ -544,14 +565,14 @@ void theme(struct desk *d)
         ".cc button:disabled, .cc button.primary:disabled"
         "{background:@tab;color:@sub;opacity:1;font-weight:normal;border-style:dashed;}"
         ".cc .brandbar {padding:7px 22px;}"
-        ".cc .status {background:@surf;}"
+        ".cc .status {background:@panel;border-top:1px solid @frame;}"
         ".cc scrollbar,.cc scrollbar trough {background:@tab;border:0;}"
         ".cc scrollbar slider {background:@sub;border:0;border-radius:0;}"
         ".cc scrollbar slider:hover,.cc scrollbar slider:active {background:@blue;}"
         ".cc popover>contents {background:@surf;color:@fg;border:1px solid @line;}"
         ".cc popover>arrow {background:@surf;border-color:@line;}"
-        ".cc notebook {border:0;} .cc notebook header {background:@tab;border:0;}"
-        ".cc notebook tab {margin:0;padding:2px 6px;min-height:35px;color:@sub;"
+        ".cc notebook {border:0;} .cc notebook header {background:@tab;border-bottom:1px solid @frame;}"
+        ".cc notebook tab {margin:0;padding:1px 5px 1px 10px;min-height:31px;color:@sub;"
         "border-right:1px solid @line;border-top:3px solid transparent;}"
         ".cc notebook tab:checked {background:@bg;color:@fg;font-weight:bold;"
         "border-top-color:@rose;}"
@@ -559,7 +580,57 @@ void theme(struct desk *d)
         ".cc progressbar progress {background:@mint;}"
         ".cc expander title {padding:6px 2px;} .cc .welcome {padding:55px;}"
         ".cc .branch button, .cc button.branch,.cc expander.branch title {padding:2px 4px;}"
-        ".cc .welcome button {font-size:18px;padding:8px 0;}";
+        ".cc .welcome button {font-size:16px;padding:8px 12px;}";
+    const char *chrome =
+        "window.cc headerbar, window.cc .titlebar {background:@tab;color:@fg;"
+        "min-height:28px;padding:1px 6px;border-bottom:1px solid @line;}"
+        "window.cc headerbar .title, window.cc .titlebar .title {font-size:13px;font-weight:600;}"
+        "window.cc windowcontrols button {padding:2px 5px;min-width:20px;min-height:20px;}"
+        ".cc .top button {padding:4px 7px;}"
+        ".cc .top .app-name {font-weight:bold;color:@fg;}"
+        ".cc .app-name .action-icon {color:@rose;}"
+        ".cc .action-icon,.cc .command-icon {color:@blue;}"
+        ".cc button:disabled .action-icon,.cc button:disabled .command-icon {color:@sub;}"
+        ".cc button.primary .action-icon {color:white;}"
+        ".cc .top separator {margin:4px 5px;background:@frame;}"
+        ".cc .side separator {margin:6px 0;background:@frame;}"
+        ".cc .side button {padding:4px 6px;}"
+        ".cc .rail {background:@tab;padding:7px 4px;}"
+        ".cc .rail button {padding:7px;min-width:20px;min-height:20px;color:@sub;}"
+        ".cc .rail button image {-gtk-icon-size:18px;}"
+        ".cc .rail button.selected {color:@fg;box-shadow:inset 3px 0 @rose;}"
+        ".cc button.navigate,.cc .band button:not(.primary),.cc .welcome button.navigate "
+        "{background:@panel;border:1px solid @frame;color:@fg;}"
+        ".cc .band button:not(.primary):disabled {color:@sub;background:@tab;}"
+        ".cc button.navigate:hover,.cc .top button:hover,.cc .band button:not(.primary):not(:disabled):hover,"
+        ".cc .rail button:hover,.cc .side button:hover,.cc button.border:hover "
+        "{background:@hover;color:@fg;border-color:@blue;}"
+        ".cc notebook tab:checked {background:@surf;}"
+        ".cc notebook tab:hover {background:@hover;}"
+        ".cc notebook tab button.tab-action {padding:2px;min-width:18px;min-height:18px;"
+        "color:@sub;border:1px solid transparent;}"
+        ".cc notebook tab button.tab-action:hover {background:@panel;color:@fg;border-color:@edge;}"
+        ".cc notebook tab button.tab-action:disabled {color:@sub;opacity:0.65;}"
+        ".cc .shortcut {background:@tab;color:@sub;border:1px solid @frame;padding:2px 6px;}"
+        ".cc .column-head {background:@panel;border:1px solid @frame;}"
+        ".cc separator.column-grip {background:linear-gradient(to right,transparent 35%,"
+        "@edge 35%,@edge 65%,transparent 65%);}"
+        ".cc separator.column-grip:hover,.cc separator.column-grip:active {background:@blue;}"
+        ".cc .file-rows > box.selected {background:@hover;box-shadow:inset 3px 0 @blue;}"
+        ".cc .file-rows > box:hover:not(.selected) {background:mix(@bg,@hover,0.5);}"
+        ".cc .welcome button.navigate {background:@surf;}"
+        ".cc .welcome button.navigate:hover {background:@hover;border-color:@blue;}"
+        ".cc paned > separator {background-color:@tab;background-repeat:no-repeat;"
+        "background-position:center;border:0;min-height:0;min-width:0;}"
+        ".cc paned.horizontal > separator {box-shadow:inset 1px 0 @frame,inset -1px 0 @frame;"
+        "background-image:linear-gradient(to right,@edge 0%,@edge 32%,transparent 32%,"
+        "transparent 68%,@edge 68%);background-size:6px 46px;}"
+        ".cc paned.vertical > separator {box-shadow:inset 0 1px @frame,inset 0 -1px @frame;"
+        "background-image:linear-gradient(to bottom,@edge 0%,@edge 32%,transparent 32%,"
+        "transparent 68%,@edge 68%);background-size:46px 6px;}"
+        ".cc paned > separator:hover,.cc paned > separator:active "
+        "{background-color:@blue;background-image:linear-gradient(@tab,@tab);}";
+
     const char *tango =
         "@define-color bg #2e3436; @define-color surf #373e40; @define-color line #687174;"
         "@define-color edge #96a0a4; @define-color rose #ffb1c1;"
@@ -647,7 +718,15 @@ void theme(struct desk *d)
     const char *palettes[] = {dark, light,      tango,       contrast, carbon,
                               nord, solar_dark, solar_light, forest,   paper};
     g_autofree char *overrides = appearance_css(d);
-    g_autofree char *css = g_strconcat(palettes[d->palette], style, overrides, NULL);
+    g_autofree char *dividers = g_strdup_printf(
+        "@define-color frame %s;"
+        ".cc paned.horizontal > separator {min-width:%upx;}"
+        ".cc paned.vertical > separator {min-height:%upx;}",
+        d->high_edges ? "@edge" : "mix(@line,@edge,0.33)", d->grip, d->grip);
+    const char *stripes = d->stripes ?
+        ".cc .file-rows > box:nth-child(even):not(.selected):not(:hover) {background:@surf;}" : "";
+    g_autofree char *css = g_strconcat(palettes[d->palette], dividers, style, chrome, stripes,
+                                      overrides, NULL);
 #if GTK_CHECK_VERSION(4, 12, 0)
     gtk_css_provider_load_from_string(d->style, css);
 #else

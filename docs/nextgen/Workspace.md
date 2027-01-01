@@ -8,11 +8,21 @@ On Home, press **Ctrl+N** for a new project or **Ctrl+O** to open one. Use **Ctr
 
 **Alt+S** browses for a mounted source. **Alt+D** browses for an archive or the copy destination. To select a separate restore folder, focus the Restore folder field first. Type an absolute path and press **Enter** to list its subfolders, including hidden ones. **Up** moves to the parent folder. **Ctrl+Enter** checks the current folder and fills the field. **Esc** cancels. Selecting a folder never starts a scan, copy or restore.
 
-Choose **File** to return Home. Use **Reopen project** for the last project or choose an existing project file. Three additional entry points work from a fresh start.
+On Home, use **Reopen project** for the last project or choose an existing project file. Three additional entry points work from a fresh start.
 
 - **Index a mounted source** checks the selected root and your chosen new project file before creating a workspace. Review the catalog location and exclusion tree before starting the scan.
 - **Open catalog** links a nextgen catalog in a new project file you choose. Files opens offline. To use an existing project instead, choose **Add source** there.
 - **Open archive** accepts an archive root without a project. Verify the archive database, inspect recorded outputs or choose a separate restoration folder. Opening the archive leaves the last project available from Home.
+
+## Use File without leaving your project
+
+Choose **File** or **CCurate** in the top bar. Both focus the same File tab, keeping your other tabs, draft notes and running jobs open. **Ctrl+W** closes just this tab. The File form is temporary and stays out of saved layouts.
+
+- **Save workspace** records the current layout. **Add source** opens the scan and catalog attachment controls. **Open archive** opens the archive view in this workspace.
+- In File, **Ctrl+N** opens **New project** and **Ctrl+O** opens **Open project**. Enter the details and use **Save and create project** or **Save and switch**. CCurate saves the current layout and checks the incoming project before replacing the workspace. A failed switch leaves the current project and form available for correction.
+- Choose **Close project** then **Save and close** to return to Home. **Esc** dismisses an open File form or closes the File tab when no form is active. Finish pending project changes and save or discard any edited notes before closing or switching projects.
+
+## Review activity
 
 The **Attention** menu in the status bar lists missing or changed catalogs, conflicting mounts, scopes awaiting a scan, unverified files and incomplete metadata. The last two figures count separate issues that can affect the same path. Open a row to inspect paths and reasons in **Scan**. **Jobs** also links to the affected source, including when a removed exclusion requires a new scan.
 
@@ -45,7 +55,7 @@ For example, split a source folder to the right, navigate to a different directo
 | Reset file or search column widths | `Ctrl+Alt+X` |
 | Save the current workspace in any view | `Ctrl+Alt+S` |
 | Save a named layout | `Ctrl+Alt+N`, enter a name, then `Enter` |
-| Edit project notes or switch projects | `Ctrl+O` |
+| Edit project notes or switch projects | **Project** or `Ctrl+O` outside the File tab |
 | Open keyboard help and the status legend | `F1` |
 | Save and exit | `F10` |
 | Close a tab | `Ctrl+W` |
@@ -58,7 +68,18 @@ In **Project Explorer**, expand a source and then **Folders** to browse the offl
 
 Use **Project** to save notes with the project or switch directly to a different project. The switch saves your current layout first. A remembered destination only fills in the path. Review it again before copying.
 
-**Appearance** offers ten palettes, separate spacing and text scale controls, and a searchable typeface list that includes installed monospace fonts. The menu starts with the built-in choices and the active family. Use **Browse fonts**, F5, Ctrl+Alt+F or type in the filter to enumerate installed styles in the background. **Previous** and **Next** page through 24 results at a time. Only the chosen style is previewed. Use **Ctrl+U** to clear the filter or **Ctrl+0** to reset text scale to 100%. **Apply appearance** saves the preview. Escape, Cancel or closing the window without applying it keeps the previously accepted style. Choose **Monospace** for the system default. The packaged desktop includes the Roboto Mono subset and its OFL license. On Linux the application registers the font with Fontconfig for its own process. Other hosts use the font map when supported. A missing named family falls back to Roboto Mono when available, then to the system monospace family. The bundled subset does not cover every script.
+## Appearance
+
+![GTK settings tab with live layout and typeface previews](images/appearance-gtk.png)
+
+Click **Appearance** or press `Ctrl+,` to open a settings tab. Opening it again returns to the same tab. Changes preview across the workspace. **Apply** or `Ctrl+Enter` accepts them. **Cancel**, Escape or closing the tab discards them. Saving the workspace during a preview keeps the last accepted settings.
+
+- **Colors and layout** offers ten themes. Use the theme's accent or choose Blue, Deep red, Teal or Amber. Adjust **Divider width** from 8 to 20 pixels (default 12). Turn on stronger panel borders, alternating file rows or compact spacing independently. The sample rows show how the colors work together.
+- **Text and fonts** offers text scale and a searchable typeface picker. It starts with the built-in choices and the active family. Use **Browse fonts**, press `F5` or type in the filter to load installed monospace styles in the background. **Previous** and **Next** page through 24 results at a time. `Ctrl+U` clears the filter. Arrow keys preview a face. Double-clicking a face applies the entire preview.
+
+From Home or a standalone archive, **Apply** saves defaults for Home and new projects in the local configuration directory (`$XDG_CONFIG_HOME/ccurate/appearance.ini` on Linux, normally `~/.config/ccurate/appearance.ini`). Within a project, accepted changes travel with its saved workspace. **Restore defaults** previews the local defaults in a project and factory settings on Home or in a standalone archive.
+
+Choose **Monospace** for the system default. The packaged desktop includes the Roboto Mono subset and its OFL license. On Linux the application registers the font with Fontconfig for its own process. Other hosts use the font map when supported. A missing named family falls back to Roboto Mono when available, then to the system monospace family. The bundled subset does not cover every script.
 
 Use **Ctrl++** or **Ctrl+−** to adjust the text from 50% to 400%. **Ctrl+0** resets it to 100%. Files and Find keep their column widths in units at 100%. Zooming changes the displayed width, including in inactive tabs. It leaves the stored proportions, current query, focus and marks intact. Drag a column edge or double-click to fit the visible rows at the current scale.
 
@@ -152,7 +173,9 @@ In the Windows reader, open the active `.ccurate/archive.ccr` ledger and choose 
 
 ## Commands and display recovery
 
-Use **F2** to find actions by name, shortcut or effect. A disabled action explains which view or selection it needs. **F9** accepts a command such as `scale 112.5`. Escape returns to the originating tab. In Appearance, adjust the scale, font, palette or density to preview changes. Choose Apply to keep the preview. Dismiss the popover to restore the previous settings.
+![Searchable GTK actions with icons and keyboard shortcuts](images/actions-gtk.png)
+
+Use **F2** to find actions by name, shortcut or effect. A disabled action explains which view or selection it needs. **F9** accepts a command such as `scale 112.5`. Escape returns to the originating tab. Use `Ctrl+Alt+T` in a project to focus the theme or `Ctrl+Alt+F` to search fonts in the [Appearance tab](#appearance).
 
 **Ctrl+Shift+T** reopens a tab when closing it was the last undoable layout change. Project changes invalidate old views. When a display disappears the workspace docks the affected windows and retains the floating sizes. **Layout → Restore floating groups** reopens the groups. The compositor determines their placement.
 

@@ -1,91 +1,144 @@
+#include "icons.h"
 #include "marks.h"
 #include <math.h>
 
 /* F2 and F9 share a catalog. Filtering never invokes an action. Source, plan
  * and physical operations always enter their own review or input surface. */
-enum requirement { anywhere, listing, folder, marked, selected, scope_view, source_view };
+enum requirement {
+    anywhere,
+    listing,
+    folder,
+    marked,
+    selected,
+    plannable,
+    scope_view,
+    source_view,
+    subject
+};
 struct command {
-    const char *name, *label_text, *shortcut, *effect;
+    const char *name, *icon, *label_text, *shortcut, *effect;
     enum requirement need;
     enum view page;
 };
 
 static const struct command actions[] = {
-    {"find", "Find files", "Ctrl+K", "Search all linked catalogs", anywhere, search},
-    {"files", "Return to Files", "Tab", "Resume browsing", listing, view_count},
-    {"filter", "Filter eligible files", "Ctrl+F", "Toggle this folder's eligibility filter", folder,
+    {"find", "system-search-symbolic", "Find files", "Ctrl+K", "Search all linked catalogs",
+     anywhere, search},
+    {"files", "folder-symbolic", "Return to Files", "Tab", "Resume browsing", listing, view_count},
+    {"filter", "view-conceal-symbolic", "Filter eligible files", "Ctrl+F",
+     "Toggle this folder's eligibility filter", folder, view_count},
+    {"name", "edit-find-symbolic", "Filter by name", "/", "Search inside this folder", folder,
      view_count},
-    {"name", "Filter by name", "/", "Search inside this folder", folder, view_count},
-    {"path", "Go to folder", "Ctrl+G", "Enter a relative path", folder, view_count},
-    {"open", "Open in default application", "Ctrl+Enter", "Uses the connected source file",
+    {"path", "folder-open-symbolic", "Go to folder", "Ctrl+G", "Enter a relative path", folder,
+     view_count},
+    {"open", "go-jump-symbolic", "Open in default application", "Ctrl+Enter",
+     "Uses the connected source file", selected, view_count},
+    {"preview", "view-reveal-symbolic", "Preview", "F3", "Inspect the focused file", selected,
+     view_count},
+    {"add", "list-add-symbolic", "Add to plan", "F5",
+     "Add the focused item or review a marked batch", plannable, view_count},
+    {"details", "document-properties-symbolic", "Details and locations", "Ctrl+D",
+     "Inspect current matches", selected, view_count},
+    {"hex", "utilities-terminal-symbolic", "Hex view", "Ctrl+X",
+     "Show live bytes of the selected file", selected, view_count},
+    {"review", "object-select-symbolic", "Mark reviewed", "",
+     "Review all marks, including off-page paths", marked, view_count},
+    {"unreview", "edit-clear-symbolic", "Mark unreviewed", "", "Review changes to this tab's marks",
+     marked, view_count},
+    {"reject", "changes-prevent-symbolic", "Reject in project", "F8",
+     "Remove eligibility in this project only", selected, view_count},
+    {"restore", "edit-undo-symbolic", "Restore eligibility", "Shift+F8", "Undo project rejection",
      selected, view_count},
-    {"preview", "Preview", "F3", "Inspect the focused file", selected, view_count},
-    {"details", "Details and locations", "Ctrl+D", "Inspect current matches", selected, view_count},
-    {"hex", "Hex view", "Ctrl+X", "Show live bytes of the selected file", selected, view_count},
-    {"review", "Mark reviewed", "", "Review all marks, including off-page paths", marked,
-     view_count},
-    {"unreview", "Mark unreviewed", "", "Review changes to this tab's marks", marked, view_count},
-    {"reject", "Reject in project", "F8", "Remove eligibility in this project only", selected,
-     view_count},
-    {"restore", "Restore eligibility", "Shift+F8", "Undo project rejection", selected, view_count},
-    {"exclude", "Exclude from catalog", "",
+    {"exclude", "list-remove-all-symbolic", "Exclude from catalog", "",
      "Remove indexed paths from all linked projects after review", source_view, scan},
-    {"unlink", "Remove source from project", "", "Review the link without deleting the catalog",
-     source_view, source_details},
-    {"refresh", "Refresh folder", "", "Choose check, update or rehash", folder, view_count},
-    {"scan", "Scan source", "Ctrl+R", "Review coverage before an incremental scan", source_view,
-     scan},
-    {"fullscan", "Rehash entire source", "Ctrl+Shift+R", "Open Scan for a full read", source_view,
-     scan},
-    {"newsource", "Add source or attach catalog", "", "Select root or offline catalog", anywhere,
-     add_source},
-    {"usage", "Disk Usage", "Ctrl+Shift+B", "View the selected scope", scope_view, view_count},
-    {"stats", "Statistics", "Ctrl+Alt+B", "Inspect or pin the selected scope", scope_view,
+    {"unlink", "media-eject-symbolic", "Remove source from project", "",
+     "Review the link without deleting the catalog", source_view, source_details},
+    {"refresh", "view-refresh-symbolic", "Refresh folder", "", "Choose check, update or rehash",
+     folder, view_count},
+    {"scan", "drive-harddisk-symbolic", "Scan source", "Ctrl+R",
+     "Review coverage before an incremental scan", source_view, scan},
+    {"fullscan", "drive-multidisk-symbolic", "Rehash entire source", "Ctrl+Shift+R",
+     "Open Scan for a full read", source_view, scan},
+    {"newsource", "folder-new-symbolic", "Add source or attach catalog", "",
+     "Select root or offline catalog", anywhere, add_source},
+    {"verify", "drive-harddisk-symbolic", "Verify database · source catalog", "",
+     "Review the selected source database", source_view, scan},
+    {"verifyproject", "document-properties-symbolic", "Verify database · project", "",
+     "Review the current project database", anywhere, jobs},
+    {"verifyarchive", "folder-documents-symbolic", "Verify database · archive", "",
+     "Check the archive ledger separately from its payloads", anywhere, archive},
+    {"usage", "cc-usage", "Disk Usage", "Ctrl+Shift+B", "View the selected scope", scope_view,
      view_count},
-    {"balance", "Project balance", "Ctrl+B", "Overview of all sources", anywhere, overview},
-    {"compare", "Compare sources", "", "Open graph, matrix and intersections", anywhere, compare},
-    {"capacity", "Capacity Planner", "", "Estimate required storage and reserve", anywhere,
-     capacity},
-    {"analysis", "Source loss, similarity and metadata quality", "",
-     "Choose a scope before running", anywhere, analysis},
-    {"curation", "Project decisions and coverage", "", "Manage collections and labels", anywhere,
-     curation},
-    {"plan", "Virtual output", "Tab", "Review planned files and folders", anywhere, output},
-    {"unplan", "Remove from plan", "", "Edit a virtual placement. Archive files stay intact",
-     anywhere, output},
-    {"copy", "Compile and copy jobs", "", "Check the approved result before starting", anywhere,
-     jobs},
-    {"history", "Original paths", "Ctrl+H", "Archive evidence and restore", anywhere, archive},
-    {"audit", "Audit destination", "Ctrl+A", "Select an archive and audit scope", anywhere,
-     archive},
-    {"reconcile", "Find relocated copies", "Ctrl+E", "Inspect actual destination files", anywhere,
-     archive},
-    {"export", "Export archive JSONL", "", "Choose a new report file", anywhere, archive},
-    {"remove", "Remove physical copy", "Ctrl+Delete",
+    {"stats", "cc-statistics", "Statistics", "Ctrl+Alt+B", "Inspect or pin the selected scope",
+     subject, view_count},
+    {"balance", "view-grid-symbolic", "Project balance", "Ctrl+B", "Overview of all sources",
+     anywhere, overview},
+    {"compare", "cc-compare", "Compare sources", "", "Open graph, matrix and intersections",
+     anywhere, compare},
+    {"capacity", "cc-capacity", "Capacity Planner", "", "Estimate required storage and reserve",
+     anywhere, capacity},
+    {"analysis", "preferences-system-search-symbolic",
+     "Source loss, similarity and metadata quality", "", "Choose a scope before running", anywhere,
+     analysis},
+    {"curation", "cc-decisions", "Project decisions and coverage", "",
+     "Manage collections and labels", anywhere, curation},
+    {"collections", "cc-tags", "Collections and tags", "", "Organize decisions and labels",
+     anywhere, curation},
+    {"plan", "folder-documents-symbolic", "Virtual output", "Tab",
+     "Review planned files and folders", anywhere, output},
+    {"unplan", "list-remove-symbolic", "Remove from plan", "",
+     "Edit a virtual placement. Archive files stay intact", anywhere, output},
+    {"copy", "edit-copy-symbolic", "Compile and copy jobs", "",
+     "Check the approved result before starting", anywhere, jobs},
+    {"history", "document-open-recent-symbolic", "Original paths", "Ctrl+H",
+     "Archive evidence and restore", anywhere, archive},
+    {"audit", "edit-select-all-symbolic", "Audit destination", "Ctrl+A",
+     "Select an archive and audit scope", anywhere, archive},
+    {"reconcile", "folder-saved-search-symbolic", "Find relocated copies", "Ctrl+E",
+     "Inspect actual destination files", anywhere, archive},
+    {"export", "document-send-symbolic", "Export archive JSONL", "", "Choose a new report file",
+     anywhere, archive},
+    {"remove", "user-trash-symbolic", "Remove physical copy", "Ctrl+Delete",
      "Archive only. Requires a verified live original and confirmation", anywhere, archive},
-    {"integrity", "Scheduled integrity checks", "", "Review scope and due dates", anywhere,
-     integrity},
-    {"log", "Activity", "Ctrl+L", "Recent job messages", anywhere, jobs},
-    {"logfilter", "Filter activity", "Ctrl+Shift+L", "Set the display level", anywhere, jobs},
-    {"logfollow", "Follow latest", "Ctrl+Shift+End", "Resume live messages", anywhere, jobs},
-    {"sort", "Sort folder", "Ctrl+S", "Choose a column and direction", folder, view_count},
-    {"reverse", "Reverse sort", "Ctrl+Shift+S", "Keep folders first", listing, view_count},
-    {"columns", "Column widths", "Ctrl+Alt+C", "Edit one column", listing, view_count},
-    {"autofit", "Fit visible columns", "Ctrl+Alt+W", "Use the current page", listing, view_count},
-    {"resetcolumns", "Reset column widths", "Ctrl+Alt+X", "Defaults for this tab", listing,
+    {"integrity", "x-office-calendar-symbolic", "Scheduled integrity checks", "",
+     "Review scope and due dates", anywhere, integrity},
+    {"log", "view-list-ordered-symbolic", "Activity", "Ctrl+L", "Recent job messages", anywhere,
+     jobs},
+    {"logfilter", "folder-saved-search-symbolic", "Filter activity", "Ctrl+Shift+L",
+     "Set the display level", anywhere, jobs},
+    {"logfollow", "go-bottom-symbolic", "Follow latest", "Ctrl+Shift+End", "Resume live messages",
+     anywhere, jobs},
+    {"sort", "view-sort-ascending-symbolic", "Sort folder", "Ctrl+S",
+     "Choose a column and direction", folder, view_count},
+    {"reverse", "view-sort-descending-symbolic", "Reverse sort", "Ctrl+Shift+S",
+     "Keep folders first", listing, view_count},
+    {"columns", "view-dual-symbolic", "Column widths", "Ctrl+Alt+C", "Edit one column", listing,
      view_count},
-    {"scale", "Text scale", "Ctrl+,", "Enter scale 50 to scale 400", anywhere, view_count},
-    {"themes", "Color theme", "Ctrl+Alt+T", "Preview before applying", anywhere, view_count},
-    {"fonts", "Monospace font", "Ctrl+Alt+F", "Search installed fonts", anywhere, view_count},
-    {"explorer", "Show or hide Project Explorer", "Ctrl+Alt+H", "Toggle the project tree",
+    {"autofit", "zoom-fit-best-symbolic", "Fit visible columns", "Ctrl+Alt+W",
+     "Use the current page", listing, view_count},
+    {"resetcolumns", "zoom-original-symbolic", "Reset column widths", "Ctrl+Alt+X",
+     "Defaults for this tab", listing, view_count},
+    {"file", "document-open-symbolic", "File", "", "Open the project and archive controls",
      anywhere, view_count},
-    {"layout", "Layout and group sizes", "Ctrl+Alt+L", "Arrange and restore the workspace",
+    {"appearance", "preferences-desktop-appearance-symbolic", "Appearance", "Ctrl+,",
+     "Customize this workspace", anywhere, view_count},
+    {"scale", "zoom-in-symbolic", "Text scale", "Ctrl+,", "Enter scale 50 to scale 400", anywhere,
+     view_count},
+    {"themes", "color-select-symbolic", "Color theme", "Ctrl+Alt+T", "Preview before applying",
      anywhere, view_count},
-    {"legend", "File status legend", "F1", "Symbols, labels and safety", anywhere, view_count},
-    {"help", "Keyboard and safety help", "F1", "Shortcuts for this view", anywhere, view_count},
+    {"fonts", "preferences-desktop-font-symbolic", "Monospace font", "Ctrl+Alt+F",
+     "Search installed fonts", anywhere, view_count},
+    {"explorer", "sidebar-show-symbolic", "Show or hide Project Explorer", "Ctrl+Alt+H",
+     "Toggle the project tree", anywhere, view_count},
+    {"layout", "view-grid-symbolic", "Layout and group sizes", "Ctrl+Alt+L",
+     "Arrange and restore the workspace", anywhere, view_count},
+    {"legend", "dialog-information-symbolic", "File status legend", "F1",
+     "Symbols, labels and safety", anywhere, view_count},
+    {"help", "system-help-symbolic", "Keyboard and safety help", "F1", "Shortcuts for this view",
+     anywhere, view_count},
 };
 
-static const char *reason(const struct command *op, const struct page *p)
+static const char *reason(const struct command *op, struct page *p)
 {
     if (!op || op->need == anywhere) {
         return NULL;
@@ -96,6 +149,16 @@ static const char *reason(const struct command *op, const struct page *p)
         return p && p->type == files ? NULL : "Open a folder in Files";
     case listing:
         return list ? NULL : "Open Files or Find";
+    case subject:
+        return p ? NULL : "Open Actions from the view you want to inspect";
+    case plannable:
+        if (!list)
+            return "Open Files or Find";
+        if (g_hash_table_size(p->marks) && cc_hidden_marks(p) && !cc_include_hidden(p))
+            return "Choose Include hidden or Keep visible only first";
+        return cc_whole_marks(p) || g_hash_table_size(p->marks) || cc_visible_selection(p)
+                   ? NULL
+                   : "Select or mark files and folders first";
     case selected:
         if (list)
             return cc_visible_selection(p) ? NULL : "Focus a visible file first";
@@ -108,8 +171,14 @@ static const char *reason(const struct command *op, const struct page *p)
         return list || (p && (p->type == output || p->type == overview || p->type == compare))
                    ? NULL
                    : "Choose Overview, Files, Find, Compare or Virtual output";
-    case source_view:
-        return p && p->id && *p->id && lookup(p->desk, p->id) ? NULL : "Choose a source tab first";
+    case source_view: {
+        char **src = p && p->id && *p->id ? lookup(p->desk, p->id) : NULL;
+        if (!src)
+            return "Choose a source tab first";
+        if (op->page == scan && !g_strcmp0(src[field_count], "missing"))
+            return "Locate the missing source catalog first";
+        return NULL;
+    }
     default:
         return NULL;
     }
@@ -134,7 +203,19 @@ static void open_page(const struct command *op, struct desk *d, const char *id)
     int group = op->page == jobs ? lower_group : op->page == output ? side_group : main_group;
     struct page *page = show(d, op->page, id, group);
     const char *name = op->name;
-    if (op->page == archive) {
+    /* Select the requested operation on the form. Opening a command never
+     * starts a whole-device read or resets the user's other input fields. */
+    if (op->page == scan || g_str_has_prefix(name, "verify")) {
+        g_autofree char *key = g_strconcat("palette-", name, NULL);
+        GtkWidget *control = find_target(page->content, key);
+        if (control && gtk_widget_grab_focus(control)) {
+            GtkRoot *window = gtk_widget_get_root(control);
+            if (GTK_IS_WINDOW(window))
+                gtk_window_set_focus_visible(GTK_WINDOW(window), TRUE);
+        } else {
+            message(d, "This operation is unavailable in the current view.");
+        }
+    } else if (op->page == archive) {
         if (!strcmp(name, "history")) {
             cc_archive_history(page);
         } else if (!strcmp(name, "remove")) {
@@ -218,10 +299,13 @@ static void run_action(GtkListBox *box, GtkListBoxRow *line, gpointer data)
         return;
     }
     p = cc_subject(owner, TRUE);
-    if (!strcmp(name, "scale") || !strcmp(name, "themes") || !strcmp(name, "fonts")) {
-        cc_open_appearance(d, !strcmp(name, "scale")    ? "scale"
-                              : !strcmp(name, "themes") ? "palette"
-                                                        : "font");
+    if (!strcmp(name, "file")) {
+        cc_file_page(cc_file_tab(d));
+    } else if (!strcmp(name, "appearance") || !strcmp(name, "scale") || !strcmp(name, "themes") ||
+               !strcmp(name, "fonts")) {
+        cc_open_appearance(d, !strcmp(name, "themes")  ? "palette"
+                              : !strcmp(name, "fonts") ? "font"
+                                                       : "scale");
     } else if (!strcmp(name, "help") || !strcmp(name, "legend")) {
         if (!strcmp(name, "legend") && p && p->table && (p->type == files || p->type == search))
             gtk_menu_button_popup(g_object_get_data(G_OBJECT(p->actions), "legend-button"));
@@ -241,6 +325,8 @@ static void run_action(GtkListBox *box, GtkListBoxRow *line, gpointer data)
         cc_inspect_usage(p);
     } else if (p && !strcmp(name, "stats")) {
         cc_statistics_open(p);
+    } else if (p && !strcmp(name, "add")) {
+        add_selected(p);
     } else if (p && (!strcmp(name, "review") || !strcmp(name, "unreview"))) {
         cc_review_selection(p, !strcmp(name, "review"));
     } else if (p && (!strcmp(name, "reject") || !strcmp(name, "restore"))) {
@@ -269,33 +355,40 @@ static void run_action(GtkListBox *box, GtkListBoxRow *line, gpointer data)
     }
 }
 
-static void append_command(struct page *p, const struct command *op, const char *id,
-                           const char *title, const char *tip)
+static void append_command(struct page *p, const char *why, const struct command *op,
+                           const char *id, const char *title, const char *tip)
 {
     GtkListBox *box = g_object_get_data(G_OBJECT(p->entry), "list");
     GtkWidget *item = gtk_list_box_row_new();
-    GtkWidget *content = column(NULL, 4);
-    GtkWidget *line = row(content, 14);
-    gtk_widget_add_css_class(content, "band");
-    stretch(caption(line, "strong", "%s", title));
+    GtkWidget *band = row(NULL, 12);
+    gtk_widget_add_css_class(band, "band");
+    GtkWidget *icon = put(band, cc_icon(op ? op->icon : "folder-symbolic"), "command-icon");
+    gtk_widget_set_sensitive(icon, !why);
+    GtkWidget *content = stretch(column(band, 3));
+    GtkWidget *line = row(content, 10);
+    GtkWidget *heading = stretch(caption(line, "strong", "%s", title));
+    gtk_label_set_wrap(GTK_LABEL(heading), TRUE);
+    gtk_label_set_ellipsize(GTK_LABEL(heading), PANGO_ELLIPSIZE_NONE);
+    gtk_label_set_wrap_mode(GTK_LABEL(heading), PANGO_WRAP_WORD_CHAR);
     if (op) {
-        caption(line, "link", "%s", op->shortcut);
+        if (*op->shortcut)
+            gtk_widget_set_valign(caption(line, "shortcut", "%s", op->shortcut), GTK_ALIGN_CENTER);
         caption(line, "mono", "%s", op->name);
         g_object_set_data(G_OBJECT(item), "command", (gpointer)op);
     } else {
         g_object_set_data_full(G_OBJECT(item), "id", g_strdup(id), g_free);
     }
-    const char *why = reason(op, cc_subject(p, FALSE));
     GtkWidget *description = caption(content, why ? "gold" : "sub", "%s", why ? why : tip);
     gtk_label_set_wrap(GTK_LABEL(description), TRUE);
     gtk_label_set_ellipsize(GTK_LABEL(description), PANGO_ELLIPSIZE_NONE);
-    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(item), content);
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(item), band);
     gtk_list_box_append(box, item);
 }
 
 static void filter(GtkEditable *entry, gpointer data)
 {
     struct page *p = data;
+    struct page *origin = cc_subject(p, FALSE);
     GtkListBox *box = g_object_get_data(G_OBJECT(entry), "list");
     GtkWidget *child;
     g_object_set_data(G_OBJECT(entry), "picked", NULL);
@@ -310,12 +403,15 @@ static void filter(GtkEditable *entry, gpointer data)
         const struct command *op = actions + i;
         if (!strcmp(op->name, query) ||
             (!strcmp(op->name, "scale") && g_str_has_prefix(query, "scale "))) {
-            append_command(p, op, NULL, op->label_text, op->effect);
+            append_command(p, reason(op, origin), op, NULL, op->label_text, op->effect);
             exact = TRUE;
             break;
         }
     }
     if (!typed || !exact) {
+        /* Lead with usable actions. Explicit command names still win, even
+         * when the answer is an explanation of the required context. */
+        const char *deferred[G_N_ELEMENTS(actions)] = {0};
         for (guint i = 0; i < G_N_ELEMENTS(actions); i++) {
             const struct command *op = actions + i;
             if (!strcmp(op->name, query) ||
@@ -325,7 +421,9 @@ static void filter(GtkEditable *entry, gpointer data)
             g_autofree char *line = g_strjoin(" ", op->label_text, op->shortcut, op->effect, NULL);
             g_autofree char *lower = g_utf8_casefold(line, -1);
             if (strstr(op->name, query) || (!typed && strstr(lower, query))) {
-                append_command(p, op, NULL, op->label_text, op->effect);
+                deferred[i] = reason(op, origin);
+                if (!deferred[i])
+                    append_command(p, NULL, op, NULL, op->label_text, op->effect);
             }
         }
         for (guint i = 0; !typed && i < p->desk->sources->len; i++) {
@@ -334,8 +432,13 @@ static void filter(GtkEditable *entry, gpointer data)
                 g_strdup_printf("Files    /    %s    /    %.8s", src[label], src[uuid]);
             g_autofree char *lower = g_utf8_casefold(line, -1);
             if (strstr(lower, query)) {
-                append_command(p, NULL, src[uuid], line, "Open the saved catalog");
+                append_command(p, NULL, NULL, src[uuid], line, "Open the saved catalog");
             }
+        }
+        for (guint i = 0; i < G_N_ELEMENTS(actions); ++i) {
+            const struct command *op = actions + i;
+            if (deferred[i])
+                append_command(p, deferred[i], op, NULL, op->label_text, op->effect);
         }
     }
     GtkListBoxRow *first = gtk_list_box_get_row_at_index(box, 0);

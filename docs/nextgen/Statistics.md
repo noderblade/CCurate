@@ -2,7 +2,7 @@
 
 Choose **Statistics** in Project Explorer for project totals. Press **Ctrl+Alt+B** on a view to open another panel beside it. Move and split tabs using the ordinary workspace controls. **Pin** keeps the query while navigation changes elsewhere. **Follow** takes the latest visible subject. **Refresh** repeats the query. A pinned query still uses the current project and catalog publications.
 
-- A Files or Find tab with marks uses the union of the marked paths across pages. Nested marks count once. Catalog replacement invalidates the selection.
+- In Files or Find, the panel counts visible marks and shows how many are hidden. Choose **Include hidden** in that tab to include the union across pages. Nested marks count once. If a filter hides every mark, the panel offers instructions instead of reporting an empty result. A pinned panel keeps its original scope. Catalog replacement invalidates the selection.
 - An individually selected file opens its evidence. A folder filter applies to the immediate child name and includes a matching child folder's subtree. **Exclude rejected paths** removes rejected files and subtrees.
 - Results cover all pages of the applied expression. Comparison results use the source set and filter that created the result. A comparison panel retains that source selection even when another source joins the project.
 - Virtual output measures placements under the selected output folder. Archive index reads the specified root or detached index. Neither operation copies anything.

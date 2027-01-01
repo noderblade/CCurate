@@ -1111,7 +1111,8 @@ void transfer(struct page *p)
                 caption(box, "gold", "Approve a plan to check migration completeness.");
             }
         }
-        command(box, p, "Verify archive database", "archive-verify");
+        GtkWidget *verify = command(box, p, "Verify archive database", "archive-verify");
+        g_object_set_data(G_OBJECT(verify), "palette-verifyarchive", GINT_TO_POINTER(1));
         GtkWidget *limit = input(box, "Optional archive-relative path for payload audit", NULL);
         g_object_set_data(G_OBJECT(p->box), "audit-scope", limit);
         GtkWidget *audit = command(box, p, "Audit recorded outputs", "audit");
@@ -1179,7 +1180,9 @@ void transfer(struct page *p)
         }
         caption(box, "sub",
                 "If a source is missing, reconnect it, refresh sources and check again.");
-        action(box, "Verify project database", "border", G_CALLBACK(verify_project), p);
+        GtkWidget *verify = action(box, "Verify project database", "border",
+                                   G_CALLBACK(verify_project), p);
+        g_object_set_data(G_OBJECT(verify), "palette-verifyproject", GINT_TO_POINTER(1));
         g_object_set_data(G_OBJECT(p->box), "report", column(box, 6));
         if (p->entry)
             g_signal_connect(p->entry, "changed", G_CALLBACK(root_edited), p);

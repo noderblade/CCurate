@@ -822,7 +822,7 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
                               !strcmp(argv[1], "job-progress")) &&
                         g_object_get_data(G_OBJECT(p->box), "order-query") == p;
     gboolean archive_read = !strcmp(argv[1], "archive-file") || !strcmp(argv[1], "archive-names");
-    gboolean mutation = done == changed || manual || loss ||
+    gboolean mutation = done == changed || manual || loss || !strcmp(argv[1], "init") ||
                         !strcmp(argv[1], "archive-index") || !strcmp(argv[1], "archive-import") ||
                         !strcmp(argv[1], "archive-activate") || !strcmp(argv[1], "archive-manage") ||
                         !strcmp(argv[1], "archive-folder") || !strcmp(argv[1], "audit-run") ||

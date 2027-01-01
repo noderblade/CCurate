@@ -45,7 +45,7 @@ def workspace(engine, project):
 def exercise_layouts(engine, project):
     plan = command(engine, "plan", project)
     position = workspace(engine, project)["group0"].getint("pos")
-    command("xdotool", "mousemove", "333", "180", "mousedown", "1", "sleep", "0.2",
+    command("xdotool", "mousemove", "321", "180", "mousedown", "1", "sleep", "0.2",
             "mousemove", "373", "180", "sleep", "0.2", "mousemove", "411", "180",
             "sleep", "0.2", "mouseup", "1")
     key("ctrl+alt+s")
@@ -211,7 +211,7 @@ def exercise_folder(engine, project):
     # Wait for the worker to replace the original three rows and GTK to lay
     # out the filtered row before addressing its checkbox by screen position.
     time.sleep(0.65)
-    click(360, 237)
+    click(349, 199)
     key("ctrl+alt+s")
     def saved_story():
         tab = workspace(engine, project)["tab0.1"]
@@ -518,7 +518,7 @@ def exercise_launch(root, bin_dir):
                 key("ctrl+Return")
                 wait_for(lambda: opened(first, first))
                 key("Escape")
-                command("xdotool", "mousemove", "440", "270", "sleep", "0.12",
+                command("xdotool", "mousemove", "440", "228", "sleep", "0.12",
                         "click", "--repeat", "2", "--delay", "90", "1")
                 wait_for(lambda: opened(first, first, second))
                 # A stale indexed name must never hand off a substituted link.
@@ -604,9 +604,9 @@ def exercise_commands(root, bin_dir):
         key("Return")
         key("Escape")
         assert save()["ui"].getint("font") == 0
-        # Open the actual top bar menu with the pointer. The filter
+        # Open the actual Appearance tab with the pointer. The filter
         # shortcut must work immediately, before browsing installed fonts.
-        click(215, 26)
+        click(225, 21)
         key("ctrl+u")
         command("xdotool", "type", "--delay", "45", "Monospace")
         key("Return")
@@ -684,12 +684,12 @@ def exercise(root, bin_dir):
     proc = subprocess.Popen([gui, project], env=env)
     try:
         focus_app(proc)
-        click(400, 676)
-        click(400, 676)
+        click(400, 642)
+        click(400, 642)
         key("ctrl+alt+s")
         wait_for(lambda: workspace(engine, project).get("tab0.1", "id", fallback="") == source_id)
-        for y in [237, 270, 304]:
-            click(360, y)
+        for y in [199, 228, 257]:
+            click(349, y)
         key("ctrl+alt+s")
         def all_marked():
             paths = base64.b64decode(workspace(engine, project)["tab0.1"].get("marks", ""))
@@ -723,7 +723,7 @@ def exercise(root, bin_dir):
             proc = subprocess.Popen([gui, project], env=env)
             focus_app(proc)
             # One toggle clears the single mark only if the tab actually restored it.
-            click(360, 237)
+            click(349, 199)
             key("ctrl+alt+s")
             wait_for(lambda: "marks" not in workspace(engine, project)["tab0.1"])
             assert workspace(engine, project)["tab0.1"].get("filter") == "story"

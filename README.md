@@ -4,6 +4,8 @@ CCurate helps you decide which files to keep across multiple mounted folders. Sc
 
 **Development build.** Use disposable test data first. Keep independent copies of your originals. This branch has a new file format and no legacy reader. The [implementation record](docs/nextgen/Status.md) distinguishes working features from the [approved UX and requirements](docs/nextgen/README.md).
 
+![Linux GTK workspace with three sample sources](docs/nextgen/images/workspace-gtk.png)
+
 ## Build on Linux
 
 GNU Make, a C11 compiler, pkg-config, OpenSSL libcrypto, libzstd, GTK 4, Fontconfig, GdkPixbuf, GLib/GIO, Poppler GLib, libarchive and FFmpeg development libraries are required for the full application. On Debian with GTK 4.12 or newer, install the following packages.
@@ -64,8 +66,9 @@ Build a virtual output from selected catalogs or continue an existing draft in a
 
 The project file now uses [CCPROJ revision 3](engine/project/FORMAT.md). Start a new project for this development revision. Attach existing CCC2 source catalogs to the new project. Keep the previous project file separately if it contains work you need. There is no conversion path for older drafts.
 
-- Use **Layout** or **Ctrl+Alt+Arrow** to split any docked view left, right, above or below. Move tabs between groups. Float a secondary group to a separate window. Closing that window docks its tabs again. **Ctrl+Shift+M** moves the main tab into a floating side group or toggles the current secondary group. Use [group locks](docs/nextgen/Workspace.md) to keep automatic tab placement out of a group. **Ctrl+Alt+Z** undoes a layout change. Saved arrangements retain window sizes. The desktop compositor controls placement.
-- **Appearance** controls the color palette, typeface, text scale and row density. Use **Ctrl+plus**, **Ctrl+minus** and **Ctrl+0** for text zoom and reset. In Files, **Ctrl+G** opens the source-relative path entry. **Find → Filters** builds a [combined search](docs/nextgen/Search.md) across catalogs. Try `? ext:raw,cr2 sources:1 plan:out` for raw images with a single known source still outside the plan. **Saved** remembers the query and **Report** exports every matching page.
+- **File** and the **CCurate** button open the same workspace tab. Return to any other tab to continue. Closing the project requires an explicit **Close project** action and confirmation.
+- Drag the double grip between panels to resize them. The divider highlights when the pointer is over it. Use **Layout** or **Ctrl+Alt+Arrow** to split any docked view left, right, above or below. Move tabs between groups. Float a secondary group to a separate window. Closing that window docks its tabs again. **Ctrl+Shift+M** moves the main tab into a floating side group or toggles the current secondary group. Use [group locks](docs/nextgen/Workspace.md) to keep automatic tab placement out of a group. **Ctrl+Alt+Z** undoes a layout change. Saved arrangements retain window sizes. The desktop compositor controls placement.
+- **Appearance** opens a [settings tab](docs/nextgen/Workspace.md#appearance). **Actions** or **F2** opens a searchable list with icons, shortcuts and availability hints. Use **Ctrl+plus**, **Ctrl+minus** and **Ctrl+0** for text zoom and reset. In Files, **Ctrl+G** opens the source-relative path entry. **Find → Filters** builds a [combined search](docs/nextgen/Search.md) across catalogs. Try `? ext:raw,cr2 sources:1 plan:out` for raw images with a single known source still outside the plan. **Saved** remembers the query and **Report** exports every matching page.
 - In **Files**, **Ctrl+F** switches to unsecured entries, including eligible empty folders. Planned entries remain visible. Use **Verify destination before filtering** for a fresh check of the actual archive. **Ctrl+H** opens the original names in Archive and brings you back to the same Files tab.
 - **Find** sorts the complete result before paging. Click a heading to sort, click again to reverse and enter a page number to jump. The same controls work for distinct content, intersections, shared pairs and single-source results.
 - **Files → Refresh folder** compares direct children without changing the catalog. In a subfolder, update or rehash just that subtree. The publication still needs room for a whole replacement catalog. See [verification and scope limits](docs/nextgen/Refresh.md).
@@ -84,7 +87,7 @@ The project file now uses [CCPROJ revision 3](engine/project/FORMAT.md). Start a
 
 ## Appearance and text
 
-Open **Appearance** to change the palette, density or scale. **Browse fonts** or F5 loads installed monospace styles in the background. Typing in the filter starts the same lookup. Ctrl+Alt+F opens the font filter directly. Use Previous or Next to move through pages, the arrow keys to preview and Escape to discard the preview.
+Open **Appearance** with **Ctrl+,**. Preview ten palettes, accent colors, panel borders, divider width, alternating rows, spacing and text scale. **Apply** accepts the preview. On Home this sets local defaults for new projects. In a project it changes the saved workspace. **Cancel** or closing the tab discards the preview. **Browse fonts** or F5 loads installed monospace styles in the background. Typing in the filter starts the same lookup. Ctrl+Alt+F opens the font filter directly. Use Previous or Next to move through pages, the arrow keys to preview and Escape to discard the preview.
 
 ## Working in Files
 

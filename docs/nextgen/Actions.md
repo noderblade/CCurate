@@ -4,7 +4,7 @@ This is the approved action map for the project workspace. It specifies expected
 
 ## Working in a project
 
-First launch opens **Home**. Create a named project, open an existing one or inspect an archive. The open and import actions accept only nextgen formats. Earlier CCurate sessions have no entry point. Later launches restore the last project and its layout. Home remains available on demand. A missing catalog offers **Locate** and **Continue without it**. A pending transfer opens paused.
+First launch opens **Home**. Create a named project, open an existing one or inspect an archive. The open and import actions accept only nextgen formats. Earlier CCurate sessions have no entry point. Later launches restore the last project and its layout. **File** and **CCurate** open the same [File tab](Workspace.md#use-file-without-leaving-your-project) in an active project. A missing catalog offers **Locate** and **Continue without it**. A pending transfer opens paused.
 
 **Project Explorer** shows the project name, its sources, All Content, Collections, comparisons, virtual output, jobs and any physical archive. Expand a source to see its scan status, local repetition, overlap with other sources and remaining decisions. Open **Files**, **Scan**, **Details** or **Disk Usage** from that source. The virtual output has its own files and usage views before a physical target exists.
 
@@ -16,7 +16,8 @@ The focused view owns its commands. Show the project name, focused tab, short so
 
 | Control | Expected result |
 |---|---|
-| Project → New, Open, Recent, Save | Save the project name, notes, linked catalogs, decisions, comparison selections, virtual output, approvals, work in progress and workspace state. File sorting keeps `Ctrl+S` while a file list has focus. |
+| File → New project, Open project, Save workspace | Keep the current project open while filling in the form. Save the active workspace before a switch. Preserve notes, linked catalogs, decisions, comparison selections, virtual output, approvals and work in progress. File sorting keeps `Ctrl+S` while a file list has focus. |
+| File → Close project → Save and close | Return to Home after saving. Offer **Reopen project** there. Closing only the File tab with `Ctrl+W` leaves the project open. |
 | Explorer → Sources → Add source | Choose the mounted root, name, comment, catalog file and exclusions. Start scan opens the new source's own Scan tab. Adding another source leaves the first tab and task intact. |
 | Explorer → Sources → Add source → Open catalog | Attach a saved catalog and open its Scan tab with the last result. No scan starts. Reopening the same catalog focuses its entry without increasing the source count. |
 | Explorer → Source → Scan → Locate source | Choose the mounted folder, inspect available and conflicting root evidence, then confirm the binding. **Disconnect** clears the association. See [root matching](Refresh.md#reconnect-a-mounted-source). |
@@ -40,6 +41,10 @@ The focused view owns its commands. Show the project name, focused tab, short so
 
 **Discover an action.** Open a project, source, folder, file, selection, result, virtual output or archive menu. Offer relevant actions in the same words as **Actions**. From the keyboard, focus that object, press `F2`, type the action name and choose it with the arrow keys and `Enter`. Show the subject and any reason the action is unavailable. For operations with a separate run, review or write step this opens the form only. The original `F9` text commands keep their meanings.
 
+Each result pairs an icon with its action name, keyboard shortcut where available and typed command. In Files or Find, `add` follows the same selection and review rules as `F5`. Use `stats` to inspect the active subject, including a preview, scan or archive. The `file` and `appearance` commands open their workspace tabs.
+
+On a source, `scan` focuses **Incremental scan** and `fullscan` focuses **Refresh and rehash all**. The `verify`, `verifyproject` and `verifyarchive` commands focus the corresponding database check. Inspect the target, then activate the focused button to start the operation.
+
 **Explore a number.** Give every count or byte total backed by file records a focusable **Show files** action. Open the contributing rows in place or to the side. Retain the source set, filters, unit, verification state and relevant selection. Keep the parent tab's scroll position. For a calculated estimate, show its inputs and assumptions instead. Label incomplete, outdated or unknown numbers. Do not silently substitute zero.
 
 ### Inspect the active scope
@@ -51,7 +56,7 @@ The focused view owns its commands. Show the project name, focused tab, short so
 | GAP-03 | Selection → Statistics | Before `F5` or removal from the plan, inspect logical bytes, distinct bytes, overlap with the plan, net change, conflicts, unresolved items and hidden marks. Count overlapping selections once. Show which relative paths would be absent after a move. |
 | GAP-04 | Project → Decisions → Calculate coverage | Choose whether to preserve all distinct content, keep a selection or require a decision for each group. Compare decisions, planned content and verified archive results for the same scope. Open missing content, omissions, unresolved items, path gaps and metadata gaps separately. |
 | GAP-05 | Project or context menu → Source loss | Choose which sources to omit from the simulation. Compare the remaining catalogs alone, the expected result after copying and actual verified archive contents. Open the exposed files. Simulation leaves every link and file intact. |
-| GAP-06 | File → Details → Verification | Inspect last indexed, matched in catalogs, available, live verified, planned, written and archive verified facts independently. Show the time, scope and actual source of each check when known. Offer the relevant check if available. |
+| GAP-06 | Files → Details → Verification | Inspect last indexed, matched in catalogs, available, live verified, planned, written and archive verified facts independently. Show the time, scope and actual source of each check when known. Offer the relevant check if available. |
 
 ### Organize the collection
 
@@ -175,16 +180,18 @@ A stable change found during a scan or live copy check replaces the source entry
 
 ## Appearance and layout
 
+The [Appearance tab](Workspace.md#appearance) previews changes across the workspace. **Apply** or `Ctrl+Enter` accepts them for the current project, or as defaults for Home and new projects when opened without a project. Escape, **Cancel** or closing the tab discards the preview. **Restore defaults** previews the saved defaults in a project or factory settings elsewhere.
+
 | ID | Original action | Original key or command | Proposed location and result |
 |---|---|---|---|
-| ACT-54 | Set UI scale | `Ctrl+,` | Appearance → Scale. Adjust the whole interface from 50% to 400% using a slider or exact entry. Show the effect immediately. |
-| ACT-55 | Increase UI scale | `Ctrl++` | Appearance → Scale → Increase. Raise the scale by 12.5 percentage points, up to 400%. |
-| ACT-56 | Decrease UI scale | `Ctrl+-` | Appearance → Scale → Decrease. Lower the scale by 12.5 percentage points, down to 50%. |
-| ACT-57 | Reset UI scale | `Ctrl+0` | Appearance → Scale → Reset to 100%. Keep pane and column preferences. |
+| ACT-54 | Set UI scale | `Ctrl+,` | Appearance → Text and fonts → Text scale. Adjust the whole interface from 50% to 400% using a slider or exact entry. Show the effect immediately. |
+| ACT-55 | Increase UI scale | `Ctrl++` | Appearance → Text scale → Increase. Raise the scale by 12.5 percentage points, up to 400%. |
+| ACT-56 | Decrease UI scale | `Ctrl+-` | Appearance → Text scale → Decrease. Lower the scale by 12.5 percentage points, down to 50%. |
+| ACT-57 | Reset UI scale | `Ctrl+0` | Appearance → Text scale → Reset to 100%. Keep pane and column preferences. |
 | ACT-58 | Set panel proportions | `Ctrl+Alt+L` | Layout → Group sizes. Drag splitters or edit the corresponding proportions. Show the affected groups before applying. |
 | ACT-59 | Reset panel layout | `Ctrl+Alt+0` | Layout → Reset proportions. Reset the current group sizes while keeping open tabs, saved layouts, UI scale and column widths. |
-| ACT-60 | Color scheme | `Ctrl+Alt+T` | Appearance → Colors. Preview all ten schemes on actual file states and labels before applying. |
-| ACT-61 | Monospace font | `Ctrl+Alt+F` | Appearance → Font. Search installed monospace families and styles, preview the selected face and keep system and bundled fallbacks. |
+| ACT-60 | Color scheme | `Ctrl+Alt+T` | Appearance → Colors and layout → Theme. Preview ten palettes with a default or custom accent. Set the divider width, border contrast, alternating rows and spacing separately. |
+| ACT-61 | Monospace font | `Ctrl+Alt+F` | Appearance → Text and fonts. Search installed monospace families and styles, preview the selected face and keep system and bundled fallbacks. |
 | ACT-62 | Set column width | `Ctrl+Alt+C` | File list → Columns → Width. Resize by dragging, adjust one width inline or choose Auto. Keep the affected column visible. |
 | ACT-63 | Fit columns to visible rows | `Ctrl+Alt+W` | File list → Columns → Fit visible rows. Fit headers and visible values only, including sort indicators. |
 | ACT-64 | Reset column widths | `F9` → `resetcolumns` | File list → Columns → Reset widths. Restore responsive defaults for this pane only. |
@@ -243,7 +250,7 @@ A stable change found during a scan or live copy check replaces the source entry
 | AUX-08 | File headers and dividers | Click a heading to sort, then click again to reverse. Drag a column edge to resize. Double-click it to fit visible values. Drag a pane separator to resize or double-click to reset only that split. |
 | AUX-09 | Preview, Details and Activity | Arrows pan and scroll, page keys move by viewport, Home and End reach the limits. In Preview or Details, Escape restores the owning file pane. In Activity, hiding or filtering the panel leaves logging active. |
 | AUX-10 | Disk Usage tree and chart | Space or Right expands a branch. Left collapses or ascends. Enter or double-click enters a folder or reveals a file. Tab switches tree and details. `Ctrl+D` focuses details. `Ctrl+Enter` reveals in Files. `Alt+Left`, Up, the ring center and breadcrumbs navigate back. Hover shows size and share. |
-| AUX-11 | Appearance → Font | Type to filter, `Ctrl+U` clears the query and `F5` refreshes installed fonts while this picker is active. Arrows preview faces. Double-click or Apply confirms. Cancel preserves the previous choice. |
+| AUX-11 | Appearance → Text and fonts | Type to filter. `Ctrl+U` clears the query and `F5` refreshes installed fonts while the tab has focus. Arrows preview faces. Double-click or Apply confirms all changes. Cancel preserves the previous choice. |
 | AUX-12 | Menus and dialogs | Tab and Shift+Tab move focus. Arrow keys navigate choices. Enter activates the focused control. Escape cancels. In physical removal, Cancel starts focused, Left and Right change the choice and Space activates it. Keep buttons visible while long messages scroll. |
 | AUX-13 | Jobs and Recovery | Select a waiting source once for all affected files. Offer Locate, Retry, Work on available files and Pause. On restart show finished, uncertain and pending work separately. A disconnected target suspends writes until rechecked. |
 | AUX-14 | Archive → Open or rebuild | Open the tree of recorded original paths with sources disconnected. Import a nextgen portable index only into an empty nextgen archive. Display imported outputs as unchecked until audit. Show failed verification and missing mappings alongside their original paths. |

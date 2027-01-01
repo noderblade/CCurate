@@ -1,3 +1,4 @@
+#include "icons.h"
 #include "ui.h"
 #include <math.h>
 
@@ -20,6 +21,9 @@ static gboolean safe_family(const char *name)
 }
 
 static void apply_appearance(GtkWidget *button, gpointer data);
+static void sync_controls(GObject *form, struct desk *d);
+static void accept_current_style(GObject *form, struct desk *d);
+static void save_values(const struct desk *d, GKeyFile *key);
 
 /* Font discovery owns a private font map. The worker never borrows a GTK
  * widget, a display font map or the lifetime of the open project. */
@@ -121,8 +125,7 @@ static void show_fonts(GtkListBox *list)
         g_object_set_data(G_OBJECT(item), "builtin", GUINT_TO_POINTER(f->builtin));
         gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(item), text);
         gtk_list_box_append(list, item);
-        if (!strcmp(f->family, current) && f->weight == d->font_weight &&
-            f->style == d->font_style)
+        if (!strcmp(f->family, current) && f->weight == d->font_weight && f->style == d->font_style)
             active = GTK_LIST_BOX_ROW(item);
     }
     gtk_list_box_select_row(list, active);
@@ -130,7 +133,7 @@ static void show_fonts(GtkListBox *list)
     gtk_widget_set_sensitive(g_object_get_data(obj, "next"), matches > start + page_size);
     GtkLabel *status = g_object_get_data(obj, "status");
     g_autofree char *range = g_strdup_printf("%u–%u / %u", matches ? start + 1 : 0,
-                                            MIN(matches, start + page_size), matches);
+                                             MIN(matches, start + page_size), matches);
     gtk_label_set_text(status, g_object_get_data(obj, "lookup") ? "Loading…" : range);
     g_object_set_data(obj, "loading", NULL);
 }
@@ -202,8 +205,7 @@ static void font_confirm(GtkListBox *list, GtkListBoxRow *item, gpointer data)
 {
     if (item && gtk_widget_get_child_visible(GTK_WIDGET(item))) {
         gtk_list_box_select_row(list, item);
-        GtkWidget *apply = data;
-        apply_appearance(apply, g_object_get_data(G_OBJECT(apply), "desk"));
+        apply_appearance(NULL, data);
     }
 }
 
@@ -215,8 +217,7 @@ static gboolean appearance_key(GtkEventControllerKey *keys, guint key, guint cod
     GtkWidget *form = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(keys));
     GtkRoot *focus_root = gtk_widget_get_root(form);
     GtkWidget *focus = focus_root ? gtk_root_get_focus(focus_root) : NULL;
-    GtkWidget *popup = gtk_widget_get_ancestor(form, GTK_TYPE_POPOVER);
-    if (!focus || !popup || gtk_widget_get_ancestor(focus, GTK_TYPE_POPOVER) != popup)
+    if (!focus || gtk_widget_get_ancestor(focus, GTK_TYPE_POPOVER))
         return FALSE;
     GtkEditable *entry = g_object_get_data(G_OBJECT(list), "entry");
     GdkModifierType mods = state & gtk_accelerator_get_default_mod_mask();
@@ -224,9 +225,24 @@ static gboolean appearance_key(GtkEventControllerKey *keys, guint key, guint cod
         refresh_fonts(NULL, list);
         return TRUE;
     }
-    if (mods == GDK_CONTROL_MASK && (key == GDK_KEY_0 || key == GDK_KEY_KP_0)) {
-        gtk_spin_button_set_value(g_object_get_data(G_OBJECT(popup), "scale"), 100);
+    if (mods == GDK_CONTROL_MASK && (key == GDK_KEY_Return || key == GDK_KEY_KP_Enter)) {
+        apply_appearance(NULL, form);
         return TRUE;
+    }
+    if ((mods & ~GDK_SHIFT_MASK) == GDK_CONTROL_MASK) {
+        struct desk *d = g_object_get_data(G_OBJECT(list), "desk");
+        if (key == GDK_KEY_0 || key == GDK_KEY_KP_0) {
+            zoom(d, 0);
+            return TRUE;
+        }
+        if (key == GDK_KEY_plus || key == GDK_KEY_equal || key == GDK_KEY_KP_Add) {
+            zoom(d, 12.5);
+            return TRUE;
+        }
+        if (key == GDK_KEY_minus || key == GDK_KEY_KP_Subtract) {
+            zoom(d, -12.5);
+            return TRUE;
+        }
     }
     if (mods == GDK_CONTROL_MASK && gdk_keyval_to_lower(key) == GDK_KEY_u) {
         gtk_editable_set_text(entry, "");
@@ -272,8 +288,9 @@ static gboolean appearance_key(GtkEventControllerKey *keys, guint key, guint cod
     return TRUE;
 }
 
-static GtkWidget *font_menu(GtkWidget *box, struct desk *d)
+static GtkWidget *font_picker(GtkWidget *box, struct page *p)
 {
+    struct desk *d = p->desk;
     GtkWidget *section = column(box, 4);
     GtkWidget *bar = row(section, 4);
     GtkWidget *entry = input(bar, "Filter families and styles", "");
@@ -285,7 +302,9 @@ static GtkWidget *font_menu(GtkWidget *box, struct desk *d)
     gtk_list_box_set_placeholder(GTK_LIST_BOX(list),
                                  gtk_label_new("No matching fonts. Ctrl+U clears the filter."));
     GtkWidget *frame = scroll(section, list);
-    gtk_widget_set_size_request(frame, 260, 135);
+    gtk_widget_set_size_request(frame, 240, 180);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(frame), GTK_POLICY_NEVER,
+                                   GTK_POLICY_AUTOMATIC);
     g_object_set_data(G_OBJECT(list), "frame", frame);
     g_object_set_data(G_OBJECT(list), "entry", entry);
     g_object_set_data(G_OBJECT(list), "desk", d);
@@ -295,31 +314,53 @@ static GtkWidget *font_menu(GtkWidget *box, struct desk *d)
         f->builtin = i;
         g_ptr_array_add(defaults, f);
     }
-    if (d->custom_font)
-        g_ptr_array_add(defaults, new_face(d->custom_font, "Current", d->font_weight, d->font_style));
     g_object_set_data_full(G_OBJECT(list), "defaults", defaults, (GDestroyNotify)g_ptr_array_unref);
     action(bar, "Browse fonts    F5", "border", G_CALLBACK(refresh_fonts), list);
     GtkWidget *nav = row(section, 6);
-    GtkWidget *prev = action(nav, "Previous", "link", G_CALLBACK(turn_page), list);
+    GtkWidget *prev = action(nav, "Previous", "border", G_CALLBACK(turn_page), list);
     GtkWidget *status = stretch(caption(nav, "sub", "%s", ""));
-    GtkWidget *next = action(nav, "Next", "link", G_CALLBACK(turn_page), list);
+    GtkWidget *next = action(nav, "Next", "border", G_CALLBACK(turn_page), list);
     g_object_set_data(G_OBJECT(list), "prev", prev);
     g_object_set_data(G_OBJECT(list), "status", status);
     g_object_set_data(G_OBJECT(list), "next", next);
-    show_fonts(GTK_LIST_BOX(list));
     g_signal_connect_object(entry, "changed", G_CALLBACK(font_filter), list, 0);
     GtkEventController *keys = gtk_event_controller_key_new();
     gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
     g_signal_connect_object(keys, "key-pressed", G_CALLBACK(appearance_key), list, 0);
-    gtk_widget_add_controller(box, keys);
+    gtk_widget_add_controller(p->box, keys);
     return list;
 }
 
-void restore_appearance(struct desk *d, GKeyFile *key)
+/* The page can move between groups and windows. Look it up on demand rather
+ * than holding on to a closed tab through the layout history. */
+static GObject *settings_form(const struct desk *d)
+{
+    for (int i = 0; i < d->n_groups; ++i) {
+        if (!d->books[i])
+            continue;
+        GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
+        for (int j = 0; j < gtk_notebook_get_n_pages(book); ++j) {
+            GtkWidget *child = gtk_notebook_get_nth_page(book, j);
+            if (g_object_get_data(G_OBJECT(child), "typefaces"))
+                return G_OBJECT(child);
+        }
+    }
+    return NULL;
+}
+
+static void load_values(struct desk *d, GKeyFile *key)
 {
     double scale = g_key_file_get_double(key, "ui", "scale", NULL);
     d->scale = isfinite(scale) && scale ? CLAMP(scale, 50, 400) : 100;
     d->compact = g_key_file_get_boolean(key, "ui", "compact", NULL);
+    d->grip = g_key_file_get_integer(key, "ui", "grip", NULL);
+    if (d->grip < 8 || d->grip > 20)
+        d->grip = 12;
+    d->high_edges = g_key_file_get_boolean(key, "ui", "high-edges", NULL);
+    d->stripes = g_key_file_get_boolean(key, "ui", "stripes", NULL);
+    d->accent = g_key_file_get_integer(key, "ui", "accent", NULL);
+    if (d->accent > 4)
+        d->accent = 0;
     d->palette = g_key_file_get_integer(key, "ui", "palette", NULL);
     if (d->palette > 9)
         d->palette = 0;
@@ -342,14 +383,81 @@ void restore_appearance(struct desk *d, GKeyFile *key)
     theme(d);
 }
 
+void restore_appearance(struct desk *d, GKeyFile *key)
+{
+    load_values(d, key);
+    GObject *form = settings_form(d);
+    if (form) {
+        accept_current_style(form, d);
+        sync_controls(form, d);
+    }
+}
+
+static char *defaults_path(void)
+{
+    return g_build_filename(g_get_user_config_dir(), "ccurate", "appearance.ini", NULL);
+}
+
+static GKeyFile *default_values(void)
+{
+    g_autofree char *path = defaults_path();
+    GKeyFile *key = g_key_file_new();
+    if (!g_key_file_load_from_file(key, path, G_KEY_FILE_NONE, NULL)) {
+        g_key_file_unref(key);
+        return g_key_file_new();
+    }
+    return key;
+}
+
+void cc_load_default_appearance(struct desk *d)
+{
+    g_autoptr(GKeyFile) key = default_values();
+    restore_appearance(d, key);
+}
+
+static gboolean save_defaults(struct desk *d)
+{
+    g_autoptr(GKeyFile) key = g_key_file_new();
+    save_values(d, key);
+    g_autofree char *path = defaults_path();
+    g_autofree char *folder = g_path_get_dirname(path);
+    g_autofree char *contents = g_key_file_to_data(key, NULL, NULL);
+    return !g_mkdir_with_parents(folder, 0700) &&
+           g_file_set_contents_full(path, contents, -1, G_FILE_SET_CONTENTS_CONSISTENT, 0600, NULL);
+}
+
 void save_appearance(const struct desk *d, GKeyFile *key)
 {
+    /* A session save or layout snapshot during preview must never commit
+     * an edit. Only Apply replaces the accepted preferences. */
+    GObject *form = settings_form(d);
+    GKeyFile *accepted = form ? g_object_get_data(form, "original-style") : NULL;
+    if (accepted) {
+        g_key_file_remove_key(key, "ui", "font-name", NULL);
+        g_auto(GStrv) names = g_key_file_get_keys(accepted, "ui", NULL, NULL);
+        for (char **name = names; name && *name; ++name) {
+            g_autofree char *value = g_key_file_get_value(accepted, "ui", *name, NULL);
+            g_key_file_set_value(key, "ui", *name, value);
+        }
+        return;
+    }
+    save_values(d, key);
+}
+
+static void save_values(const struct desk *d, GKeyFile *key)
+{
+    g_key_file_set_integer(key, "ui", "grip", d->grip);
+    g_key_file_set_boolean(key, "ui", "high-edges", d->high_edges);
+    g_key_file_set_boolean(key, "ui", "stripes", d->stripes);
+    g_key_file_set_integer(key, "ui", "accent", d->accent);
     g_key_file_set_integer(key, "ui", "palette", d->palette);
     g_key_file_set_integer(key, "ui", "font", d->family);
     g_key_file_set_integer(key, "ui", "font-weight", d->font_weight);
     g_key_file_set_integer(key, "ui", "font-style", d->font_style);
     if (d->custom_font) {
         g_key_file_set_string(key, "ui", "font-name", d->custom_font);
+    } else {
+        g_key_file_remove_key(key, "ui", "font-name", NULL);
     }
     g_key_file_set_double(key, "ui", "scale", d->scale);
     g_key_file_set_boolean(key, "ui", "compact", d->compact);
@@ -364,7 +472,24 @@ char *appearance_css(struct desk *d)
 {
     if (!d->scale)
         d->scale = 100;
+    if (!d->grip)
+        d->grip = 12;
     g_autoptr(GString) css = g_string_new(NULL);
+    /* Pick independent text and button tones. Light themes need a dark
+     * accent on the pane surface, while primary actions use white text. */
+    if (d->accent && d->accent <= 4) {
+        static const char *const colors[][4] = {{"#a3d6ff", "#104b86", "#125096", "#175eac"},
+                                                {"#ffb8c5", "#941c37", "#a01a36", "#ba233d"},
+                                                {"#88ebd8", "#00564e", "#006356", "#007667"},
+                                                {"#ffcf84", "#713f00", "#864500", "#9d5500"}};
+        const char *const *tones = colors[d->accent - 1];
+        const char *ink = tones[d->palette == 1 || d->palette == 7 || d->palette == 9];
+        g_string_append_printf(css,
+                               "@define-color rose %s; @define-color blue %s;"
+                               ".cc button.primary:not(:disabled) {background:%s;}"
+                               ".cc button.primary:not(:disabled):hover {background:%s;}",
+                               ink, ink, tones[2], tones[3]);
+    }
     if (d->family)
         g_string_append_printf(css,
                                "window.cc, .cc notebook, .cc stack, .cc *, .cc .mono, .cc .small "
@@ -384,12 +509,21 @@ char *appearance_css(struct desk *d)
             "window.cc, .cc notebook, .cc stack, .cc button, .cc entry, .cc dropdown "
             "{font-size:%dpx;}"
             ".cc .small {font-size:%dpx;} .cc .mono {font-size:%dpx;}"
-            ".cc .title {font-size:%dpx;} .cc .brand {font-size:%dpx;}"
+            ".cc .section-title {font-size:%dpx;} .cc .brand {font-size:%dpx;}"
             ".cc .lead {font-size:%dpx;} .cc .strong,.cc button.strong {font-size:%dpx;}"
             ".cc .welcome button {font-size:%dpx;}",
-            px(d, 14), px(d, 12), px(d, 13), px(d, 26), px(d, 48), px(d, 20), px(d, 16), px(d, 18));
+            px(d, 14), px(d, 12), px(d, 13), px(d, 21), px(d, 48), px(d, 20), px(d, 16), px(d, 16));
     }
-    g_string_append(css, ".cc .typefaces {background:@tab;color:@fg;}"
+    g_string_append(css, ".cc .settings {background:@bg;color:@fg;}"
+                         ".cc .settings > flowboxchild {padding:0;}"
+                         ".cc .settings dropdown stack {background:transparent;}"
+                         ".cc .settings scale highlight {background:@blue;border-color:@blue;}"
+                         ".cc .settings scale slider {background:@fg;border:2px solid @tab;}"
+                         ".cc .settings .card {border-top:2px solid @rose;}"
+                         ".cc .settings .sample {background:@tab;padding:8px;}"
+                         ".cc .settings .file-rows {background:@bg;border:1px solid @frame;}"
+                         ".cc .settings .file-rows > box {padding:5px 8px;}"
+                         ".cc .typefaces {background:@tab;color:@fg;}"
                          ".cc .typefaces row {padding:3px 8px;}"
                          ".cc .typefaces row:hover {background:@hover;color:@fg;}"
                          ".cc .typefaces row:selected {background:@hover;color:@fg;"
@@ -416,17 +550,23 @@ char *appearance_css(struct desk *d)
 void zoom(struct desk *d, double amount)
 {
     double scale = d->scale + amount;
-    d->scale = amount ? CLAMP(scale, 50, 400) : 100;
-    theme(d);
+    scale = amount ? CLAMP(scale, 50, 400) : 100;
+    GObject *form = settings_form(d);
+    if (form) {
+        gtk_spin_button_set_value(g_object_get_data(form, "scale"), scale);
+    } else {
+        d->scale = scale;
+        theme(d);
+    }
     g_autofree char *notice = g_strdup_printf("Text scale    /    %g%%", d->scale);
     message(d, notice);
 }
 
-static void read_controls(GtkWidget *button, gpointer data)
+static void read_controls(GObject *form)
 {
-    struct desk *d = data;
-    GObject *obj = G_OBJECT(button);
-    GtkListBox *font = g_object_get_data(obj, "family");
+    struct page *p = g_object_get_data(form, "page");
+    struct desk *d = p->desk;
+    GtkListBox *font = g_object_get_data(form, "typefaces");
     GtkListBoxRow *chosen = gtk_list_box_get_selected_row(font);
     if (chosen) {
         GObject *item = G_OBJECT(chosen);
@@ -434,16 +574,17 @@ static void read_controls(GtkWidget *button, gpointer data)
         d->font_weight = GPOINTER_TO_UINT(g_object_get_data(item, "weight"));
         d->font_style = GPOINTER_TO_INT(g_object_get_data(item, "style"));
         g_clear_pointer(&d->custom_font, g_free);
-        d->family = 1;
-        if (!d->font_weight) {
-            d->family = GPOINTER_TO_UINT(g_object_get_data(item, "builtin"));
-        } else {
+        d->family = GPOINTER_TO_UINT(g_object_get_data(item, "builtin"));
+        if (d->font_weight)
             d->custom_font = g_strdup(name);
-        }
     }
-    d->palette = gtk_drop_down_get_selected(g_object_get_data(obj, "palette"));
-    d->scale = gtk_spin_button_get_value(g_object_get_data(obj, "scale"));
-    d->compact = gtk_check_button_get_active(g_object_get_data(obj, "compact"));
+    d->palette = gtk_drop_down_get_selected(g_object_get_data(form, "palette"));
+    d->accent = gtk_drop_down_get_selected(g_object_get_data(form, "accent"));
+    d->scale = gtk_spin_button_get_value(g_object_get_data(form, "scale"));
+    d->grip = gtk_spin_button_get_value_as_int(g_object_get_data(form, "grip"));
+    d->compact = gtk_check_button_get_active(g_object_get_data(form, "compact"));
+    d->high_edges = gtk_check_button_get_active(g_object_get_data(form, "high-edges"));
+    d->stripes = gtk_check_button_get_active(g_object_get_data(form, "stripes"));
     theme(d);
 }
 
@@ -451,37 +592,96 @@ static void preview_controls(GObject *control, GParamSpec *prop, gpointer data)
 {
     (void)control;
     (void)prop;
-    GtkWidget *apply = data;
-    if (gtk_widget_get_mapped(apply)) {
-        read_controls(apply, g_object_get_data(G_OBJECT(apply), "desk"));
-    }
+    if (!g_object_get_data(data, "syncing"))
+        read_controls(data);
 }
 
 static void font_preview(GtkListBox *list, GtkListBoxRow *item, gpointer data)
 {
-    if (item && !g_object_get_data(G_OBJECT(list), "loading")) {
+    if (item && !g_object_get_data(G_OBJECT(list), "loading"))
         preview_controls(G_OBJECT(list), NULL, data);
-    }
 }
 
-static void discard_preview(GtkPopover *popover, gpointer data)
+/* Block cascaded previews when loading a layout or resetting all preferences.
+ * The current custom face must remain selectable before discovery finishes. */
+static void sync_controls(GObject *form, struct desk *d)
 {
-    struct desk *d = data;
-    GObject *list = g_object_get_data(G_OBJECT(popover), "typefaces");
+    g_object_set_data(form, "syncing", GINT_TO_POINTER(1));
+    gtk_drop_down_set_selected(g_object_get_data(form, "palette"), d->palette);
+    gtk_drop_down_set_selected(g_object_get_data(form, "accent"), d->accent);
+    gtk_spin_button_set_value(g_object_get_data(form, "scale"), d->scale);
+    gtk_spin_button_set_value(g_object_get_data(form, "grip"), d->grip);
+    gtk_check_button_set_active(g_object_get_data(form, "compact"), d->compact);
+    gtk_check_button_set_active(g_object_get_data(form, "high-edges"), d->high_edges);
+    gtk_check_button_set_active(g_object_get_data(form, "stripes"), d->stripes);
+    GObject *list = g_object_get_data(form, "typefaces");
+    GPtrArray *defaults = g_object_get_data(list, "defaults");
+    g_ptr_array_set_size(defaults, G_N_ELEMENTS(families) - 1);
+    if (d->custom_font)
+        g_ptr_array_add(defaults,
+                        new_face(d->custom_font, "Current", d->font_weight, d->font_style));
+    g_object_set_data(list, "start", NULL);
+    show_fonts(GTK_LIST_BOX(list));
+    g_object_set_data(form, "syncing", NULL);
+}
+
+static void accept_current_style(GObject *form, struct desk *d)
+{
+    GKeyFile *original = g_key_file_new();
+    save_values(d, original);
+    g_object_set_data_full(form, "original-style", original, (GDestroyNotify)g_key_file_unref);
+}
+
+void cc_appearance_closed(struct page *p)
+{
+    GObject *form = G_OBJECT(p->box);
+    GObject *list = g_object_get_data(form, "typefaces");
     if (list)
         g_object_set_data(list, "lookup", NULL);
-    g_autoptr(GKeyFile) saved = g_object_steal_data(G_OBJECT(popover), "original-style");
-    if (saved && !d->closing) {
-        restore_appearance(d, saved);
-    }
+    g_autoptr(GKeyFile) saved = g_object_steal_data(form, "original-style");
+    if (saved && !p->desk->closing)
+        load_values(p->desk, saved);
+}
+
+gboolean cc_appearance_escape(struct desk *d)
+{
+    GObject *form = settings_form(d);
+    if (!form)
+        return FALSE;
+    cc_close_settings(g_object_get_data(form, "page"));
+    return TRUE;
 }
 
 static void apply_appearance(GtkWidget *button, gpointer data)
 {
-    GtkWidget *popover = gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER);
-    read_controls(button, data);
-    g_object_set_data(G_OBJECT(popover), "original-style", NULL);
-    gtk_popover_popdown(GTK_POPOVER(popover));
+    (void)button;
+    GObject *form = data;
+    gtk_spin_button_update(g_object_get_data(form, "scale"));
+    gtk_spin_button_update(g_object_get_data(form, "grip"));
+    read_controls(form);
+    struct page *p = g_object_get_data(form, "page");
+    if (g_object_get_data(form, "defaults") && !save_defaults(p->desk)) {
+        gtk_widget_set_visible(g_object_get_data(form, "save-error"), TRUE);
+        return;
+    }
+    g_object_set_data(form, "original-style", NULL);
+    cc_close_settings(p);
+}
+
+static void cancel_appearance(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    cc_appearance_escape(data);
+}
+
+static void reset_appearance(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct page *p = data;
+    g_autoptr(GKeyFile) defaults =
+        g_object_get_data(G_OBJECT(p->box), "defaults") ? g_key_file_new() : default_values();
+    load_values(p->desk, defaults);
+    sync_controls(G_OBJECT(p->box), p->desk);
 }
 
 static void reset_scale(GtkWidget *widget, gpointer data)
@@ -490,90 +690,155 @@ static void reset_scale(GtkWidget *widget, gpointer data)
     gtk_spin_button_set_value(GTK_SPIN_BUTTON(data), 100);
 }
 
-static void appearance_menu(GtkMenuButton *menu, gpointer data)
+static void bind_preview(GObject *form, const char *name, GtkWidget *control, const char *signal)
 {
-    struct desk *d = data;
-    /* Closing the last detached preview can leave the window without a
-     * focus target. Give GTK a return point before it maps the popover. */
-    if (!gtk_window_get_focus(GTK_WINDOW(d->window)))
-        gtk_widget_grab_focus(GTK_WIDGET(menu));
-    GtkWidget *popover = GTK_WIDGET(gtk_menu_button_get_popover(menu));
-    GKeyFile *original = g_key_file_new();
-    save_appearance(d, original);
-    g_object_set_data_full(G_OBJECT(popover), "original-style", original,
-                           (GDestroyNotify)g_key_file_unref);
-    GtkWidget *box = column(NULL, 8);
-    gtk_widget_set_size_request(box, 295, -1);
-    caption(box, "small", "COLOR THEME");
-    const char *options[] = {
-        "Graphite",       "Daylight",        "Tango",  "High contrast", "Carbon red", "Nord",
-        "Solarized dark", "Solarized light", "Forest", "Paper",         NULL};
-    GtkWidget *palette = put(box, gtk_drop_down_new_from_strings(options), NULL);
-    gtk_drop_down_set_selected(GTK_DROP_DOWN(palette), d->palette);
-    caption(box, "small", "TYPEFACE    /    Ctrl+U clears the filter");
-    GtkWidget *family = font_menu(box, d);
-    GtkWidget *line = row(box, 8);
-    stretch(caption(line, "strong", "Text scale"));
-    GtkWidget *scale = put(line, gtk_spin_button_new_with_range(50, 400, 12.5), NULL);
-    gtk_spin_button_set_digits(GTK_SPIN_BUTTON(scale), 1);
-    gtk_spin_button_set_value(GTK_SPIN_BUTTON(scale), d->scale);
-    GtkAdjustment *adjustment = gtk_spin_button_get_adjustment(GTK_SPIN_BUTTON(scale));
-    GtkWidget *slider = put(box, gtk_scale_new(GTK_ORIENTATION_HORIZONTAL, adjustment), NULL);
-    gtk_scale_set_digits(GTK_SCALE(slider), 1);
-    action(line, "Reset", "border", G_CALLBACK(reset_scale), scale);
-    caption(line, "mono", "%%");
-    GtkWidget *compact = put(box, gtk_check_button_new_with_label("Compact spacing"), NULL);
-    gtk_check_button_set_active(GTK_CHECK_BUTTON(compact), d->compact);
-    caption(box, "sub", "Live preview    /    Esc to discard    ·    Ctrl+0 to reset zoom");
-    GtkWidget *sample = row(box, 10);
-    caption(sample, "mint", "Verified");
-    caption(sample, "gold", "Pending");
-    caption(sample, "link", "Planned");
-    caption(sample, "mono", "0O  1Il  []  Żź");
-    GtkWidget *apply = action(box, "Apply appearance", "primary", G_CALLBACK(apply_appearance), d);
-    g_object_set_data(G_OBJECT(apply), "family", family);
-    g_object_set_data(G_OBJECT(apply), "palette", palette);
-    g_object_set_data(G_OBJECT(apply), "scale", scale);
-    g_object_set_data(G_OBJECT(apply), "compact", compact);
-    g_object_set_data(G_OBJECT(apply), "desk", d);
-    g_object_set_data(G_OBJECT(popover), "font", g_object_get_data(G_OBJECT(family), "entry"));
-    g_object_set_data(G_OBJECT(popover), "typefaces", family);
-    GtkWidget *cancel = put(box, gtk_button_new_with_label("Cancel"), "border");
-    g_signal_connect_object(cancel, "clicked", G_CALLBACK(gtk_popover_popdown), popover,
-                            G_CONNECT_SWAPPED);
-    g_object_set_data(G_OBJECT(popover), "palette", palette);
-    g_object_set_data(G_OBJECT(popover), "scale", scale);
-    cc_menu_content(popover, box);
-    g_signal_connect_object(family, "row-selected", G_CALLBACK(font_preview), apply, 0);
-    g_signal_connect_object(family, "row-activated", G_CALLBACK(font_confirm), apply, 0);
-    g_signal_connect_object(palette, "notify::selected", G_CALLBACK(preview_controls), apply, 0);
-    g_signal_connect_object(scale, "notify::value", G_CALLBACK(preview_controls), apply, 0);
-    g_signal_connect_object(compact, "notify::active", G_CALLBACK(preview_controls), apply, 0);
+    g_object_set_data(form, name, control);
+    g_signal_connect_object(control, signal, G_CALLBACK(preview_controls), form, 0);
 }
 
-void appearance_button(GtkWidget *parent, struct desk *d)
+static GtkWidget *section(GtkWidget *flow, const char *name, const char *icon)
 {
-    GtkWidget *menu = put(parent, gtk_menu_button_new(), NULL);
-    gtk_menu_button_set_label(GTK_MENU_BUTTON(menu), "Appearance");
-    GtkWidget *popover = gtk_popover_new();
-    g_signal_connect(popover, "closed", G_CALLBACK(discard_preview), d);
-    g_object_set_data(G_OBJECT(d->window), "appearance", menu);
-    gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);
-    gtk_menu_button_set_create_popup_func(GTK_MENU_BUTTON(menu), appearance_menu, d, NULL);
+    GtkWidget *box = column(NULL, 10);
+    gtk_widget_add_css_class(box, "card");
+    GtkWidget *heading = row(box, 8);
+    put(heading, cc_icon(icon), "accent");
+    caption(heading, "strong", "%s", name);
+    gtk_flow_box_insert(GTK_FLOW_BOX(flow), box, -1);
+    return box;
+}
+
+static void choice(GObject *form, GtkWidget *box, const char *name, const char *title,
+                   const char *const *options)
+{
+    GtkWidget *line = row(box, 12);
+    stretch(caption(line, NULL, "%s", title));
+    GtkWidget *picker = put(line, gtk_drop_down_new_from_strings(options), NULL);
+    cc_control_name(picker, title);
+    bind_preview(form, name, picker, "notify::selected");
+}
+
+static void check(GObject *form, GtkWidget *box, const char *name, const char *title)
+{
+    GtkWidget *toggle = put(box, gtk_check_button_new_with_label(title), NULL);
+    bind_preview(form, name, toggle, "notify::active");
+}
+
+static void range(GObject *form, GtkWidget *box, gboolean zoom_control)
+{
+    const char *name = zoom_control ? "scale" : "grip";
+    const char *title = zoom_control ? "Text scale (%)" : "Divider width (px)";
+    GtkWidget *line = row(box, 8);
+    stretch(caption(line, NULL, "%s", title));
+    GtkWidget *field = zoom_control ? gtk_spin_button_new_with_range(50, 400, 12.5)
+                                    : gtk_spin_button_new_with_range(8, 20, 1);
+    put(line, field, NULL);
+    cc_control_name(field, title);
+    gtk_spin_button_set_digits(GTK_SPIN_BUTTON(field), zoom_control ? 1 : 0);
+    gtk_editable_set_width_chars(GTK_EDITABLE(field), zoom_control ? 7 : 3);
+    bind_preview(form, name, field, "notify::value");
+    if (zoom_control)
+        action(line, "Reset", "border", G_CALLBACK(reset_scale), field);
+    GtkAdjustment *adjustment = gtk_spin_button_get_adjustment(GTK_SPIN_BUTTON(field));
+    GtkWidget *slider = put(box, gtk_scale_new(GTK_ORIENTATION_HORIZONTAL, adjustment), NULL);
+    gtk_scale_set_digits(GTK_SCALE(slider), zoom_control ? 1 : 0);
+    gtk_range_set_round_digits(GTK_RANGE(slider), zoom_control ? 1 : 0);
+    cc_control_name(slider, title);
+}
+
+static void sample_row(GtkWidget *box, const char *icon, const char *name, const char *style,
+                       const char *status)
+{
+    GtkWidget *line = row(box, 8);
+    put(line, cc_icon(icon), "sub");
+    stretch(caption(line, NULL, "%s", name));
+    caption(line, style, "%s", status);
+}
+
+static void build_settings(struct page *p)
+{
+    struct desk *d = p->desk;
+    GObject *form = G_OBJECT(p->box);
+    g_object_set_data(form, "syncing", GINT_TO_POINTER(1));
+    GtkWidget *apply = action(p->header, "Apply", "primary", G_CALLBACK(apply_appearance), form);
+    cc_control_name(apply, "Apply appearance    Ctrl+Enter");
+    GtkWidget *cancel = action(p->header, "Cancel", "border", G_CALLBACK(cancel_appearance), d);
+    cc_control_name(cancel, "Discard preview    Esc");
+    g_object_set_data(form, "apply", apply);
+    g_object_set_data(form, "cancel", cancel);
+    gboolean defaults = !d->project || !*d->project;
+    g_object_set_data(form, "defaults", GINT_TO_POINTER(defaults));
+    stretch(caption(p->header, "sub", "Live preview    ·    %s",
+                    defaults ? "Home and new projects" : "This project"));
+    action(p->header, "Restore defaults", "border", G_CALLBACK(reset_appearance), p);
+    GtkWidget *error = caption(
+        p->content, "gold", "Cannot save appearance.ini. Check configuration folder permissions.");
+    gtk_widget_set_visible(error, FALSE);
+    g_object_set_data(form, "save-error", error);
+
+    /* A narrow editor group stacks the sections. The shared action strip
+     * stays reachable when scrolling the page at high magnification. */
+    GtkWidget *flow = put(p->content, gtk_flow_box_new(), "settings");
+    gtk_widget_set_valign(flow, GTK_ALIGN_START);
+    gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(flow), GTK_SELECTION_NONE);
+    gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(flow), 1);
+    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(flow), 2);
+    gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(flow), 12);
+    gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(flow), 12);
+    const char *themes[] = {
+        "Graphite",       "Daylight",        "Tango",  "High contrast", "Carbon red", "Nord",
+        "Solarized dark", "Solarized light", "Forest", "Paper",         NULL};
+    const char *accents[] = {"Theme default", "Blue", "Deep red", "Teal", "Amber", NULL};
+    GtkWidget *layout = section(flow, "Colors and layout", "preferences-color-symbolic");
+    choice(form, layout, "palette", "Theme", themes);
+    choice(form, layout, "accent", "Accent", accents);
+    GtkWidget *sample = column(layout, 0);
+    gtk_widget_add_css_class(sample, "file-rows");
+    sample_row(sample, "folder-symbolic", "Archive", "accent", "Active");
+    sample_row(sample, "image-x-generic-symbolic", "Photo.jpg", "mint", "Verified");
+    sample_row(sample, "text-x-generic-symbolic", "Notes.txt", "gold", "Pending");
+    range(form, layout, FALSE);
+    check(form, layout, "high-edges", "Stronger panel borders");
+    check(form, layout, "stripes", "Alternating row colors");
+    check(form, layout, "compact", "Compact spacing");
+
+    GtkWidget *text = section(flow, "Text and fonts", "font-x-generic-symbolic");
+    range(form, text, TRUE);
+    caption(text, "sample", "Archive  /  Q1    0O  1Il  []  Żź");
+    caption(text, "sub", "Typeface    ·    Ctrl+U clears the filter");
+    GtkWidget *list = font_picker(text, p);
+    g_object_set_data(form, "font", g_object_get_data(G_OBJECT(list), "entry"));
+    g_object_set_data(form, "typefaces", list);
+    g_signal_connect_object(list, "row-selected", G_CALLBACK(font_preview), form, 0);
+    g_signal_connect_object(list, "row-activated", G_CALLBACK(font_confirm), form, 0);
+    accept_current_style(form, d);
+    sync_controls(form, d);
 }
 
 void cc_open_appearance(struct desk *d, const char *control)
 {
-    GtkMenuButton *menu = g_object_get_data(G_OBJECT(d->window), "appearance");
-    if (!menu) {
+    struct page *p = cc_settings_tab(d);
+    if (!p)
         return;
-    }
-    gtk_menu_button_popup(menu);
-    GtkPopover *popover = gtk_menu_button_get_popover(menu);
-    GtkWidget *field = g_object_get_data(G_OBJECT(popover), control);
+    GObject *form = G_OBJECT(p->box);
+    if (!g_object_get_data(form, "typefaces"))
+        build_settings(p);
+    GtkWidget *field = g_object_get_data(form, control ? control : "palette");
     if (field) {
         gtk_widget_grab_focus(field);
-        if (!strcmp(control, "font"))
-            refresh_fonts(NULL, g_object_get_data(G_OBJECT(popover), "typefaces"));
+        if (!g_strcmp0(control, "font"))
+            refresh_fonts(NULL, g_object_get_data(form, "typefaces"));
     }
+}
+
+static void open_settings(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    cc_open_appearance(data, "palette");
+}
+
+void appearance_button(GtkWidget *parent, struct desk *d)
+{
+    GtkWidget *button = action(parent, "Appearance", NULL, G_CALLBACK(open_settings), d);
+    cc_control_name(button, "Appearance    Ctrl+,");
+    g_object_set_data(G_OBJECT(d->window), "appearance", button);
 }
