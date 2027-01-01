@@ -238,6 +238,17 @@ void cc_rows_merge(struct page *p, GtkWidget *more, guint64 offset, guint count)
     }
     GtkAdjustment *y = vertical(p);
     double top = gtk_adjustment_get_value(y);
+    if (compressed(r) && !r->seeking) {
+        /* A drag can leave the mounted rows while an adjacent range is
+         * in flight. Its height correction belongs to the old viewport. */
+        graphene_rect_t area;
+        if (gtk_widget_compute_bounds(r->list, p->content, &area) &&
+            (top > area.origin.y + area.size.height ||
+             top + gtk_adjustment_get_page_size(y) < area.origin.y)) {
+            cc_rows_finished(r->list);
+            return;
+        }
+    }
     double start = gap_before(r);
     guint64 previous = p->offset;
     gboolean at_end = top + gtk_adjustment_get_page_size(y) >= gtk_adjustment_get_upper(y) - 1;

@@ -150,9 +150,10 @@ difference when the mounted range moves.
 
 The Linux GTK check used one synthetic offline folder with 1,000,000
 entries and another with 17,000,000. At 100%, 200% and 400% text scale,
-it moved the scrollbar to the end, middle, 0.8%, end and start. It checked
-the actual button bounds in the viewport, retained the first mark and
-limited mounted rows to 300. These are software checks on a virtual display.
+it moved the scrollbar to the end, middle, 0.8% and back to the middle.
+It dragged away again during an adjacent read, then returned to the end
+and start. It checked button bounds in the viewport, retained the first
+mark and limited mounted rows to 300. These are software checks on a virtual display.
 
 To repeat the larger run with an existing build and an X server, use
 

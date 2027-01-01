@@ -113,13 +113,20 @@ static void check_large_folder(struct desk *d, guint rows, guint percent)
         pump("large folder extent");
     GtkWidget *first = gtk_widget_get_first_child(stable);
     gtk_check_button_set_active(g_object_get_data(G_OBJECT(first), "mark-check"), TRUE);
-    const double points[] = {1., .5, .008, 1., 0.};
+    guint boundary = rows / (2 * CC_VISIBLE_ROWS) * CC_VISIBLE_ROWS;
+    const double points[] = {1., .5, .008, (double)boundary / (rows - 1), .008, 1., 0.};
     for (guint i = 0; i < G_N_ELEMENTS(points); ++i) {
         guint index = (guint)round(points[i] * (rows - 1));
         g_autofree char *path = g_strdup_printf("DSC_%09u.ARW", index);
         double range = gtk_adjustment_get_upper(y) - gtk_adjustment_get_page_size(y);
         gtk_adjustment_set_value(y, range * points[i]);
         await_widget(p, path, TRUE);
+        if (i == 3) {
+            /* Drag away again before the previous rows finish loading. */
+            while (!p->directory_request)
+                pump("adjacent range request");
+            continue;
+        }
         first_paint(stable);
         first_paint(stable);
         settle();
