@@ -89,15 +89,20 @@ int cc_reindex(struct cc_project *p, struct cc_error *err)
     return 0;
 }
 
+const struct cc_selection *cc_covering_item(struct cc_project *p, const struct cc_entry *e,
+                                            size_t source)
+{
+    if (!p->n || (e->kind != CC_DIR && !(e->kind == CC_FILE && e->verified)))
+        return NULL;
+    size_t slot = e->kind == CC_FILE && e->key.size
+                      ? cc_slot_for(p, &e->key)
+                      : path_slot(p, source, e->kind, e->path, e->key.size);
+    return p->index[slot] ? &p->items[p->index[slot] - 1] : NULL;
+}
+
 bool cc_covered(struct cc_project *p, const struct cc_entry *e, size_t source)
 {
-    if (!p->n)
-        return false;
-    if (e->kind == CC_FILE && e->verified && e->key.size)
-        return p->index[cc_slot_for(p, &e->key)] != 0;
-    if (e->kind != CC_DIR && !(e->kind == CC_FILE && e->verified))
-        return false;
-    return p->index[path_slot(p, source, e->kind, e->path, e->key.size)] != 0;
+    return cc_covering_item(p, e, source) != NULL;
 }
 
 /* Ensure that an ancestor sorts before all its descendants and immediately

@@ -224,13 +224,16 @@ static int review_restore(const struct cc_book *book, int root, const char *to, 
     if (fstat(root, &dest))
         return cc_fail(err, "Restore root unavailable");
     char ledger[65], token[65];
-    cc_hex(book->digest, sizeof(book->digest), ledger);
+    uint8_t identity[32];
+    if (cc_book_review(book, identity, err))
+        return -1;
+    cc_hex(identity, sizeof(identity), ledger);
     char *archive = realpath(book->path, NULL);
     char *output = realpath(to, NULL);
     char *selection = NULL;
     const char *path = scope ? scope : "";
     int n = !archive || !output ? -1 :
-        asprintf(&selection, "restore1\n%s\n%s\n%s\n%s\n%" PRId64 "\n%ju\n"
+        asprintf(&selection, "restore2\n%s\n%s\n%s\n%s\n%" PRId64 "\n%ju\n"
                  "%zu:%s%zu:%s%zu:%s", book->uuid, ledger, uuid, hint.volume, hint.birth_ns,
                  (uintmax_t)dest.st_ino, strlen(archive), archive, strlen(output), output,
                  strlen(path), path);

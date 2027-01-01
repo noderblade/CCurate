@@ -1,5 +1,6 @@
 #include "ccurate/project.h"
 #include "ui.h"
+#include "usage.h"
 #include "order_watch.h"
 #include "attempts.h"
 #include "manual_pause.h"
@@ -34,6 +35,7 @@ struct operation {
     char *report;
     FILE *inventory, *exposure;
     GArray *source_rows;
+    GBytes *mask;
     char snapshot[65];
     struct cc_review *target;
     struct cc_directory_cache *directory;
@@ -542,6 +544,10 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
         if (p && current && op->inventory)
             g_object_set_data_full(G_OBJECT(p->box), "inventory", g_steal_pointer(&op->inventory),
                                    release_inventory);
+        if (p && current && !strcmp(op->args[1], "directory"))
+            g_object_set_data_full(widget, "unsecured-mask",
+                                   op->error ? NULL : g_steal_pointer(&op->mask),
+                                   (GDestroyNotify)g_bytes_unref);
         if (p && current && !op->error && op->source_rows) {
             g_object_set_data_full(widget, "source-rows", g_steal_pointer(&op->source_rows),
                                    (GDestroyNotify)g_array_unref);
@@ -554,6 +560,7 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
 cleanup:
     cc_attempt_release(op->attempt);
     g_clear_pointer(&op->source_rows, g_array_unref);
+    g_clear_pointer(&op->mask, g_bytes_unref);
     release_review(op->target);
     g_weak_ref_clear(&op->page);
 #ifdef G_OS_UNIX
@@ -648,6 +655,11 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                                  .progress = record_progress,
                                  .context = op,
                                  .cancel = &op->cancelled};
+            struct cc_directory_mask *saved = NULL;
+            if (!strcmp(op->args[1], "directory"))
+                job.save_mask = &saved;
+            else if (op->mask)
+                job.mask = g_bytes_get_data(op->mask, NULL);
             if (op->directory || op->origin == preview || op->origin == file_details) {
                 job.visible_sources = record_sources;
             }
@@ -662,6 +674,8 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
             int rc = cc_run(&job, g_strv_length(op->args), op->args, &err);
             if (job.comparisons)
                 g_mutex_unlock(&compare_lock);
+            if (saved)
+                op->mask = g_bytes_new_take(saved, sizeof(*saved) + saved->rows / 8 + 1);
             if (op->exposure && !rc && (fflush(op->exposure) || fseeko(op->exposure, 0, SEEK_SET))) {
                 rc = cc_fail(&err, "Cannot finish the source loss report");
             }
@@ -708,7 +722,7 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
 }
 
 static void launch(struct desk *d, struct page *p, response_fn done, const char **argv,
-                   const char *report, GtkWidget *hint)
+                   const char *report, GtkWidget *hint, GBytes *mask)
 {
     if (d->stopped)
         return;
@@ -832,6 +846,7 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         p = NULL;
     }
     gboolean stats = !strcmp(argv[1], "scope");
+    gboolean folder_probe = p && !strcmp(argv[1], "list");
     gboolean report_preview = p && !strcmp(argv[1], "report") &&
                               argv[2] && argv[3] && !strcmp(argv[3], "preview");
     gboolean ordered = !strcmp(argv[1], "directory") || !strcmp(argv[1], "search") ||
@@ -849,7 +864,8 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         !strcmp(argv[1], "labels") || !strcmp(argv[1], "decisions") ||
         !strcmp(argv[1], "members") || !strcmp(argv[1], "coverage") ||
         !strcmp(argv[1], "folder-rank") || !strcmp(argv[1], "folder-diff") ||
-        report_preview || !strcmp(argv[1], "usage") || !strcmp(argv[1], "usage-groups") ||
+        report_preview || folder_probe || !strcmp(argv[1], "usage") ||
+        !strcmp(argv[1], "usage-groups") ||
         !strcmp(argv[1], "review-originals") || !strcmp(argv[1], "scope") ||
         !strcmp(argv[1], "originals") || !strcmp(argv[1], "replacement"))
         g_strlcpy(op->snapshot, d->snapshot, sizeof(op->snapshot));
@@ -860,13 +876,17 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
     op->advance = p && p->type == files && p->advance && !strcmp(argv[1], "add-mixed") &&
                   g_strv_length(op->args) == 6 && !g_hash_table_size(p->marks);
     op->report = g_strdup(report);
+    if (!mask && p && (p->type == usage || p->type == statistics))
+        mask = g_object_get_data(G_OBJECT(p->box), "unsecured-mask");
+    if (mask)
+        op->mask = g_bytes_ref(mask);
     op->hint = hint != NULL;
     g_weak_ref_init(&op->page, hint ? hint : p ? p->box : NULL);
     g_mutex_init(&op->mutex);
     atomic_init(&op->cancelled, 0);
-    if (report_preview) {
-        /* The popover has its own progress message. The chart's initial
-         * loading label has already been removed by the time it opens. */
+    if (report_preview || folder_probe) {
+        /* The popover has its own progress message. Leave the existing
+         * listing, cached order and captured selection scope intact. */
         stop_directory(p);
         p->directory_request = op;
     } else if (p && ordered) {
@@ -935,12 +955,12 @@ void request_locations_hint(struct desk *d, GtkWidget *button)
                           NULL};
     /* A tooltip belongs to the row button. Never supersede a tab request,
      * and let a discarded page take its hint target with it. */
-    launch(d, NULL, NULL, args, NULL, button);
+    launch(d, NULL, NULL, args, NULL, button, NULL);
 }
 
 void submit(struct desk *d, struct page *p, response_fn done, const char **argv)
 {
-    launch(d, p, done, argv, NULL, NULL);
+    launch(d, p, done, argv, NULL, NULL, NULL);
 }
 
 /* An archive can be opened on its own or from a project containing more
@@ -977,7 +997,7 @@ gboolean cc_separate_destination(struct desk *d, const char *path, gboolean tree
 #endif
 }
 
-void project_report(struct desk *d, const char *path, const char **argv)
+void cc_filtered_report(struct desk *d, const char *path, const char **argv, GBytes *mask)
 {
 #ifdef G_OS_UNIX
     if (d->busy || d->loading || !g_path_is_absolute(path)) {
@@ -999,12 +1019,18 @@ void project_report(struct desk *d, const char *path, const char **argv)
         message(d, "Choose a report path outside the source folders.");
         return;
     }
-    launch(d, NULL, changed, argv, selected, NULL);
+    launch(d, NULL, changed, argv, selected, NULL, mask);
 #else
+    (void)mask;
     (void)path;
     (void)argv;
     message(d, "Report export requires a supported platform.");
 #endif
+}
+
+void project_report(struct desk *d, const char *path, const char **argv)
+{
+    cc_filtered_report(d, path, argv, NULL);
 }
 
 void export_report(struct desk *d, const char *path, const char *archive_root, const char *format)

@@ -10,6 +10,20 @@ static const char *const names[] = {"Source",           "Project",   "Virtual ou
                                     "Selected sources", "Selection", "Search results"};
 static const char *const orders[] = {"bytes", "files", "name", "distinct", "repeats", "unverified"};
 
+/* A destination check is a view of one catalog publication. Share its
+ * immutable bitset across dependent tabs, never across projects or saves.
+ * A pin retains the point-in-time selection when Files is refreshed. */
+void cc_copy_filter(struct page *dst, const struct page *src)
+{
+    GBytes *mask = src ? g_object_get_data(G_OBJECT(src->box), "unsecured-mask") : NULL;
+    const char *root_path = !mask ? NULL
+                            : src->type == files ? src->path
+                            : g_object_get_data(G_OBJECT(src->box), "unsecured-root");
+    g_object_set_data_full(G_OBJECT(dst->box), "unsecured-root", g_strdup(root_path), g_free);
+    g_object_set_data_full(G_OBJECT(dst->box), "unsecured-mask", mask ? g_bytes_ref(mask) : NULL,
+                           (GDestroyNotify)g_bytes_unref);
+}
+
 static guint subject(const struct page *p)
 {
     guint mode = p->usage_scope & ~FOLLOW;
@@ -65,6 +79,7 @@ void cc_usage_reset(struct page *p)
 static void reset_scope(struct page *p, guint scope)
 {
     cc_usage_reset(p);
+    cc_copy_filter(p, NULL);
     g_hash_table_remove_all(p->omit);
     g_hash_table_remove_all(p->marks);
     g_clear_pointer(&p->publication, g_free);
@@ -125,8 +140,10 @@ static void copy_scope(struct page *tab, struct page *src, gboolean follow)
         replace(&tab->selection_id, src->id);
         replace(&tab->path, src->path);
         replace(&tab->folder_filter, src->folder_filter);
-        if (g_object_get_data(G_OBJECT(src->box), "pending-only"))
+        if (g_object_get_data(G_OBJECT(src->box), "pending-only")) {
             tab->sort_key |= ELIGIBLE;
+            cc_copy_filter(tab, src);
+        }
     } else if (mode == CHECKED) {
         /* Persist the explicit inclusion set, so a new source cannot silently
          * enter a comparison that the user previously pinned. */
@@ -251,6 +268,7 @@ static void candidates(GtkWidget *button, gpointer data)
     (void)button;
     struct page *p = data;
     p->sort_key ^= ELIGIBLE;
+    cc_copy_filter(p, NULL);
     cc_usage_reset(p);
     render(p);
 }
@@ -323,6 +341,8 @@ void cc_usage_controls(struct page *p)
                                    G_CALLBACK(candidates), p);
         gtk_widget_set_tooltip_text(filter, "Include or exclude project rejections    /    Ctrl+F");
     }
+    if (g_object_get_data(G_OBJECT(p->box), "unsecured-mask"))
+        caption(p->header, "gold", "Unsecured at Files check");
     if (!p->usage_mode) {
         GtkWidget *depth = put(p->header, gtk_spin_button_new_with_range(1, 5, 1), NULL);
         gtk_widget_set_tooltip_text(depth, "Chart depth    /    1 to 5 levels    /    [ and ]");
@@ -392,6 +412,12 @@ void cc_usage_navigate(struct page *p, const char *id, const char *path)
     }
     if (subject(p) == LOCAL && strcmp(child, path)) {
         replace(&p->folder_filter, "");
+        const char *origin = g_object_get_data(G_OBJECT(p->box), "unsecured-root");
+        if (origin && *origin && strcmp(origin, path) &&
+            (!g_str_has_prefix(path, origin) || path[strlen(origin)] != '/')) {
+            cc_copy_filter(p, NULL);
+            message(p->desk, "Left the checked folder. Destination filter removed.");
+        }
     }
     g_object_set_data(G_OBJECT(p->box), "location-id", NULL);
     g_object_set_data(G_OBJECT(p->box), "location-path", NULL);

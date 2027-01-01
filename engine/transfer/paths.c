@@ -9,6 +9,7 @@ static uint32_t le32(const uint8_t *p)
 
 #ifndef _WIN32
 #include <openssl/evp.h>
+#include <sys/file.h>
 #ifdef __linux__
 #include <linux/posix_acl.h>
 #include <linux/posix_acl_xattr.h>
@@ -197,7 +198,15 @@ int cc_open_input(int root, const char *rel)
     return fd;
 }
 
-int cc_verify_fd(int fd, const struct cc_entry *e, struct cc_error *err)
+/* Match catalog reads. A busy donor is unavailable, never evidence of a
+ * content change. Filesystems without advisory locks still require stable
+ * before/after observations and a complete digest. The owner closes fd. */
+static bool can_read_file(int fd)
+{
+    return !flock(fd, LOCK_SH | LOCK_NB) || errno == ENOTSUP || errno == ENOSYS;
+}
+
+static int verify_locked(int fd, const struct cc_entry *e, struct cc_error *err)
 {
     struct stat a, b;
     struct cc_key actual;
@@ -213,6 +222,13 @@ int cc_verify_fd(int fd, const struct cc_entry *e, struct cc_error *err)
         return cc_fail(err, "Output does not match the approved full SHA-512 and length");
     }
     return 0;
+}
+
+int cc_verify_fd(int fd, const struct cc_entry *e, struct cc_error *err)
+{
+    if (e->kind == CC_FILE && !can_read_file(fd))
+        return cc_fail(err, "The file is busy or inaccessible");
+    return verify_locked(fd, e, err);
 }
 
 int cc_verify_path(int root, const char *path, const struct cc_entry *e, bool metadata,
@@ -233,12 +249,12 @@ int cc_verify_observation(int root, const char *path, const struct cc_entry *e, 
     /* A restore may select an alternate origin whose metadata differs from
      * the output. An audit checks bytes and metadata on one stable handle. */
     struct stat before, after;
-    if (fstat(fd, &before)) {
+    if (fstat(fd, &before) || (e->kind == CC_FILE && !can_read_file(fd))) {
         close(fd);
-        return cc_fail(err, "Cannot inspect %s", path);
+        return cc_fail(err, "Cannot inspect a busy or inaccessible output: %s", path);
     }
     *reason = CC_CHECK_BYTES;
-    int rc = cc_verify_fd(fd, e, err);
+    int rc = verify_locked(fd, e, err);
     if (!rc) {
         *reason = CC_CHECK_METADATA;
         if (metadata) {
@@ -561,7 +577,7 @@ int cc_stream(int src, int dst, const struct cc_entry *e, bool *changed, struct 
 {
     struct stat before, after;
     *changed = false;
-    if (fstat(src, &before) || !S_ISREG(before.st_mode)) {
+    if (!can_read_file(src) || fstat(src, &before) || !S_ISREG(before.st_mode)) {
         return 2;
     }
     if ((uint64_t)before.st_size != e->key.size) {

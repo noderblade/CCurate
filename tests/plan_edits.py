@@ -340,3 +340,43 @@ if __name__ == '__main__':
         os.chdir(work)
         os.environ['XDG_STATE_HOME'] = str(Path(work, 'xdg-state'))
         checkpoints()
+
+
+if __name__ == '__main__':
+    from system import first_copy
+
+    with tempfile.TemporaryDirectory() as work:
+        os.chdir(work)
+        os.environ['XDG_STATE_HOME'] = str(Path(work, 'state'))
+        for folder in ('A', 'B', 'out'):
+            Path(folder).mkdir()
+        Path('A/original').write_bytes(b'photo')
+        Path('B/alias').write_bytes(b'photo')
+        run('init', 'p', 'Original and supplier')
+        a, b = scan('p', 'A'), scan('p', 'B')
+        run('add', 'p', a, 'original', 'planned')
+        args = ('locations', 'p', b, 'alias', '0', '10', '--inspect')
+        assert rows(*args)[-2:] == [
+            ['project-archive', ''], ['planned', 'planned', a, 'original', 'draft', 'draft']]
+        run('unbind', 'p', a)
+        run('approve', 'p')
+        proof = rows(*args)[-1]
+        assert proof[:7] == ['planned', 'planned', a, 'original', 'approved', 'alternate', 'A']
+        assert proof[-1] == 'B'
+        file_proof = ('scope', 'p', '--statistics', 'audit-file', b, 'alias', 'out', '--bound')
+        run(*file_proof, expected=1)
+        first_copy('p', 'out')
+        outcome, ledger = rows(*file_proof)
+        assert outcome[2] == 'planned' and outcome[6:] == [b, 'B', 'alias']
+        assert ledger[2] == 'connected' and int(ledger[-1]) > 0
+        assert rows(*args)[-2:] == [
+            ['project-archive', rows('archive-names', 'out')[-1][2]], proof]
+        Path('other').mkdir()
+        run('init', 'different', 'Wrong destination')
+        second = run('scan', 'different', 'other.ccs', 'B', 'B', '')
+        run('add', 'different', second, 'alias', 'planned')
+        run('approve', 'different')
+        first_copy('different', 'other')
+        assert rows(*file_proof[:-2], 'other')[0][6] == second
+        assert run(*file_proof[:-2], 'other', '--bound', expected=1) == ""
+        print('Original, alternative byte source, planned path and archive binding passed')

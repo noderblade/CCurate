@@ -90,6 +90,8 @@ static void usage_scope(struct page *p, GtkWidget *box)
         caption(box, "mono", "Child names containing %s", cc_usage_child(p));
     if (p->sort_key & ELIGIBLE)
         caption(box, "sub", "Project rejections excluded");
+    if (g_object_get_data(G_OBJECT(p->box), "unsecured-mask"))
+        caption(box, "gold", "Only entries unsecured at the Files check");
     if (p->selection && *p->selection)
         caption(box, "sub", "Only this group    /    %s", p->selection);
     caption(box, "sub", "All matching paths across all pages. First five shown below.");
@@ -199,6 +201,10 @@ static void preview_report(struct page *p, GtkWidget *box, GtkWidget *buttons, g
     }
     g_object_set_data_full(G_OBJECT(sample), "scope", args, (GDestroyNotify)g_strfreev);
     g_object_set_data_full(G_OBJECT(sample), "snapshot", g_strdup(p->desk->snapshot), g_free);
+    GBytes *mask = g_object_get_data(G_OBJECT(p->box), "unsecured-mask");
+    if (p->type == usage && mask)
+        g_object_set_data_full(G_OBJECT(sample), "mask", g_bytes_ref(mask),
+                               (GDestroyNotify)g_bytes_unref);
     caption(sample, "sub", "Checking all matching paths…");
     submit(p->desk, p, preview_ready, (const char **)args);
 }
@@ -213,13 +219,15 @@ static void save_report(GtkWidget *button, gpointer data)
     g_auto(GStrv) args = report_scope(p, marked);
     GtkWidget *sample = g_object_get_data(G_OBJECT(p->header), "report-preview");
     GStrv scope = sample ? g_object_get_data(G_OBJECT(sample), "scope") : NULL;
-    if (!args || !scope || !g_strv_equal((const char *const *)args, (const char *const *)scope) ||
+    GBytes *mask = p->type == usage ? g_object_get_data(G_OBJECT(p->box), "unsecured-mask") : NULL;
+    if (!args || !scope || g_object_get_data(G_OBJECT(sample), "mask") != mask ||
+        !g_strv_equal((const char *const *)args, (const char *const *)scope) ||
         g_strcmp0(g_object_get_data(G_OBJECT(sample), "snapshot"), d->snapshot)) {
         message(d, "Scope or project changed. Reopen the report to check it again.");
         return;
     }
     replace(&args[3], g_object_get_data(G_OBJECT(button), "format"));
-    project_report(d, path, (const char **)args);
+    cc_filtered_report(d, path, (const char **)args, mask);
     if (d->busy)
         gtk_popover_popdown(GTK_POPOVER(gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER)));
 }
@@ -277,7 +285,7 @@ static void report_options(GtkWidget *menu, gpointer data)
             if (p->folder_filter && *p->folder_filter)
                 caption(box, "mono", "Child names containing %s", p->folder_filter);
             if (g_object_get_data(G_OBJECT(p->box), "pending-only"))
-                caption(box, "sub", "Pending only");
+                caption(box, "sub", "Unsecured only. Planned entries may still appear.");
         } else if (*p->id) {
             comparison_scope(p, box);
         } else if (*p->path)

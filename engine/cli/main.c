@@ -9,163 +9,170 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static const char help[] =
-    "CCurate  /  nextgen\n"
+static const char *const help[] = {
+    "CCurate  /  nextgen\n",
     "ccurate help [COMMAND]\n"
     "  Use ccurate COMMAND --help for individual commands.\n"
-    "  Exit 0 completed, 1 failed, 2 incomplete or requires attention. See diagnostics on stderr.\n"
-    "ccurate [gui [PROJECT]]\n"
+    "  Exit 0 completed, 1 failed, 2 incomplete or requires attention. See diagnostics on stderr.\n",
+    "ccurate [gui [PROJECT]]\n",
     "ccurate init PROJECT NAME [--catalog CATALOG | --source MOUNTED_ROOT]\n"
-    "  --source checks the project location. Start scanning separately.\n"
-    "ccurate scan PROJECT CATALOG ROOT LABEL NOTE [EXCLUSION ...]\n"
-    "ccurate attach PROJECT CATALOG\n"
-    "ccurate status|validate|approve|layout-load PROJECT\n"
-    "ccurate layout-save PROJECT STATE\n"
-    "ccurate notes PROJECT\n"
-    "ccurate set-notes PROJECT TEXT [EXPECTED_PREVIOUS_TEXT]\n"
-    "ccurate goal|coverage|labels PROJECT\n"
-    "ccurate set-goal PROJECT all|subset|decide\n"
-    "ccurate decisions PROJECT UUID RELATIVE_PATH\n"
-    "ccurate review PROJECT UUID RELATIVE_PATH on|off|toggle\n"
-    "ccurate review PROJECT --batch on|off UUID PATH [UUID PATH ...]\n"
-    "ccurate reject PROJECT UUID RELATIVE_PATH on|off\n"
-    "ccurate tag|collection PROJECT UUID RELATIVE_PATH path|content NAME on|off\n"
-    "ccurate members PROJECT tag|collection NAME OFFSET LIMIT\n"
-    "ccurate describe PROJECT UUID LABEL NOTE\n"
-    "ccurate move-catalog PROJECT UUID NEW_CATALOG_FILE\n"
-    "ccurate bind|locate PROJECT UUID ROOT_OR_CATALOG\n"
-    "ccurate refresh-confirmed PROJECT UUID (allow verified mass removal)\n"
-    "ccurate unbind|detach|exclusions PROJECT UUID\n"
-    "ccurate exclusion-impact PROJECT UUID RELATIVE_PATH [--projects PROJECT ...]\n"
-    "ccurate include PROJECT UUID RELATIVE_PATH\n"
-    "ccurate unverified PROJECT UUID ROW_OFFSET [--details]\n"
-    "ccurate retry PROJECT UUID RELATIVE_PATH [RELATIVE_PATH ...] (up to 64)\n"
-    "ccurate check-folder PROJECT UUID [FOLDER]\n"
+    "  --source checks the project location. Start scanning separately.\n",
+    "ccurate scan PROJECT CATALOG ROOT LABEL NOTE [EXCLUSION ...]\n",
+    "ccurate attach PROJECT CATALOG\n",
+    "ccurate status|validate|approve|layout-load PROJECT\n",
+    "ccurate layout-save PROJECT STATE\n",
+    "ccurate notes PROJECT\n",
+    "ccurate set-notes PROJECT TEXT [EXPECTED_PREVIOUS_TEXT]\n",
+    "ccurate goal|coverage|labels PROJECT\n",
+    "ccurate set-goal PROJECT all|subset|decide\n",
+    "ccurate decisions PROJECT UUID RELATIVE_PATH\n",
+    "ccurate review PROJECT UUID RELATIVE_PATH on|off|toggle\n",
+    "ccurate review PROJECT --batch on|off UUID PATH [UUID PATH ...]\n",
+    "ccurate reject PROJECT UUID RELATIVE_PATH on|off\n",
+    "ccurate tag|collection PROJECT UUID RELATIVE_PATH path|content NAME on|off\n",
+    "ccurate members PROJECT tag|collection NAME OFFSET LIMIT\n",
+    "ccurate describe PROJECT UUID LABEL NOTE\n",
+    "ccurate move-catalog PROJECT UUID NEW_CATALOG_FILE\n",
+    "ccurate bind|locate PROJECT UUID ROOT_OR_CATALOG\n",
+    "ccurate refresh-confirmed PROJECT UUID (allow verified mass removal)\n",
+    "ccurate unbind|detach|exclusions PROJECT UUID\n",
+    "ccurate exclusion-impact PROJECT UUID RELATIVE_PATH [--projects PROJECT ...]\n",
+    "ccurate include PROJECT UUID RELATIVE_PATH\n",
+    "ccurate unverified PROJECT UUID ROW_OFFSET [--details]\n",
+    "ccurate retry PROJECT UUID RELATIVE_PATH [RELATIVE_PATH ...] (up to 64)\n",
+    "ccurate check-folder PROJECT UUID [FOLDER]\n",
     "ccurate refresh|incremental PROJECT UUID [FOLDER]\n"
-    "  Omit FOLDER for the whole root. Refresh hashes the selected files again.\n"
-    "ccurate exclude|live-path PROJECT UUID RELATIVE_PATH\n"
-    "ccurate scope PROJECT --statistics METRIC OFFSET SUBJECT [SCOPE ...]\n"
-    "ccurate scope PROJECT --statistics verify UUID PATH\n"
-    "ccurate scope PROJECT --statistics ledger|audit-file UUID PATH TARGET\n"
-    "ccurate scope PROJECT --statistics archive TARGET OFFSET\n"
+    "  Omit FOLDER for the whole root. Refresh hashes the selected files again.\n",
+    "ccurate exclude|live-path PROJECT UUID RELATIVE_PATH\n",
+    "ccurate scope PROJECT --statistics METRIC OFFSET SUBJECT [SCOPE ...]\n",
+    "ccurate scope PROJECT --statistics verify UUID PATH\n",
+    "ccurate scope PROJECT --statistics ledger|audit-file UUID PATH TARGET [--bound]\n",
+    "ccurate scope PROJECT --statistics archive TARGET OFFSET\n",
     "ccurate scope PROJECT --analysis similarity|quality [--kind image|video|pdf] UUID PATH "
-    "[UUID PATH ...]\n"
+    "[UUID PATH ...]\n",
     "ccurate quality|similarity PROJECT [--review TOKEN [--resume CHECKPOINT]] "
-    "[--kind image|video|pdf] UUID PATH [UUID PATH ...]\n"
-    "ccurate hex PROJECT UUID RELATIVE_PATH BYTE_OFFSET\n"
-    "ccurate locations PROJECT UUID RELATIVE_PATH [OFFSET LIMIT [--details|--embedded]]\n"
-    "ccurate list PROJECT UUID DIRECTORY [OFFSET LIMIT]\n"
-    "ccurate directory PROJECT UUID DIRECTORY ORDER FILTER OFFSET LIMIT [--eligible]\n"
+    "[--kind image|video|pdf] UUID PATH [UUID PATH ...]\n",
+    "ccurate hex PROJECT UUID RELATIVE_PATH BYTE_OFFSET\n",
+    "ccurate locations PROJECT UUID RELATIVE_PATH [OFFSET LIMIT [--details|--embedded|--inspect]]\n",
+    "ccurate list PROJECT UUID DIRECTORY [OFFSET LIMIT]\n",
+    "ccurate directory PROJECT UUID DIRECTORY ORDER FILTER OFFSET LIMIT [--eligible|--unsecured "
+    "[TARGET]]\n",
     "ccurate scope PROJECT --mark SCOPE\n"
-    "  SCOPE as for impact-results --from. A whole marker supersedes any preceding paths.\n"
+    "  SCOPE as for impact-results --from. A whole marker supersedes any preceding paths.\n",
     "ccurate folder-nodes PROJECT UUID DIRECTORY CHILD_OFFSET [CATALOG_TOKEN]\n"
     "  ORDER    name, size, paths, sources, plan, status, mode, mtime or btime. Prefix - for "
     "descending.\n"
-    "  FILTER   Literal name fragment. Pass an empty string for all entries.\n"
-    "ccurate usage PROJECT UUID DIRECTORY [LIMIT]\n"
+    "  FILTER   Literal name fragment. Pass an empty string for all entries.\n",
+    "ccurate usage PROJECT UUID DIRECTORY [LIMIT]\n",
     "ccurate usage PROJECT --tree DEPTH ORDER all|eligible AFTER SCOPE UUID|- DIRECTORY [ARGS]\n"
     "  DEPTH 1..5, ORDER bytes|files|name|distinct|repeats|unverified.\n"
     "  Prefix reverse- to reverse the whole order. AFTER - or last page cursor.\n"
-    "  SCOPE source [NAME_FILTER], project, plan, sources UUID..., selection UUID PATH..., search QUERY.\n"
+    "  SCOPE source [NAME_FILTER], project, plan, sources UUID..., selection UUID PATH..., search "
+    "QUERY.\n",
     "ccurate usage-groups PROJECT UUID DIRECTORY "
     "extension|year|created|size|copies|status|format|source|folder "
     "[OFFSET LIMIT [--report QUERY [--children NAME]] [BUCKET]]\n"
     "  Replace UUID DIRECTORY with --all '' for all sources. --eligible-report excludes "
     "rejections.\n"
-    "  --report adds repeated bytes, potential growth and unverified bytes. Pass '' for all rows.\n"
+    "  --report adds repeated bytes, potential growth and unverified bytes. Pass '' for all rows.\n",
     "ccurate search PROJECT QUERY [ORDER] OFFSET LIMIT\n"
     "  QUERY    Literal path fragment, or '? ext:raw,cr2 year:2008..2015 size:10MiB.. sources:1 "
     "plan:out'\n"
     "  Also     source:UUID name:TEXT path:TEXT date:YYYY-MM-DD created:unknown paths:2.. "
     "format:jpeg,png\n"
     "           kind:file|dir|link|special "
-    "status:verified|unverified|empty|rejected|reviewed|unreviewed\n"
-    "ccurate compare PROJECT [--sets OFFSET LIMIT] [UUID ...]\n"
-    "ccurate capacity PROJECT [UUID ...]\n"
+    "status:verified|unverified|empty|rejected|reviewed|unreviewed\n",
+    "ccurate compare PROJECT [--sets OFFSET LIMIT] [UUID ...]\n",
+    "ccurate capacity PROJECT [UUID ...]\n",
     "ccurate report PROJECT csv|jsonl|html [UUID ...]\n"
-    "  Use preview instead of a format for counts, coverage and up to five example paths.\n"
-    "ccurate report PROJECT csv|jsonl|html --groups DIMENSION VALUE [UUID ...]\n"
-    "ccurate report PROJECT csv|jsonl|html --mixed UUID PATH [UUID PATH ...]\n"
-    "ccurate report PROJECT csv|jsonl|html --paths UUID PATH [PATH ...]\n"
-    "ccurate report PROJECT csv|jsonl|html --search QUERY\n"
-    "ccurate report PROJECT csv|jsonl|html --matches directory UUID DIRECTORY CHILD_FILTER all|eligible\n"
-    "ccurate report PROJECT csv|jsonl|html --matches groups DIMENSION VALUE [UUID ...]\n"
-    "ccurate report PROJECT csv|jsonl|html --matches pair UUID UUID | single UUID | content\n"
+    "  Use preview instead of a format for counts, coverage and up to five example paths.\n",
+    "ccurate report PROJECT csv|jsonl|html --groups DIMENSION VALUE [UUID ...]\n",
+    "ccurate report PROJECT csv|jsonl|html --mixed UUID PATH [UUID PATH ...]\n",
+    "ccurate report PROJECT csv|jsonl|html --paths UUID PATH [PATH ...]\n",
+    "ccurate report PROJECT csv|jsonl|html --search QUERY\n",
+    "ccurate report PROJECT csv|jsonl|html --matches directory UUID DIRECTORY CHILD_FILTER "
+    "all|eligible|unsecured [TARGET TOKEN]\n",
+    "ccurate report PROJECT csv|jsonl|html --matches groups DIMENSION VALUE [UUID ...]\n",
+    "ccurate report PROJECT csv|jsonl|html --matches pair UUID UUID | single UUID | content\n",
     "ccurate report PROJECT csv|jsonl|html|preview --usage UUID|--all DIRECTORY DIMENSION MEASURE "
     "all|eligible QUERY CHILD_FILTER [BUCKET]\n"
     "  DIMENSION as in usage-groups. MEASURE logical|files|distinct|repeated|growth|unverified.\n"
-    "  Use empty strings to omit directory, query and child-name restrictions.\n"
-    "ccurate archive-manage PROJECT TARGET review-relocate FROM TO [--links]\n"
-    "ccurate archive-manage PROJECT TARGET relocate FROM TO TOKEN\n"
-    "ccurate archive-manage PROJECT TARGET review-move FROM TO [--links]\n"
-    "ccurate archive-manage PROJECT TARGET accept-move FROM TO TOKEN\n"
-    "ccurate archive-manage PROJECT TARGET review-remove PATH [--links]\n"
-    "ccurate archive-manage PROJECT TARGET remove PATH TOKEN\n"
-    "ccurate archive-manage PROJECT TARGET review-recover PATH [--links]\n"
-    "ccurate archive-manage PROJECT TARGET recover PATH [TOKEN]\n"
-    "ccurate archive-folder PROJECT TARGET RELATIVE_PATH [TOKEN]\n"
-    "ccurate exposure PROJECT [--verify TARGET] [--details OFFSET LIMIT] UUID [UUID ...]\n"
-    "ccurate donors PROJECT\n"
-    "ccurate source-order PROJECT SLOTS [TARGET|- [OFFSET LIMIT [UUID]]]\n"
-    "ccurate folder-rank PROJECT UUID FOLDER OFFSET LIMIT\n"
-    "ccurate originals PROJECT DEST RULES OFFSET LIMIT\n"
+    "  Use empty strings to omit directory, query and child-name restrictions.\n",
+    "ccurate archive-manage PROJECT TARGET review-relocate FROM TO [--links]\n",
+    "ccurate archive-manage PROJECT TARGET relocate FROM TO TOKEN\n",
+    "ccurate archive-manage PROJECT TARGET review-move FROM TO [--links]\n",
+    "ccurate archive-manage PROJECT TARGET accept-move FROM TO TOKEN\n",
+    "ccurate archive-manage PROJECT TARGET review-remove PATH [--links]\n",
+    "ccurate archive-manage PROJECT TARGET remove PATH TOKEN\n",
+    "ccurate archive-manage PROJECT TARGET review-recover PATH [--links]\n",
+    "ccurate archive-manage PROJECT TARGET recover PATH [TOKEN]\n",
+    "ccurate archive-folder PROJECT TARGET RELATIVE_PATH [TOKEN]\n",
+    "ccurate exposure PROJECT [--verify TARGET] [--details OFFSET LIMIT] UUID [UUID ...]\n",
+    "ccurate donors PROJECT\n",
+    "ccurate source-order PROJECT SLOTS [TARGET|- [OFFSET LIMIT [UUID]]]\n",
+    "ccurate folder-rank PROJECT UUID FOLDER OFFSET LIMIT\n",
+    "ccurate originals PROJECT DEST RULES OFFSET LIMIT\n",
     "ccurate review-originals PROJECT RULES OFFSET LIMIT\n"
-    "    RULES ordered comma-separated metadata, name, path or source UUIDs\n"
-    "ccurate prefer-many PROJECT DEST UUID PATH [DEST UUID PATH ...]\n"
-    "ccurate replacement PROJECT DEST [BOUND_TARGET]\n"
-    "ccurate replace-current PROJECT DEST TOKEN [BOUND_TARGET]\n"
-    "ccurate prefer PROJECT DEST UUID PATH\n"
-    "ccurate folder-diff PROJECT UUID_A FOLDER_A UUID_B FOLDER_B OFFSET LIMIT\n"
+    "    RULES ordered comma-separated metadata, name, path or source UUIDs\n",
+    "ccurate prefer-many PROJECT DEST UUID PATH [DEST UUID PATH ...]\n",
+    "ccurate replacement PROJECT DEST [BOUND_TARGET]\n",
+    "ccurate replace-current PROJECT DEST TOKEN [BOUND_TARGET]\n",
+    "ccurate prefer PROJECT DEST UUID PATH\n",
+    "ccurate folder-diff PROJECT UUID_A FOLDER_A UUID_B FOLDER_B OFFSET LIMIT\n",
     "ccurate groups PROJECT sources|paths|min-sources|min-paths COUNT OFFSET LIMIT [--order ORDER] "
-    "[UUID ...]\n"
+    "[UUID ...]\n",
     "ccurate groups PROJECT only|contains|extra UUID[,UUID...] OFFSET LIMIT [--order ORDER] "
-    "[UUID ...]\n"
-    "ccurate groups PROJECT except UUID_A,UUID_B OFFSET LIMIT [--order ORDER] [UUID ...]\n"
-    "ccurate groups PROJECT unplanned 1 OFFSET LIMIT [--order ORDER] [UUID ...]\n"
-    "ccurate content PROJECT [ORDER] OFFSET LIMIT\n"
-    "ccurate pair PROJECT UUID UUID [ORDER] OFFSET LIMIT\n"
+    "[UUID ...]\n",
+    "ccurate groups PROJECT except UUID_A,UUID_B OFFSET LIMIT [--order ORDER] [UUID ...]\n",
+    "ccurate groups PROJECT unplanned 1 OFFSET LIMIT [--order ORDER] [UUID ...]\n",
+    "ccurate content PROJECT [ORDER] OFFSET LIMIT\n",
+    "ccurate pair PROJECT UUID UUID [ORDER] OFFSET LIMIT\n",
     "ccurate single PROJECT UUID [ORDER] OFFSET LIMIT\n"
     "  ORDER    natural, name, source, size, paths, sources, plan, status, mtime. Prefix - for "
-    "descending.\n"
-    "ccurate add|impact PROJECT UUID SOURCE_PATH OUTPUT_PATH [SOURCE_PATH OUTPUT_PATH ...]\n"
-    "ccurate add-results|impact-results PROJECT QUERY FOLDER\n"
+    "descending.\n",
+    "ccurate add|impact PROJECT UUID SOURCE_PATH OUTPUT_PATH [SOURCE_PATH OUTPUT_PATH ...]\n",
+    "ccurate add-results|impact-results PROJECT QUERY FOLDER\n",
     "ccurate add-results|impact-results PROJECT --from FOLDER SCOPE\n"
     "  SCOPE    directory UUID PATH FILTER all|eligible, search QUERY, groups DIMENSION VALUE "
-    "[UUID ...], pair UUID UUID, single UUID or content.\n"
-    "ccurate add-mixed|impact-mixed PROJECT UUID PATH DEST [UUID PATH DEST ...]\n"
-    "ccurate add-eligible|impact-eligible PROJECT UUID PATH DEST [UUID PATH DEST ...]\n"
-    "ccurate preview-mixed|preview-eligible PROJECT OFFSET LIMIT UUID PATH DEST [UUID PATH DEST ...]\n"
-    "ccurate mkdir PROJECT OUTPUT_PATH    (virtual folder only)\n"
-    "ccurate move|impact-move PROJECT OUTPUT_PATH NEW_PATH\n"
-    "ccurate undo|redo PROJECT\n"
-    "ccurate remove|impact-remove PROJECT OUTPUT_PATH\n"
-    "ccurate plan-tree PROJECT DIRECTORY OFFSET LIMIT [FOCUS]\n"
-    "ccurate plan|plan-details PROJECT [OFFSET LIMIT]\n"
-    "ccurate preflight PROJECT TARGET\n"
+    "[UUID ...], pair UUID UUID, single UUID or content.\n",
+    "ccurate add-mixed|impact-mixed PROJECT UUID PATH DEST [UUID PATH DEST ...]\n",
+    "ccurate add-eligible|impact-eligible PROJECT UUID PATH DEST [UUID PATH DEST ...]\n",
+    "ccurate preview-mixed|preview-eligible PROJECT OFFSET LIMIT UUID PATH DEST [UUID PATH DEST "
+    "...]\n",
+    "ccurate mkdir PROJECT OUTPUT_PATH    (virtual folder only)\n",
+    "ccurate move|impact-move PROJECT OUTPUT_PATH NEW_PATH\n",
+    "ccurate undo|redo PROJECT\n",
+    "ccurate remove|impact-remove PROJECT OUTPUT_PATH\n",
+    "ccurate plan-tree PROJECT DIRECTORY OFFSET LIMIT [FOCUS]\n",
+    "ccurate plan|plan-details PROJECT [OFFSET LIMIT]\n",
+    "ccurate preflight PROJECT TARGET\n",
     "ccurate execute PROJECT TARGET [--review TOKEN | --interactive]\n"
     "  Use the preflight token or interactive confirmation for the first write.\n"
-    "  Resume an already bound project with execute PROJECT TARGET.\n"
-    "ccurate compare-archive PROJECT TARGET_OR_LEDGER [OFFSET LIMIT]\n"
-    "ccurate compare-archive PROJECT TARGET [OFFSET LIMIT] --verify\n"
-    "ccurate job-progress PROJECT [OFFSET LIMIT] [--states] [--if-present]\n"
-    "ccurate job-status PROJECT TARGET [OFFSET LIMIT]\n"
-    "ccurate verify-migration PROJECT TARGET\n"
-    "ccurate verify PROJECT_OR_CATALOG\n"
-    "ccurate archive-file TARGET ARCHIVE_UUID RELATIVE_PATH\n"
-    "ccurate archive-names TARGET [UUID FOLDER OFFSET LIMIT [--verify ARCHIVE_UUID]]\n"
-    "ccurate archive-index TARGET NEW_FILE\n"
-    "ccurate archive-import TARGET DETACHED_INDEX\n"
-    "ccurate archive-activate TARGET\n"
-    "ccurate archive-verify TARGET\n"
-    "ccurate archive-inspect TARGET [OFFSET LIMIT]\n"
-    "ccurate audit TARGET [SUBTREE]\n"
-    "ccurate audit-plan STATE TARGET DAYS [SUBTREE]\n"
-    "ccurate audit-status STATE [OFFSET LIMIT [all|upcoming|due|failed|skipped|verified|attention]]\n"
+    "  Resume an already bound project with execute PROJECT TARGET.\n",
+    "ccurate compare-archive PROJECT TARGET_OR_LEDGER [OFFSET LIMIT]\n",
+    "ccurate compare-archive PROJECT TARGET [OFFSET LIMIT] --verify\n",
+    "ccurate job-progress PROJECT [OFFSET LIMIT] [--states] [--if-present]\n",
+    "ccurate job-status PROJECT TARGET [OFFSET LIMIT]\n",
+    "ccurate verify-migration PROJECT TARGET\n",
+    "ccurate verify PROJECT_OR_CATALOG\n",
+    "ccurate archive-file TARGET ARCHIVE_UUID RELATIVE_PATH\n",
+    "ccurate archive-names TARGET [UUID FOLDER OFFSET LIMIT [--verify ARCHIVE_UUID]]\n",
+    "ccurate archive-index TARGET NEW_FILE\n",
+    "ccurate archive-import TARGET DETACHED_INDEX\n",
+    "ccurate archive-activate TARGET\n",
+    "ccurate archive-verify TARGET\n",
+    "ccurate archive-inspect TARGET [OFFSET LIMIT]\n",
+    "ccurate audit TARGET [SUBTREE]\n",
+    "ccurate audit-plan STATE TARGET DAYS [SUBTREE]\n",
+    "ccurate audit-status STATE [OFFSET LIMIT "
+    "[all|upcoming|due|failed|skipped|verified|attention]]\n",
     "ccurate audit-run STATE TARGET [due|all|path RELATIVE_PATH]\n"
-    "  Keep audit state outside all source and destination trees. Run checks explicitly.\n"
-    "ccurate export TARGET [jsonl|csv|html]\n"
-    "ccurate restore-check TARGET UUID NEW_ROOT [SUBTREE]\n"
-    "ccurate restore TARGET UUID NEW_ROOT [SUBTREE] [--review TOKEN]\n";
+    "  Keep audit state outside all source and destination trees. Run checks explicitly.\n",
+    "ccurate export TARGET [jsonl|csv|html]\n",
+    "ccurate restore-check TARGET UUID NEW_ROOT [SUBTREE]\n",
+    "ccurate restore TARGET UUID NEW_ROOT [SUBTREE] [--review TOKEN]\n",
+    NULL,
+};
 
 /* Keep the short and full forms in one place. Alternatives share a synopsis
  * and indented lines describe that synopsis, including examples and gates. */
@@ -190,23 +197,16 @@ static bool alternative(const char *line, const char *name)
 
 static int command_help(const char *name, struct cc_error *err)
 {
-    if (!name) {
-        fputs(help, stdout);
-        return 0;
-    }
-    bool selected = false, found = false;
-    for (const char *line = help; *line;) {
-        const char *end = strchr(line, '\n');
-        size_t size = end ? (size_t)(end - line) + 1 : strlen(line);
-        if (!strncmp(line, "ccurate ", 8)) {
-            selected = alternative(line + 8, name);
-        }
-        if (selected) {
-            fwrite(line, 1, size, stdout);
+    bool found = false;
+    for (size_t i = 0; help[i]; i++) {
+        const char *line = help[i];
+        if (!name || (!strncmp(line, "ccurate ", 8) && alternative(line + 8, name))) {
+            fputs(line, stdout);
             found = true;
         }
-        line += size;
     }
+    if (!name)
+        return 0;
     if (!found) {
         return cc_fail(err, "Unknown command. Run ccurate help to list the available commands.");
     }

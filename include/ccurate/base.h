@@ -128,7 +128,16 @@ struct cc_scan_batch;
 struct cc_scan_batch *cc_scan_batch_new(void);
 void cc_scan_batch_free(struct cc_scan_batch *batch);
 
+/* Presentation only. One bit per source row observed in an explicit
+ * destination check. Never a source of approval or transfer evidence. */
+struct cc_directory_mask {
+    char uuid[37], token[37], snapshot[65];
+    uint64_t rows;
+    uint8_t hidden[];
+};
 struct cc_job {
+    const struct cc_directory_mask *mask;
+    struct cc_directory_mask **save_mask; /* optional caller-owned output, free after use */
     struct cc_scan_batch *scan_batch;
     struct cc_project_cache *project_cache;
     struct cc_directory_cache *directory;

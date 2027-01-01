@@ -476,7 +476,9 @@ static int usage_report(struct report *r, int n, char **args, const char *date)
         .units = "bytes",
         .grouping = args[4],
         .measure = args[5],
-        .state = args[6],
+        .state = eligible && cc_active_job && cc_active_job->mask
+                     ? "unsecured at Files check, rejected paths excluded"
+                     : args[6],
         .child = args[8],
         .bucket = bucket,
         .sources = id < 0 ? r->p->count : 1,
@@ -508,7 +510,7 @@ int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
     const char *kind = matches && n > 2 ? args[2] : "";
     bool directory = !strcmp(kind, "directory"), pair = !strcmp(kind, "pair"),
          single = !strcmp(kind, "single"), marked_groups = !strcmp(kind, "groups");
-    if (matches && !((directory && n == 7) || (pair && n == 5) || (single && n == 4) ||
+    if (matches && !((directory && (n == 7 || n == 9)) || (pair && n == 5) || (single && n == 4) ||
                      (marked_groups && n >= 5) || (!strcmp(kind, "content") && n == 3)))
         return cc_fail(err, "Specify a directory, group, pair, single or content selection");
     if (search && n != 3)
@@ -583,7 +585,9 @@ int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
         .time = date,
         .sources = included,
         .units = "bytes",
-        .verification = "indexed facts only, live bytes and copies unchecked",
+        .verification = directory && n == 9
+                            ? "destination filter rechecked, listed entries have no confirmed copy"
+                            : "indexed facts only, live bytes and copies unchecked",
         .uuid = directory || pair || single ? args[3] : NULL,
         .path = directory ? args[4] : NULL,
         .filter = marked_groups ? args[3]

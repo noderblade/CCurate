@@ -10,7 +10,13 @@ GStrv cc_result_scope(const struct page *p)
         g_ptr_array_add(args, g_strdup(p->path));
         g_ptr_array_add(args, g_strdup(p->folder_filter ? p->folder_filter : ""));
         gboolean eligible = g_object_get_data(G_OBJECT(p->box), "pending-only") != NULL;
-        g_ptr_array_add(args, g_strdup(eligible ? "eligible" : "all"));
+        g_ptr_array_add(args, g_strdup(eligible ? "unsecured" : "all"));
+        const char *target = g_object_get_data(G_OBJECT(p->box), "unsecured-target");
+        if (eligible && target) {
+            const char *stamp = g_object_get_data(G_OBJECT(p->box), "unsecured-token");
+            g_ptr_array_add(args, g_strdup(target));
+            g_ptr_array_add(args, g_strdup(stamp ? stamp : "none"));
+        }
     } else if (*p->id && g_str_has_prefix(p->path, "@groups:")) {
         g_auto(GStrv) parts = g_strsplit(p->path, ":", -1);
         g_ptr_array_add(args, g_strdup("groups"));
@@ -65,12 +71,17 @@ static gboolean same_scope(const struct page *p, char **scope)
     }
 }
 
-void cc_marks_validate(struct page *p)
+void cc_validate_whole(struct page *p)
 {
     if (cc_whole_marks(p) && !same_scope(p, cc_whole_marks(p))) {
         cc_marks_reset(p);
         message(p->desk, "Whole selection cleared because the applied scope or project changed.");
     }
+}
+
+void cc_marks_validate(struct page *p)
+{
+    cc_validate_whole(p);
     g_object_set_data(G_OBJECT(p->box), "selecting-all", NULL);
     gpointer recover = g_object_steal_data(G_OBJECT(p->box), "recover-all");
     g_object_set_data(G_OBJECT(p->review), "hidden-ok", recover);

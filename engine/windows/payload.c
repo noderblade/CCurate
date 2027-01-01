@@ -11,7 +11,7 @@ struct snapshot {
 };
 
 #ifdef _WIN32
-#include "input.h"
+#include "scan.h"
 #include <io.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -27,7 +27,7 @@ static int descriptor(HANDLE handle)
     return fd;
 }
 
-static int open_root(const char *root)
+static int open_root(const char *root, bool inventory)
 {
     wchar_t *path = cc_windows_path(root);
     if (!path || !((path[0] >= L'A' && path[0] <= L'Z') ||
@@ -40,7 +40,8 @@ static int open_root(const char *root)
     UINT type = GetDriveTypeW(drive);
     HANDLE handle = INVALID_HANDLE_VALUE;
     if (type == DRIVE_FIXED || type == DRIVE_REMOVABLE)
-        handle = CreateFileW(path, FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        handle = CreateFileW(path, FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE |
+                             (inventory ? FILE_LIST_DIRECTORY : 0),
                              FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
                              FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     free(path);
@@ -49,7 +50,7 @@ static int open_root(const char *root)
 
 /* No path concatenation and no Win32 device or stream interpretation.
  * Reject short-name aliases and case folding as evidence of another name. */
-static int child(int parent, const char *name, bool directory)
+static int child(int parent, const char *name, bool directory, bool inventory)
 {
     if (strpbrk(name, "\\/:*?\"<>|"))
         return -1;
@@ -68,7 +69,8 @@ static int child(int parent, const char *name, bool directory)
     ULONG options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT |
                     (directory ? FILE_DIRECTORY_FILE : FILE_NON_DIRECTORY_FILE);
     ACCESS_MASK access = SYNCHRONIZE | FILE_READ_ATTRIBUTES |
-                         (directory ? FILE_TRAVERSE : FILE_READ_DATA);
+                         (directory ? FILE_TRAVERSE : FILE_READ_DATA) |
+                         (inventory ? FILE_LIST_DIRECTORY : 0);
     ULONG share = FILE_SHARE_READ | (directory ? FILE_SHARE_WRITE : 0);
     if (NtOpenFile(&handle, access, &object, &status, share, options) < 0) {
         free(wide);
@@ -112,9 +114,11 @@ static bool observe(int fd, bool directory, struct snapshot *out)
 }
 #else
 #include <sys/file.h>
+#include <dirent.h>
 
-static int open_root(const char *root)
+static int open_root(const char *root, bool inventory)
 {
+    (void)inventory;
     int fd = root[0] == '/' ? open(root, CC_DIR_FLAGS) : -1;
     if (fd >= 0 && flock(fd, LOCK_SH | LOCK_NB)) {
         close(fd);
@@ -123,8 +127,9 @@ static int open_root(const char *root)
     return fd;
 }
 
-static int child(int parent, const char *name, bool directory)
+static int child(int parent, const char *name, bool directory, bool inventory)
 {
+    (void)inventory;
     return openat(parent, name, directory ? CC_DIR_FLAGS : CC_READ_FLAGS);
 }
 
@@ -153,7 +158,8 @@ static bool unchanged(int fd, bool directory, const struct snapshot *before)
            before->change == after.change && before->nanos == after.nanos;
 }
 
-static int open_relative(int root, uint64_t volume, const char *path, struct snapshot *stamp)
+static int open_relative(int root, uint64_t volume, const char *path, bool folder,
+                         struct snapshot *stamp)
 {
     if (!cc_valid_path(path))
         return -1;
@@ -165,13 +171,13 @@ static int open_relative(int root, uint64_t volume, const char *path, struct sna
         char *slash = strchr(name, '/');
         if (slash)
             *slash = 0;
-        int next = cc_cancelled ? -1 : child(current, name, slash != NULL);
+        int next = cc_cancelled ? -1 : child(current, name, slash || folder, !slash && folder);
         if (current != root)
             close(current);
         current = next;
         if (current < 0)
             break;
-        if (!observe(current, slash != NULL, stamp) || stamp->volume != volume) {
+        if (!observe(current, slash || folder, stamp) || stamp->volume != volume) {
             close(current);
             current = -1;
             break;
@@ -187,7 +193,7 @@ static int open_relative(int root, uint64_t volume, const char *path, struct sna
 static bool still_named(int root, const char *name, const struct snapshot *before)
 {
     struct snapshot after;
-    int fd = open_relative(root, before->volume, name, &after);
+    int fd = open_relative(root, before->volume, name, false, &after);
     if (fd < 0)
         return false;
     bool same = unchanged(fd, false, before);
@@ -215,7 +221,7 @@ static int check_one(int root, uint64_t volume, const struct cc_operation *op,
     if (op->state != CC_COMPLETE || !cc_safe_dest(dest))
         return cc_fail(err, "Placement is not complete");
     struct snapshot before;
-    int fd = open_relative(root, volume, dest, &before);
+    int fd = open_relative(root, volume, dest, false, &before);
     if (fd < 0)
         return cc_fail(err, "Expected an available regular file on this volume without links");
     const struct cc_key *expected = &op->item.origins->entry.key;
@@ -231,18 +237,164 @@ static int check_one(int root, uint64_t volume, const struct cc_operation *op,
     return rc;
 }
 
-int cc_read_payloads(const struct cc_book *book, const char *path, const char *root,
-                     struct cc_error *err)
+struct folder {
+    struct folder *next;
+    char *path;
+    struct snapshot before;
+};
+
+struct walk {
+    struct folder *current, *tail;
+    int root, parent;
+    cc_live_member visit;
+    void *context;
+};
+
+static int inspect_member(struct walk *walk, const char *name, enum cc_kind kind, uint64_t id,
+                          uint64_t bytes, struct cc_error *err)
+{
+    const char *prefix = walk->current->path;
+    if (!prefix && !strcmp(name, CC_CONTROL))
+        return 0;
+    char *path = prefix ? cc_join(prefix, name) : strdup(name);
+    if (!path)
+        return cc_fail(err, "Cannot retain archive path");
+    bool folder = kind == CC_DIR;
+    int fd = folder || kind == CC_FILE ? child(walk->parent, name, folder, false) : -1;
+    struct snapshot before;
+    int rc = 0;
+    if (fd >= 0 && !observe(fd, folder, &before)) {
+        close(fd);
+        fd = -1;
+    }
+    if (folder && fd < 0)
+        rc = cc_fail(err, "Cannot enumerate archive directory %s", path);
+    if (fd >= 0 && (walk->current->before.volume != before.volume || before.id != id))
+        rc = cc_fail(err, "Archive entry changed or crossed volumes at %s", path);
+    if (!rc)
+        rc = walk->visit(walk->context, path, kind, fd, fd < 0 ? bytes : before.bytes, err);
+    if (!rc && folder) {
+        struct folder *next = calloc(1, sizeof(*next));
+        if (next) {
+            next->before = before;
+            next->path = path;
+            path = NULL;
+            walk->tail->next = next;
+            walk->tail = next;
+        } else {
+            rc = cc_fail(err, "Cannot schedule archive directory");
+        }
+    } else if (!rc && fd >= 0 && (!unchanged(fd, false, &before) ||
+                                  !still_named(walk->root, path, &before))) {
+        rc = cc_fail(err, "File changed during verification at %s", path);
+    }
+    if (fd >= 0)
+        close(fd);
+    free(path);
+    return rc;
+}
+
+#ifdef _WIN32
+static int inspect_win(void *context, const char *name, const FILE_ID_BOTH_DIR_INFO *entry,
+                       struct cc_error *err)
+{
+    DWORD mask = entry->FileAttributes;
+    enum cc_kind kind = mask & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)
+                            ? CC_SPECIAL : mask & FILE_ATTRIBUTE_DIRECTORY ? CC_DIR : CC_FILE;
+    return inspect_member(context, name, kind, (uint64_t)entry->FileId.QuadPart,
+                          (uint64_t)entry->EndOfFile.QuadPart, err);
+}
+#endif
+
+static int inspect_folder(struct walk *walk, struct cc_error *err)
+{
+#ifdef _WIN32
+    return cc_windows_names((HANDLE)_get_osfhandle(walk->parent), inspect_win, walk, err);
+#else
+    int copy = dup(walk->parent);
+    DIR *stream = copy < 0 ? NULL : fdopendir(copy);
+    if (!stream) {
+        if (copy >= 0)
+            close(copy);
+        return cc_fail(err, "Cannot list archive directory");
+    }
+    int rc = 0;
+    while (!rc && !cc_cancelled) {
+        errno = 0;
+        struct dirent *entry = readdir(stream);
+        if (!entry) {
+            if (errno)
+                rc = cc_fail(err, "Incomplete archive directory listing");
+            break;
+        }
+        const char *name = entry->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, ".."))
+            continue;
+        struct stat st;
+        if (fstatat(walk->parent, name, &st, AT_SYMLINK_NOFOLLOW)) {
+            rc = cc_fail(err, "Cannot identify archive entry %s", name);
+            break;
+        }
+        enum cc_kind kind = S_ISDIR(st.st_mode) ? CC_DIR :
+                            S_ISREG(st.st_mode) && st.st_nlink == 1 ? CC_FILE : CC_SPECIAL;
+        rc = inspect_member(walk, name, kind, st.st_ino, st.st_size, err);
+    }
+    closedir(stream);
+    return rc;
+#endif
+}
+
+/* Only the root and the current directory need open handles. Reopen
+ * queued names component by component and reject identity changes. */
+static int inventory(int root, const struct snapshot *base, cc_live_member visit,
+                     void *context, struct cc_error *err)
+{
+    struct folder top = {.before = *base};
+    struct walk walk = {.current = &top, .tail = &top, .root = root, .parent = root,
+                        .visit = visit, .context = context};
+    int rc = 0;
+    for (struct folder *at = &top; !rc && at && !cc_cancelled; at = at->next) {
+        struct snapshot current;
+        walk.current = at;
+        walk.parent = at->path ? open_relative(root, base->volume, at->path, true, &current) : root;
+        if (!unchanged(walk.parent, true, &at->before))
+            rc = cc_fail(err, "Archive directory changed before inspection");
+        if (!rc)
+            rc = inspect_folder(&walk, err);
+        if (!rc && !unchanged(walk.parent, true, &at->before))
+            rc = cc_fail(err, "Archive directory changed during inspection");
+        if (walk.parent >= 0 && walk.parent != root)
+            close(walk.parent);
+    }
+    for (struct folder *at = top.next; at;) {
+        if (!rc && !cc_cancelled) {
+            struct snapshot current;
+            int fd = open_relative(root, base->volume, at->path, true, &current);
+            if (!unchanged(fd, true, &at->before))
+                rc = cc_fail(err, "Archive directory changed after listing: %s", at->path);
+            if (fd >= 0)
+                close(fd);
+        }
+        struct folder *next = at->next;
+        free(at->path);
+        free(at);
+        at = next;
+    }
+    return rc;
+}
+
+static int read_archive(const struct cc_book *book, const char *path, const char *root,
+                        cc_live_member visit, void *context, struct cc_error *err)
 {
     static const char active[] = CC_CONTROL "/" CC_LEDGER;
     struct snapshot base, ledger, source;
-    int dir = open_root(root), fd = -1;
+    int dir = open_root(root, visit != NULL), fd = -1;
     int rc = -1;
     if (dir < 0 || !observe(dir, true, &base)) {
         cc_fail(err, "Choose an absolute, local archive folder without a link or reparse point");
         goto done;
     }
-    fd = open_relative(dir, base.volume, active, &ledger);
+    fd = open_relative(dir, base.volume, active, false, &ledger);
     if (fd < 0 || !observe(book->db, false, &source) || ledger.bytes != book->end ||
         !matches_ledger(fd, book, err) || !unchanged(fd, false, &ledger)) {
         cc_fail(err, "The active ledger is unavailable or differs. Reopen the current archive.");
@@ -251,7 +403,9 @@ int cc_read_payloads(const struct cc_book *book, const char *path, const char *r
     size_t verified = 0, failed = 0;
     const char *first = NULL;
     struct cc_error reason = {0};
-    for (size_t i = 0; i < book->count && !cc_cancelled; ++i) {
+    if (visit && inventory(dir, &base, visit, context, err))
+        goto done;
+    for (size_t i = 0; !visit && i < book->count && !cc_cancelled; ++i) {
         const struct cc_operation *op = book->ops + i;
         if ((path && strcmp(path, op->item.dest)) || op->item.origins->entry.kind != CC_FILE)
             continue;
@@ -267,13 +421,17 @@ int cc_read_payloads(const struct cc_book *book, const char *path, const char *r
         if (path)
             break;
     }
-    int current = open_root(root);
+    int current = open_root(root, false);
     bool stable = unchanged(current, true, &base) && unchanged(fd, false, &ledger) &&
                   unchanged(book->db, false, &source) && still_named(current, active, &ledger);
     if (current >= 0)
         close(current);
     if (!stable || cc_cancelled) {
         cc_fail(err, "Verification interrupted or the archive changed. Check again.");
+        goto done;
+    }
+    if (visit) {
+        rc = 0;
         goto done;
     }
     if (!verified && !failed) {
@@ -299,4 +457,16 @@ done:
     if (dir >= 0)
         close(dir);
     return rc;
+}
+
+int cc_read_payloads(const struct cc_book *book, const char *path, const char *root,
+                     struct cc_error *err)
+{
+    return read_archive(book, path, root, NULL, NULL, err);
+}
+
+int cc_archive_inventory(const struct cc_book *book, const char *root, cc_live_member visit,
+                         void *context, struct cc_error *err)
+{
+    return read_archive(book, NULL, root, visit, context, err);
 }

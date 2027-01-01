@@ -259,6 +259,29 @@ int cc_book_check(const struct cc_book *book, struct cc_error *err)
     return valid ? 0 : cc_fail(err, "Archive replaced, changed or disconnected");
 }
 
+/* Identical ledger bytes and an archive UUID travel with a copied archive.
+ * A pending confirmation is local to this mounted root and this publication.
+ * Only the opaque review token leaves the process. */
+int cc_book_review(const struct cc_book *book, uint8_t digest[32], struct cc_error *err)
+{
+    struct stat root, control;
+    if (cc_book_check(book, err) || fstat(book->root, &root) || fstat(book->control, &control))
+        return cc_fail(err, "Cannot identify the mounted archive");
+    const struct stat *db = &book->publication;
+#ifdef __APPLE__
+    struct timespec changed = db->st_ctimespec;
+#else
+    struct timespec changed = db->st_ctim;
+#endif
+    uint64_t ids[] = {root.st_dev, root.st_ino, control.st_dev, control.st_ino,
+                      db->st_dev, db->st_ino, changed.tv_sec, changed.tv_nsec};
+    uint8_t parts[2][32];
+    memcpy(parts[0], book->digest, 32);
+    if (cc_sha256(ids, sizeof(ids), parts[1]) || cc_sha256(parts, sizeof(parts), digest))
+        return cc_fail(err, "Cannot bind the review to this archive");
+    return 0;
+}
+
 int cc_book_open(struct cc_book *book, const char *target, bool exclusive, struct cc_error *err)
 {
     *book = (struct cc_book){.path = target, .root = -1, .control = -1, .db = -1};

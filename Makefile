@@ -30,6 +30,9 @@ cli := $(call objects,$(wildcard engine/cli/*.c))
 desktop := $(call objects,$(wildcard engine/desktop/*.c))
 media := $(call objects,$(wildcard engine/media/*.c))
 lib := $(OUT)/libccurate.a
+ifneq ($(OS),Windows_NT)
+$(core) $(cli) $(desktop) $(media): private warnings += -Wpedantic -Wmissing-prototypes
+endif
 media_pkgs := gio-2.0 gdk-pixbuf-2.0 poppler-glib libarchive libavcodec libavformat libavutil libswscale
 programs := $(addprefix $(OUT)/,ccurate ccurate-gui ccurate-media)
 .PHONY: all gui cli media clean check check-gui check-fault bench install package
@@ -42,12 +45,31 @@ endif
 cli: $(OUT)/ccurate
 gui: $(OUT)/ccurate-gui
 media: $(OUT)/ccurate-media
+# Only query dependencies of requested binaries. Changes to package versions
+# or flags invalidate the affected objects without rebuilding the CLI.
+$(desktop): $(OUT)/gtk-configuration
+$(media): $(OUT)/media-configuration
 $(OUT)/engine/desktop/%.o: private CPPFLAGS += $(shell $(PKG_CONFIG) --cflags gtk4)
 $(OUT)/engine/media/%.o: private CPPFLAGS += $(shell $(PKG_CONFIG) --cflags $(media_pkgs))
+$(OUT)/gtk-configuration: private packages := gtk4
+$(OUT)/media-configuration: private packages := $(media_pkgs)
+$(OUT)/gtk-configuration $(OUT)/media-configuration: force
+	@mkdir -p $(@D)
+	@$(PKG_CONFIG) --print-errors --exists $(packages) || { \
+	    echo "Install the development packages for $(packages) and check PKG_CONFIG_PATH." >&2; exit 1; }
+	@$(PKG_CONFIG) --modversion $(packages) >$@.new
+	@$(PKG_CONFIG) --cflags --libs $(packages) >>$@.new
+	@cmp -s $@.new $@ || mv $@.new $@
+	@$(RM) $@.new
 .PHONY: force
 $(OUT)/configuration: Makefile force
 	@mkdir -p $(@D)
-	@printf '%s\n' "$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(LDLIBS) $(PKG_CONFIG) $(PKG_CONFIG_PATH) $(PKG_CONFIG_SYSROOT_DIR) $(engine) $(cli) $(desktop) $(media)" >$@.new
+	@$(CC) --version >$@.new
+	@$(CC) -dumpmachine >>$@.new
+	@printf '%s\n' "$(CC) $(AR) $(CPPFLAGS) $(CFLAGS) $(warnings) $(LDFLAGS) $(LDLIBS)" \
+	    "$(PKG_CONFIG) $(PKG_CONFIG_PATH) $(PKG_CONFIG_SYSROOT_DIR) $(PKG_CONFIG_LIBDIR)" \
+	    "$(engine) $(cli) $(desktop) $(media) $(reader_sources) $(reader_flags) $(reader_system)" >>$@.new
+	@cat Makefile engine/windows/reader.mk >>$@.new
 	@cmp -s $@.new $@ || mv $@.new $@
 	@$(RM) $@.new
 $(OUT)/%.o: %.c $(OUT)/configuration
@@ -142,6 +164,9 @@ install: all
 ifeq ($(OS),Windows_NT)
 package: all
 	bash packaging/windows/package.sh "$(OUT)" dist/CCurate-Windows
+else ifeq ($(shell uname -s),Darwin)
+package: all
+	bash packaging/macos/package.sh "$(OUT)" "dist/ccurate-Darwin-$(shell uname -m).tar.gz"
 else
 package: all
 	mkdir -p dist
@@ -169,6 +194,25 @@ check-desktop-jobs: all $(OUT)/desktop-jobs
 
 include engine/windows/reader.mk
 
+# Check direct prerequisites and include guards without relying on include order.
+.PHONY: check-headers
+headers := $(wildcard include/ccurate/*.h engine/*/*.h)
+ifeq ($(OS),Windows_NT)
+headers := $(filter engine/windows/% engine/desktop/% include/ccurate/%,$(headers))
+else
+headers := $(filter-out engine/windows/input.h engine/windows/scan.h,$(headers))
+check-headers: $(OUT)/media-configuration
+endif
+check-headers: $(OUT)/gtk-configuration
+	@set -e; for header in $(headers); do \
+	    case "$$header" in \
+	        engine/desktop/*) flags="$$($(PKG_CONFIG) --cflags gtk4)" ;; \
+	        engine/media/*) flags="$$($(PKG_CONFIG) --cflags $(media_pkgs))" ;; \
+	        *) flags="" ;; \
+	    esac; \
+	    printf '#include "%s"\n#include "%s"\n' "$$header" "$$header" | \
+	        $(CC) $(CPPFLAGS) $(CFLAGS) $(warnings) -std=c11 -x c -fsyntax-only $$flags -; \
+	done
 .PHONY: check-contrast
 $(OUT)/contrast: tests/contrast.c $(OUT)/engine/desktop/widgets.o $(OUT)/engine/desktop/appearance.o
 	$(compile) $(shell $(PKG_CONFIG) --cflags gtk4) $^ $(LDFLAGS) -o $@ $(shell $(PKG_CONFIG) --libs gtk4) -lm

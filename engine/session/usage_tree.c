@@ -1,6 +1,7 @@
 /* A bounded tree over a complete scope. Directory totals are computed before
  * ranking. Hidden siblings contribute to every total and remain reachable by
  * cursor. A group can occur in two branches but counts once in their parent. */
+#include "directory.h"
 #include "internal.h"
 #include "search.h"
 
@@ -329,7 +330,7 @@ static int scan_folder(struct tree *t, const char *dir, bool ranked_only)
          * contributes its entire subtree, regardless of descendant names. */
         const char *base = t->filter && n == 1 ? strrchr(e.path, '/') : NULL;
         if ((t->filter && n == 1 && !strstr(base ? base + 1 : e.path, t->filter)) ||
-            (t->eligible && cc_rejected(t->p, t->id, e.path))) {
+            (t->eligible && (cc_masked(e.row) || cc_rejected(t->p, t->id, e.path)))) {
             cc_entry_clear(&e);
             continue;
         }
@@ -855,6 +856,8 @@ int cc_usage_tree(struct cc_project *p, int n, char **args, struct cc_error *err
             return cc_fail(err, "Unknown source");
         }
     }
+    if (t.eligible && cc_check_directory_mask(p, t.focus, err))
+        return -1;
     t.combined = t.focus < 0 && t.scope != PLAN;
     if ((t.combined && *t.dir) || (t.scope == PLAN && (n != 7 || t.focus >= 0 || t.eligible))) {
         return cc_fail(err, "Select a source before a folder or choose the entire plan");

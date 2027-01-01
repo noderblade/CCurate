@@ -1261,6 +1261,32 @@ static void check_drained(GObject *source, GAsyncResult *result, gpointer data)
     drained = g_task_propagate_boolean(G_TASK(result), NULL);
 }
 
+static void check_accessible_controls(struct desk *d)
+{
+    GtkWidget *rail = gtk_widget_get_first_child(d->workspace);
+    GtkWidget *find = find_widget(rail, "⌕", TRUE);
+    g_assert_nonnull(find);
+    gtk_test_accessible_assert_property(find, GTK_ACCESSIBLE_PROPERTY_LABEL, "Find");
+    GtkNotebook *book = GTK_NOTEBOOK(d->books[main_group]);
+    struct page *p = current(d, main_group);
+    GtkWidget *tab_label = gtk_notebook_get_tab_label(book, p->box);
+    GtkWidget *close = gtk_widget_get_last_child(tab_label);
+    gtk_test_accessible_assert_property(close, GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                        "Close tab    Ctrl+W");
+    set_tab_pin(p, TRUE);
+    gtk_test_accessible_assert_property(close, GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                        "Unpin tab    Ctrl+Alt+P");
+    set_tab_pin(p, FALSE);
+    GtkWidget *form = column(NULL, 4);
+    g_object_ref_sink(form);
+    GtkWidget *entry = input(form, "Destination folder", "Sorted");
+    gtk_test_accessible_assert_property(entry, GTK_ACCESSIBLE_PROPERTY_LABEL, "Destination folder");
+    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Relative output path");
+    gtk_test_accessible_assert_property(entry, GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                        "Relative output path");
+    g_object_unref(form);
+}
+
 static void large_workspace(struct desk *d)
 {
     g_assert_cmpuint(d->sources->len, ==, 10);
@@ -1277,6 +1303,8 @@ static void large_workspace(struct desk *d)
     await_widget(current(d, lower_group), "KNOWN LOCATIONS", FALSE);
     await_widget(current(d, side_group), "›   Selected", TRUE);
     gint64 visible = first_paint(d->window);
+    if (g_getenv("CC_TEST_ACCESSIBILITY"))
+        check_accessible_controls(d);
     GtkMenuButton *storage = g_object_get_data(G_OBJECT(d->window), "storage");
     g_assert_true(gtk_widget_get_visible(GTK_WIDGET(storage)));
     g_assert_cmpuint(d->project_bytes, >, 0);
@@ -1519,6 +1547,7 @@ static gboolean exercise(gpointer data)
                             "Migration incomplete or unconfirmed"));
     load_diagnostics(d);
     g_assert_nonnull(strstr(d->log->str, "All approved placements verified"));
+    check_unsecured_archive(d, target);
     struct page *loss = show(d, analysis, NULL, main_group);
     GtkWidget *measure = await_widget(loss, "Read archived files and simulate loss", TRUE);
     GtkEditable *bound = g_object_get_data(G_OBJECT(measure), "archive-root");

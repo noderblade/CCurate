@@ -1,5 +1,6 @@
 #include "usage_groups.h"
 #include "../compare/members.h"
+#include "directory.h"
 #include "internal.h"
 #include "search.h"
 #include <inttypes.h>
@@ -205,7 +206,7 @@ static int measure(void *data, size_t source, const struct cc_entry *row, uint64
     struct report *r = data;
     if (row->kind != CC_FILE || (r->id >= 0 && (size_t)r->id != source) ||
         (r->filter && !r->limit) || (*r->dir && !cc_under(r->dir, row->path)) ||
-        (r->eligible && cc_rejected(r->p, source, row->path)))
+        (r->eligible && (cc_masked(row->row) || cc_rejected(r->p, source, row->path))))
         return 0;
     if (r->child) {
         /* Files filters match the immediate child. Include that child's entire
@@ -396,6 +397,8 @@ static int run_usage(struct cc_project *p, int id, const char *dir, const char *
         ++mode;
     if (!names[mode])
         return cc_fail(err, "Invalid disk usage grouping");
+    if (eligible && cc_check_directory_mask(p, id, err))
+        return -1;
     if (mode == copies && p->missing)
         return cc_fail(err, "Locate all catalogs before counting sources");
     struct report r = {.p = p,

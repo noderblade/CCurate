@@ -1,6 +1,8 @@
 """Exercise physical management exclusively in an isolated disposable archive."""
+import fcntl
 import json
 import os
+import shutil
 from pathlib import Path
 import tempfile
 
@@ -36,6 +38,47 @@ with tempfile.TemporaryDirectory() as work:
     first_copy('project', 'archive')
     ledger = Path('archive/.ccurate/archive.ccr')
     original = ledger.read_bytes()
+    # Restoring or removing on an archive clone at the same path requires a
+    # new review, even when all stored names and the UUID match exactly.
+    Path('restore-target').mkdir()
+    check = rows('restore-check', 'archive', uid, 'restore-target', 'extra')
+    restore = next((r[1] for r in check if r[0] == 'review'), None)
+    removal, _, _ = review('remove', 'extra')
+    for candidate in ('archive/extra', 'drive/extra'):
+        with open(candidate, 'rb') as locked:
+            fcntl.flock(locked, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            manage('review-remove', 'extra', expected=1)
+            manage('remove', 'extra', removal, expected=1)
+            assert Path('archive/extra').read_bytes() == b'other'
+            assert ledger.read_bytes() == original
+    Path('archive').rename('saved-archive')
+    shutil.copytree('saved-archive', 'archive')
+    manage('remove', 'extra', removal, expected=1)
+    if restore:
+        run('restore', 'archive', uid, 'restore-target', 'extra', '--review', restore, expected=1)
+    assert not list(Path('restore-target').iterdir())
+    assert Path('archive/extra').read_bytes() == b'other' and ledger.read_bytes() == original
+    Path('archive').rename('clone')
+    Path('saved-archive').rename('archive')
+    # A byte-for-byte replacement of just the selected file also expires review.
+    item = Path('archive/extra')
+    item.rename('saved-extra')
+    shutil.copy2('saved-extra', item)
+    manage('remove', 'extra', removal, expected=1)
+    assert item.read_bytes() == b'other' and ledger.read_bytes() == original
+    item.unlink()
+    Path('saved-extra').rename(item)
+    # A cloned ledger invalidates both management and physical folder requests.
+    folder = rows('archive-folder', 'project', 'archive', 'old/new')[0][1]
+    removal, _, _ = review('remove', 'extra')
+    ledger.rename('saved-ledger')
+    shutil.copy2('saved-ledger', ledger)
+    manage('remove', 'extra', removal, expected=1)
+    run('archive-folder', 'project', 'archive', 'old/new', folder, expected=1)
+    assert item.read_bytes() == b'other' and ledger.read_bytes() == original
+    assert not Path('archive/old/new').exists()
+    ledger.unlink()
+    Path('saved-ledger').rename(ledger)
     manage('review-move', 'old', 'elsewhere', expected=1)
     manage('review-remove', 'old', expected=1)
     manage('review-remove', 'old/empty', expected=1)
@@ -89,6 +132,12 @@ with tempfile.TemporaryDirectory() as work:
     file.unlink()
     ticket, _, _ = review('recover', path)
     assert ticket != token and not file.exists() and stage.read_bytes() == b'one'
+    stage.rename('saved-stage')
+    shutil.copy2('saved-stage', stage)
+    manage('recover', path, ticket, expected=1)
+    assert not file.exists() and stage.read_bytes() == b'one'
+    stage.unlink()
+    Path('saved-stage').rename(stage)
     assert 'recovery\trecorded' in manage('review-recover', path, '--links').splitlines()
     manage('recover', path, token, expected=1)
     file.write_bytes(b'late collision')
@@ -160,7 +209,6 @@ with tempfile.TemporaryDirectory() as work:
     run('archive-file', 'archive', identity, 'current', expected=1)
     run('archive-file', 'archive', identity, 'current/sub/new', expected=1)
     # Portable metadata has no authority until a separate live audit succeeds.
-    import shutil
     run('archive-index', 'archive', 'portable.ccr')
     assert Path('portable.ccr').read_bytes() == ledger.read_bytes()
     run('archive-index', 'archive', 'portable.ccr', expected=1)
@@ -240,3 +288,40 @@ with tempfile.TemporaryDirectory() as work:
     assert b.split('\t')[3:6] == ['empty', 'drive', 'second'] and b.endswith('\ttype')
     assert totals.split('\t')[1:] == ['2', identity, '2', '1']
     print('Repeated empty directory placements and wrong physical type passed')
+
+
+with tempfile.TemporaryDirectory() as work:
+    os.chdir(work)
+    os.environ['XDG_STATE_HOME'] = str(Path(work, 'state'))
+    for directory in ('drive', 'secondary', 'archive', 'restore'):
+        Path(directory).mkdir()
+    Path('drive/preferred').write_bytes(b'shared')
+    Path('secondary/alias').write_bytes(b'shared')
+    Path('drive/only').write_bytes(b'unique')
+    run('init', 'project', 'Locked reads')
+    primary = scan('project', 'drive')
+    alternate = scan('project', 'secondary')
+    run('add', 'project', primary, 'preferred', 'first', 'only', 'second')
+    run('approve', 'project')
+    with open('drive/preferred', 'rb') as preferred, open('drive/only', 'rb') as only:
+        fcntl.flock(preferred, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(only, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        first_copy('project', 'archive', expected=2)
+        assert Path('archive/first').read_bytes() == b'shared'
+        assert not Path('archive/second').exists()
+    run('execute', 'project', 'archive')
+    supplied = {row['destination']: row['uuid'] for row in export() if row['supplier']}
+    assert supplied == {'first': alternate, 'second': primary}, supplied
+    identity = rows('archive-names', 'archive')[-1][2]
+    with open('archive/first', 'rb') as busy:
+        fcntl.flock(busy, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        run('archive-file', 'archive', identity, 'first', expected=1)
+        run('scope', 'project', '--statistics', 'audit-file', primary, 'preferred',
+            'archive', '--bound', expected=1)
+        run('restore-check', 'archive', primary, 'restore', expected=1)
+        run('restore', 'archive', primary, 'restore', expected=1)
+        assert not list(Path('restore').iterdir())
+    run('restore', 'archive', primary, 'restore')
+    assert Path('restore/preferred').read_bytes() == b'shared'
+    assert Path('restore/only').read_bytes() == b'unique'
+    print('Locked donors, waiting, alternate origin, audit and restore retry passed')

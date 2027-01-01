@@ -58,9 +58,28 @@ GtkWidget *action(GtkWidget *parent, const char *title, const char *style, GCall
     return button;
 }
 
+void cc_control_name(GtkWidget *control, const char *name)
+{
+    g_autofree char *text = g_utf8_make_valid(name, -1);
+    gtk_widget_set_tooltip_text(control, text);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(control), GTK_ACCESSIBLE_PROPERTY_LABEL, text, -1);
+}
+
+static void field_name(GtkEntry *entry, GParamSpec *property, gpointer data)
+{
+    (void)property;
+    (void)data;
+    const char *hint = gtk_entry_get_placeholder_text(entry);
+    if (hint && *hint)
+        gtk_accessible_update_property(GTK_ACCESSIBLE(entry), GTK_ACCESSIBLE_PROPERTY_LABEL, hint, -1);
+    else
+        gtk_accessible_reset_property(GTK_ACCESSIBLE(entry), GTK_ACCESSIBLE_PROPERTY_LABEL);
+}
+
 GtkWidget *input(GtkWidget *parent, const char *placeholder, const char *value)
 {
     GtkWidget *w = put(parent, gtk_entry_new(), NULL);
+    g_signal_connect(w, "notify::placeholder-text", G_CALLBACK(field_name), NULL);
     gtk_entry_set_placeholder_text(GTK_ENTRY(w), placeholder);
     if (value)
         gtk_editable_set_text(GTK_EDITABLE(w), value);

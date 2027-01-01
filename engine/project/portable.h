@@ -11,7 +11,13 @@ int cc_project_digest(struct cc_project *p, uint8_t digest[32]);
 void cc_project_release(struct cc_project *p);
 int cc_check_selections(struct cc_project *p, void (*escaped)(const char *), struct cc_error *err);
 int cc_approve_selections(struct cc_project *p, struct cc_error *err);
+int cc_checked_replacement(struct cc_project *p, const char *dest, const char *target,
+                           const char *token, struct cc_replacement *review,
+                           int (*unrecorded)(const char *, const char *, const char *, struct cc_error *),
+                           struct cc_error *err);
 
+const struct cc_selection *cc_covering_item(struct cc_project *p, const struct cc_entry *e,
+                                            size_t source);
 size_t cc_slot_for(struct cc_project *p, const struct cc_key *key);
 int cc_index_item(struct cc_project *p, size_t i, struct cc_error *err);
 int cc_reindex(struct cc_project *p, struct cc_error *err);

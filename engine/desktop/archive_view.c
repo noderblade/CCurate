@@ -102,7 +102,8 @@ static void differences(struct desk *d, struct page *p, char **lines, const char
         caption(nav, "small", "DIFFERENCES    /    PAGE %" G_GUINT64_FORMAT, 1 + p->offset / 100));
     guint skip = live ? p->offset % comparison_batch : 0;
     if (p->offset) {
-        const char *page_title = live && !skip ? "Recheck all for previous page" : "Previous";
+        const char *page_title =
+            live && !skip ? "Recheck all for previous page" : "Previous differences";
         GtkWidget *previous = action(nav, page_title, "border", G_CALLBACK(compare_ledger), p);
         g_object_set_data(G_OBJECT(previous), "back", GINT_TO_POINTER(1));
         g_object_set_data(G_OBJECT(previous), "live", GINT_TO_POINTER(live));
@@ -116,7 +117,8 @@ static void differences(struct desk *d, struct page *p, char **lines, const char
             continue;
         if (rows > skip + 100) {
             const char *page_title = live && skip + 100 == comparison_batch
-                                    ? "Recheck all for next page" : "Next";
+                                         ? "Recheck all for next page"
+                                         : "Next differences";
             GtkWidget *next = action(nav, page_title, "border", G_CALLBACK(compare_ledger), p);
             g_object_set_data(G_OBJECT(next), "next", GINT_TO_POINTER(1));
             g_object_set_data(G_OBJECT(next), "live", GINT_TO_POINTER(live));

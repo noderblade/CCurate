@@ -446,8 +446,14 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
             }
         }
     }
+    /* Navigation and inspectors need a few pages even when the project
+     * has millions of siblings. Bulk reads promote each index separately.
+     * Writers and explicit validation keep their eager checks. */
     bool browse = view && (is("status") || is("exclusions") || is("directory") ||
-                           is("locations") || is("plan-tree") || is("folder-nodes"));
+                           is("locations") || is("plan-tree") || is("folder-nodes") ||
+                           is("list") || is("live-path") || is("hex") || is("unverified") ||
+                           is("originals") || is("plan") || is("plan-details") ||
+                           is("usage") || is("usage-groups") || is("decisions") || is("labels"));
     if (browse ? cc_browse_sources(p, err) : cc_open_sources(p, err))
         return -1;
     if (cc_active_job->expected && *cc_active_job->expected &&

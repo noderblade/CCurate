@@ -216,6 +216,8 @@ def workspace_case(folder, binaries, scratch):
     env = dict(os.environ, XDG_CONFIG_HOME=str(folder / 'config'),
                XDG_STATE_HOME=str(folder / 'state'), GTK_A11Y='none', CC_TEST_MANY_TABS='1',
                GSK_RENDERER='cairo', G_DEBUG='fatal-criticals')
+    if os.environ.get('CC_TEST_ACCESSIBILITY'):
+        env['GTK_A11Y'] = 'test'
     if count:
         print(f'Approved project with layout, {project.stat().st_size} bytes.', flush=True)
     rounds = int(os.environ.get('CC_WORKSPACE_ROUNDS', '1'))

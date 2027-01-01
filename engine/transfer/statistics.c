@@ -121,13 +121,17 @@ static void record(const struct cc_operation *op)
 }
 
 static int archive_rows(const char *target, const char *source, const struct cc_entry *e,
-                        bool audit, uint64_t offset, struct cc_error *err)
+                        bool audit, uint64_t offset, const char *expected, struct cc_error *err)
 {
     struct cc_book book;
     int rc = cc_book_snapshot(&book, target, err);
     if (rc) {
         cc_book_close(&book);
         return rc;
+    }
+    if (expected && strcmp(book.uuid, expected)) {
+        cc_book_close(&book);
+        return cc_fail(err, "Reconnect the archive bound to this project");
     }
     if (audit && book.root < 0) {
         cc_book_close(&book);
@@ -195,11 +199,14 @@ int cc_statistics_evidence(struct cc_project *p, int n, char **args, struct cc_e
         if (errno || *end || *args[2] < '0' || *args[2] > '9') {
             return cc_fail(err, "Invalid archive offset");
         }
-        return archive_rows(args[1], NULL, NULL, false, offset, err);
+        return archive_rows(args[1], NULL, NULL, false, offset, NULL, err);
     }
     bool check = !strcmp(args[0], "verify");
     bool audit = !strcmp(args[0], "audit-file");
-    if (n != (check ? 3 : 4) || (!check && !audit && strcmp(args[0], "ledger"))) {
+    bool bound = n == 5 && !strcmp(args[4], "--bound");
+    if (bound && !*p->archive)
+        return cc_fail(err, "No archive is bound to this project");
+    if (n != (check ? 3 : bound ? 5 : 4) || (!check && !audit && strcmp(args[0], "ledger"))) {
         return cc_fail(err, "Select a file, check and destination");
     }
     int id = cc_source_id(p, args[1]);
@@ -210,7 +217,7 @@ int cc_statistics_evidence(struct cc_project *p, int n, char **args, struct cc_e
         return cc_fail(err, "Select a regular file with a current catalog checksum");
     }
     int rc = check ? verify_one(p->sources + id, &e, err)
-                   : archive_rows(args[3], args[1], &e, audit, 0, err);
+                   : archive_rows(args[3], args[1], &e, audit, 0, bound ? p->archive : NULL, err);
     cc_entry_clear(&e);
     return rc;
 }

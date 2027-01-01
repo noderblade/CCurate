@@ -1,4 +1,5 @@
 #include "confirmation.h"
+#include "folder_picker.h"
 
 static void load_names(GtkWidget *button, gpointer data);
 
@@ -125,6 +126,13 @@ static void cancel_page_check(GtkWidget *button, gpointer data)
                     g_ascii_strtoull(scope[3], NULL, 10));
 }
 
+static void open_archive(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct page *p = data;
+    cc_browse_folder(p->entry);
+}
+
 static void names_ready(struct desk *d, struct page *p, char **lines, const char *error)
 {
     GObject *obj = G_OBJECT(p->box);
@@ -141,6 +149,7 @@ static void names_ready(struct desk *d, struct page *p, char **lines, const char
     }
     if (!complete) {
         caption(list, "gold", "%s", error ? error : "Read the original names again.");
+        action(list, "Open archive", "border", G_CALLBACK(open_archive), p);
         return;
     }
     GtkWidget *nav = row(list, 6);
@@ -171,6 +180,10 @@ static void names_ready(struct desk *d, struct page *p, char **lines, const char
             }
             g_object_set_data_full(obj, "archive-uuid", g_strdup(entry[2]), g_free);
             caption(summary, "mono", "Archive    %s", entry[2]);
+            if (!total && *scope[1] && !*scope[2]) {
+                caption(summary, "gold", "No original names are recorded here for this source.");
+                action(summary, "Open another archive", "border", G_CALLBACK(open_archive), p);
+            }
             if (mappings) {
                 GtkWidget *verify = link_folder(nav, "Verify this page", p, scope[1], scope[2],
                                                 offset);
@@ -248,9 +261,9 @@ static void names_ready(struct desk *d, struct page *p, char **lines, const char
     }
 }
 
-static void load_names(GtkWidget *button, gpointer data)
+static void read_folder(struct page *p, const char *source, const char *path, const char *offset,
+                        const char *identity)
 {
-    struct page *p = data;
     const char *target = gtk_editable_get_text(GTK_EDITABLE(p->entry));
     if (!g_path_is_absolute(target) || p->desk->busy) {
         message(p->desk, "Wait for pending writes and select an archive or a detached index.");
@@ -261,11 +274,9 @@ static void load_names(GtkWidget *button, gpointer data)
     g_object_set_data(obj, "archive-file", NULL);
     clear_box(g_object_get_data(obj, "archive-preview"));
     stop_directory(p);
-    char *args[] = {(char *)target, g_object_get_data(G_OBJECT(button), "uuid"),
-                    g_object_get_data(G_OBJECT(button), "folder"),
-                    g_object_get_data(G_OBJECT(button), "offset"), NULL};
+    char *args[] = {(char *)target, (char *)source, (char *)path, (char *)offset, NULL};
     char **scope = g_strdupv(args);
-    g_autofree char *verify = g_strdup(g_object_get_data(G_OBJECT(button), "verify"));
+    g_autofree char *verify = g_strdup(identity);
     g_object_set_data_full(G_OBJECT(p->box), "archive-scope", scope, (GDestroyNotify)g_strfreev);
     GtkWidget *list = g_object_get_data(G_OBJECT(p->box), "archive-list");
     clear_box(list);
@@ -278,6 +289,22 @@ static void load_names(GtkWidget *button, gpointer data)
     }
     request(p->desk, p, names_ready, "archive-names", scope[0], scope[1], scope[2], scope[3],
             "100", verify ? "--verify" : NULL, verify, NULL);
+}
+
+static void load_names(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    if (p->action_owner && button == g_object_get_data(G_OBJECT(p->box), "archive-browse")) {
+        struct page *source = cc_subject(p, FALSE);
+        if (source && source->type == files) {
+            read_folder(p, source->id, "", "0", NULL);
+            return;
+        }
+    }
+    read_folder(p, g_object_get_data(G_OBJECT(button), "uuid"),
+                g_object_get_data(G_OBJECT(button), "folder"),
+                g_object_get_data(G_OBJECT(button), "offset"),
+                g_object_get_data(G_OBJECT(button), "verify"));
 }
 
 static void clear_names(GtkWidget *field, gpointer data)
@@ -321,6 +348,16 @@ static void exchange(GtkWidget *button, gpointer data)
     request(d, p, exchanged, op, target, file, NULL);
 }
 
+static void return_source(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    if (!cc_subject(p, TRUE)) {
+        message(p->desk, "The original source tab is closed. Open it again from Files.");
+    }
+    p->action_owner = 0;
+    gtk_widget_set_visible(button, FALSE);
+}
+
 void cc_index_controls(GtkWidget *parent, struct page *p)
 {
     GObject *obj = G_OBJECT(p->box);
@@ -329,7 +366,10 @@ void cc_index_controls(GtkWidget *parent, struct page *p)
     g_object_set_data(obj, "archive-index", expand);
     GtkWidget *form = column(NULL, 6);
     gtk_expander_set_child(GTK_EXPANDER(expand), form);
-    GtkWidget *browse = link_folder(form, "Browse original names    Ctrl+H", p, "", "", 0);
+    GtkWidget *back = action(form, "Return to Files    Ctrl+H", "border", G_CALLBACK(return_source), p);
+    g_object_set_data(obj, "archive-back", back);
+    gtk_widget_set_visible(back, p->action_owner != 0);
+    GtkWidget *browse = link_folder(form, "Browse original names", p, "", "", 0);
     g_object_set_data(obj, "archive-browse", browse);
     caption(form, "sub", "Dates show copy completion. Recorded paths can be browsed offline.");
     GtkWidget *file = row(form, 6);
@@ -355,10 +395,32 @@ void cc_index_controls(GtkWidget *parent, struct page *p)
 
 void cc_archive_history(struct page *p)
 {
-    if (!p || p->type != archive) {
+    if (!p)
+        return;
+    struct page *source = p->type == files ? p : NULL;
+    if (p->type == archive && p->action_owner) {
+        return_source(g_object_get_data(G_OBJECT(p->box), "archive-back"), p);
         return;
     }
+    if (p->type != archive)
+        p = show(p->desk, archive, NULL, main_group);
     GObject *obj = G_OBJECT(p->box);
+    p->action_owner = source ? source->layout_serial : 0;
+    gtk_widget_set_visible(g_object_get_data(obj, "archive-back"), source != NULL);
     gtk_expander_set_expanded(g_object_get_data(obj, "archive-index"), TRUE);
-    g_signal_emit_by_name(g_object_get_data(obj, "archive-browse"), "clicked");
+    if (!g_path_is_absolute(gtk_editable_get_text(GTK_EDITABLE(p->entry)))) {
+        GtkWidget *list = g_object_get_data(obj, "archive-list");
+        clear_box(list);
+        caption(list, "gold", "Choose the executed archive root, then browse original names.");
+        GtkWidget *open = action(list, "Open archive", "primary", G_CALLBACK(open_archive), p);
+        gtk_widget_grab_focus(open);
+        return;
+    }
+    if (!source) {
+        g_signal_emit_by_name(g_object_get_data(obj, "archive-browse"), "clicked");
+        return;
+    }
+    /* Use the exact source UUID, never a label or the current notebook index.
+     * Its original root stays navigable even after a destination rename. */
+    read_folder(p, source->id, "", "0", NULL);
 }

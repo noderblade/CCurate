@@ -53,6 +53,7 @@ def create(cli, directory):
         second.mkdir()
         (second / "other").write_bytes(payload)
         run(cli, "scan", project, Path(work) / "other.cci", second, "Shared", "Backup")
+        shutil.copyfile(Path(work) / "other.cci", directory / "other.cci")
         run(cli, "set-notes", project, "No drives\nneeded.")
         run(cli, "review", project, source, original, "on")
         run(cli, "tag", project, source, original, "content", "Summer", "on")
@@ -60,11 +61,12 @@ def create(cli, directory):
             "empty", "marker", raw_path, raw_path)
         run(cli, "mkdir", project, "Blank")
         run(cli, "approve", project)
-        shutil.copyfile(project, directory / "offline.ccp")
         target = Path(work) / "archive"
         target.mkdir()
         subprocess.run([cli, "execute", project, target, "--interactive"], input=b"COPY\n",
                        check=True, stdout=subprocess.PIPE, timeout=120)
+        # Freeze the approved project after binding, before a ledger-only move.
+        shutil.copyfile(project, directory / "offline.ccp")
         before, after = "Pictures/Chosen/photo-299", "Pictures/Chosen/renamed-photo"
         approval = run(cli, "archive-manage", project, target, "review-relocate", before, after)
         run(cli, "archive-manage", project, target, "relocate", before, after, approval[0][1])
@@ -192,9 +194,33 @@ def check_archive(reader, directory):
     print("Detached ledger decoding, mapping history and byte-exact aliases passed.")
 
 
+def reconcile(reader, *args):
+    rows = run(reader, *args)
+    assert rows[0][0] == "page", rows[:3]
+    return ({r[0]: r[1:] for r in rows if r[0] != "entry"},
+            [r[1:] for r in rows if r[0] == "entry"])
+
+
 def check_payloads(reader, directory):
     ledger = directory / "offline.ccr"
     info = dict(run(reader, "archive-info", ledger))
+    project = directory / "offline.ccp"
+    saved = dict(run(reader, "project-info", project))
+    assert saved["archive"] == info["archive"]
+    query = ["--publication", info["publication"], "archive-reconcile", ledger, project]
+    run(reader, *query, "--project-publication", "old", fail=True)
+    run(reader, *query, "0", "0", fail=True)
+    run(reader, "--publication", "wrong", *query[2:], fail=True)
+    query.extend(["--project-publication", saved["publication"]])
+    report, issues = reconcile(reader, *query)
+    assert report["complete_records"][0] == "304" and report["recorded"][0] == "304", report
+    assert report["matched"] == ["0", "0"] and report["issues"] == ["2"], report
+    assert {r[0] for r in issues} == {"pending", "extra_record"}, issues
+    assert next(r for r in issues if r[0] == "extra_record")[-1] == "Pictures/Chosen/photo-299"
+    assert reconcile(reader, *query, "1", "1")[1] == issues[1:]
+    report, first = reconcile(reader, *query, "--all", "0", "2")
+    assert report["page"] == ["306", "0"] and len(first) == 2, report
+    assert first[0][0] == "recorded" and first[0][4] == "offline", first
     with tempfile.TemporaryDirectory() as work:
         root = Path(work) / "Archive 🌷"
         control = root / ".ccurate"
@@ -209,6 +235,8 @@ def check_payloads(reader, directory):
         active = control / "archive.ccr"
         one = ["archive-payload", ledger, "Pictures/100%25.jpg", root]
         run(reader, *one, fail=True)
+        live = [*query, "--live", root]
+        run(reader, *live, fail=True)
         shutil.copyfile(ledger, control / "unchecked.ccr")
         run(reader, *one, fail=True)
         (control / "unchecked.ccr").rename(active)
@@ -220,7 +248,19 @@ def check_payloads(reader, directory):
         run(reader, "archive-payload", ledger, "Blank", root, fail=True)
         run(reader, "archive-payload", ledger, "%2E%2E/outside", root, fail=True)
         run(reader, "archive-payload", ledger, "Pictures/Chosen/photo-299", root, fail=True)
+        extra = root / "extra"
+        extra.mkdir()
+        (extra / "a").write_bytes(b"extra")
         item.write_bytes(b"!" + payload[1:])
+        report, issues = reconcile(reader, *live, "0", "1000")
+        assert report["matched"] == ["1", "0"] and report["directory"][0] == "1", report
+        assert report["changed"] == ["1", str(len(payload))], report
+        assert report["untracked"] == ["2", "5"] and int(report["missing"][0]) >= 299, report
+        assert any(r[:2] == ["untracked", "extra/a"] for r in issues)
+        assert any(r[:2] == ["changed", "Pictures/100%25.jpg"] for r in issues)
+        assert any(r[:2] == ["missing", "Blank"] for r in issues)
+        (extra / "a").unlink()
+        extra.rmdir()
         assert dict(run(reader, *one, fail=True))["failed"] == "1"
         item.write_bytes(payload[:-1])
         run(reader, *one, fail=True)
@@ -234,12 +274,17 @@ def check_payloads(reader, directory):
             subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", "Pictures", "..\\outside"],
                            cwd=root, check=True, stdout=subprocess.PIPE)
             run(reader, *one, fail=True)
+            report, _ = reconcile(reader, *live)
+            assert int(report["unreadable"][0]) >= 300 and report["matched"][0] == "1"
             pictures.rmdir()
         else:
             pictures.symlink_to(archive)
             run(reader, *one, fail=True)
+            report, _ = reconcile(reader, *live)
+            assert int(report["unreadable"][0]) >= 300 and report["matched"][0] == "1"
             pictures.unlink()
         archive.rename(pictures)
+        (root / "Blank").mkdir()
         for i in range(300):
             name = "renamed-photo" if i == 299 else f"photo-{i:03d}"
             (chosen / name).write_bytes(str(i).encode("ascii"))
@@ -252,8 +297,13 @@ def check_payloads(reader, directory):
             with open(os.path.join(os.fsencode(root), raw_path), "xb") as stream:
                 stream.write(b"POSIX only")
             assert dict(run(reader, *all_files))["matched"] == "303"
+            report, issues = reconcile(reader, *live)
+            assert report["matched"][0] == "302" and report["directory"][0] == "2", report
+            assert report["issues"] == ["2"] and len(issues) == 2, report
             item.unlink()
             item.symlink_to(marker)
+            report, _ = reconcile(reader, *live)
+            assert report["unreadable"][0] == "1"
             run(reader, *one, fail=True)
             item.unlink()
             item.write_bytes(payload)
@@ -261,6 +311,7 @@ def check_payloads(reader, directory):
         damaged = bytearray(active.read_bytes())
         damaged[len(damaged) // 2] ^= 1
         active.write_bytes(damaged)
+        run(reader, *live, fail=True)
         run(reader, *one, fail=True)
     print("Explicit live-root payload checks, exact ledger, remaps and link refusal passed.")
 
@@ -373,6 +424,17 @@ def check_native_scan(reader):
         assert review[0][0:3] == ["validation", "1", "0"] and review[0][-1] == "1", review
         run(reader, "approve-draft", *base, review[-1][1], *links)
         assert dict(run(reader, "project-info", approved))["state"] == "approved"
+        successor = Path(work) / "successor.ccp"
+        step = [draft, summary["publication"], successor]
+        updated_links = ["--catalog", updated, new["publication"], *links[3:]]
+        change = dict(run(reader, "review-catalog-change", *step, *updated_links))
+        assert change["different_bytes"] == "a"
+        run(reader, "change-draft-catalog", *step, change["review"], *updated_links)
+        changed = Path(work) / "changed.ccp"
+        correction = [successor, dict(run(reader, "project-info", successor))["publication"], changed, "a"]
+        detail = dict(run(reader, "review-replacement", *correction, *updated_links))
+        run(reader, "replace-draft", *correction, detail["review"], *updated_links)
+        assert dict(run(reader, "project-show", changed, "a"))["bytes"] == "5"
         print("Native scan, refresh, rehash, busy file retry and no-replace publication passed.")
 
 
@@ -408,6 +470,30 @@ def check_draft(reader, catalog, token, encoded):
         approved = Path(work) / "approved.ccp"
         base = [draft, summary["publication"], approved]
         links = attached[2:]
+        donor_args = [draft, summary["publication"], "Selected/first"]
+        run(reader, "draft-origins", *donor_args, "0", "1", fail=True)
+        run(reader, "draft-origins", *donor_args, "0", "0", *links, fail=True)
+        run(reader, "draft-origins", *donor_args[:2], "Selected/zero", "0", "1", *links,
+            fail=True)
+        candidates = run(reader, "draft-origins", *donor_args, "0", "100", *links)
+        assert candidates[0] == ["page", "2", "0", "1"], candidates
+        assert run(reader, "draft-origins", *donor_args, "1", "1", *links)[1:] == candidates[2:]
+        preferred = next(r for r in candidates[1:] if r[0] == "eligible")
+        assert unquote_to_bytes(preferred[3]).decode() == original
+        successor = Path(work) / "preferred.ccp"
+        swap = [successor, "Alternative", "--from", *donor_args[:2], "--prefer",
+                donor_args[2], preferred[1]]
+        run(reader, "new-draft", *swap, alternate, *links, fail=True)
+        run(reader, "new-draft", *swap, "alias.bin", *links, fail=True)
+        run(reader, "new-draft", *swap, preferred[3], *links, "--reject", "Family", "on", fail=True)
+        assert not successor.exists()
+        run(reader, "new-draft", *swap, preferred[3], *links)
+        chosen = dict(run(reader, "project-show", successor, "Selected/first"))
+        assert chosen["original"] == preferred[3]
+        restore = Path(work) / "restore-origin.ccp"
+        run(reader, "new-draft", restore, "Undone", "--from", successor,
+            dict(run(reader, "project-info", successor))["publication"], "--undo", "1", *links)
+        assert dict(run(reader, "project-show", restore, "Selected/first"))["original"] == alternate
         run(reader, "review-approval", *base, fail=True)
         run(reader, "review-approval", draft, "wrong", approved, *links, fail=True)
         run(reader, "review-approval", *base, "--catalog", catalog, "obsolete", fail=True)
@@ -501,7 +587,7 @@ def check_draft(reader, catalog, token, encoded):
     print("New checked drafts, explicit attachment, folder placement and duplicate review passed.")
 
 
-def check_draft_facts(reader, cli):
+def check_draft_facts(reader, cli, directory):
     """Continue a formerly approved draft, then undo both edits on the native engine."""
     with tempfile.TemporaryDirectory() as work:
         root = Path(work) / "source"
@@ -562,14 +648,109 @@ def check_draft_facts(reader, cli):
         assert not list(target.iterdir())
         run(reader, "review-approval", continued, dict(run(reader, "project-info", continued))[
             "publication"], Path(work) / "stale.ccp", *links, fail=True)
+        changed = Path(work) / "changed.ccp"
+        saved = project.read_bytes()
+        proposal = [project, dict(run(reader, "project-info", project))["publication"], changed, "After"]
+        updated = ["--catalog", catalog, dict(run(reader, "info", catalog))["publication"]]
+        continued_info = dict(run(reader, "project-info", continued))
+        successor = Path(work) / "successor.ccp"
+        update = [continued, continued_info["publication"], successor]
+        run(reader, "review-catalog-change", *update, *links, fail=True)
+        edit = dict(run(reader, "review-catalog-change", *update, *updated))
+        assert edit["different_bytes"] == "Before" and edit["previous_publication"] == links[2]
+        assert edit["new_publication"] == updated[2] and edit["binding_to_clear"] == str(root)
+        assert edit["removed_decisions"] == "1"
+        run(reader, "change-draft-catalog", *update, "wrong", *updated, fail=True)
+        assert not successor.exists()
+        run(reader, "change-draft-catalog", *update, edit["review"], *updated)
+        assert dict(run(reader, "project-show", successor, "Before"))["bytes"] == "14"
+        assert dict(run(reader, "project-info", successor))["state"] == "draft"
+        assert run(cli, "status", successor)[1][3] == ""
+        assert run(cli, "plan", successor)[0][2] == "14"
+        run(cli, "approve", successor, fail=True)
+        run(reader, "review-replacement", *proposal, *links, fail=True)
+        detail = dict(run(reader, "review-replacement", *proposal, *updated))
+        assert detail["old_bytes"] == "14" and detail["new_bytes"] == "11"
+        assert detail["new_sha512"] == hashlib.sha512(b"replacement").hexdigest()
+        run(reader, "replace-draft", *proposal, "wrong", *updated, fail=True)
+        assert not changed.exists()
+        run(reader, "replace-draft", *proposal, detail["review"], *updated)
+        assert project.read_bytes() == saved
+        assert dict(run(reader, "project-info", changed))["state"] == "draft"
+        assert run(cli, "plan", changed)[0][2] == "11"
+        run(cli, "undo", changed)
+        assert run(cli, "plan", changed)[0][2] == "14"
+        run(cli, "redo", changed)
+        run(cli, "approve", changed)
+        run(cli, "preflight", changed, target)
+        assert not list(target.iterdir())
+        subprocess.run([cli, "execute", changed, target, "--interactive"], input=b"COPY\n",
+                       check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+        active = target / ".ccurate" / "archive.ccr"
+        saved = changed.read_bytes(), active.read_bytes()
+        run(reader, "archive-reconcile", active, project, fail=True)
+        run(reader, "archive-reconcile", active, directory / "offline.ccp", fail=True)
+        report, issues = reconcile(reader, "archive-reconcile", active, changed)
+        assert not issues and report["recorded"] == ["1", "11"] and report["issues"] == ["0"]
+        report, issues = reconcile(reader, "archive-reconcile", active, changed, "--live", target)
+        assert not issues and report["matched"] == ["1", "11"] and report["issues"] == ["0"]
+        assert saved == (changed.read_bytes(), active.read_bytes())
     print("Portable approval, changed donors, frozen metadata, labels and undo history passed.")
+
+
+def check_comparison(reader, directory):
+    project = directory / "offline.ccp"
+    first, second = directory / "offline.cci", directory / "other.cci"
+    pristine = [p.read_bytes() for p in (project, first, second)]
+    plan = ["--plan", project, dict(run(reader, "project-info", project))["publication"]]
+    a, b = [dict(run(reader, "info", path)) for path in (first, second)]
+    link_a = ["--catalog", first, a["publication"]]
+    link_b = ["--catalog", second, b["publication"]]
+    links = link_a + link_b
+    pair = a["source"] + "," + b["source"]
+    common = str(len(payload))
+    op = "compare-catalogs"
+    args = [op, *plan]
+    rows = run(reader, *args, "0", "10", *links)
+    assert ["scope", "2", "2", "approved", "verified"] in rows, rows
+    assert ["total", "303", a["distinct_bytes"]] in rows
+    assert ["single-outside", "1", "20"] in rows, rows
+    assert ["pair", a["source"], b["source"], "1", common, "1", common] in rows
+    assert ["combination", "3", "1", common] in rows
+    assert ["bucket", "2", "1", common] in rows and ["paths", "3", "1", common] in rows
+    rows = run(reader, *args, "--panel", "0", "0", "4", "1", "1", *links)
+    assert ["link", "0", "1", common, "0", "1"] in rows and ["combinations", "2"] in rows
+    rows = run(reader, *args, "--groups", "contains", pair, "0", "20", *links)
+    item = next(row for row in rows if row[0] == "group")
+    assert item[3:] == [common, digest, "3", "2", "planned", "Pictures/100%25.jpg"], item
+    assert rows[-1] == ["more", "0"]
+    rows = run(reader, *args, "--locations", item[1], item[2], "2", "1", *links)
+    assert ["page", "3", "2", "2"] in rows and rows[-1][:4] == [
+        "location", b["source"], "Shared", "other"]
+    rows = run(reader, *args, "--groups", "unplanned", "1", "0", "10", *links)
+    assert [r[2] for r in rows if r[0] == "group"] == ["alias.bin"]
+    rows = run(reader, op, "--groups", "min-sources", "1", "0", "2", *link_a)
+    assert rows[1] == ["scope", "1", "0", "no_plan", "verified"]
+    assert rows[-1] == ["more", "1"] and rows[2][-2:] == ["no_plan", ""]
+    rows = run(reader, *args, "--groups", "only", b["source"], "0", "1", *link_b)
+    assert rows[1] == ["scope", "1", "2", "approved", "verified"]
+    assert rows[2][4:8] == [digest, "1", "1", "planned"]
+    run(reader, op, "0", "100", *link_a, *link_a, fail=True)
+    run(reader, op, "0", "100", "--catalog", second, a["publication"], fail=True)
+    run(reader, op, "--plan", project, "changed", "0", "100", *links, fail=True)
+    run(reader, *args, "--groups", "contains", pair, "0", "1", *link_a, fail=True)
+    run(reader, *args, "--locations", b["source"], "other", "0", "1", *link_a, fail=True)
+    run(reader, *args, "--locations", a["source"], "empty", "0", "1", *links, fail=True)
+    assert pristine == [p.read_bytes() for p in (project, first, second)]
+    print("Offline source scopes, comparison, matching files and checked locations passed.")
 
 
 def check(reader, directory):
     if os.name == "nt":
         check_native_scan(reader)
     elif reader.with_name("ccurate").is_file():
-        check_draft_facts(reader, reader.with_name("ccurate"))
+        check_draft_facts(reader, reader.with_name("ccurate"), directory)
+    check_comparison(reader, directory)
     check_project(reader, directory)
     check_archive(reader, directory)
     check_payloads(reader, directory)

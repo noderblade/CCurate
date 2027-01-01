@@ -4,7 +4,8 @@ reader_sources := engine/base/base.c engine/base/embedded.c engine/base/format.c
                   engine/catalog/verify.c engine/project/codec.c engine/project/index.c engine/project/draft.c engine/project/edits.c \
                   engine/project/dependencies.c engine/project/origins.c engine/project/choices.c engine/project/exclusions.c \
                   engine/windows/reader.c engine/windows/new_project.c engine/windows/project.c engine/windows/archive.c \
-                  engine/windows/payload.c engine/transfer/ledger.c
+                  engine/windows/payload.c engine/windows/reconcile.c engine/transfer/ledger.c \
+                  engine/windows/comparison.c engine/compare/merge.c engine/compare/sets.c
 reader_program := $(OUT)/ccurate-reader
 ifeq ($(OS),Windows_NT)
 reader_sources += engine/windows/input.c engine/windows/scan.c engine/windows/publish.c \

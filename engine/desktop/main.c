@@ -1,8 +1,10 @@
 #include "ui.h"
 #include "folder_picker.h"
+#include "file_legend.h"
 #include "attempts.h"
 #include "links.h"
 #include "statistics.h"
+#include "usage.h"
 
 static const char *titles[] = {"Overview",         "Files",
                                "Disk Usage",       "Scan",
@@ -207,7 +209,7 @@ static void set_tab_pin(struct page *p, gboolean pinned)
     GtkWidget *tab = gtk_notebook_get_tab_label(book, p->box);
     GtkWidget *close = gtk_widget_get_last_child(tab);
     gtk_button_set_label(GTK_BUTTON(close), pinned ? "◆" : "×");
-    gtk_widget_set_tooltip_text(close, pinned ? "Unpin tab    Ctrl+Alt+P" : "Close tab    Ctrl+W");
+    cc_control_name(close, pinned ? "Unpin tab    Ctrl+Alt+P" : "Close tab    Ctrl+W");
 }
 
 static void home_clicked(GtkWidget *button, gpointer data);
@@ -505,7 +507,7 @@ static void create_group(struct desk *d, int i)
     gtk_notebook_set_scrollable(GTK_NOTEBOOK(book), TRUE);
     gtk_notebook_set_group_name(GTK_NOTEBOOK(book), "ccurate");
     g_object_set_data(G_OBJECT(book), "group", GINT_TO_POINTER(i));
-    g_signal_connect(book, "switch-page", G_CALLBACK(switch_tab), d);
+    d->switch_handler[i] = g_signal_connect(book, "switch-page", G_CALLBACK(switch_tab), d);
     GtkEventController *focus = gtk_event_controller_focus_new();
     g_signal_connect(focus, "enter", G_CALLBACK(page_focused), d);
     gtk_widget_add_controller(book, focus);
@@ -804,8 +806,8 @@ static struct page *new_tab(struct desk *d, enum view type, const char *id, int 
     size_title(title_w, d->scale);
     GtkWidget *move = action(tab, "⇥", NULL, G_CALLBACK(move_tab), p);
     gtk_widget_set_visible(move, *d->project != 0);
-    gtk_widget_set_tooltip_text(move, "Move to the next group · Ctrl+M");
-    gtk_widget_set_tooltip_text(action(tab, "×", NULL, G_CALLBACK(close_tab), p), "Close tab");
+    cc_control_name(move, "Move to the next group · Ctrl+M");
+    cc_control_name(action(tab, "×", NULL, G_CALLBACK(close_tab), p), "Close tab    Ctrl+W");
     int n = gtk_notebook_append_page(book, p->box, tab);
     gtk_notebook_set_tab_reorderable(book, p->box, TRUE);
     gtk_notebook_set_tab_detachable(book, p->box, TRUE);
@@ -1028,6 +1030,8 @@ GtkWidget *link_view(GtkWidget *parent, struct desk *d, enum view type, const ch
                      const char *title, const char *style)
 {
     GtkWidget *b = action(parent, title, style, G_CALLBACK(go), d);
+    if (g_utf8_strlen(title, -1) == 1)
+        cc_control_name(b, titles[type]);
     g_object_set_data(G_OBJECT(b), "type", GINT_TO_POINTER(type));
     g_object_set_data_full(G_OBJECT(b), "id", g_strdup(id), g_free);
     return b;
@@ -1474,13 +1478,13 @@ static void close_views(struct desk *d)
         GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
         /* Teardown selects adjacent pages as each old tab is removed.
          * Do not turn those transient selections into new catalog queries. */
-        g_signal_handlers_block_by_func(book, switch_tab, d);
+        g_signal_handler_block(book, d->switch_handler[i]);
         while (gtk_notebook_get_n_pages(book)) {
             GtkWidget *w = gtk_notebook_get_nth_page(book, -1);
             release_checked_target(g_object_get_data(G_OBJECT(w), "page"));
             gtk_notebook_remove_page(book, -1);
         }
-        g_signal_handlers_unblock_by_func(book, switch_tab, d);
+        g_signal_handler_unblock(book, d->switch_handler[i]);
     }
 }
 
@@ -2470,6 +2474,8 @@ static struct page *copy_view(struct page *p, int to)
     copy->usage_mode = p->usage_mode;
     copy->usage_depth = p->usage_depth;
     copy->usage_scope = p->usage_scope;
+    if (p->type == usage || p->type == statistics)
+        cc_copy_filter(copy, p);
     copy->media_position = p->media_position;
     if ((p->type == usage || p->type == statistics) && g_hash_table_size(p->marks)) {
         replace(&copy->publication, p->publication);
@@ -3242,14 +3248,18 @@ static GtkWidget *context_help(struct desk *d)
     caption(box, "sub", "Ctrl+Shift+L    Level   ·   Ctrl+Shift+D    Focus   ·   Ctrl+Shift+End    Follow");
     caption(box, "sub", "Ctrl+,    Appearance    ·    Ctrl+Alt+L    Group sizes");
     caption(box, "small", "STATUS    /    F2    Search actions   ·   F9    Type a command");
-    caption(box, "sub", "Verified    Stable read recorded   ·   Unverified    Retry in Scan");
-    caption(box, "sub", "Repeated    Same verified bytes   ·   Empty    Separate marker");
-    caption(box, "sub", "Rejected    Omit this path   ·   Reviewed    Decision only");
+    if (p && (p->type == files || p->type == search)) {
+        cc_file_legend(box);
+    } else {
+        caption(box, "sub", "Verified    Stable read recorded   ·   Unverified    Retry in Scan");
+        caption(box, "sub", "Repeated    Same verified bytes   ·   Empty    Separate marker");
+        caption(box, "sub", "Rejected    Omit this path   ·   Reviewed    Decision only");
+        caption(box, "sub", "≥    Partial counts   ·   *    Incomplete metadata");
+        caption(box, "sub", "Planned    Included in the virtual output. Verify the copy separately.");
+    }
     caption(box, "sub", "F5 edits the virtual output. Only Start copy writes planned files.");
     caption(box, "sub", "Physical removal requires a live original and explicit confirmation.");
     caption(box, "sub", "Offline    Browse the saved catalog   ·   Missing    Locate the catalog");
-    caption(box, "sub", "≥    Partial counts   ·   *    Incomplete metadata");
-    caption(box, "sub", "Planned    Included in the virtual output. Verify the copy separately.");
     return box;
 }
 
@@ -3672,7 +3682,7 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
     }
     if (!editing && p && key == GDK_KEY_h && (state & GDK_CONTROL_MASK) &&
         !(state & (GDK_SHIFT_MASK | GDK_ALT_MASK))) {
-        cc_archive_history(p->type == archive ? p : show(d, archive, NULL, main_group));
+        cc_archive_history(p);
         return TRUE;
     }
     if (p && p->type == archive) {

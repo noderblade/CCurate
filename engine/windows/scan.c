@@ -90,21 +90,16 @@ static char *filename(const FILE_ID_BOTH_DIR_INFO *entry)
 
 /* Enumerate the opened handle itself. An I/O error is never accepted as an
  * empty folder, even after some entries were returned successfully. */
-static int children(HANDLE folder, DWORD volume, struct child **list, size_t *count,
-                    struct cc_error *err)
+int cc_windows_names(HANDLE folder, cc_name_visitor visit, void *context, struct cc_error *err)
 {
     enum { CC_WIN_BLOCK = 65536 };
     _Alignas(FILE_ID_BOTH_DIR_INFO) uint8_t bytes[CC_WIN_BLOCK];
-    size_t capacity = 0;
     while (!cc_cancelled) {
         if (!GetFileInformationByHandleEx(folder, FileIdBothDirectoryInfo, bytes, sizeof(bytes))) {
             DWORD code = GetLastError();
             if (code != ERROR_NO_MORE_FILES) {
                 return cc_fail(err, "Incomplete folder listing (Windows error %lu)",
                                (unsigned long)code);
-            }
-            if (*count > 1) {
-                qsort(*list, *count, sizeof(**list), order);
             }
             return 0;
         }
@@ -121,31 +116,11 @@ static int children(HANDLE folder, DWORD volume, struct child **list, size_t *co
             if (!name) {
                 return cc_fail(err, "A filename cannot be represented losslessly");
             }
-            if (!strcmp(name, ".") || !strcmp(name, "..")) {
-                free(name);
-            } else {
-                if (*count == capacity) {
-                    size_t next = capacity ? 2 * capacity : 128;
-                    struct child *more =
-                        next <= CC_LIMIT ? realloc(*list, next * sizeof(*more)) : NULL;
-                    if (!more) {
-                        free(name);
-                        return cc_fail(err, "Cannot allocate the folder listing");
-                    }
-                    *list = more;
-                    capacity = next;
-                }
-                (*list)[(*count)++] =
-                    (struct child){.name = name,
-                                   .identity = {.id = (uint64_t)item->FileId.QuadPart,
-                                                .volume = volume,
-                                                .modified = item->LastWriteTime.QuadPart,
-                                                .changed = item->ChangeTime.QuadPart},
-                                   .created = item->CreationTime.QuadPart,
-                                   .accessed = item->LastAccessTime.QuadPart,
-                                   .size = item->EndOfFile.QuadPart,
-                                   .attributes = item->FileAttributes};
-            }
+            bool dot = !strcmp(name, ".") || !strcmp(name, "..");
+            int rc = dot ? 0 : visit(context, name, item, err);
+            free(name);
+            if (rc)
+                return rc;
             if (!item->NextEntryOffset) {
                 break;
             }
@@ -158,6 +133,52 @@ static int children(HANDLE folder, DWORD volume, struct child **list, size_t *co
         }
     }
     return cc_fail(err, "Scan cancelled");
+}
+
+struct listing {
+    struct child *items;
+    size_t count, capacity;
+    DWORD volume;
+};
+
+static int collect(void *context, const char *name, const FILE_ID_BOTH_DIR_INFO *item,
+                   struct cc_error *err)
+{
+    struct listing *list = context;
+    if (list->count == list->capacity) {
+        size_t next = list->capacity ? 2 * list->capacity : 128;
+        struct child *more = next <= CC_LIMIT ? realloc(list->items, next * sizeof(*more)) : NULL;
+        if (!more)
+            return cc_fail(err, "Cannot allocate the folder listing");
+        list->items = more;
+        list->capacity = next;
+    }
+    char *copy = strdup(name);
+    if (!copy)
+        return cc_fail(err, "Cannot retain a folder entry");
+    list->items[list->count++] =
+        (struct child){.name = copy,
+                       .identity = {.id = (uint64_t)item->FileId.QuadPart,
+                                    .volume = list->volume,
+                                    .modified = item->LastWriteTime.QuadPart,
+                                    .changed = item->ChangeTime.QuadPart},
+                       .created = item->CreationTime.QuadPart,
+                       .accessed = item->LastAccessTime.QuadPart,
+                       .size = item->EndOfFile.QuadPart,
+                       .attributes = item->FileAttributes};
+    return 0;
+}
+
+static int children(HANDLE folder, DWORD volume, struct child **list, size_t *count,
+                    struct cc_error *err)
+{
+    struct listing entries = {.volume = volume};
+    int rc = cc_windows_names(folder, collect, &entries, err);
+    *list = entries.items;
+    *count = entries.count;
+    if (!rc && *count > 1)
+        qsort(*list, *count, sizeof(**list), order);
+    return rc;
 }
 
 static bool time_ns(LONGLONG value, int64_t *out)

@@ -33,6 +33,9 @@ static const char help[] =
     "ccurate-reader show CATALOG PATH\n"
     "ccurate-reader locations CATALOG PATH [OFFSET LIMIT]\n"
     "ccurate-reader check-file CATALOG PATH LOCAL_FILE\n"
+    "ccurate-reader compare-catalogs [--plan PROJECT TOKEN] "
+    "[--panel TOP LEFT SIDE | --groups DIMENSION VALUE | --locations UUID PATH] "
+    "OFFSET LIMIT --catalog CATALOG TOKEN [--catalog CATALOG TOKEN] ...\n"
     "ccurate-reader archive-info|archive-verify LEDGER\n"
     "ccurate-reader archive-list LEDGER [DIRECTORY [OFFSET LIMIT]]\n"
     "ccurate-reader archive-find LEDGER TEXT [OFFSET LIMIT]\n"
@@ -40,12 +43,24 @@ static const char help[] =
     "ccurate-reader archive-show LEDGER DESTINATION\n"
     "ccurate-reader archive-payload LEDGER DESTINATION ARCHIVE_ROOT\n"
     "ccurate-reader archive-payloads LEDGER ARCHIVE_ROOT\n"
+    "ccurate-reader archive-reconcile LEDGER PROJECT [--project-publication TOKEN] "
+    "[--live ARCHIVE_ROOT] [--all] [OFFSET LIMIT]\n"
     "ccurate-reader archive-origins LEDGER DESTINATION [OFFSET LIMIT]\n"
     "ccurate-reader preview-draft|new-draft NEW_PROJECT NAME [--from DRAFT PUBLICATION "
-    "[--undo COUNT|--redo COUNT] [--move OLD NEW | --remove DESTINATION] ...] "
+    "[--undo COUNT|--redo COUNT] [--move OLD NEW | --remove DESTINATION | --prefer DESTINATION UUID PATH] ...] "
     "[--goal all|subset|decide] [--notes TEXT] [--folder PATH] ... "
     "[--catalog CATALOG TOKEN [--review|--reject PATH on|off] ... "
     "[--tag|--collection PATH path|content NAME on|off] ... [--place PATH DESTINATION] ...] ...\n"
+    "ccurate-reader draft-origins DRAFT PUBLICATION DESTINATION OFFSET LIMIT "
+    "[--catalog CATALOG TOKEN] ...\n"
+    "ccurate-reader review-catalog-change DRAFT PUBLICATION NEW_PROJECT "
+    "[--catalog CATALOG TOKEN] ...\n"
+    "ccurate-reader change-draft-catalog DRAFT PUBLICATION NEW_PROJECT REVIEW "
+    "[--catalog CATALOG TOKEN] ...\n"
+    "ccurate-reader review-replacement DRAFT PUBLICATION NEW_PROJECT DESTINATION "
+    "[--catalog CATALOG TOKEN] ...\n"
+    "ccurate-reader replace-draft DRAFT PUBLICATION NEW_PROJECT DESTINATION REVIEW "
+    "[--catalog CATALOG TOKEN] ...\n"
     "ccurate-reader review-approval DRAFT PUBLICATION NEW_PROJECT [--catalog CATALOG TOKEN] ...\n"
     "ccurate-reader approve-draft DRAFT PUBLICATION NEW_PROJECT REVIEW "
     "[--catalog CATALOG TOKEN] ...\n"
@@ -446,6 +461,17 @@ int main(int argc, char **argv)
 #endif
     if (!publication && (!strcmp(argv[1], "preview-draft") || !strcmp(argv[1], "new-draft"))) {
         rc = cc_new_draft(!strcmp(argv[1], "preview-draft"), argc - 2, argv + 2, &err);
+    } else if (!publication && !strcmp(argv[1], "compare-catalogs")) {
+        rc = cc_reader_compare(argc - 2, argv + 2, &err);
+    } else if (!publication && !strcmp(argv[1], "draft-origins")) {
+        rc = cc_draft_origins(argc - 2, argv + 2, &err);
+    } else if (!publication &&
+               (!strcmp(argv[1], "review-catalog-change") || !strcmp(argv[1], "change-draft-catalog"))) {
+        rc = cc_change_draft_catalog(!strcmp(argv[1], "review-catalog-change"), argc - 2,
+                                     argv + 2, &err);
+    } else if (!publication &&
+               (!strcmp(argv[1], "review-replacement") || !strcmp(argv[1], "replace-draft"))) {
+        rc = cc_replace_draft(!strcmp(argv[1], "review-replacement"), argc - 2, argv + 2, &err);
     } else if (!publication &&
                (!strcmp(argv[1], "review-approval") || !strcmp(argv[1], "approve-draft"))) {
         rc = cc_review_approval(!strcmp(argv[1], "review-approval"), argc - 2, argv + 2, &err);

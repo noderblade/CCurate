@@ -41,6 +41,53 @@ static void apply_grouped_usage(struct page *p, guint group, guint measure)
     g_signal_emit_by_name(apply, "clicked");
 }
 
+static void check_unsecured_views(struct page *p)
+{
+    struct desk *d = p->desk;
+    d->active = main_group;
+    cc_statistics_open(p);
+    struct page *stats = current(d, side_group);
+    GtkWidget *paths = await_widget(stats, "File paths", TRUE);
+    GtkWidget *count = gtk_widget_get_next_sibling(paths);
+    g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(count)), ==, "2");
+    g_assert_nonnull(find_widget(stats->actions, "Unsecured at Files check", FALSE));
+    close_tab(NULL, stats);
+    d->active = main_group;
+    cc_inspect_usage(p);
+    struct page *chart = current(d, main_group);
+    await_widget(chart, "12 logical bytes", FALSE);
+    g_assert_nonnull(find_widget(chart->header, "Unsecured at Files check", FALSE));
+    apply_grouped_usage(chart, 8, 2);
+    await_widget(chart, "Primary    [", TRUE);
+    GtkWidget *menu = NULL;
+    for (GtkWidget *w = gtk_widget_get_first_child(chart->header); w;
+         w = gtk_widget_get_next_sibling(w))
+        if (GTK_IS_MENU_BUTTON(w) &&
+            !g_strcmp0(gtk_menu_button_get_label(GTK_MENU_BUTTON(w)), "Report"))
+            menu = w;
+    g_assert_nonnull(menu);
+    gtk_menu_button_popup(GTK_MENU_BUTTON(menu));
+    GtkWidget *popover = GTK_WIDGET(gtk_menu_button_get_popover(GTK_MENU_BUTTON(menu)));
+    GtkWidget *save;
+    while (!(save = find_widget(popover, "Export jsonl", TRUE)))
+        pump("unsecured chart preview");
+    g_assert_nonnull(find_widget(popover, "2 files    /    12 logical bytes", FALSE));
+    g_assert_nonnull(find_widget(popover, "Primary    /    original", FALSE));
+    GtkEditable *file = g_object_get_data(G_OBJECT(save), "file");
+    g_autofree char *path = g_canonicalize_filename("unsecured.jsonl", NULL);
+    gtk_editable_set_text(file, path);
+    g_signal_emit_by_name(save, "clicked");
+    settle();
+    g_autofree char *text = NULL;
+    g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+    g_assert_nonnull(strstr(text, "unsecured at Files check"));
+    g_assert_nonnull(strstr(text, "\"path\":\"original\""));
+    g_assert_nonnull(strstr(text, "\"path\":\"private-000\""));
+    g_assert_null(strstr(text, "private-001"));
+    close_tab(NULL, chart);
+    await_widget(p, "original", TRUE);
+}
+
 static void check_grouped_usage(struct desk *d)
 {
     char **second = g_ptr_array_index(d->sources, 1);

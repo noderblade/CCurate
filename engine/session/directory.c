@@ -1,4 +1,5 @@
 #include "directory.h"
+#include "../transfer/unsecured.h"
 #include "search.h"
 #include "selection.h"
 #include "internal.h"
@@ -26,8 +27,9 @@ struct cc_directory_index {
     uint64_t first;
     uint32_t total, count, folders;
     uint32_t *rows;
+    struct cc_folder_order *order;
     enum column column;
-    bool reverse, eligible;
+    bool reverse, eligible, unsecured;
     char filter[];
 };
 
@@ -51,8 +53,10 @@ static int parse_order(const char *order, enum column *column, bool *reverse, st
 
 static void release_index(struct cc_directory_index *index)
 {
-    if (index)
+    if (index) {
         free(index->rows);
+        free(index->order);
+    }
     free(index);
 }
 
@@ -263,13 +267,33 @@ static int content_keys(struct cc_project *p, int id, struct cc_directory_index 
     return rc;
 }
 
-/* A directory remains navigable if any descendant still needs a decision.
- * The stack stores only the remaining sibling ranges, never a full subtree. */
-int cc_unplanned_entry(struct cc_project *p, int id, const struct cc_entry *root,
-                     struct cc_error *err)
+int cc_check_directory_mask(const struct cc_project *p, int id, struct cc_error *err)
+{
+    const struct cc_directory_mask *mask = cc_active_job ? cc_active_job->mask : NULL;
+    if (!mask)
+        return 0;
+    const struct cc_source *s = id >= 0 && (size_t)id < p->count ? p->sources + id : NULL;
+    if (!s || !s->info || strcmp(s->uuid, mask->uuid) || strcmp(s->info->token, mask->token) ||
+        strcmp(p->snapshot, mask->snapshot) || s->info->rows != mask->rows)
+        return cc_fail(err, "Unsecured folder changed. Refresh Files and select the scope again.");
+    return 0;
+}
+
+static void hide(struct cc_unsecured *view, uint64_t row)
+{
+    if (view && view->mask && row < view->mask->rows)
+        view->mask->hidden[row / 8] |= 1u << (row % 8);
+}
+
+/* An ordinary filter stops at the first qualifying child. A live check
+ * visits all matching subtrees to give the folder, charts and reports the
+ * same point-in-time selection. Each frame retains just a sibling range. */
+int cc_filtered_entry(struct cc_project *p, int id, const struct cc_entry *root,
+                      struct cc_unsecured *view, struct cc_error *err)
 {
     struct span {
-        uint64_t first, remaining;
+        uint64_t first, remaining, row;
+        bool included;
     } *stack = NULL;
     struct cc_catalog *catalog = p->sources[id].catalog;
     size_t depth = 0, capacity = 0;
@@ -281,46 +305,60 @@ int cc_unplanned_entry(struct cc_project *p, int id, const struct cc_entry *root
             cancelled(err);
             break;
         }
+        bool included = false, descend = false;
         if (!cc_rejected(p, id, entry->path)) {
-            if (entry->kind == CC_FILE && entry->verified && !cc_covered(p, entry, id)) {
+            if (entry->kind == CC_FILE) {
+                included = view ? !cc_secured(view, entry)
+                                : entry->verified && !cc_covered(p, entry, id);
+            } else if (entry->kind == CC_DIR) {
+                struct span children = {.row = entry->row};
+                if (cc_children(catalog, entry->path, &children.first, &children.remaining, err))
+                    break;
+                if (!children.remaining) {
+                    included = !(view ? cc_secured(view, entry) : cc_covered(p, entry, id));
+                } else {
+                    if (depth == capacity) {
+                        size_t next = capacity ? capacity * 2 : 8;
+                        struct span *grown = realloc(stack, next * sizeof(*stack));
+                        if (!grown) {
+                            cc_fail(err, "Cannot allocate directory traversal");
+                            break;
+                        }
+                        stack = grown;
+                        capacity = next;
+                    }
+                    stack[depth++] = children;
+                    descend = true;
+                }
+            }
+        }
+        if (!descend) {
+            if (included && (!view || !view->index)) {
                 result = 1;
                 break;
             }
-            if (entry->kind == CC_DIR) {
-                struct span children;
-                if (cc_children(catalog, entry->path, &children.first, &children.remaining, err)) {
+            if (!included)
+                hide(view, entry->row);
+            while (depth) {
+                struct span *frame = &stack[depth - 1];
+                frame->included |= included;
+                if (frame->remaining)
                     break;
-                }
-                if (!children.remaining && !cc_covered(p, entry, id)) {
-                    result = 1;
-                    break;
-                }
-                if (depth == capacity) {
-                    size_t next = capacity ? capacity * 2 : 8;
-                    struct span *grown = realloc(stack, next * sizeof(*stack));
-                    if (!grown) {
-                        cc_fail(err, "Cannot allocate directory traversal");
-                        break;
-                    }
-                    stack = grown;
-                    capacity = next;
-                }
-                stack[depth++] = children;
+                included = frame->included;
+                if (!included)
+                    hide(view, frame->row);
+                --depth;
             }
-        }
-        while (depth && !stack[depth - 1].remaining) {
-            --depth;
-        }
-        if (!depth) {
-            result = 0;
-            break;
+            if (!depth) {
+                result = included;
+                break;
+            }
         }
         cc_entry_clear(&child);
         struct span *frame = &stack[depth - 1];
         --frame->remaining;
-        if (cc_row(catalog, frame->first++, &child, err)) {
+        if (cc_row(catalog, frame->first++, &child, err))
             break;
-        }
         entry = &child;
     }
     cc_entry_clear(&child);
@@ -329,18 +367,17 @@ int cc_unplanned_entry(struct cc_project *p, int id, const struct cc_entry *root
 }
 
 static int build_index(struct cc_project *p, int id, struct cc_directory_index *index,
-                       struct cc_error *err)
+                       struct cc_unsecured *view, struct cc_error *err)
 {
     const struct cc_source *s = &p->sources[id];
     enum column column = index->column;
     const size_t n = index->total;
     if (!n)
         return 0;
-    if (column == by_name && !index->eligible && !*index->filter &&
-        (!s->info->dirs || s->info->dirs == s->info->rows)) {
+    if (column == by_name && !index->eligible && !*index->filter) {
         index->count = n;
-        index->folders = s->info->dirs ? n : 0;
-        return 0;
+        return cc_folder_order(s->catalog, index->first, index->total, &index->order,
+                               &index->folders, err);
     }
 
     bool content = column == by_paths || column == by_sources || column == by_plan;
@@ -369,7 +406,7 @@ static int build_index(struct cc_project *p, int id, struct cc_directory_index *
             continue;
         }
         if (index->eligible) {
-            int pending = cc_unplanned_entry(p, id, &e, err);
+            int pending = cc_filtered_entry(p, id, &e, view, err);
             if (pending <= 0) {
                 cc_entry_clear(&e);
                 if (pending < 0) {
@@ -448,9 +485,9 @@ done:
     return rc;
 }
 
-int cc_directory_scope(struct cc_project *p, int id, bool eligible, const char *path,
-                       const char *order,
-                 const char *filter, uint64_t offset, uint64_t limit, struct cc_error *err)
+int cc_directory_scope(struct cc_project *p, int id, bool eligible, const char *target,
+                       const char *path, const char *order, const char *filter, uint64_t offset,
+                       uint64_t limit, struct cc_error *err)
 {
     enum column column = by_name;
     bool reverse = false;
@@ -468,11 +505,17 @@ int cc_directory_scope(struct cc_project *p, int id, bool eligible, const char *
         return rc < 0 ? rc : cc_fail(err, "Cannot read directory");
     if (total > UINT32_MAX || total > SIZE_MAX / sizeof(uint64_t))
         return cc_fail(err, "Directory exceeds addressable row count");
-    struct cc_directory_cache *cache = cc_active_job ? cc_active_job->directory : NULL;
+    /* Refuse to reuse a live destination observation, even for the next page. */
+    bool live = target && *target;
+    struct cc_unsecured check = {.state = "not-checked"};
+    if (target)
+        eligible = true;
+    struct cc_directory_cache *cache = !live && cc_active_job ? cc_active_job->directory : NULL;
     struct cc_directory_index *index = cache ? cache->last : NULL;
     bool numeric_reverse = column != by_name && reverse;
     if (index && index->first == first && index->total == total && index->column == column &&
-        index->eligible == eligible && index->reverse == numeric_reverse && !strcmp(index->filter, filter) &&
+        index->eligible == eligible && index->unsecured == (target != NULL) &&
+        index->reverse == numeric_reverse && !strcmp(index->filter, filter) &&
         !strcmp(index->uuid, source->uuid) && !strcmp(index->token, source->info->token) &&
         ((!eligible && column < by_paths) || !strcmp(index->snapshot, p->snapshot))) {
         cache->hits++;
@@ -489,7 +532,19 @@ int cc_directory_scope(struct cc_project *p, int id, bool eligible, const char *
         index->column = column;
         index->reverse = numeric_reverse;
         index->eligible = eligible;
-        if (build_index(p, id, index, err) || cc_cancelled) {
+        index->unsecured = target != NULL;
+        if (live)
+            cc_unsecured_open(&check, p, id, target);
+        int failed = build_index(p, id, index, target ? &check : NULL, err);
+        if (!cc_unsecured_close(&check) && !cc_cancelled && !failed) {
+            /* The target disappeared or changed. Remove all prior hints. */
+            free(index->rows);
+            index->rows = NULL;
+            index->count = index->folders = 0;
+            check = (struct cc_unsecured){.state = "unavailable"};
+            failed = build_index(p, id, index, &check, err);
+        }
+        if (failed || cc_cancelled) {
             release_index(index);
             return cc_cancelled ? cancelled(err) : -1;
         }
@@ -501,7 +556,11 @@ int cc_directory_scope(struct cc_project *p, int id, bool eligible, const char *
     }
     if (limit && offset >= index->count)
         offset = index->count ? (index->count - 1) / limit * limit : 0;
-    fprintf(cc_output(), "page\t%u\t%u\t%" PRIu64 "\n", index->count, index->total, offset);
+    fprintf(cc_output(), "page\t%u\t%u\t%" PRIu64, index->count, index->total, offset);
+    if (target)
+        fprintf(cc_output(), "\tunsecured\t%s\t%" PRIu64 "\t%" PRIu64 "\t%s", check.state,
+                check.verified, check.uncertain, *check.token ? check.token : "none");
+    fputc('\n', cc_output());
     for (uint64_t i = offset; i < index->count && i - offset < limit; ++i) {
         if (cc_cancelled) {
             rc = cancelled(err);
@@ -512,10 +571,20 @@ int cc_directory_scope(struct cc_project *p, int id, bool eligible, const char *
             at = i < index->folders ? index->folders - 1 - i
                                     : index->folders + (uint64_t)index->count - 1 - i;
         struct cc_entry entry;
-        rc = cc_row(source->catalog, first + (index->rows ? index->rows[at] : at), &entry, err);
+        uint32_t row = index->rows ? index->rows[at] : cc_sibling_row(index->order, (uint32_t)at);
+        if (row >= index->total) {
+            rc = cc_fail(err, "Invalid sibling rank in directory");
+            break;
+        }
+        rc = cc_row(source->catalog, first + row, &entry, err);
         if (rc) {
             if (rc > 0)
                 rc = cc_fail(err, "Invalid directory row");
+            break;
+        }
+        if ((entry.kind == CC_DIR) != (at < index->folders)) {
+            cc_entry_clear(&entry);
+            rc = cc_fail(err, "Directory index disagrees with visible row");
             break;
         }
         rc = print_row(p, id, &entry, err);
@@ -531,5 +600,5 @@ int cc_directory_scope(struct cc_project *p, int id, bool eligible, const char *
 int cc_directory(struct cc_project *p, int id, const char *path, const char *order,
                  const char *filter, uint64_t offset, uint64_t limit, struct cc_error *err)
 {
-    return cc_directory_scope(p, id, false, path, order, filter, offset, limit, err);
+    return cc_directory_scope(p, id, false, NULL, path, order, filter, offset, limit, err);
 }

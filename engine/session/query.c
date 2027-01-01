@@ -1,4 +1,5 @@
 #include "directory.h"
+#include "../project/portable.h"
 #include "selection.h"
 #include "ccurate/manual.h"
 #include "ccurate/embedded.h"
@@ -699,11 +700,13 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
     struct cc_catalog *c = p->sources[id].catalog;
     if (!strcmp(op, "directory")) {
         bool eligible = n == 7 && !strcmp(args[6], "--eligible");
-        if ((!eligible && n != 6) || cc_decimal(args[4], &offset) ||
-            cc_decimal(args[5], &limit) ||
-            (*args[1] && !cc_valid_path(args[1])))
+        bool unsecured = (n == 7 || n == 8) && !strcmp(args[6], "--unsecured");
+        const char *target = unsecured ? (n == 8 ? args[7] : "") : NULL;
+        if ((!unsecured && !eligible && n != 6) || cc_decimal(args[4], &offset) ||
+            cc_decimal(args[5], &limit) || (*args[1] && !cc_valid_path(args[1])))
             goto bad;
-        return cc_directory_scope(p, id, eligible, args[1], args[2], args[3], offset, limit, err);
+        return cc_directory_scope(p, id, eligible, target, args[1], args[2], args[3], offset, limit,
+                                  err);
     }
     if (!strcmp(op, "unverified") &&
         (n == 2 || (n == 3 && !strcmp(args[2], "--details")))) {
@@ -762,7 +765,8 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
     }
     bool live = !strcmp(op, "live-path");
     bool hex_view = !strcmp(op, "hex");
-    bool embedded = n == 5 && !strcmp(args[4], "--embedded");
+    bool inspect = n == 5 && !strcmp(args[4], "--inspect");
+    bool embedded = inspect || (n == 5 && !strcmp(args[4], "--embedded"));
     bool details = embedded || (n == 5 && !strcmp(args[4], "--details"));
     if ((live && n == 2) || (hex_view && n == 3) ||
         (!strcmp(op, "locations") && (n == 2 || n == 4 || details))) {
@@ -778,6 +782,19 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
                                     : cc_locations(p, id, &e, offset, limit, details, err);
         if (!rc && embedded)
             embedded_details(&e);
+        if (!rc && inspect) {
+            fprintf(cc_output(), "project-archive\t%s\n", p->archive);
+            const struct cc_selection *item = cc_covering_item(p, &e, id);
+            if (item) {
+                fputs("planned\t", cc_output());
+                escaped(item->dest);
+                fprintf(cc_output(), "\t%s\t", p->sources[item->source].uuid);
+                escaped(item->path);
+                fprintf(cc_output(), "\t%s", p->approved ? "approved" : "draft");
+                rc = plan_details(p, item, err);
+                fputc('\n', cc_output());
+            }
+        }
         cc_entry_clear(&e);
         return rc;
     }

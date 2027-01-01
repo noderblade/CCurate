@@ -41,7 +41,7 @@ static bool revoke_excluded(struct cc_project *p, struct cc_selection *a, size_t
     return false;
 }
 
-void cc_apply_rules(struct cc_project *p, size_t source, const char *const *rules, size_t count)
+static void apply_rules(struct cc_project *p, size_t source, const char *const *rules, size_t count)
 {
     for (size_t i = 0; i < p->n; i++)
         if (revoke_excluded(p, p->items + i, source, rules, count))
@@ -65,7 +65,7 @@ void cc_apply_rules(struct cc_project *p, size_t source, const char *const *rule
 
 void cc_approval_exclude(struct cc_project *p, size_t source, const char *path)
 {
-    cc_apply_rules(p, source, &path, path != NULL);
+    apply_rules(p, source, &path, path != NULL);
     if (!path) {
         /* Detach compacts the registry. Unreferenced stamps are discarded
          * when writing the new project payload. */
@@ -88,4 +88,32 @@ void cc_revoke_donors(struct cc_project *p, size_t source, const char *path)
             for (size_t j = 0; j < d->n; j++)
                 revoke_excluded(p, &d->saved[j], source, &path, 1);
     }
+}
+
+/* The same ordering used for output conflicts puts all descendants of
+ * each rule immediately after it. Once redundant children are removed,
+ * at most one preceding rule can cover the candidate. */
+static int rule_order(const void *x, const void *y)
+{
+    return cc_path_order(*(const char *const *)x, *(const char *const *)y);
+}
+
+int cc_apply_catalog_exclusions(struct cc_project *p, size_t i, struct cc_error *err)
+{
+    const struct cc_info *info = p->sources[i].info;
+    if (!info || !info->n_exclude)
+        return 0;
+    const char **rules = calloc(info->n_exclude, sizeof(*rules));
+    if (!rules)
+        return cc_fail(err, "Cannot check catalog exclusions");
+    memcpy(rules, info->exclude, info->n_exclude * sizeof(*rules));
+    qsort(rules, info->n_exclude, sizeof(*rules), rule_order);
+    size_t n = 0;
+    for (size_t j = 0; j < info->n_exclude; j++) {
+        if (!n || !cc_under(rules[n - 1], rules[j]))
+            rules[n++] = rules[j];
+    }
+    apply_rules(p, i, rules, n);
+    free(rules);
+    return 0;
 }

@@ -266,3 +266,49 @@ int cc_approve_selections(struct cc_project *p, struct cc_error *err)
     p->approved = true;
     return 0;
 }
+
+int cc_materialize(const struct cc_project *p, const struct cc_selection *a,
+                   struct cc_placement *item, bool live, struct cc_error *err)
+{
+    if (a->source == CC_NO_SOURCE) {
+        item->dest = a->dest;
+        cc_new_folder_policy(item);
+        return 0;
+    }
+    if (!a->n_facts)
+        return cc_fail(err, "Missing approved origins: %s", a->dest);
+    item->dest = a->dest;
+    item->count = a->n_facts;
+    for (uint32_t i = 0; i < a->n_facts; i++) {
+        const struct cc_fact *f = &a->facts[i];
+        const struct cc_stamp *stamp = &p->stamps[f->stamp];
+        const struct cc_source *s = &p->sources[stamp->source];
+        struct cc_origin *o = item->origins + i;
+        if (cc_cancelled)
+            return cc_fail(err, "Cancelled while resolving approved origins");
+        int available = live ? cc_approved_donor(p, a, i, err) : 0;
+        if (available < 0)
+            return -1;
+        memcpy(o->uuid, s->uuid, sizeof(o->uuid));
+        o->label = stamp->label;
+        o->root = stamp->root;
+        o->live = available && s->online ? s->binding : NULL;
+        o->pinned_root_plus_one = live ? s->pinned_root_plus_one : 0;
+        o->eligible = !cc_rejected(p, stamp->source, i ? f->alias : a->path);
+        o->entry = (struct cc_entry){.path = i ? f->alias : a->path,
+                                     .key = a->key,
+                                     .kind = a->kind,
+                                     .verified = a->kind == CC_FILE,
+                                     .metadata = f->metadata,
+                                     .metadata_size = f->metadata_size,
+                                     .meta_flags = f->meta_flags,
+                                     .mtime_ns = f->mtime_ns,
+                                     .atime_ns = f->atime_ns,
+                                     .ctime_ns = f->ctime_ns,
+                                     .btime_ns = f->btime_ns,
+                                     .mode = f->mode,
+                                     .uid = f->uid,
+                                     .gid = f->gid};
+    }
+    return 0;
+}

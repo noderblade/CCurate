@@ -2,6 +2,7 @@
  * query, never its answer or permission to read a live source. */
 #include "statistics.h"
 #include "marks.h"
+#include "usage.h"
 
 static const char *const names[] = {
     "Project",      "Source",           "Folder",         "Entry",         "Marked paths",
@@ -12,6 +13,7 @@ static const char *const subjects[] = {"project",   "source", "folder",  "entry"
 
 static void reset(struct page *p, guint scope, const char *id, const char *path)
 {
+    cc_copy_filter(p, NULL);
     p->usage_scope = scope;
     p->usage_mode = 0;
     p->usage_treemap = FALSE;
@@ -44,6 +46,7 @@ static void copy_scope(struct page *p, struct page *src)
 {
     reset(p, src->usage_scope, src->selection_id, src->path);
     p->usage_treemap = src->usage_treemap;
+    cc_copy_filter(p, src);
     replace(&p->folder_filter, src->folder_filter);
     replace(&p->publication, src->publication);
     copy_set(p->marks, src->marks, NULL);
@@ -103,6 +106,8 @@ static void capture(struct page *p, struct page *src)
             reset(p, FOLDER, src->id, src->path);
             replace(&p->folder_filter, src->folder_filter);
             p->usage_treemap = g_object_get_data(G_OBJECT(src->box), "pending-only") != NULL;
+            if (p->usage_treemap)
+                cc_copy_filter(p, src);
         } else if (*src->id) {
             reset(p, COMPARED, src->id, src->path);
         } else {
@@ -213,6 +218,7 @@ static void apply(GtkWidget *button, gpointer data)
         replace(&p->path, gtk_editable_get_text(GTK_EDITABLE(p->entry)));
     } else {
         p->usage_treemap = !p->usage_treemap;
+        cc_copy_filter(p, NULL);
     }
     p->offset = 0;
     p->pinned = TRUE;
@@ -359,7 +365,9 @@ void cc_statistics_page(struct page *p)
     } else if (scope == FOLDER) {
         action(p->actions, p->usage_treemap ? "Show all paths" : "Exclude rejected paths", "border",
                G_CALLBACK(apply), p);
-        caption(p->actions, "sub", "%s", p->usage_treemap ? "Eligible paths" : "All paths");
+        caption(p->actions, "sub", "%s",
+                g_object_get_data(G_OBJECT(p->box), "unsecured-mask") ? "Unsecured at Files check"
+                : p->usage_treemap ? "Eligible paths" : "All paths");
     }
     if (scope == MARKS) {
         caption(p->content, "strong", "%u marked paths   /   nested marks count once",

@@ -3,6 +3,7 @@
  * Only an explicit plan review or confirmation stores ordinal pairs. */
 #include "selection.h"
 #include "../project/results.h"
+#include "../transfer/unsecured.h"
 #include "internal.h"
 #include "search.h"
 #include <stdlib.h>
@@ -102,12 +103,9 @@ static int group(void *data, size_t id, const struct cc_group *g, uint64_t paths
     return rc;
 }
 
-static int directory(struct selected *s, char **args, struct cc_error *err)
+static int walk_directory(struct selected *s, int id, char **args, bool eligible,
+                          struct cc_unsecured *view, struct cc_error *err)
 {
-    int id = cc_source_id(s->p, args[1]);
-    bool eligible = !strcmp(args[4], "eligible");
-    if (id < 0 || !s->p->sources[id].catalog || (!eligible && strcmp(args[4], "all")))
-        return cc_fail(err, "Choose an available folder and eligibility filter");
     struct cc_catalog *catalog = s->p->sources[id].catalog;
     uint64_t first, count;
     if (cc_children(catalog, args[2], &first, &count, err))
@@ -121,7 +119,7 @@ static int directory(struct selected *s, char **args, struct cc_error *err)
             return -1;
         const char *base = strrchr(e.path, '/');
         bool hit = !*args[3] || strstr(base ? base + 1 : e.path, args[3]);
-        int pending = hit && eligible ? cc_unplanned_entry(s->p, id, &e, err) : (int)hit;
+        int pending = hit && eligible ? cc_filtered_entry(s->p, id, &e, view, err) : (int)hit;
         int rc = pending;
         if (pending > 0)
             rc = s->visit ? s->visit(s->p->sources[id].uuid, &e, 1, 1, s->ctx)
@@ -133,14 +131,35 @@ static int directory(struct selected *s, char **args, struct cc_error *err)
     return 0;
 }
 
+static int directory(struct selected *s, int n, char **args, struct cc_error *err)
+{
+    int id = cc_source_id(s->p, args[1]);
+    bool unsecured = !strcmp(args[4], "unsecured");
+    bool eligible = unsecured || !strcmp(args[4], "eligible");
+    if (id < 0 || !s->p->sources[id].catalog || (!eligible && strcmp(args[4], "all")) ||
+        (n == 7 && !unsecured))
+        return cc_fail(err, "Choose an available folder and eligibility filter");
+    struct cc_unsecured check = {0};
+    if (n == 7)
+        cc_unsecured_open(&check, s->p, id, args[5]);
+    int rc = walk_directory(s, id, args, eligible, unsecured ? &check : NULL, err);
+    if (!cc_unsecured_close(&check) ||
+        (n == 7 && strcmp(args[6], *check.token ? check.token : "none"))) {
+        s->whole = false;
+        return cc_fail(err,
+                       "Destination evidence changed. Refresh the folder and mark rows again.");
+    }
+    return rc;
+}
+
 /* An export of marked groups is a selection of representative paths. A
  * marked folder means the row itself, without recursive plan expansion. */
 int cc_visit_selected(struct cc_project *p, int n, char **args, cc_match_fn visit, void *ctx,
                       struct cc_error *err)
 {
     struct selected s = {.p = p, .visit = visit, .ctx = ctx};
-    if (n == 5 && !strcmp(args[0], "directory"))
-        return directory(&s, args, err);
+    if ((n == 5 || n == 7) && !strcmp(args[0], "directory"))
+        return directory(&s, n, args, err);
     return cc_match_groups(p, n, args, group, &s, err);
 }
 
@@ -149,8 +168,8 @@ int cc_result_selection(struct cc_project *p, int n, char **args, struct cc_batc
 {
     struct selected s = {.p = p, .batch = batch};
     int rc;
-    if (n == 5 && !strcmp(args[0], "directory")) {
-        rc = directory(&s, args, err);
+    if ((n == 5 || n == 7) && !strcmp(args[0], "directory")) {
+        rc = directory(&s, n, args, err);
     } else if (n == 2 && !strcmp(args[0], "search")) {
         struct cc_search *query = cc_search_open(p, args[1], err);
         if (!query)

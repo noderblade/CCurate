@@ -266,6 +266,8 @@ static int query(const struct cc_book *book, const char *token, const char *op, 
         summary(book, token);
         return 0;
     }
+    if (!strcmp(op, "reconcile"))
+        return cc_archive_reconcile(book, n, args, err);
     if (!strcmp(op, "payload") && n == 2) {
         if (cc_reader_path(args[0], err) || !cc_safe_dest(args[0]))
             return cc_fail(err, "Choose a recorded archive file");

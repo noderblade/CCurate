@@ -26,6 +26,7 @@ jobs:
           name: reader-fixture
           path: |
             fixture/offline.cci
+            fixture/other.cci
             fixture/offline.ccp
             fixture/offline.ccr
           if-no-files-found: error
@@ -47,6 +48,8 @@ jobs:
       - run: |
           make -j4 all
           make all
+          make check-headers
+          python3 tests/incremental.py
           make check check-fault check-media
           xvfb-run -a make check-gui
           CC_BENCH_DIRECTORY=1 make bench SCALE=200000 SOURCES=3
@@ -59,7 +62,7 @@ jobs:
         run: |
           xvfb-run -a -s '-screen 0 1600x900x24' make check-desktop-jobs
           make out/catalog-scale
-          CC_WORKSPACE_ROWS=4097 CC_WORKSPACE_PROBES=1 xvfb-run -a -s '-screen 0 1600x900x24' python3 tests/desktop_jobs.py out --workspace-only
+          CC_WORKSPACE_ROWS=4097 CC_WORKSPACE_PROBES=1 CC_TEST_ACCESSIBILITY=1 xvfb-run -a -s '-screen 0 1600x900x24' python3 tests/desktop_jobs.py out --workspace-only
           xvfb-run -a -s '-screen 0 1600x900x24' make check-desktop
           xvfb-run -a -s '-screen 0 1280x720x24' python3 tests/next_gui_e2e.py out --home
           xvfb-run -a -s '-screen 0 1280x800x24' python3 tests/next_gui_e2e.py out --scale
@@ -91,8 +94,10 @@ jobs:
           export CFLAGS="-O2 -g -I$(brew --prefix openssl@3)/include -I$(brew --prefix zstd)/include"
           export LDFLAGS="-L$(brew --prefix openssl@3)/lib -L$(brew --prefix zstd)/lib"
           gmake -j4 all
+          gmake check-headers
           gmake check check-fault check-media
           gmake package
+          bash tests/macos_bundle.sh dist/ccurate-Darwin-*.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: macos

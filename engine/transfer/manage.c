@@ -2,24 +2,39 @@
 #include "internal.h"
 
 #include <stdio.h>
+#include <sys/file.h>
 #include <time.h>
 
-/* Bind the two UI steps to an unchanged ledger, project, operation and path.
- * The token is a review guard. Every live check is repeated at confirmation. */
-static int token_for(const struct cc_project *p, const struct cc_book *book, const char *from,
-                     const char *to, const char *operation, char token[65], struct cc_error *err)
+struct management_review {
+    const struct cc_project *project;
+    const char *from, *to, *operation, *expected;
+    char token[65];
+};
+
+/* Bind confirmation to the actual selected object and both open parents.
+ * Content and metadata are checked separately on every invocation. */
+static int check_review(const struct cc_book *book, struct management_review *r, int selected,
+                        int parent, int destination, struct cc_error *err)
 {
-    uint8_t input[7][32], result[32];
-    memcpy(input[0], book->digest, 32);
+    struct stat item, src, dst;
+    if (fstat(selected, &item) || fstat(parent, &src) || fstat(destination, &dst))
+        return cc_fail(err, "Cannot identify the selected archive item");
+    uint64_t ids[] = {item.st_dev, item.st_ino, src.st_dev, src.st_ino, dst.st_dev, dst.st_ino};
+    uint8_t input[8][32], result[32];
+    const char *snapshot = r->project->snapshot;
+    if (cc_book_review(book, input[0], err))
+        return -1;
     if (cc_sha256(book->uuid, strlen(book->uuid), input[1]) ||
-        cc_sha256(p->snapshot, strlen(p->snapshot), input[2]) ||
-        cc_sha256(from, strlen(from), input[3]) || cc_sha256(to, strlen(to), input[4]) ||
+        cc_sha256(snapshot, strlen(snapshot), input[2]) ||
+        cc_sha256(r->from, strlen(r->from), input[3]) ||
+        cc_sha256(r->to, strlen(r->to), input[4]) ||
         cc_sha256(book->path, strlen(book->path), input[5]) ||
-        cc_sha256(operation, strlen(operation), input[6]) ||
-        cc_sha256(input, sizeof(input), result)) {
+        cc_sha256(r->operation, strlen(r->operation), input[6]) ||
+        cc_sha256(ids, sizeof(ids), input[7]) || cc_sha256(input, sizeof(input), result))
         return cc_fail(err, "Cannot identify archive review");
-    }
-    cc_hex(result, sizeof(result), token);
+    cc_hex(result, sizeof(result), r->token);
+    if (r->expected && strcmp(r->expected, r->token))
+        return cc_fail(err, "Review expired. Check this archive and selection again");
     return 0;
 }
 
@@ -78,11 +93,40 @@ static int verify_move(struct cc_book *book, const char *from, const char *to, s
     return rc;
 }
 
+/* Mapping an external move changes only the ledger. Keep the newly
+ * located item and its parent pinned while checking every affected child. */
+static int remap(struct cc_book *book, struct management_review *review, bool accept,
+                 size_t *matches, struct cc_error *err)
+{
+    const char *to = review->to;
+    struct cc_parent parent;
+    if (cc_walk_parent(book->root, to, false, &parent))
+        return cc_fail(err, "Cannot identify the moved archive folder");
+    int selected = cc_open_read(parent.fd, parent.leaf);
+    int rc = selected < 0 ? cc_fail(err, "Cannot identify the moved archive item")
+                          : check_review(book, review, selected, parent.fd, parent.fd, err);
+    if (!rc)
+        rc = verify_move(book, review->from, to, matches, err);
+    int checked = !rc ? cc_open_input(book->root, to) : -1;
+    if (!rc && (checked < 0 || !cc_same_object(selected, checked) ||
+                !cc_under_parent(book->root, to, parent.fd)))
+        rc = cc_fail(err, "The moved archive item changed during review");
+    if (!rc && accept)
+        rc = cc_publish_event(book, err);
+    if (checked >= 0)
+        close(checked);
+    if (selected >= 0)
+        close(selected);
+    close(parent.fd);
+    return rc;
+}
+
 /* Move within one controlled archive. If publication is interrupted, the
  * previous ledger still names FROM. A later review-move reconciles TO. */
-static int relocate(struct cc_book *book, const char *from, const char *to, bool confirm,
+static int relocate(struct cc_book *book, struct management_review *review, bool confirm,
                     size_t *matches, struct cc_error *err)
 {
+    const char *from = review->from, *to = review->to;
     if (cc_under(from, to) || cc_under(to, from)) {
         return cc_fail(err, "Choose independent archive paths");
     }
@@ -98,6 +142,8 @@ static int relocate(struct cc_book *book, const char *from, const char *to, bool
         cc_fail(err, "Choose a recorded file or folder and an unused name in an existing folder");
         goto done;
     }
+    if (check_review(book, review, fd, src.fd, dst.fd, err))
+        goto done;
     if (S_ISDIR(before.st_mode) && cc_managed_tree(book, fd, from, err)) {
         goto done;
     }
@@ -162,6 +208,13 @@ done:
     return rc;
 }
 
+static bool current_source(const struct cc_source *s, int fd)
+{
+    struct cc_root_hint observed = {0};
+    return !cc_root_observe(fd, &observed) &&
+           !memcmp(&s->observed, &observed, sizeof(observed)) && cc_bound(fd, s->binding);
+}
+
 static int source_check(struct cc_project *p, struct cc_book *book, const struct cc_operation *op,
                         int target, struct cc_error *err)
 {
@@ -178,12 +231,18 @@ static int source_check(struct cc_project *p, struct cc_book *book, const struct
         if (root < 0) {
             continue;
         }
-        int fd = cc_open_input(root, origin->entry.path);
-        bool match = fd >= 0 && !cc_same_object(fd, target) && !cc_same_object(root, book->root) &&
+        int fd = current_source(s, root) ? cc_open_input(root, origin->entry.path) : -1;
+        struct stat before, after;
+        bool match = fd >= 0 && !fstat(fd, &before) && !cc_same_object(fd, target) &&
+                     !cc_same_object(root, book->root) &&
                      !cc_lookup(s->catalog, origin->entry.path, &live, NULL) && live.verified &&
                      live.kind == CC_FILE && !cc_key_cmp(&live.key, &origin->entry.key) &&
-                     !cc_verify_path(root, live.path, &live, false, NULL) &&
-                     cc_bound(root, s->binding);
+                     !cc_verify_fd(fd, &live, NULL);
+        int check = match ? cc_open_input(root, live.path) : -1;
+        match = check >= 0 && !fstat(check, &after) && cc_unchanged(&before, &after) &&
+                current_source(s, root);
+        if (check >= 0)
+            close(check);
         cc_entry_clear(&live);
         if (fd >= 0) {
             close(fd);
@@ -225,13 +284,15 @@ static bool staged_object(struct cc_book *book, const char *name, int expected)
 
 static int restore_stage(struct cc_book *book, struct cc_parent *parent, const char *path,
                          const char *stage, const struct cc_entry *entry, bool confirm,
-                         struct cc_error *err)
+                         struct management_review *review, struct cc_error *err)
 {
     struct stat before, after, collision;
     int fd = cc_open_read(book->control, stage);
     if (fd < 0)
         return cc_fail(err, "Cannot open the staged file .ccurate/%s", stage);
     int rc = -1;
+    if (check_review(book, review, fd, book->control, parent->fd, err))
+        goto done;
     if (fstat(fd, &before) || !S_ISREG(before.st_mode) || before.st_nlink != 1 ||
         cc_verify_path(book->control, stage, entry, true, err) ||
         fstat(fd, &after) || !cc_unchanged(&before, &after) ||
@@ -263,9 +324,10 @@ done:
     return rc;
 }
 
-static int manage_file(struct cc_project *p, struct cc_book *book, const char *path, bool confirm,
-                       bool recover, bool *detached, struct cc_error *err)
+static int manage_file(struct cc_project *p, struct cc_book *book, struct management_review *review,
+                       bool confirm, bool recover, bool *detached, struct cc_error *err)
 {
+    const char *path = review->from;
     const struct cc_operation *op = NULL;
     for (size_t i = 0; i < book->count; ++i) {
         if (!strcmp(book->ops[i].item.dest, path)) {
@@ -293,16 +355,18 @@ static int manage_file(struct cc_project *p, struct cc_book *book, const char *p
     snprintf(stage, sizeof(stage), "recover-%s-%" PRIu64, book->uuid, op->serial);
     const struct cc_entry *entry = &op->item.origins->entry;
     if (recover) {
-        int rc = restore_stage(book, &parent, path, stage, entry, confirm, err);
+        int rc = restore_stage(book, &parent, path, stage, entry, confirm, review, err);
         close(parent.fd);
         return rc;
     }
     int fd = cc_open_read(parent.fd, parent.leaf);
     int rc = -1;
     struct stat before, after;
+    if (fd >= 0 && check_review(book, review, fd, parent.fd, book->control, err))
+        goto done;
     if (fd < 0 || fstat(fd, &before) || !S_ISREG(before.st_mode) || before.st_nlink != 1 ||
-        cc_verify_path(book->root, path, entry, true, err)) {
-        cc_fail(err, "Archive file missing, linked, changed or unverifiable");
+        flock(fd, LOCK_SH | LOCK_NB) || cc_verify_path(book->root, path, entry, true, err)) {
+        cc_fail(err, "Archive file missing, busy, linked, changed or unverifiable");
         goto done;
     }
     if (source_check(p, book, op, fd, err) || cc_book_check(book, err)) {
@@ -312,8 +376,9 @@ static int manage_file(struct cc_project *p, struct cc_book *book, const char *p
         rc = 0;
         goto done;
     }
-    if (cc_cancelled || fstat(fd, &after) || !cc_unchanged(&before, &after) ||
-        !cc_under_parent(book->root, path, parent.fd) ||
+    if (cc_cancelled || !cc_under_parent(book->root, path, parent.fd) ||
+        fstatat(parent.fd, parent.leaf, &after, AT_SYMLINK_NOFOLLOW) ||
+        !cc_unchanged(&before, &after) ||
         cc_move_new(parent.fd, parent.leaf, book->control, stage)) {
         cc_fail(err, "Cannot stage removal without overwriting an existing path");
         goto done;
@@ -379,29 +444,24 @@ int cc_manage_archive(struct cc_project *p, const char *target, int n, char **ar
     bool detached = false;
     const char *operation = move || accept ? "map" : pair ? "relocate" :
                             recover || check_recovery ? "recover" : "remove";
-    char token[65];
+    bool confirmed = accept || drop || transfer || (recover && n == 3);
+    struct management_review review = {.project = p, .from = from, .to = to,
+                                       .operation = operation,
+                                       .expected = confirmed ? args[n - 1] : NULL};
     size_t matches = 0;
-    rc = token_for(p, &book, from, to, operation, token, err);
-    if (!rc && (accept || drop || transfer || (recover && n == 3)) &&
-        strcmp(token, args[n - 1])) {
-        rc = cc_fail(err, "Review expired. Check this archive and selection again");
-    }
-    if (!rc && (move || accept)) {
-        rc = verify_move(&book, from, to, &matches, err);
-        if (!rc && accept) {
-            rc = cc_publish_event(&book, err);
-        }
-    } else if (!rc && pair) {
-        rc = relocate(&book, from, to, transfer, &matches, err);
-    } else if (!rc) {
-        rc = manage_file(p, &book, from, drop || recover, recover || check_recovery,
+    if (move || accept) {
+        rc = remap(&book, &review, accept, &matches, err);
+    } else if (pair) {
+        rc = relocate(&book, &review, transfer, &matches, err);
+    } else {
+        rc = manage_file(p, &book, &review, drop || recover, recover || check_recovery,
                          &detached, err);
         matches = 1;
     }
     if (!rc && (move || remove_file || check_transfer || check_recovery)) {
         rc = cc_book_check(&book, err);
         if (!rc) {
-            fprintf(cc_output(), "review\t%s\t%zu\t%s\n", token, matches, book.uuid);
+            fprintf(cc_output(), "review\t%s\t%zu\t%s\n", review.token, matches, book.uuid);
             if (links) {
                 if (check_recovery)
                     fprintf(cc_output(), "recovery\t%s\n", detached ? "untracked" : "recorded");

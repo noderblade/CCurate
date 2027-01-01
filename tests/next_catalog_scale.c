@@ -95,6 +95,31 @@ static int test_tied_fences(struct cc_error *err)
             goto done;
         }
     }
+    if (!catalog->fences || catalog->names) {
+        cc_fail(err, "Digest lookups loaded unrelated name routes");
+        goto done;
+    }
+    cc_catalog_close(catalog);
+    catalog = NULL;
+    if (cc_catalog_browse("ties", &catalog, err))
+        goto done;
+    for (unsigned i = 0; i < rows; ++i) {
+        char name[64];
+        struct cc_entry e = {0}, actual = {0};
+        if (fill(i, &e, name) || cc_lookup(catalog, name, &actual, err))
+            goto done;
+        bool match = !strcmp(actual.path, name) &&
+                     !memcmp(actual.key.sha512, e.key.sha512, sizeof(e.key.sha512));
+        cc_entry_clear(&actual);
+        if (!match) {
+            cc_fail(err, "Name lookup did not preserve the full digest");
+            goto done;
+        }
+    }
+    if (!catalog->names || catalog->fences) {
+        cc_fail(err, "Name lookups loaded unrelated digest routes");
+        goto done;
+    }
     rc = 0;
 done:
     cc_catalog_close(catalog);

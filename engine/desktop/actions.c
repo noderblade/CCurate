@@ -208,6 +208,10 @@ static void run_action(GtkListBox *box, GtkListBoxRow *line, gpointer data)
             return;
         }
     }
+    if (p && !strcmp(name, "history")) {
+        cc_archive_history(p);
+        return;
+    }
     if (op->page != view_count) {
         open_page(op, d, op->need == source_view ? p->id : NULL);
         return;
@@ -218,7 +222,10 @@ static void run_action(GtkListBox *box, GtkListBoxRow *line, gpointer data)
                               : !strcmp(name, "themes") ? "palette"
                                                         : "font");
     } else if (!strcmp(name, "help") || !strcmp(name, "legend")) {
-        g_signal_emit_by_name(d->help_button, "clicked");
+        if (!strcmp(name, "legend") && p && p->table && (p->type == files || p->type == search))
+            gtk_menu_button_popup(g_object_get_data(G_OBJECT(p->actions), "legend-button"));
+        else
+            g_signal_emit_by_name(d->help_button, "clicked");
     } else if (!strcmp(name, "explorer")) {
         cc_toggle_explorer(d);
     } else if (!strcmp(name, "layout") || !strcmp(name, "sort")) {

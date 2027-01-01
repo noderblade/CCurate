@@ -75,6 +75,7 @@ struct desk {
     GtkWidget *window, *body, *status, *project_title, *activity, *tree;
     int n_groups, maximized;
     struct split_step branches[max_groups];
+    gulong switch_handler[max_groups];
     GtkWidget *books[max_groups], *panes[max_groups], *workspace, *home;
     GtkWidget *docks[max_groups], *floating[max_groups];
     guint monitor_restore[max_groups];
@@ -194,6 +195,7 @@ GtkWidget *put(GtkWidget *parent, GtkWidget *widget, const char *style);
 GtkWidget *caption(GtkWidget *parent, const char *style, const char *fmt, ...) G_GNUC_PRINTF(3, 4);
 GtkWidget *action(GtkWidget *parent, const char *title, const char *style, GCallback fn,
                   gpointer context);
+void cc_control_name(GtkWidget *control, const char *name);
 GtkWidget *input(GtkWidget *parent, const char *placeholder, const char *value);
 GtkWidget *stretch(GtkWidget *widget);
 GtkWidget *scroll(GtkWidget *parent, GtkWidget *content);

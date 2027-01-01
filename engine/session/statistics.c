@@ -1,6 +1,7 @@
 /* Scope statistics. Count requested paths independently of content. Only a
  * successful full-key join can make a group shared or covered by the plan. */
 #include "ccurate/statistics.h"
+#include "directory.h"
 #include "internal.h"
 #include "search.h"
 
@@ -287,7 +288,8 @@ static int directory(struct coverage *c, size_t id, const char *dir, const char 
             break;
         }
         const char *base = strrchr(e.path, '/');
-        if (depth == 1 && *filter && !strstr(base ? base + 1 : e.path, filter)) {
+        if ((c->eligible && cc_masked(e.row)) ||
+            (depth == 1 && *filter && !strstr(base ? base + 1 : e.path, filter))) {
             cc_entry_clear(&e);
             continue;
         }
@@ -672,6 +674,8 @@ static int measure(struct coverage *c, const char *subject, int n, char **args)
         }
         c->scope[id] = true;
         c->eligible = n == 4 && !strcmp(args[3], "eligible");
+        if (c->eligible && cc_check_directory_mask(c->p, id, c->err))
+            return -1;
         return directory(c, id, n == 4 ? args[1] : "", n == 4 ? args[2] : "");
     }
     return cc_fail(c->err, "Choose an available statistics subject");

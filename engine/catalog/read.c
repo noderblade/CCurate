@@ -196,16 +196,6 @@ static int compare_name(const char *name, const char *target, size_t len)
     return cmp ? cmp : (n > len) - (n < len);
 }
 
-/* A one-page view usually probes one path on one volume and a digest
- * on each volume. Keep the ordinary dense tables for repeated lookups.
- * Every page still passes the publication, index and checksum checks. */
-static int prepare_lookup(struct cc_catalog *c, struct cc_error *err)
-{
-    if (!c->names && ++c->probes >= 64)
-        return cc_load_routes(c, err);
-    return 0;
-}
-
 /* Only compare frame starts strictly inside this sibling range. The
  * preceding frame may start in a different directory. For tied prefixes,
  * fetch the actual boundary name before discarding either half. */
@@ -215,7 +205,7 @@ static int name_frame(struct cc_catalog *c, const char *path, size_t len, uint32
     if (*lo == *hi) {
         return 0;
     }
-    if (prepare_lookup(c, err))
+    if (!c->names && ++c->name_probes >= 64 && cc_load_names(c, err))
         return -1;
     uint8_t prefix[CC_PREFIX];
     cc_prefix(prefix, path, len);
@@ -434,7 +424,7 @@ int cc_find(struct cc_catalog *c, const struct cc_key *key, struct cc_group *out
     uint64_t pages = c->disk.section[CC_FENCE].count;
     uint64_t lo = 0, hi = pages;
     memset(out, 0, sizeof(*out));
-    if (prepare_lookup(c, err))
+    if (!c->fences && ++c->digest_probes >= 64 && cc_load_fences(c, err))
         return -1;
     while (lo < hi) {
         uint64_t mid = (lo + hi) / 2;
@@ -448,7 +438,14 @@ int cc_find(struct cc_catalog *c, const struct cc_key *key, struct cc_group *out
         }
     }
     uint64_t first = lo ? lo - 1 : 0;
-    hi = pages;
+    /* Only a prefix tie can extend the range beyond the preceding page. */
+    if (lo < pages) {
+        const uint8_t *boundary = fence(c, lo, err);
+        if (!boundary)
+            return -1;
+        if (!memcmp(boundary, key->sha512, 8))
+            hi = pages;
+    }
     while (lo < hi) {
         uint64_t mid = (lo + hi) / 2;
         const uint8_t *boundary = fence(c, mid, err);

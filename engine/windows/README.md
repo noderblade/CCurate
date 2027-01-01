@@ -81,7 +81,7 @@ For example, use the publication from <code>project-info</code> as BASE and the 
 .\out\ccurate-reader.exe new-draft C:\Plans\next.ccp "Trips" --from C:\Plans\trip.ccp BASE --move Photos/Family Family --catalog C:\Catalogs\photos.cci TOKEN
 ~~~
 
-Use <code>--remove DESTINATION</code> to omit a placement from the new version. A different project publication or catalog token prevents the edit. Review a replacement catalog in the main workspace first. Approved projects and projects with a bound archive remain read-only in this view.
+Use <code>--remove DESTINATION</code> to omit a placement from the new version. A different project publication or catalog token prevents the edit. Use the separate catalog change review for a different publication. Approved projects and projects with a bound archive remain read-only in this view.
 
 ### Undo, redo and project decisions
 
@@ -96,6 +96,39 @@ In the CLI, put <code>--undo COUNT</code> or <code>--redo COUNT</code> immediate
 ~~~
 
 Change the command to <code>new-draft</code> to save the reviewed choices. For a decision about a folder or file, choose a path present in the confirmed catalog.
+
+### Review a new catalog publication
+
+Continue a saved draft. Under **Source contributions** confirm each unchanged catalog. For the source that changed, open its new catalog and choose **Attach open catalog**. Select a new project filename and choose **Review catalog change**. The catalogs must have the expected source UUIDs and exactly one must carry a different publication. Review its label, paths, recorded source root, lost decisions and undo history, totals and up to 100 affected placements. Choose **Save new catalog link** only if these are the changes you want.
+
+The new project keeps the planned byte hashes and destinations. It clears that source's live binding and mount hints. Exclusions remove affected saved origins and invalid history. Existing approved metadata on unaffected placements stays frozen. This review cannot confirm the identity of a mounted drive. Check the source before binding a root in the main workspace.
+
+~~~powershell
+.\out\ccurate-reader.exe review-catalog-change C:\Plans\trip.ccp BASE C:\Plans\updated.ccp --catalog C:\Catalogs\photos-new.cci NEW_TOKEN
+.\out\ccurate-reader.exe change-draft-catalog C:\Plans\trip.ccp BASE C:\Plans\updated.ccp REVIEW --catalog C:\Catalogs\photos-new.cci NEW_TOKEN
+~~~
+
+### Review a changed file
+
+Continue the updated draft, confirm the saved publications, and choose a new project filename. Select the affected placement under **Virtual output** and choose **Review changed file**. Compare the old and new SHA-512, file size, metadata and effect on total planned bytes. **Replace in new draft** explicitly adopts the verified current content for this placement. The resulting draft can be undone and needs fresh approval. The operation is blocked if another approved donor still supplies the original, the new content already has a placement, or the chosen path is unavailable, unverified, rejected or missing required metadata.
+
+~~~powershell
+.\out\ccurate-reader.exe review-replacement C:\Plans\updated.ccp BASE C:\Plans\changed.ccp Photos/river.jpg --catalog C:\Catalogs\photos-new.cci NEW_TOKEN
+.\out\ccurate-reader.exe replace-draft C:\Plans\updated.ccp BASE C:\Plans\changed.ccp Photos/river.jpg REVIEW --catalog C:\Catalogs\photos-new.cci NEW_TOKEN
+~~~
+
+For each review, use BASE from that draft's **project-info** and REVIEW from the corresponding review command. Repeat <code>--catalog</code> for every source, including unchanged ones. The old draft, source files and existing catalogs remain untouched. Replace a placement in a bound archive only through the main workspace, which also checks its execution history.
+
+### Choose a metadata source
+
+Continue the saved draft and confirm its original catalogs. Open a nonempty file under **Virtual output** and choose **Compare metadata origins**. The paged view compares verified occurrences of the same bytes across the confirmed catalogs. It identifies the saved choice, rejected paths and entries missing required attributes. **Use this metadata** queues a preference for the new version. Review the draft, then save it to an unused filename. The output path and planned size stay the same. Approval is separate.
+
+~~~powershell
+.\out\ccurate-reader.exe draft-origins C:\Plans\trip.ccp BASE Photos/river.jpg 0 100 --catalog C:\Catalogs\photos.cci TOKEN
+.\out\ccurate-reader.exe preview-draft C:\Plans\choice.ccp "Trips" --from C:\Plans\trip.ccp BASE --prefer Photos/river.jpg UUID Family/river.jpg --catalog C:\Catalogs\photos.cci TOKEN
+~~~
+
+Use the source UUID and exact reader path from an eligible row. Repeat <code>--prefer</code> for other placements as needed. The saved batch can be undone as one action.
 
 ### Approve a saved draft
 
@@ -144,6 +177,23 @@ Supply a separate local drive path under **Optional live check**. Choose **Check
 ~~~
 
 The active ledger under the selected folder must match the open index exactly. The reader opens current destinations one component at a time under that folder. It rejects reparse points, alternate streams, additional hard links, short aliases, changed files and names the volume cannot represent. A successful result covers the byte count and SHA-512 of each selected file at read time. It does not certify metadata, untracked files or migration completeness. See [Archive](../../docs/nextgen/Archive.md) for the full check scope.
+
+### Reconcile the saved plan with an archive
+
+Open the ledger, select the approved project bound to that archive and choose **Compare saved plan**. The report checks current ledger names against the project's paths and compares the complete saved approval, including all recorded origins, metadata and eligibility. It does not open source catalogs or source drives. A different archive identity, a draft or an unbound project prevents the comparison.
+
+A matching completion record describes what was recorded. To examine live bytes, choose the local root and select **Recheck plan bytes**. This read-only check requires an exact copy of the active ledger and a stable directory listing. It verifies the primary content of each matching completed file and checks directory presence. Original sources, live permissions and other live metadata are outside this check. Use the full audit in the main workspace to verify metadata.
+
+~~~powershell
+.\out\ccurate-reader.exe archive-reconcile offline.ccr approved.ccp
+.\out\ccurate-reader.exe --publication LEDGER_TOKEN archive-reconcile offline.ccr approved.ccp --project-publication PROJECT_TOKEN --live E:\Archive --all 0 100
+~~~
+
+The default view lists only issues. Choose **All placements** or add <code>--all</code> to include matching records. Each page or filter change repeats the requested check. A successful command means that the comparison ran. Inspect the result, issue count and evidence type before drawing conclusions about the destination.
+
+- **recorded** counts matching completion records without live evidence. **matched** counts freshly checked file contents. **directory** counts observed directories. **complete_records** also includes completed records whose live files failed verification.
+- **pending** counts paths without a completion record. **different** identifies a different saved approval at that location. **missing**, **changed** and **unreadable** distinguish a missing live entry, differing bytes or type, and evidence that could not be obtained.
+- **extra_record** counts ledger entries outside the approved plan. A move can leave one pending name and one extra record. Inspect the original executed path and mapping history. **untracked** counts additional live entries outside both the plan and the ledger. Ordinary implicit parent directories and the internal control folder are excluded.
 
 ## Build
 
@@ -202,7 +252,7 @@ The examples use a catalog called `archive.cci`, a catalog-relative path and, fo
 
 Rows contain tab-separated kind, catalog path, size, content verification flag, SHA-512, octal mode, UID, GID and modification time. Non-ASCII bytes, controls and percent signs are escaped as `%HH`. Copy the printed path into a query to address arbitrary Linux names. UTF-8 input works directly. Escape a literal percent sign as `%25`. Catalog separators are forward slashes.
 
-Offline queries never treat a stored root, name or symlink as a local filesystem instruction. The Windows adapter opens explicit inputs read-only, rejects final reparse points and alternate streams, and denies simultaneous writers during a read. Errors and mismatches return a nonzero exit status. Check it before relying on output, especially when streaming results.
+Offline queries never treat a stored root, name or symlink as a local filesystem instruction. The Windows adapter opens explicit inputs read-only, rejects final reparse points and alternate streams, and denies simultaneous writers during a read. Errors and failed verification commands return a nonzero exit status. Check it before relying on streamed output. A completed reconciliation report lists its discrepancies under **issues**.
 
 ## Interoperability test
 

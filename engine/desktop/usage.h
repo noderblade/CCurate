@@ -3,6 +3,8 @@
 #include "ui.h"
 
 enum { ORDER_MASK = 7, REVERSE_ORDER = 8, ELIGIBLE = 16 };
+void cc_copy_filter(struct page *dst, const struct page *src);
+void cc_filtered_report(struct desk *d, const char *path, const char **argv, GBytes *mask);
 double cc_usage_scroll(struct page *p);
 void cc_usage_reveal(struct page *p);
 void cc_usage_reveal_at(struct page *p, const char *id, const char *selection);

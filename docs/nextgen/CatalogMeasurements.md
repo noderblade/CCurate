@@ -274,6 +274,46 @@ A second process checked each last page at offset 16,999,990 and all ten supplie
 
 The instrumented GTK baseline on the same catalogs first painted the active folder after 5.285, 2.639 and 6.052 seconds. All three visible groups painted after 5.285, 3.877 and 6.052 seconds. The third process aborted on exit after the final split. These observations preceded the shutdown and paged routing changes. Only the independent CLI comparison and navigation assertions completed successfully in that run.
 
+### Second run after the desktop shutdown change
+
+A new set of ten 17-million-entry catalogs occupied 15,656,652,800 bytes. Seven used the workspace filesystem and three used temporary memory-backed filesystems. This Linux run used the implementation published in [ca921bc](https://github.com/noderblade/CCurate/commit/ca921bc6e3a3cae503f0e65c43d7b1ca0aa7c77d). It preceded the independent name and digest table promotion change. No physical input disk or equivalent multi-terabyte transfer was involved. Cache state was uncontrolled.
+
+Opening ten full routing tables took 0.813 s. Each mode ran 1,000 deterministic requests across the set. All successful probes checked the expected record and all misses had to be absent.
+
+| Request | Samples | Median | p95 | p99 |
+| --- | ---: | ---: | ---: | ---: |
+| SHA-512 hit | 800 | 4.147 ms | 12.556 ms | 31.537 ms |
+| SHA-512 miss | 200 | 1.869 ms | 8.176 ms | 10.998 ms |
+| Path hit | 800 | 0.493 ms | 0.764 ms | 1.036 ms |
+| Path miss | 200 | 0.941 ms | 2.647 ms | 8.730 ms |
+
+The one-placement plan and complete comparison took 105.03 s together. The independent expectations matched all 45 pairs, 93,500,000 distinct payloads and 85,000,000 exclusive payloads. Opening the last ten rows in each source through fresh CLI processes took 0.038–0.171 s. Listing all ten known locations took 0.010–0.027 s per command. The project occupied 3,658 bytes before layout storage and 7,134 bytes after it.
+
+Each process restored 25 tabs on an isolated X11 display with software rendering. The first active folder, first painted table and all visible groups were timed separately. The test switched sources, opened a deferred chart, reordered tabs and split a view. It required approval to survive and compared the full plan and comparison again after the last process exited. All five processes exited successfully. The final plan and comparison matched the initial outputs byte for byte.
+
+| Restart | Active folder ready | Folder painted | All visible groups painted |
+| ---: | ---: | ---: | ---: |
+| 1 | 3.890 s | 4.161 s | 4.176 s |
+| 2 | 3.891 s | 3.952 s | 3.963 s |
+| 3 | 3.357 s | 3.525 s | 3.531 s |
+| 4 | 4.491 s | 4.573 s | 4.587 s |
+| 5 | 5.903 s | 6.083 s | 6.090 s |
+
+The median first painted folder took 4.161 s. All five exceeded the three-second engineering target. This checks a specific shutdown sequence under shared load. It cannot establish the absence of other races.
+
+### Independent name and digest routing
+
+A follow-up ran ten new CLI processes per pass on the same catalogs. For each volume, it requested 100 rows, alternating first and last pages by volume. Every filename and every path and source multiplicity had to match. The original implementation loaded all names as a side effect of repeated digest lookups. The revised implementation promotes each table on its own after 64 lookups. Both use the same CCC2 data.
+
+| Pass | Routing | Median command elapsed | Largest child RSS |
+| ---: | --- | ---: | ---: |
+| 1 | Combined | 1,423.45 ms | 48,556 KiB |
+| 2 | Independent | 574.70 ms | 27,816 KiB |
+| 3 | Independent | 378.15 ms | 27,816 KiB |
+| 4 | Combined | 636.50 ms | 48,552 KiB |
+
+Peak child RSS decreased by about 43%. The paired order reduces the effect of progressive cache warming. These elapsed times still include concurrent compilation, process startup, project validation and result formatting. They cannot be treated as isolated warm lookup timings or GUI latency.
+
 ### Repeating the independent run
 
 Use an isolated display and enough working space for ten catalogs plus transient build files. The temporary folders must support the atomic publication operations. Use one scratch directory or ten parent directories in CC_WORKSPACE_DIRS, separated by the platform path separator. A lower worker count reduces overlapping scratch allocations.

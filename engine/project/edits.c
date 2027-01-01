@@ -251,3 +251,172 @@ int cc_plan_swap(struct cc_project *p, bool redo, struct cc_error *err)
     size_t i = redo ? history->cursor++ : --history->cursor;
     return cc_apply_delta(p, &history->edits[i], err);
 }
+
+struct preference {
+    size_t index;
+    uint32_t source;
+    const char *path;
+};
+
+static int preference_order(const void *x, const void *y)
+{
+    const struct preference *a = x, *b = y;
+    return a->index < b->index ? -1 : a->index > b->index;
+}
+
+static int prefer(struct cc_project *p, size_t n, struct preference *rows, struct cc_error *err)
+{
+    qsort(rows, n, sizeof(*rows), preference_order);
+    struct cc_delta *d = cc_remember_edit(p, CC_EDIT_ORIGIN, n, n, err);
+    if (!d) {
+        return -1;
+    }
+    d->saved = calloc(n, sizeof(*d->saved));
+    if (!d->saved) {
+        return cc_fail(err, "Cannot allocate preferred originals");
+    }
+    d->n_spans = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (i && rows[i - 1].index == rows[i].index) {
+            return cc_fail(err, "Choose one original per destination");
+        }
+        if (!i || rows[i - 1].index + 1 != rows[i].index) {
+            d->spans[d->n_spans++].first = rows[i].index;
+        }
+        d->spans[d->n_spans - 1].length++;
+        d->saved[i].source = rows[i].source;
+        d->saved[i].path = strdup(rows[i].path);
+        if (!d->saved[i].path) {
+            return cc_fail(err, "Cannot allocate preferred original");
+        }
+    }
+    return cc_apply_delta(p, d, err);
+}
+
+int cc_prefer_many(struct cc_project *p, size_t n, char **args, struct cc_error *err)
+{
+    if (p->image || !n || n > p->n || n > SIZE_MAX / 3) {
+        return cc_fail(err, "Choose a planned file and a valid origin");
+    }
+    struct preference *rows = calloc(n, sizeof(*rows));
+    if (!rows) {
+        return cc_fail(err, "Cannot allocate origin choices");
+    }
+    for (size_t i = 0; i < n; ++i) {
+        const struct cc_selection *a = cc_destination(p, args[3 * i]);
+        int source = cc_source_id(p, args[3 * i + 1]);
+        const char *path = args[3 * i + 2];
+        if (!a || source < 0 || !cc_valid_path(path)) {
+            free(rows);
+            return cc_fail(err, "Choose a planned file and a valid origin");
+        }
+        rows[i] = (struct preference){a - p->items, source, path};
+    }
+    int rc = prefer(p, n, rows, err);
+    free(rows);
+    return rc;
+}
+
+int cc_prefer(struct cc_project *p, const char *dest, const char *uuid, const char *path,
+              struct cc_error *err)
+{
+    char *args[] = {(char *)dest, (char *)uuid, (char *)path};
+    return cc_prefer_many(p, 1, args, err);
+}
+
+/* A catalog correction never substitutes the new key for an approval.
+ * The proposal is bound to this destination and catalog snapshot. */
+static int current_file(struct cc_project *p, const struct cc_selection *a, struct cc_entry *e,
+                        struct cc_replacement *review, const char *token, struct cc_error *err)
+{
+    if (cc_lookup(p->sources[a->source].catalog, a->path, e, err) ||
+        e->kind != CC_FILE || !e->verified || e->meta_flags & CC_META_PARTIAL ||
+        cc_rejected(p, a->source, a->path)) {
+        return cc_fail(err, "The current file is unavailable, excluded or missing required facts");
+    }
+    if (!cc_key_cmp(&a->key, &e->key)) {
+        return cc_fail(err, "The selected file still has the planned content");
+    }
+    if (a->n_facts) {
+        int available = cc_any_donor(p, a, NULL, err);
+        if (available < 0) {
+            return -1;
+        }
+        if (available) {
+            return cc_fail(err, "An approved equivalent can still supply the original bytes");
+        }
+    }
+    cc_hex(e->key.sha512, sizeof(e->key.sha512), review->hash);
+    char *text = NULL;
+    int length = asprintf(&text, "replacement1\n%s\n%s\n%s", p->snapshot, review->hash, a->dest);
+    uint8_t digest[32];
+    if (length < 0) {
+        return cc_fail(err, "Cannot allocate a replacement review");
+    }
+    int rc = cc_sha256(text, (size_t)length, digest);
+    free(text);
+    if (rc) {
+        return cc_fail(err, "Cannot bind the replacement review");
+    }
+    cc_hex(digest, 32, review->token);
+    if (token && strcmp(review->token, token)) {
+        return cc_fail(err, "The file or project changed. Review the current file again");
+    }
+    review->old_size = a->key.size;
+    review->new_size = e->key.size;
+    review->before = p->planned_bytes;
+    review->mode = e->mode;
+    review->mtime = e->mtime_ns;
+    review->attrs = e->metadata_size;
+    if (e->key.size && cc_covered(p, e, a->source)) {
+        review->duplicate = p->items[p->index[cc_slot_for(p, &e->key)] - 1].dest;
+    }
+    uint64_t base = p->planned_bytes - a->key.size;
+    if (UINT64_MAX - base < (review->duplicate ? 0 : e->key.size)) {
+        return cc_fail(err, "New plan size overflows");
+    }
+    review->after = base + (review->duplicate ? 0 : e->key.size);
+    if (!token) {
+        return 0;
+    }
+    if (review->duplicate) {
+        return cc_fail(err, "Already represented in the plan. Review removal of the outdated path");
+    }
+    struct cc_delta *d = cc_remember_edit(p, CC_EDIT_REPLACE, 1, 1, err);
+    if (!d) {
+        return -1;
+    }
+    d->spans[0] = (struct cc_span){a - p->items, 1};
+    d->saved = calloc(1, sizeof(*d->saved));
+    if (!d->saved) {
+        return cc_fail(err, "Cannot allocate a replacement");
+    }
+    *d->saved = (struct cc_selection){.source = a->source, .path = strdup(a->path),
+                                     .dest = strdup(a->dest), .kind = CC_FILE, .key = e->key};
+    if (!d->saved->dest || !d->saved->path) {
+        return cc_fail(err, "Cannot retain replacement paths");
+    }
+    return cc_apply_delta(p, d, err);
+}
+
+int cc_checked_replacement(struct cc_project *p, const char *dest, const char *target,
+                           const char *token, struct cc_replacement *review,
+                           int (*unrecorded)(const char *, const char *, const char *, struct cc_error *),
+                           struct cc_error *err)
+{
+    const struct cc_selection *a = cc_destination(p, dest);
+    if (p->image || !a || a->kind != CC_FILE || a->source >= p->count || p->missing) {
+        return cc_fail(err, "Choose an affected file with all catalogs available");
+    }
+    if (*p->archive) {
+        if (!unrecorded)
+            return cc_fail(err, "The bound archive must be checked before replacing a placement");
+        if (unrecorded(target, p->archive, dest, err))
+            return -1;
+    }
+    struct cc_entry e = {0};
+    *review = (struct cc_replacement){0};
+    int rc = current_file(p, a, &e, review, token, err);
+    cc_entry_clear(&e);
+    return rc;
+}

@@ -70,8 +70,115 @@ static void check_waiting_controls(struct page *queue)
     g_assert_false(queue->desk->busy);
 }
 
+static void check_status_legend(struct page *source)
+{
+    GtkWidget *cell = find_widget(source->table, "Verified", FALSE);
+    g_assert_nonnull(cell);
+    g_assert_nonnull(strstr(gtk_widget_get_tooltip_text(cell), "SHA-512"));
+    g_autoptr(GListModel) controllers = gtk_widget_observe_controllers(cell);
+    for (guint i = 0; i < g_list_model_get_n_items(controllers); ++i) {
+        g_autoptr(GObject) item = g_list_model_get_item(controllers, i);
+        if (GTK_IS_GESTURE_CLICK(item))
+            g_signal_emit_by_name(item, "released", 1, 0., 0.);
+    }
+    GtkMenuButton *legend = g_object_get_data(G_OBJECT(source->actions), "legend-button");
+    GtkPopover *menu = gtk_menu_button_get_popover(legend);
+    g_assert_true(gtk_widget_get_visible(GTK_WIDGET(menu)));
+    g_assert_nonnull(find_widget(GTK_WIDGET(menu), "Not scanned", FALSE));
+    g_assert_nonnull(find_widget(GTK_WIDGET(menu), "*    Some original metadata", FALSE));
+    g_assert_nonnull(find_widget(GTK_WIDGET(menu), "≥    A lower bound", FALSE));
+    g_assert_nonnull(find_widget(GTK_WIDGET(menu), "Planned    Included", FALSE));
+    gtk_popover_popdown(menu);
+}
+
+static void check_folder_jump(struct page *source)
+{
+    GtkMenuButton *location = g_object_get_data(G_OBJECT(source->header), "location");
+    guint back = source->back->len;
+    GtkWidget *table = source->table;
+    gtk_menu_button_popup(location);
+    GtkPopover *menu = gtk_menu_button_get_popover(location);
+    GtkEditable *entry = g_object_get_data(G_OBJECT(menu), "folder-entry");
+    gtk_editable_set_text(entry, "../outside");
+    g_signal_emit_by_name(entry, "activate");
+    g_assert_null(source->directory_request);
+    g_assert_cmpstr(gtk_editable_get_text(entry), ==, "../outside");
+    gtk_editable_set_text(entry, "private-000");
+    g_signal_emit_by_name(entry, "activate");
+    while (source->directory_request)
+        pump("folder check");
+    g_assert_nonnull(find_widget(GTK_WIDGET(menu), "No such folder", FALSE));
+    g_assert_cmpstr(gtk_editable_get_text(entry), ==, "private-000");
+    g_assert_true(gtk_widget_get_visible(GTK_WIDGET(menu)));
+    gtk_editable_set_text(entry, "/");
+    g_signal_emit_by_name(entry, "activate");
+    g_assert_nonnull(source->directory_request);
+    gtk_editable_set_text(entry, "");
+    g_assert_null(source->directory_request);
+    g_signal_emit_by_name(entry, "activate");
+    gtk_popover_popdown(menu);
+    g_assert_null(source->directory_request);
+    g_assert_true(source->table == table);
+    g_assert_cmpuint(source->back->len, ==, back);
+    g_assert_cmpstr(source->path, ==, "");
+}
+
+static void check_archive_roundtrip(struct page *physical, const char *target_path)
+{
+    struct desk *d = physical->desk;
+    char **first = g_ptr_array_index(d->sources, 0);
+    struct page *source = cc_new_tab(d, files, first[uuid], main_group);
+    source->tab_pinned = TRUE;
+    render(source);
+    while (!source->table)
+        pump("opening source for original-name navigation");
+    check_status_legend(source);
+    check_folder_jump(source);
+    guint serial = source->serial;
+    cc_archive_history(source);
+    await_widget(physical, "private-000 → Sorted/result-000", FALSE);
+    cc_archive_history(physical);
+    g_assert_true(current(d, d->active) == source);
+    g_assert_cmpuint(source->serial, ==, serial);
+    gtk_editable_set_text(GTK_EDITABLE(physical->entry), "");
+    cc_archive_history(source);
+    g_assert_nonnull(find_widget(physical->content, "Open archive", TRUE));
+    gtk_editable_set_text(GTK_EDITABLE(physical->entry), target_path);
+    click(physical, "Browse original names");
+    await_widget(physical, "private-000 → Sorted/result-000", FALSE);
+    click(physical, "Return to Files");
+    g_assert_true(current(d, d->active) == source);
+    source->tab_pinned = FALSE;
+    close_tab(NULL, source);
+    struct page *info = cc_new_tab(d, file_details, NULL, main_group);
+    info->pinned = TRUE;
+    replace(&info->path, first[uuid]);
+    replace(&info->selection, "private-000");
+    render(info);
+    await_widget(info, "Indexed original    Primary    /    private-000", FALSE);
+    await_widget(info, "Planned output    /Sorted/result-000", FALSE);
+    await_widget(info, "Chosen original    Primary", FALSE);
+    gtk_expander_set_expanded(g_object_get_data(G_OBJECT(info->header), "copy-evidence"), TRUE);
+    GtkWidget *proof = g_object_get_data(G_OBJECT(info->header), "archive-proof");
+    GtkEditable *entry = g_object_get_data(G_OBJECT(proof), "target");
+    gtk_editable_set_text(entry, target_path);
+    click(info, "Read archive history");
+    await_widget(info, "Recorded history only. Archive copy unchecked.", FALSE);
+    await_widget(info, "Actual byte supplier    Primary", FALSE);
+    click(info, "Check archive copy");
+    click(info, "Cancel archive check");
+    g_assert_null(find_widget(proof, "Verified archive copy", FALSE));
+    click(info, "Check archive copy");
+    await_widget(info, "Verified archive copy", FALSE);
+    gtk_editable_set_text(entry, "/a/different/target");
+    g_assert_null(find_widget(proof, "Verified archive copy", FALSE));
+    close_tab(NULL, info);
+    g_assert_true(show(d, archive, NULL, main_group) == physical);
+}
+
 static void check_live_comparison(struct page *physical, const char *target_path)
 {
+    check_archive_roundtrip(physical, target_path);
     g_autofree char *item = g_build_filename(target_path, "Sorted", "result-000", NULL);
     g_autofree char *aside = g_strconcat(item, ".aside", NULL);
     g_assert_cmpint(rename(item, aside), ==, 0);
@@ -81,11 +188,12 @@ static void check_live_comparison(struct page *physical, const char *target_path
     await_widget(physical, "Source content verified in archive", FALSE);
     await_widget(physical, "Archive    Sorted/result-000", FALSE);
     g_assert_cmpint(rename(aside, item), ==, 0);
-    /* Navigation preserves the observation and cannot silently rehash. */
-    click(physical, "Next");
+    /* Original names and differences both have a second page. Navigation
+     * must preserve the observation without a second live verification. */
+    click(physical, "Next differences");
     g_assert_false(physical->desk->busy);
     await_widget(physical, "DIFFERENCES    /    PAGE 2", FALSE);
-    click(physical, "Previous");
+    click(physical, "Previous differences");
     g_assert_false(physical->desk->busy);
     await_widget(physical, "Archive    Sorted/result-000", FALSE);
 }

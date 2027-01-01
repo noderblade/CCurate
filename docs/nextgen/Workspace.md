@@ -64,9 +64,24 @@ At high magnification use the scrollbars on the top and status bars, folder tool
 
 ## Review one file at a time
 
-Enable **Selection → Advance after adding** in a Files tab. A successful single addition selects the next row in this folder, including across page boundaries. The eligible-only filter removes the added item before selecting its successor. A collision, unchanged plan or marked batch leaves the cursor in place.
+Enable **Selection → Advance after adding** in a Files tab. A successful single addition selects the next row in this folder, including across page boundaries. The Unsecured only filter keeps newly planned rows visible. A collision, unchanged plan or marked batch leaves the cursor in place.
 
-Use **Undo** in Virtual output immediately after adding to return the same live Files tab to the previous folder, filter and selected path. The advance setting and eligible-only filter are saved per view. This shortcut to the last review position lasts for the current session.
+Use **Undo** in Virtual output immediately after adding to return the same live Files tab to the previous folder, filter and selected path. The advance setting and Unsecured only filter are saved per view. This shortcut to the last review position lasts for the current session.
+
+## Show unsecured originals
+
+In **Files**, press **Ctrl+F** or choose **Selection → Unsecured only**. Rejected paths and their descendants disappear. The view keeps regular files, unresolved rows and empty directories, along with folders needed to reach them. Planning an output does not secure an original.
+
+To check actual copies, open **Selection**, choose the bound archive root and press **Verify destination before filtering**. The tab reads matching outputs again on each page. The source disks can stay offline. A file or empty folder disappears only when the archive records a completed placement for its current original and the destination passes the metadata and content checks. An unavailable archive, a changed record or an unsuccessful check leaves the affected entries visible. The check applies at page load. Refresh to check again. Choose **Stop checking destination** to keep the filter without reading the archive. Closing the tab ends live checks.
+
+**Mark all matching results** and the selection's **Report** use the filtered rows. A whole selection requires another review when destination evidence changes. Folder Statistics, Disk Usage and chart exports follow the same point-in-time selection. They show **Unsecured at Files check** and leave project totals alone. Pin a view to keep that selection when Files is refreshed. Switching to all entries or navigating above the checked folder removes the destination filter. A changed project or catalog requires a fresh check. Saved layouts retain the rejection filter only. Live check results stay in memory and never authorize a copy.
+
+```sh
+ccurate directory PROJECT UUID DIRECTORY name "" 0 100 --unsecured
+ccurate directory PROJECT UUID DIRECTORY name "" 0 100 --unsecured TARGET
+```
+
+The optional target must be the physical archive root. The page header includes the check state, verified original count, uncertain original count and a token for rechecking the same scope. The older `--eligible` option lists candidates outside the plan without consulting a destination.
 
 ## Keep an output or chart visible
 
@@ -91,9 +106,13 @@ The one-step undo is local to this open workspace. A project status reload, swit
 
 ## Navigate large projects
 
+In Files, press **Ctrl+G** or choose **Path**, enter a folder relative to the source root and press **Enter**. An empty field returns to the root. The catalog lookup works offline. A file name or unknown folder stays editable and leaves the current page and history intact. Change the text or press **Esc** to cancel the lookup.
+
 Reopening a saved workspace restores the state of inactive Files, Overview, Disk Usage and Compare tabs without issuing their initial folder and chart queries. Selecting one starts its query against the current catalog publications. A new combined chart opens at one level in projects with at least one million files. Open a source or increase the depth to rank the folders below it. A saved depth wins over this initial setting.
 
 ## Inspect copies without losing the selection
+
+In Files or Find, hover over a **Status** cell to explain the row. Click it, choose **Legend** or run the **legend** command to see all status symbols and their meanings. The same key appears in **F1** help. A verified file has a recorded read in the catalog. Check the archive separately to confirm the copy.
 
 The **Sources** column in Files and Find shows the count and up to three Explorer labels. Hover over the count for the first twelve source names and connection states. Details lists the remaining paths in pages. The labels follow the current project order and carry no identity outside it.
 
@@ -101,14 +120,19 @@ In **Files** and **Find**, hover over a repeated file name to see a sample of up
 
 Choose a file for the full, paginated list of known locations. Select a path there to pin its indexed metadata. In a split workspace, pins stay on their selected originals and an unpinned Preview follows the current selection. Press **F3** on a file to explicitly bring up a following view. For an eligible original outside the plan, edit the suggested output name before choosing **Add this original to plan**.
 
+In Preview and Details, **Open original** or **Ctrl+Enter** hands the live file to its default application, which may edit it. Hover over the button to see the absolute path before opening it. For an offline source, use **Locate source** to review the mount first.
+
+Preview and Details distinguish the indexed original, its planned output, the chosen original for metadata and an eligible potential byte supplier. Expand **Archive copy**. **Read archive history** shows the recorded output and actual supplier, including when a different original provided the bytes. This check also works with a detached ledger. **Check archive copy** reads the connected output and verifies the digest, length and recorded metadata. When the project is bound, the archive UUID must match before reading the file. Changing the path or selection removes the result.
+
 Expand **Indexed metadata** to copy the recorded digest or inspect the original times and ownership. On a connected source, **Show hex** displays up to 256 bytes of the live file. The arrows move by 256 bytes. For a direct jump, type a decimal byte offset or a hexadecimal offset such as `0x1000` and press Enter. **Ctrl+X** switches views outside editable fields. The byte view reports differences in size or timestamps, but reading a range cannot confirm the full digest. A missing source leaves the indexed details available.
 
 ```sh
 ccurate locations PROJECT UUID RELATIVE_PATH 0 100 --details
+ccurate locations PROJECT UUID RELATIVE_PATH 0 100 --inspect
 ccurate hex PROJECT UUID RELATIVE_PATH 4096
 ```
 
-Use **Ctrl+H** outside an editor for original names in the executed archive. Choose **Preview copy** on a recorded file. The application checks the connected archive UUID, recorded path, live bytes and selected metadata before starting the media helper. **Ctrl+Enter** on a verified preview rechecks the file before handing it to the default application. An external program may edit the file. Detached indexes and unchecked imports are for inspection only.
+In Files, use **Selection → Original archive paths** or **Ctrl+H** outside an editor to open the executed archive at the same source UUID. If no archive is selected, choose one in the Archive root field. Press **Ctrl+H** again or select **Return to Files** to focus the same tab, preserving its selection and folder. Choose **Preview copy** on a recorded file. The application checks the connected archive UUID, recorded path, live bytes and selected metadata before starting the media helper. **Ctrl+Enter** on a verified preview rechecks the file before handing it to the default application. An external program may edit the file. Detached indexes and unchecked imports are for inspection only.
 
 Use **Manage files** for physical changes to the archive bound to the current project. **F6** reviews a physical move, **F7** reviews creating one directory and **Ctrl+Delete** reviews removing a single eligible file. Confirmation is separate and begins on Cancel. Read [Archive recovery](Archive.md) before testing physical changes.
 

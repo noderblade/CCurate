@@ -109,8 +109,10 @@ static int verify_rows(struct cc_catalog *c, const uint32_t *seen, const uint64_
         uint32_t id = cc_get32(ref), n = cc_get32(ref + 4);
         if (e.kind == CC_DIR) {
             dirs++;
-            valid = valid && id > i && (uint64_t)id + n <= c->info.rows && (!n || id == cursor) &&
-                    seen[i] == CC_ROW_NONE;
+            /* Empty folders keep the builder's canonical row + 1 marker.
+             * The bounded folder-first index relies on this invariant. */
+            valid = valid && id > i && (uint64_t)id + n <= c->info.rows &&
+                    id == (n ? cursor : i + 1) && seen[i] == CC_ROW_NONE;
             cursor += n;
         } else {
             valid = valid && !n && seen[i] == id;

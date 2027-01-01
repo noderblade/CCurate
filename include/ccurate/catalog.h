@@ -36,6 +36,12 @@ int cc_row(struct cc_catalog *c, uint64_t i, struct cc_entry *out, struct cc_err
 int cc_lookup(struct cc_catalog *c, const char *rel, struct cc_entry *out, struct cc_error *err);
 int cc_children(struct cc_catalog *c, const char *rel, uint64_t *first, uint64_t *count,
                 struct cc_error *err);
+/* Stable folder-first order of one sibling range. Free the returned
+ * index with free(). A NULL index on success denotes identity order. */
+struct cc_folder_order;
+int cc_folder_order(struct cc_catalog *c, uint64_t first, uint32_t count,
+                    struct cc_folder_order **out, uint32_t *folders, struct cc_error *err);
+uint32_t cc_sibling_row(const struct cc_folder_order *order, uint32_t rank);
 int cc_group(struct cc_catalog *c, uint64_t i, struct cc_group *out, struct cc_error *err);
 int cc_find(struct cc_catalog *c, const struct cc_key *key, struct cc_group *out,
             struct cc_error *err);

@@ -6,7 +6,7 @@ import sys
 import tempfile
 from urllib.parse import unquote_to_bytes
 
-from system import rows, run, scan
+from system import first_copy, rows, run, scan
 
 
 def directory(owner, folder='', order='name', query='', offset=0, limit=113):
@@ -156,3 +156,56 @@ with tempfile.TemporaryDirectory() as work:
     run('reject', 'p', a, 'states/empty', 'off')
     assert b'states' in pending('')
     print('Offline full-directory sort, folder-first stable ties, pagination and literal filters passed')
+
+
+with tempfile.TemporaryDirectory() as work:
+    os.chdir(work)
+    for folder in ('src/photos/empty', 'src/unused', 'src/reject', 'out', 'other'):
+        Path(folder).mkdir(parents=True)
+    Path('src/photos/kept').write_bytes(b'copy')
+    Path('src/photos/alias').write_bytes(b'copy')
+    Path('src/photos/zero').touch()
+    Path('src/orphan').touch()
+    Path('src/remaining').write_bytes(b'new')
+    Path('src/reject/skip').write_bytes(b'skip')
+    run('init', 'p', 'Unsecured view')
+    a = scan('p', 'src')
+    run('add', 'p', a, 'photos/zero', 'zero', 'photos/kept', 'main', 'photos/empty', 'folder')
+    run('reject', 'p', a, 'reject', 'on')
+
+    def unsecured(folder='', *target):
+        header, *items = rows('directory', 'p', a, folder, 'name', '', '0', '200',
+                              '--unsecured', *target)
+        assert header[4] == 'unsecured' and int(header[1]) == len(items)
+        return header[5:], set(map(basename, items))
+
+    all_rows = {b'photos', b'unused', b'orphan', b'remaining'}
+    children = {b'empty', b'kept', b'alias', b'zero'}
+    assert unsecured() == (['not-checked', '0', '0', 'none'], all_rows)
+    assert unsecured('photos')[1] == children
+    run('approve', 'p')
+    assert unsecured('photos', 'out')[1] == children
+    first_copy('p', 'out')
+    Path('src').rename('offline')
+    assert unsecured()[1] == all_rows
+    for target in ('missing', 'other', 'out/.ccurate/archive.ccr'):
+        assert unsecured('', target) == (['unavailable', '0', '0', 'none'], all_rows)
+    proof, visible = unsecured('', 'out')
+    assert visible == all_rows - {b'photos'}, (proof, visible)
+    assert proof[:3] == ['checked', '4', '0'] and len(proof[3]) == 64
+    selection = ('directory', a, '', '', 'unsecured', 'out', proof[3])
+    selected = rows('scope', 'p', '--mark', *selection)
+    assert {basename(x) for x in selected} == visible
+    preview = rows('report', 'p', 'preview', '--matches', *selection)
+    assert {basename(x) for x in preview if x[0] == 'example'} == visible
+    Path('out/main').write_bytes(b'FAKE')
+    assert unsecured('', 'out')[1] == all_rows
+    assert unsecured('photos', 'out')[1] == {b'kept', b'alias'}
+    for verb in [('scope', 'p', '--mark'), ('report', 'p', 'jsonl', '--matches'),
+                 ('impact-results', 'p', '--from', 'new')]:
+        run(*verb, *selection, expected=1)
+    Path('out/folder').rmdir()
+    Path('out/zero').write_bytes(b'nonempty')
+    assert unsecured('photos', 'out')[1] == children
+    assert unsecured('', 'other')[1] == all_rows
+    print('Unsecured filter, planned aliases, empty items, missing evidence and changed outputs passed')

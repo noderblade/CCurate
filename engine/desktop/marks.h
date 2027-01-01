@@ -6,6 +6,7 @@ GStrv cc_result_scope(const struct page *p);
 gboolean cc_result_applied(struct page *p);
 void cc_mark_matches(GtkWidget *button, gpointer data);
 void cc_marks_reset(struct page *p);
+void cc_validate_whole(struct page *p);
 void cc_marks_validate(struct page *p);
 char **cc_whole_marks(struct page *p);
 guint cc_hidden_marks(const struct page *p);

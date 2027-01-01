@@ -12,8 +12,63 @@ static void select_all_matches(struct page *p)
         pump("whole-result selection");
 }
 
+static void check_marked_preview(struct page *p, const char *count, const char *sample)
+{
+    GtkWidget *menu = g_object_get_data(G_OBJECT(p->review), "summary-anchor");
+    g_assert_true(gtk_widget_get_visible(menu));
+    gtk_menu_button_popup(GTK_MENU_BUTTON(menu));
+    GtkWidget *popover = GTK_WIDGET(gtk_menu_button_get_popover(GTK_MENU_BUTTON(menu)));
+    if (count) {
+        while (!find_widget(popover, "Export jsonl", TRUE))
+            pump("marked paths report");
+        g_assert_nonnull(find_widget(popover, count, FALSE));
+        g_assert_nonnull(find_widget(popover, sample, FALSE));
+    } else {
+        g_assert_nonnull(find_widget(popover, "Apply the current scope", FALSE));
+        g_assert_null(find_widget(popover, "Export csv", TRUE));
+    }
+    gtk_menu_button_popdown(GTK_MENU_BUTTON(menu));
+}
+
+static GtkWidget *selection_action(struct page *p, const char *title)
+{
+    GtkWidget *menu = g_object_get_data(G_OBJECT(p->actions), "selection");
+    gtk_menu_button_popup(GTK_MENU_BUTTON(menu));
+    GtkWidget *popover = GTK_WIDGET(gtk_menu_button_get_popover(GTK_MENU_BUTTON(menu)));
+    GtkWidget *item = find_widget(popover, title, TRUE);
+    g_assert_nonnull(item);
+    return item;
+}
+
+static void check_unsecured_filter(struct desk *d)
+{
+    char **first = g_ptr_array_index(d->sources, 0);
+    struct page *p = cc_new_tab(d, files, first[uuid], main_group);
+    replace(&p->folder_filter, "private-");
+    render(p);
+    await_widget(p, "private-000", TRUE);
+    g_signal_emit_by_name(selection_action(p, "Unsecured only"), "clicked");
+    await_widget(p, "Unsecured only    /", FALSE);
+    await_widget(p, "private-000", TRUE);
+    GtkWidget *check = selection_action(p, "Verify destination before filtering");
+    GtkEditable *entry = g_object_get_data(G_OBJECT(check), "target");
+    g_autofree char *absent = g_canonicalize_filename("unavailable-device", NULL);
+    gtk_editable_set_text(entry, absent);
+    g_signal_emit_by_name(check, "clicked");
+    await_widget(p, "Archive unavailable", FALSE);
+    await_widget(p, "private-000", TRUE);
+    select_all_matches(p);
+    g_assert_cmpuint(g_hash_table_size(p->marks), ==, 101);
+    check_marked_preview(p, "101 files    /", "Primary    /    private-000");
+    g_signal_emit_by_name(selection_action(p, "Show all    Ctrl+F"), "clicked");
+    await_widget(p, "private-000", TRUE);
+    g_assert_null(g_object_get_data(G_OBJECT(p->box), "unsecured-target"));
+    close_tab(NULL, p);
+}
+
 static void check_hidden_marks(struct desk *d)
 {
+    check_unsecured_filter(d);
     struct page *p = cc_new_tab(d, search, NULL, main_group);
     replace(&p->path, "private-");
     render(p);
@@ -28,6 +83,7 @@ static void check_hidden_marks(struct desk *d)
     await_widget(p, "private-100", TRUE);
     g_assert_cmpuint(cc_hidden_marks(p), ==, 100);
     g_assert_false(cc_include_hidden(p));
+    check_marked_preview(p, NULL, NULL);
     g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(p->summary)), "100 hidden"));
     add_selected(p);
     g_assert_false(p->impact_valid || p->impact_pending);
@@ -37,6 +93,7 @@ static void check_hidden_marks(struct desk *d)
     g_assert_nonnull(include);
     g_assert_true(gtk_widget_get_visible(include));
     g_signal_emit_by_name(include, "clicked");
+    check_marked_preview(p, "101 files    /", "Primary    /    private-000");
     add_selected(p);
     while (p->impact_pending)
         pump("explicit hidden path review");
@@ -58,5 +115,36 @@ static void check_hidden_marks(struct desk *d)
     g_assert_cmpuint(g_hash_table_size(p->marks), ==, 101);
     g_assert_true(g_hash_table_contains(p->marks, "future-100"));
     g_assert_false(g_hash_table_contains(p->marks, "alias"));
+    check_marked_preview(p, "101 files    /", "Secondary    /    future-000");
+    close_tab(NULL, p);
+}
+
+static void check_unsecured_views(struct page *p);
+
+static void check_unsecured_archive(struct desk *d, const char *target)
+{
+    char **first = g_ptr_array_index(d->sources, 0);
+    struct page *p = cc_new_tab(d, files, first[uuid], main_group);
+    render(p);
+    await_widget(p, "private-000", TRUE);
+    g_assert_true(browser_key(p, GDK_KEY_f, GDK_CONTROL_MASK));
+    await_widget(p, "Unsecured only    /", FALSE);
+    await_widget(p, "private-000", TRUE);
+    GtkWidget *check = selection_action(p, "Verify destination before filtering");
+    GtkEditable *entry = g_object_get_data(G_OBJECT(check), "target");
+    gtk_editable_set_text(entry, target);
+    g_signal_emit_by_name(check, "clicked");
+    /* check_location_proposal linked and unlinked private-000. The copy
+     * matches its approval, but the newer catalog ctime is not archived. */
+    await_widget(p,
+                 "Unsecured only    /    100 verified originals hidden    ·    "
+                 "1 uncertain originals kept",
+                 FALSE);
+    await_widget(p, "private-000", TRUE);
+    g_assert_null(find_widget(p->content, "private-001", TRUE));
+    check_unsecured_views(p);
+    g_signal_emit_by_name(selection_action(p, "Stop checking destination"), "clicked");
+    await_widget(p, "private-001", TRUE);
+    g_assert_null(g_object_get_data(G_OBJECT(p->box), "unsecured-target"));
     close_tab(NULL, p);
 }

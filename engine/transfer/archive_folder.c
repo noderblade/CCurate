@@ -20,7 +20,8 @@ static int folder_token(const struct cc_project *p, const struct cc_book *book, 
     uint64_t ids[] = {root.st_dev,       root.st_ino,    containing.st_dev,
                       containing.st_ino, changed.tv_sec, changed.tv_nsec};
     uint8_t input[7][32], result[32];
-    memcpy(input[0], book->digest, 32);
+    if (cc_book_review(book, input[0], err))
+        return -1;
     if (cc_sha256("archive-folder", 14, input[1]) || cc_sha256(ids, sizeof(ids), input[2]) ||
         cc_sha256(book->uuid, strlen(book->uuid), input[3]) ||
         cc_sha256(p->snapshot, strlen(p->snapshot), input[4]) ||

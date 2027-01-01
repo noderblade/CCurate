@@ -40,7 +40,10 @@ ccurate scope project.ccp --statistics verify "$A" Photos/pic.jpg
 ccurate scope project.ccp --statistics archive "$TARGET" 0
 ccurate scope project.ccp --statistics ledger "$A" Photos/pic.jpg "$TARGET"
 ccurate scope project.ccp --statistics audit-file "$A" Photos/pic.jpg "$TARGET"
+ccurate scope project.ccp --statistics audit-file "$A" Photos/pic.jpg "$TARGET" --bound
 ```
+
+Use `--bound` on `ledger` or `audit-file` to require this project’s archive UUID before any placement is reported or file verified. An unbound project or another archive fails this check.
 
 The first argument after a metric is the contributor offset. The summary emits metric names, path or group counts and bytes. Use any emitted metric name at the same scope to inspect its rows.
 

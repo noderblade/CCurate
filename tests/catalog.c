@@ -486,6 +486,68 @@ static void test_large(unsigned n)
     check(!rmdir("disk") && !unlink("source.ccs"));
 }
 
+/* Deliberately put directory-only and file-only rank blocks adjacent.
+ * The first two references both point to row + 1. One is a valid file
+ * group ordinal and the other is an empty directory. */
+static bool folder_at(unsigned i)
+{
+    return i == 1 || (i >= 512 && i < 1024) || i == 1539;
+}
+
+static void test_folder_order(void)
+{
+    enum { count = 1540 };
+    char path[64];
+    check(!mkdir("disk", 0700));
+    for (unsigned i = 0; i < count; ++i) {
+        snprintf(path, sizeof(path), "disk/%04u", i);
+        if (folder_at(i))
+            check(!mkdir(path, 0700));
+        else
+            write_file(path, !i ? "b" : i == 2 ? "a" : "c");
+    }
+    write_file("disk/1539/child", "");
+    int fd = open("disk/1538", O_RDONLY);
+    check(fd >= 0 && !flock(fd, LOCK_EX));
+    check(!cc_scan("source.ccs", "disk", NULL, NULL, NULL, 0, true, &problem));
+    check(!close(fd));
+    /* An interrupted retry must leave the partial publication navigable. */
+    cc_cancelled = 1;
+    check(cc_scan("source.ccs", "disk", NULL, NULL, NULL, 0, true, &problem) < 0);
+    cc_cancelled = 0;
+    struct cc_catalog *c = catalog();
+    check(cc_catalog_info(c)->unverified == 1 && cc_catalog_info(c)->groups == 3);
+    uint32_t ordinal, folders;
+    check(!cc_group_ref(c, 0, &ordinal, &problem) && ordinal == 1);
+    struct cc_folder_order *order = NULL;
+    cc_cancelled = 1;
+    check(cc_folder_order(c, 0, count, &order, &folders, &problem) < 0 && !order);
+    cc_cancelled = 0;
+    check(!cc_folder_order(c, 0, count, &order, &folders, &problem));
+    check(order && folders == 514);
+    uint32_t next[] = {folders, 0};
+    for (unsigned i = 0; i < count; ++i) {
+        uint32_t rank = next[folder_at(i)]++;
+        check(cc_sibling_row(order, rank) == i);
+    }
+    check(cc_sibling_row(order, count) == UINT32_MAX);
+    free(order);
+    check(!cc_folder_order(c, 511, 514, &order, &folders, &problem));
+    check(order && folders == 512 && cc_sibling_row(order, 511) == 512);
+    check(!cc_sibling_row(order, 512) && cc_sibling_row(order, 513) == 513);
+    free(order);
+    check(!cc_folder_order(c, count, 1, &order, &folders, &problem));
+    check(!order && !folders && !cc_sibling_row(order, 0));
+    check(cc_folder_order(c, count, 2, &order, &folders, &problem) < 0 && !order);
+    cc_catalog_close(c);
+    check(!unlink("disk/1539/child"));
+    for (unsigned i = 0; i < count; ++i) {
+        snprintf(path, sizeof(path), "disk/%04u", i);
+        check(!(folder_at(i) ? rmdir(path) : unlink(path)));
+    }
+    check(!rmdir("disk") && !unlink("source.ccs"));
+}
+
 int main(int argc, char **argv)
 {
     const char *root = getenv("TMPDIR");
@@ -496,6 +558,7 @@ int main(int argc, char **argv)
     test_unstable_retry();
     test_correction();
     test_name_boundaries();
+    test_folder_order();
     test_current_inventory();
     test_large(argc == 2 ? (unsigned)strtoul(argv[1], NULL, 10) : 4096);
     check(!chdir("/") && !rmdir(temp));

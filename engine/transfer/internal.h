@@ -119,6 +119,7 @@ void cc_book_close(struct cc_book *book);
 int cc_ledger_growth(const struct cc_book *book, const struct cc_placement *items, size_t n,
                      const size_t *ids, size_t reuse, uint64_t *growth, struct cc_error *err);
 int cc_book_check(const struct cc_book *book, struct cc_error *err);
+int cc_book_review(const struct cc_book *book, uint8_t digest[32], struct cc_error *err);
 /* Keep the placement and its source strings alive until cc_book_close(). */
 int cc_intent(struct cc_book *book, const struct cc_placement *item, size_t *id,
               struct cc_error *err);
