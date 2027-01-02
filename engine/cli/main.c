@@ -47,7 +47,7 @@ static const char *const help[] = {
     "ccurate bind PROJECT UUID ROOT [REVIEW_TOKEN]\n",
     "ccurate locate PROJECT UUID CATALOG\n",
     "ccurate refresh-confirmed PROJECT UUID (allow verified mass removal)\n",
-    "ccurate unbind|detach|exclusions PROJECT UUID\n",
+    "ccurate unbind|impact-detach|detach|exclusions PROJECT UUID\n",
     "ccurate exclusion-impact PROJECT UUID RELATIVE_PATH [--projects PROJECT ...]\n",
     "ccurate include PROJECT UUID RELATIVE_PATH\n",
     "ccurate unverified PROJECT UUID ROW_OFFSET [--details]\n",

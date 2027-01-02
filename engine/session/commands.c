@@ -130,8 +130,70 @@ static int detach(struct cc_project *p, size_t id, struct cc_error *err)
     cc_forget(p);
     p->count--;
     memmove(s, s + 1, (p->count - id) * sizeof(*s));
+    /* Only the remaining catalogs can still supply a content label. */
+    p->missing = false;
+    for (size_t i = 0; i < p->count; ++i)
+        if (!p->sources[i].catalog)
+            p->missing = true;
     return cc_decision_prune(p, err);
 }
+
+void cc_removal_clear(struct cc_removal_impact *impact)
+{
+    if (impact) {
+        free(impact->first);
+        *impact = (struct cc_removal_impact){0};
+    }
+}
+
+/* The project is private to this read-only request. Simulate the edit to include
+ * orphaned content labels and approvals that depend on alternative suppliers. */
+static int removal_impact(struct cc_project *p, const char *uuid, struct cc_error *err)
+{
+    int id = cc_source_id(p, uuid);
+    if (id < 0)
+        return cc_fail(err, "Unknown source UUID");
+    struct cc_removal_impact result = {0};
+    memcpy(result.snapshot, p->snapshot, sizeof(result.snapshot));
+    const char *first = NULL;
+    size_t before = 0;
+    for (size_t i = 0; i < p->n; ++i) {
+        if (cc_cancelled)
+            return cc_fail(err, "Source removal review cancelled");
+        if (p->items[i].source == (size_t)id) {
+            if (!first)
+                first = p->items[i].dest;
+            ++result.blocked;
+        }
+        before += p->items[i].n_facts != 0;
+    }
+    if (first) {
+        result.first = strdup(first);
+        if (!result.first)
+            return cc_fail(err, "Cannot retain the dependent placement");
+    } else {
+        result.decisions = p->n_decisions;
+        result.history = p->history.count;
+        if (detach(p, id, err))
+            return -1;
+        result.decisions -= p->n_decisions;
+        for (size_t i = 0; i < p->n; ++i)
+            before -= p->items[i].n_facts != 0;
+        result.affected = before;
+    }
+    if (cc_active_job->removal) {
+        *cc_active_job->removal = result;
+        return 0;
+    }
+    fprintf(cc_output(), "removal\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t",
+            result.blocked, result.affected, result.decisions, result.history);
+    if (result.first)
+        escaped(result.first);
+    fputc('\n', cc_output());
+    cc_removal_clear(&result);
+    return 0;
+}
+
 static void verified_database(const char *revision, bool project)
 {
     if (cc_active_job && cc_active_job->verification) {
@@ -478,7 +540,8 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
     /* Navigation and inspectors need a few pages even when the project
      * has millions of siblings. Bulk reads promote each index separately.
      * Writers and explicit validation keep their eager checks. */
-    bool browse = view && (is("status") || is("check-binding") || is("exclusions") || is("directory") ||
+    bool browse = view && (is("status") || is("check-binding") || is("check-folder") ||
+                           is("exclusions") || is("directory") ||
                            is("locations") || is("plan-tree") || is("folder-nodes") ||
                            is("list") || is("live-path") || is("hex") || is("unverified") ||
                            is("originals") || is("plan") || is("plan-details") ||
@@ -490,6 +553,8 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         strcmp(p->snapshot, cc_active_job->expected) &&
         !(initial && cc_scan_matches(cc_active_job->scan_batch, p, cc_active_job->expected)))
         return cc_fail(err, "Project or catalog changed. Refresh and review the current selection");
+    if (is("impact-detach") && n == 1)
+        return removal_impact(p, v[0], err);
     if (is("check-binding") && n == 2) {
         int id = cc_source_id(p, v[0]);
         if (id < 0 || !p->sources[id].catalog)
@@ -550,6 +615,10 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         struct cc_folder_check check;
         if (cc_check_bound_folder(p->sources + id, n == 2 ? v[1] : "", &check, err))
             return -1;
+        if (cc_active_job->folder_check) {
+            *cc_active_job->folder_check = check;
+            return 0;
+        }
         fprintf(cc_output(),
                 "children\t%s\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\n",
                 check.trusted ? "matched" : "uncertain", check.added, check.missing, check.changed,
@@ -939,6 +1008,7 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
         "report",       "source-order",    "check-folder", "hex", "review-originals",
         "notes",        "folder-nodes",    "unverified", "exclusion-impact", "job-progress", NULL};
     bool preview = !strcmp(op, "replacement") || !strcmp(op, "impact-results") ||
+                   !strcmp(op, "impact-detach") ||
                    !strcmp(op, "impact-move") ||
                    !strcmp(op, "impact-remove") ||
                    !strcmp(op, "impact-mixed") || !strcmp(op, "impact-eligible") ||
@@ -950,13 +1020,17 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
     bool view = !writer && !preview && strcmp(op, "impact") && strcmp(op, "validate");
     bool verify = !strcmp(op, "verify-migration") || !strcmp(op, "job-status");
     bool initial = !strcmp(op, "scan") || !strcmp(op, "scan-resume");
-    struct cc_scan_batch *batch = initial ? cc_active_job->scan_batch : NULL;
+    /* The batch already owns the exclusive project guard. Only new inventories
+     * release its gate during traversal. A refresh holds it through catalog
+     * and project publication, so a finishing inventory reloads both changes. */
+    bool refresh = !strcmp(op, "refresh") || !strcmp(op, "incremental");
+    struct cc_scan_batch *batch = initial || refresh ? cc_active_job->scan_batch : NULL;
     int rc = batch ? cc_scan_enter(batch, file, err)
                    : writer && hold(file, !verify, err) < 0 ? -1 : 0;
     if (!rc) {
         rc = command(op, file, &p, argc - 3, argv + 3, view, err);
         if (batch)
-            cc_scan_leave(batch, &p, !rc);
+            cc_scan_leave(batch, &p, !rc, initial);
     }
     cc_project_close(&p);
     free(file);
@@ -967,11 +1041,15 @@ int cc_run(struct cc_job *job, int argc, char **argv, struct cc_error *err)
 {
     if (!job || cc_active_job)
         return cc_fail(err, "Invalid nested job");
+    if (job->folder_check) {
+        *job->folder_check = (struct cc_folder_check){0};
+    }
     cc_listing_clear(job->listing);
     cc_statistics_clear(job->statistics);
     cc_inspection_clear(job->inspection);
     cc_pending_clear(job->pending_list);
     cc_folder_page_clear(job->folders);
+    cc_removal_clear(job->removal);
     cc_active_job = job;
     cc_stop_token = job->cancel;
     int rc = dispatch(argc, argv, err);
@@ -981,6 +1059,7 @@ int cc_run(struct cc_job *job, int argc, char **argv, struct cc_error *err)
         cc_inspection_clear(job->inspection);
         cc_pending_clear(job->pending_list);
         cc_folder_page_clear(job->folders);
+        cc_removal_clear(job->removal);
     }
     for (size_t i = 0; i < locks.len; ++i)
         close(locks.fds[i]);

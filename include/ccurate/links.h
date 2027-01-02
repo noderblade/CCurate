@@ -10,4 +10,12 @@ struct cc_link_effect {
 };
 int cc_link_effect(const char *project, const char *uuid, const char *catalog, const char *scope,
                    struct cc_link_effect *effect, struct cc_error *err);
+/* impact-detach uses the same checked project edit as detach, without publishing it.
+ * Initialize to zero. A blocked review owns the raw first destination until clear. */
+struct cc_removal_impact {
+    uint64_t blocked, affected, decisions, history;
+    char snapshot[65];
+    char *first;
+};
+void cc_removal_clear(struct cc_removal_impact *impact);
 #endif

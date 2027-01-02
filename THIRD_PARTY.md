@@ -7,7 +7,7 @@ The GTK application has no dependency on that toolkit.
 
 The nextgen application links the system versions of OpenSSL libcrypto,
 libzstd, Fontconfig on Linux and GTK 4 with its platform dependencies. The media reader uses
-GdkPixbuf, Poppler GLib, FFmpeg and libarchive. Their licenses apply when redistributing
+GdkPixbuf, libjpeg (including libjpeg-turbo), Poppler GLib, FFmpeg and libarchive. Their licenses apply when redistributing
 software built with them. The repository does not contain copies of these libraries. The Windows CI
 artifact stages the UCRT64 runtime beside the executables. It includes
 the toolchain notices in share/licenses and the UCRT64 package versions

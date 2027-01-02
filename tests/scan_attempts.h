@@ -84,12 +84,16 @@ static void check_parallel_scans(struct desk *d)
     settle();
     g_assert_cmpstr(lookup(d, first->id)[catalog], ==, new_file);
     g_assert_false(g_file_test(ca, G_FILE_TEST_EXISTS));
+    /* Each successful removal now closes its unpinned scan tab. */
+    GtkNotebook *book = GTK_NOTEBOOK(d->books[main_group]);
+    int tabs = gtk_notebook_get_n_pages(book);
     request(d, NULL, changed, "detach", d->project, first->id, NULL);
     settle();
+    g_assert_cmpint(gtk_notebook_get_n_pages(book), ==, tabs - 1);
+    g_assert_true(gtk_widget_get_ancestor(second->box, GTK_TYPE_NOTEBOOK) == GTK_WIDGET(book));
     request(d, NULL, changed, "detach", d->project, second->id, NULL);
     settle();
-    close_tab(NULL, first);
-    close_tab(NULL, second);
+    g_assert_cmpint(gtk_notebook_get_n_pages(book), ==, tabs - 2);
     g_assert_cmpuint(d->sources->len, ==, 1);
     g_assert_cmpuint(d->placements, ==, 101);
 }

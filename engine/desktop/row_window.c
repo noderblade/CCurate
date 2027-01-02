@@ -200,7 +200,7 @@ static gboolean inspect_scroll(GtkWidget *list, GdkFrameClock *clock, gpointer u
         return G_SOURCE_REMOVE;
     }
     /* The portable reader has its own process dispatch and no desk. */
-    if (p && (p->directory_request || p->desk->loading || p->desk->busy ||
+    if (p && (p->directory_request || p->desk->loading || cc_catalog_read_blocked(p->desk) ||
               (r->fetch && g_object_get_data(G_OBJECT(p->box), "pending-read")))) {
         schedule_rows(list);
         return G_SOURCE_REMOVE;

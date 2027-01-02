@@ -1,6 +1,58 @@
-#include "ccurate/inspection.h"
 #include "file_evidence.h"
 #include "row_window.h"
+
+static void copy_checksum(GtkWidget *button, gpointer data)
+{
+    gdk_clipboard_set_text(gtk_widget_get_clipboard(button), gtk_label_get_text(GTK_LABEL(data)));
+}
+
+void cc_file_checksum(GtkWidget *box, const struct cc_inspection *info, gboolean archived)
+{
+    const struct cc_entry *file = &info->file;
+    if (file->kind != CC_FILE) {
+        const char *type = file->kind == CC_DIR ? "folders"
+                           : file->kind == CC_LINK ? "symbolic links"
+                                                   : "special files";
+        caption(box, "sub", "SHA-512 does not apply to %s.", type);
+        return;
+    }
+    if (!file->verified) {
+        caption(box, "gold", "Indexed SHA-512 unavailable    /    %s",
+                info->read_problem ? info->read_problem : "No verified file read.");
+        return;
+    }
+    char hash[2 * sizeof(file->key.sha512) + 1];
+    cc_hex(file->key.sha512, sizeof(file->key.sha512), hash);
+    cc_checksum_value(box, archived ? "Archive SHA-512" : "Indexed SHA-512", hash);
+}
+
+/* The label owns the exact 128 digits after the worker's reply is released.
+ * Wrapping at a narrow split never inserts whitespace in the clipboard. */
+void cc_checksum_value(GtkWidget *box, const char *heading, const char *hash)
+{
+    if (strlen(hash) != 128 || strspn(hash, "0123456789abcdefABCDEF") != 128) {
+        caption(box, "gold", "%s unavailable. Invalid checksum in the reader response.", heading);
+        return;
+    }
+    GtkWidget *section = column(box, 2);
+    GtkWidget *line = row(section, 6);
+    GtkWidget *title = caption(line, "strong", "%s", heading);
+    gtk_widget_set_tooltip_text(title, "Recorded checksum. Live bytes may have changed.");
+    GtkWidget *digest = caption(section, "mono", "%s", hash);
+    g_autoptr(PangoAttrList) attrs = pango_attr_list_new();
+    pango_attr_list_insert(attrs, pango_attr_insert_hyphens_new(FALSE));
+    gtk_label_set_attributes(GTK_LABEL(digest), attrs);
+    gtk_label_set_ellipsize(GTK_LABEL(digest), PANGO_ELLIPSIZE_NONE);
+    gtk_label_set_wrap(GTK_LABEL(digest), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(digest), PANGO_WRAP_CHAR);
+    gtk_label_set_max_width_chars(GTK_LABEL(digest), 64);
+    gtk_label_set_selectable(GTK_LABEL(digest), TRUE);
+    gtk_accessible_update_relation(GTK_ACCESSIBLE(digest), GTK_ACCESSIBLE_RELATION_LABELLED_BY,
+                                   title, NULL, -1);
+    gtk_widget_set_tooltip_text(digest, NULL);
+    GtkWidget *copy = action(line, "Copy SHA-512", "link", NULL, NULL);
+    g_signal_connect_object(copy, "clicked", G_CALLBACK(copy_checksum), digest, 0);
+}
 
 /* One view owns the result and the exact target it was requested for.
  * A new selection invalidates the page serial before replacing the view. */
@@ -194,8 +246,9 @@ static void read_proof(GtkWidget *button, gpointer data)
 
 static void copy_controls(struct page *p, GtkWidget *box, gboolean bound)
 {
-    GtkWidget *expand =
-        put(box, gtk_expander_new("Archive copy    /    History and live check"), NULL);
+    GtkWidget *expand = put(box, gtk_expander_new(NULL), NULL);
+    GtkWidget *title = caption(NULL, NULL, "Archive copy    /    History and live check");
+    gtk_expander_set_label_widget(GTK_EXPANDER(expand), title);
     GtkWidget *form = column(NULL, 5);
     gtk_expander_set_child(GTK_EXPANDER(expand), form);
     caption(form, "sub", "%s", bound ? "Requires the archive bound to this project."

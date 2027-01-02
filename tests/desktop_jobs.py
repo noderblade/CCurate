@@ -14,6 +14,7 @@ import tempfile
 import time
 
 from retry_stream import retry_stream_case
+from remove_source import remove_source_case
 
 
 def desktop_timeout(default):
@@ -172,6 +173,8 @@ def browsing_case(folder, binaries):
 
 
 def inspector_case(folder, binaries):
+    import fcntl
+
     project = folder / 'inspect.ccp'
     source = folder / 'source'
     source.mkdir()
@@ -189,6 +192,18 @@ def inspector_case(folder, binaries):
     for args in [('init', project, 'Inspector'), ('scan', project, folder / 'source.cci',
                                                   source, 'A', '')]:
         subprocess.run((binaries / 'ccurate', *args), cwd=folder, env=env, check=True, timeout=30)
+    offline = folder / 'checks'
+    offline.mkdir()
+    (offline / 'payload').write_bytes(b'abc')
+    (offline / 'empty').touch()
+    (offline / 'link').symlink_to('payload')
+    with (offline / 'locked').open('wb') as writer:
+        writer.write(b'busy')
+        writer.flush()
+        fcntl.flock(writer, fcntl.LOCK_EX)
+        subprocess.run((binaries / 'ccurate', 'scan', project, folder / 'checks.cci',
+                        offline, 'B', ''), cwd=folder, env=env, check=True, timeout=30)
+    offline.rename(folder / 'unplugged')
     subprocess.run((binaries / 'desktop-jobs', project), cwd=folder, env=env,
                    check=True, timeout=desktop_timeout(60))
 
@@ -517,6 +532,7 @@ if __name__ == '__main__':
         sys.exit(0)
     if '--workspace-only' not in sys.argv:
         retry_stream_case(Path(sys.argv[1]).resolve())
+        remove_source_case(Path(sys.argv[1]).resolve())
         subprocess.run((Path(sys.argv[1]).resolve() / 'desktop-jobs', '--scan-meter'),
                        env=dict(os.environ, G_DEBUG='fatal-criticals', GTK_A11Y='none',
                                 GSK_RENDERER='cairo'), check=True, timeout=30)

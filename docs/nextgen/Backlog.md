@@ -329,3 +329,57 @@ revision again before an action changes the project.
 
 **Checks** · See [Actions](Actions.md) for the controls.
 `tests/actions_ui.h` and `tests/archive_checks.h` exercise the callbacks.
+
+## GUI-18 · Browse while scanning
+
+**Reported** · A new disk scan prevented other file lists from loading
+further rows. A read-only folder check also waited for the project writer.
+
+**Acceptance** · Browse the last published catalogs in either direction
+during inventory. Preserve marks and keep the new source out of results
+until publication. Allow a live check and one ordinary refresh on an
+existing source under the same project guard. Reject conflicting changes.
+
+**Checks** · `tests/scan_browse.h` holds an actual new scan at the inventory
+boundary, scrolls an offline directory, Find, Virtual output and Disk Usage,
+then checks and updates a second source. It verifies both publications.
+`tests/session.c` exercises two overlapping inventories, the external writer
+lock and stale, cancelled and successful direct-child checks.
+
+## GUI-19 · Remove a source from the current project
+
+**Reported** · Source removal was hard to find and the command opened
+a read-only view.
+
+**Acceptance** · Open a review from the source menu, Details, Scan or the
+command palette. Identify the exact source, block dependent placements,
+explain irreversible changes to decisions and history, and require confirmation.
+Keep the shared catalog, source files, other projects and archive records.
+
+**Checks** · `tests/remove_source.h` and `tests/remove_source.py` cover
+cancellation, dependency review, shared catalogs and missing catalogs.
+
+## GUI-20 · JPEG previews and failure diagnostics
+
+**Reported** · A failed image preview displayed a generic page or frame error.
+
+**Acceptance** · Recognize JPEG before container heuristics. Decode inside the
+existing helper isolation boundary. Show selectable diagnostic details for
+failed checks, startup errors, malformed replies and decoder failures.
+Ignore replies for superseded selections.
+
+**Checks** · `tests/media.py` uses real JPEG bytes, including misleading
+container markers. `tests/preview_ui.h` checks GTK rendering, malformed JPEG
+diagnostics, a missing helper and replacement of a pending preview.
+
+## GUI-21 · File checksums
+
+**Reported** · The full content checksum was difficult to find and copy.
+
+**Acceptance** · Show the exact indexed SHA-512 directly in Details, Preview
+and file Statistics. Preserve all 128 digits when wrapping or copying.
+Distinguish archive evidence and explain absent checksums.
+
+**Checks** · `tests/checksum_ui.h` exercises clipboard contents, offline
+selection and unavailable evidence. The archive path also has session and
+GTK coverage.

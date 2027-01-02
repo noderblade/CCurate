@@ -2,7 +2,9 @@
 #include "ccurate/inspection.h"
 #include "confirmation.h"
 #include "context.h"
+#include "file_evidence.h"
 #include "folder_picker.h"
+#include "preview.h"
 
 static void load_names(GtkWidget *button, gpointer data);
 
@@ -56,7 +58,7 @@ static void file_ready(struct desk *d, struct page *p, char **lines, const char 
     const char *path = g_object_get_data(obj, "archive-file");
     (void)lines;
     if (error || !path || !d->inspection_reply || !d->inspection_reply->live_path) {
-        caption(area, "gold", "%s", error ? error : "Choose the recorded file again.");
+        cc_preview_problem(area, error ? error : "Choose the recorded file again.");
         return;
     }
     gboolean external = g_object_get_data(obj, "archive-open") != NULL;
@@ -67,6 +69,7 @@ static void file_ready(struct desk *d, struct page *p, char **lines, const char 
                              G_CALLBACK(open_copy), p);
     cc_shortcut_hint(p->desk, open, "Open archived copy", "Ctrl+Enter", CC_HINT_SUFFIX);
     g_object_set_data(obj, "archive-verified", open);
+    cc_file_checksum(area, d->inspection_reply, TRUE);
     caption(area, "gold", "Opening in another application may change the archived file.");
     g_object_set_data(obj, "preview-panel", column(area, 4));
     cc_decode_file(d, p, external);

@@ -38,18 +38,25 @@ struct cc_scan_batch *cc_scan_batch_new(void)
     return batch;
 }
 
-void cc_scan_batch_free(struct cc_scan_batch *batch)
+static void forget_prefixes(struct cc_scan_batch *batch)
 {
-    if (!batch)
-        return;
-    if (batch->fd >= 0)
-        close(batch->fd);
-    free(batch->file);
     while (batch->prior) {
         struct previous *old = batch->prior;
         batch->prior = old->next;
         free(old);
     }
+}
+
+void cc_scan_batch_free(struct cc_scan_batch *batch)
+{
+    if (!batch) {
+        return;
+    }
+    if (batch->fd >= 0) {
+        close(batch->fd);
+    }
+    free(batch->file);
+    forget_prefixes(batch);
     pthread_mutex_destroy(&batch->gate);
     free(batch);
 }
@@ -70,10 +77,16 @@ int cc_scan_enter(struct cc_scan_batch *batch, const char *file, struct cc_error
     return 0;
 }
 
-void cc_scan_leave(struct cc_scan_batch *batch, const struct cc_project *p, bool published)
+void cc_scan_leave(struct cc_scan_batch *batch, const struct cc_project *p, bool published,
+                   bool append)
 {
-    if (published)
+    if (published) {
+        /* Only append-only registrations can extend an earlier review. */
+        if (!append) {
+            forget_prefixes(batch);
+        }
         memcpy(batch->latest, p->revision, sizeof(batch->latest));
+    }
     pthread_mutex_unlock(&batch->gate);
 }
 

@@ -318,6 +318,8 @@ void request(struct desk *desk, struct page *page, response_fn done, const char 
 void submit(struct desk *desk, struct page *page, response_fn done, const char **argv);
 void job_controls(struct page *p);
 void sync_job(struct page *p);
+gboolean cc_catalog_read_blocked(const struct desk *d);
+gboolean cc_refresh_blocked(const struct desk *d);
 void cc_background(GTask *task, GTaskThreadFunc run);
 void cc_window_removed(GtkApplication *app, GtkWindow *window, gpointer data);
 void release_project_cache(void);

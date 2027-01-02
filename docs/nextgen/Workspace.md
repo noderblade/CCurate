@@ -72,6 +72,8 @@ In **Project Explorer**, click a source name to open its root in a **Files** tab
 
 The chart button beside a source shows or hides its statistics. Choose **⋮**, right-click the source or press **Shift+F10** for Files, Disk Usage, Scan and Details. Each command also has an **Open to the side** option. Source details show the catalog path, source UUID, mount identity and inventory without changing the catalog. For a missing catalog, click the source name to locate it.
 
+Choose **Remove from project…** in the source menu, Details or Scan to review the effect of unlinking a catalog. With a source selected, **F9** followed by `unlink` opens the same review. Check the source UUID and catalog path, especially when labels match. See [catalog links](Refresh.md#catalog-links-and-relocation) for plan dependencies and the scope of the change.
+
 Use **Project** to save notes with the project or switch directly to a different project. The switch saves your current layout first. A remembered destination only fills in the path. Review it again before copying.
 
 ## Scroll results and mark files
@@ -199,7 +201,11 @@ In Preview and Details, **Open original** or **Ctrl+Enter** hands the live file 
 
 Preview and Details distinguish the indexed original, its planned output, the chosen original for metadata and an eligible potential byte supplier. Expand **Archive copy**. **Read archive history** shows the recorded output and actual supplier, including when a different original provided the bytes. This check also works with a detached ledger. **Check archive copy** reads the connected output and verifies the digest, length and recorded metadata. When the project is bound, the archive UUID must match before reading the file. Changing the path or selection removes the result.
 
-Expand **Indexed metadata** to copy the recorded digest or inspect the original times and ownership. On a connected source, **Show hex** reads the live file in 256-byte ranges in the background as you scroll. For a direct jump, type a decimal byte offset or a hexadecimal offset such as `0x1000` and press Enter. **Ctrl+X** switches views outside editable fields. The byte view reports differences in size or timestamps, but reading a range cannot confirm the full digest. A missing source leaves the indexed details available.
+**Indexed SHA-512** shows the complete recorded digest in Preview, File Details and file Statistics. Select the text or use **Copy SHA-512** for all 128 hexadecimal digits without spaces. This works offline and does not reread the file. The panel explains when no verified hash is available. **Archive SHA-512** identifies the archive record in a verified copy preview. Expand **Indexed metadata** for the original times and ownership.
+
+The separate media reader recognizes JPEG by its signature and decodes it directly with libjpeg. On a failure, select the diagnostic text in the preview panel. For decoder failures it includes the file and helper paths, page or frame index, process outcome and available error output. Check these paths for private information before sharing a diagnostic.
+
+On a connected source, **Show hex** reads the live file in 256-byte ranges in the background as you scroll. For a direct jump, type a decimal byte offset or a hexadecimal offset such as `0x1000` and press Enter. **Ctrl+X** switches views outside editable fields. The byte view reports differences in size or timestamps, but reading a range cannot confirm the full digest. A missing source leaves the indexed details available.
 
 ```sh
 ccurate locations PROJECT UUID RELATIVE_PATH 0 100 --details

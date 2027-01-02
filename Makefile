@@ -44,7 +44,7 @@ ifeq ($(shell uname -s),Linux)
 gtk_pkgs += fontconfig
 endif
 fonts := assets/roboto-mono
-media_pkgs := gio-2.0 gdk-pixbuf-2.0 poppler-glib libarchive libavcodec libavformat libavutil libswscale
+media_pkgs := gio-2.0 gdk-pixbuf-2.0 libjpeg poppler-glib libarchive libavcodec libavformat libavutil libswscale
 programs := $(addprefix $(OUT)/,ccurate ccurate-gui ccurate-media)
 .PHONY: all gui cli media clean check check-gui check-fault bench install package
 ifeq ($(OS),Windows_NT)
@@ -228,9 +228,12 @@ check-desktop: all
 	python3 tests/next_gui_e2e.py $(OUT) --navigation
 	python3 tests/next_gui_e2e.py $(OUT) --launch
 
+ifeq ($(shell uname -s),Linux)
+desktop_test_flags := -Wl,--wrap=cc_scan_initial
+endif
 desktop_test_objects := $(filter-out $(OUT)/engine/desktop/main.o,$(desktop))
 $(OUT)/desktop-jobs: tests/desktop_jobs.c $(desktop_test_objects) $(lib) $(bundle_runtime)
-	$(compile) $(shell $(PKG_CONFIG) --cflags $(gtk_pkgs)) $< $(desktop_test_objects) $(lib) $(bundle_runtime) $(LDFLAGS) -o $@ $(shell $(PKG_CONFIG) --libs $(gtk_pkgs)) -lm -lcrypto -lzstd $(LDLIBS)
+	$(compile) $(shell $(PKG_CONFIG) --cflags $(gtk_pkgs)) $< $(desktop_test_objects) $(lib) $(bundle_runtime) $(desktop_test_flags) $(LDFLAGS) -o $@ $(shell $(PKG_CONFIG) --libs $(gtk_pkgs)) -lm -lcrypto -lzstd $(LDLIBS)
 check-desktop-jobs: all $(OUT)/desktop-jobs
 	python3 tests/desktop_jobs.py $(OUT)
 	python3 tests/wide_comparison.py $(OUT)

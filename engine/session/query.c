@@ -585,18 +585,41 @@ static int live_path(const struct cc_source *s, const struct cc_entry *e, bool h
     struct cc_root_hint hint;
     struct stat st, current;
     int fd = root < 0 ? -1 : cc_open_input(root, e->path);
+    int saved = fd < 0 ? errno : 0;
     char *full = cc_join(s->binding, e->path);
-    bool ok = full && fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) &&
-              !cc_root_observe(root, &hint) && !memcmp(&s->observed, &hint, sizeof(hint)) &&
-              cc_bound(root, s->binding) && !lstat(full, &current) && st.st_ino == current.st_ino &&
-              st.st_dev == current.st_dev;
+    const char *why = NULL;
+    if (fd < 0)
+        why = root < 0 ? "open source root" : "open file without following links";
+    else if (!full)
+        why = "cannot construct the absolute path";
+    else if (fstat(fd, &st)) {
+        why = "fstat";
+        saved = errno;
+    } else if (!S_ISREG(st.st_mode))
+        why = "the entry is no longer a regular file";
+    else if (cc_root_observe(root, &hint) || memcmp(&s->observed, &hint, sizeof(hint)) ||
+             !cc_bound(root, s->binding))
+        why = "the current root does not match the recorded binding";
+    else if (lstat(full, &current)) {
+        why = "lstat";
+        saved = errno;
+    } else if (st.st_ino != current.st_ino || st.st_dev != current.st_dev)
+        why = "the path was replaced while opening it";
     int rc = 0;
-    if (ok && hex_view)
+    if (why) {
+        const char *message = "Cannot confirm this regular file on the selected source";
+        if (!inspection())
+            rc = cc_fail(err, "%s", message);
+        else if (saved)
+            rc = cc_fail(err, "%s. %s (%d)    %s", message, why, saved, strerror(saved));
+        else
+            rc = cc_fail(err, "%s. %s", message, why);
+    } else if (hex_view)
         rc = hex_page(root, fd, &st, s, e, offset, err);
-    else if (ok && inspection()) {
+    else if (inspection()) {
         inspection()->live_path = full;
         full = NULL;
-    } else if (ok) {
+    } else {
         escaped(full);
         fputc('\n', cc_output());
     }
@@ -605,7 +628,7 @@ static int live_path(const struct cc_source *s, const struct cc_entry *e, bool h
         close(fd);
     if (root >= 0)
         close(root);
-    return ok ? rc : cc_fail(err, "Cannot confirm this regular file on the selected source");
+    return rc;
 }
 
 int query(struct cc_project *p, const char *op, int n, char **args, struct cc_error *err)

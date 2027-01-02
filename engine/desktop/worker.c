@@ -1,6 +1,7 @@
 #include "ccurate/statistics_page.h"
 #include "ccurate/inspection.h"
 #include "ccurate/pending.h"
+#include "ccurate/links.h"
 #include "ccurate/project.h"
 #include "ccurate/folders.h"
 #include "ccurate/coverage.h"
@@ -57,8 +58,10 @@ struct operation {
     struct cc_inspection *inspection;
     struct cc_statistics_page *statistics;
     struct cc_pending_list *pending_list;
+    struct cc_removal_impact removal;
     struct cc_listing listing;
     struct cc_folder_page folders;
+    struct cc_folder_check children;
     struct cc_status status_reply;
     struct cc_overview overview;
     struct cc_verification verification;
@@ -160,6 +163,33 @@ static gboolean refreshing(const struct operation *op)
     const char *verb = op->args[1];
     return !strcmp(verb, "refresh") || !strcmp(verb, "incremental") ||
            !strcmp(verb, "refresh-confirmed") || !strcmp(verb, "retry");
+}
+
+/* Published inventories remain readable throughout a scan. Keep the existing
+ * exclusion for other writers, such as a running transfer or project switch. */
+gboolean cc_catalog_read_blocked(const struct desk *d)
+{
+    for (const struct operation *op = d->writer; op; op = op->next) {
+        if (!op->tag && !refreshing(op)) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* A single ordinary refresh may share the project guard with new sources.
+ * No removal, scan correction, manual analysis or second refresh can join. */
+gboolean cc_refresh_blocked(const struct desk *d)
+{
+    if (d->loading || d->restoring || d->closing || (d->busy && !d->writer)) {
+        return TRUE;
+    }
+    for (const struct operation *op = d->writer; op; op = op->next) {
+        if (!op->tag || !op->batch) {
+            return TRUE;
+        }
+    }
+    return FALSE;
 }
 
 static void refresh_progress(struct operation *op)
@@ -653,6 +683,9 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
             d->project_bytes = op->project_bytes;
         }
         if (op->done == changed && !op->error) {
+            if (!strcmp(op->args[1], "detach"))
+                g_object_set_data_full(G_OBJECT(d->window), "removed-source",
+                                       g_strdup(op->args[3]), g_free);
             cc_review_edit(d, current && op->advance ? p : NULL, op->args, op->advance_scroll);
         }
         if (!op->error && p && (p->type == files || p->type == search) &&
@@ -726,6 +759,8 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
          * retains the cells it needs and no worker or catalog pointers. */
         if (current && p && op->statistics && !op->error)
             g_object_set_data(widget, "statistics-page", op->statistics);
+        if (current && p && *op->removal.snapshot && !op->error)
+            g_object_set_data(widget, "removal-impact", &op->removal);
         if (current && p && op->pending_list && !op->error)
             g_object_set_data(widget, "pending-list", op->pending_list);
         if (current && p && op->folders.ready && !op->error)
@@ -764,6 +799,10 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
                                    g_steal_pointer(&op->usage_index),
                                    (GDestroyNotify)cc_usage_index_free);
 #endif
+        gboolean children = current && p && !strcmp(op->args[1], "check-folder");
+        if (children && !op->error) {
+            g_object_set_data(widget, "folder-check", &op->children);
+        }
         if (op->tag)
             scan_finished(op, lines);
         else if (!op->row_fetch)
@@ -775,6 +814,9 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
             if (op->error)
                 cc_rows_problem(rows, op->error);
         }
+        if (children) {
+            g_object_set_data(widget, "folder-check", NULL);
+        }
         d->verified_revision = NULL;
         d->overview_reply = NULL;
         d->status_reply = NULL;
@@ -782,6 +824,8 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
         d->binding_reply = NULL;
         if (current && p && op->statistics)
             g_object_set_data(widget, "statistics-page", NULL);
+        if (current && p && *op->removal.snapshot)
+            g_object_set_data(widget, "removal-impact", NULL);
         if (current && p && op->pending_list)
             g_object_set_data(widget, "pending-list", NULL);
         if (current && p && op->folders.ready)
@@ -801,6 +845,7 @@ cleanup:
     cc_status_clear(&op->status_reply);
     cc_statistics_clear(op->statistics);
     g_free(op->statistics);
+    cc_removal_clear(&op->removal);
     cc_pending_clear(op->pending_list);
     g_free(op->pending_list);
     cc_folder_page_clear(&op->folders);
@@ -1014,6 +1059,8 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
             if (op->tag || !strcmp(op->args[1], "refresh") ||
                 !strcmp(op->args[1], "refresh-confirmed") || !strcmp(op->args[1], "incremental"))
                 job.scan_progress = record_scan;
+            if (!strcmp(op->args[1], "impact-detach"))
+                job.removal = &op->removal;
             if (!strcmp(op->args[1], "unverified"))
                 job.pending_list = op->pending_list = g_new0(struct cc_pending_list, 1);
             if (!strcmp(op->args[1], "scope") && op->args[2] &&
@@ -1021,6 +1068,9 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                 job.statistics = op->statistics = g_new0(struct cc_statistics_page, 1);
             if (!strcmp(op->args[1], "status"))
                 job.status = &op->status_reply;
+            if (!strcmp(op->args[1], "check-folder")) {
+                job.folder_check = &op->children;
+            }
             if (!strcmp(op->args[1], "check-binding"))
                 job.binding_report = &op->binding_reply;
             struct cc_directory_mask *saved = NULL;
@@ -1189,7 +1239,10 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
                         !strcmp(argv[1], "compare-archive");
     gboolean initial = !strcmp(argv[1], "scan") || !strcmp(argv[1], "scan-resume");
     gboolean overlap = initial && d->writer && (d->writer->tag || d->writer->helper);
-    if (mutation && d->busy && !overlap) {
+    gboolean join = mutation && d->busy &&
+                    (!strcmp(argv[1], "refresh") || !strcmp(argv[1], "incremental")) &&
+                    !cc_refresh_blocked(d);
+    if (mutation && d->busy && !overlap && !join) {
         message(d, "A project change is in progress. Try again when it finishes.");
         return;
     }
@@ -1281,7 +1334,9 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
     struct operation *op = g_new0(struct operation, 1);
 #ifdef G_OS_UNIX
     op->manual_fd = pipe_ends[0];
-    if (initial) {
+    if (join) {
+        op->batch = d->writer->batch;
+    } else if (initial) {
         op->batch = d->writer && d->writer->batch ? d->writer->batch : cc_scan_batch_new();
         if (!op->batch) {
             g_free(op);
@@ -1440,6 +1495,10 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
               usage_query || merged)) {
         p->directory_request = op;
         op->timer = g_timeout_add(200, progress_tick, op);
+    }
+    if (p && !strcmp(argv[1], "impact-detach")) {
+        stop_directory(p);
+        p->directory_request = op;
     }
     if (observer || (p && op->target)) {
         stop_directory(p);

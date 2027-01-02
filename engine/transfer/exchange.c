@@ -271,7 +271,12 @@ int cc_archive_file(const char *target, const char *identity, const char *path, 
         cc_cancelled || !cc_bound(book.root, dir) || cc_book_check(&book, err)) {
         rc = cc_fail(err, "Missing, changed or unverified archive file. Inspect its mapping again");
     } else if (cc_active_job && cc_active_job->inspection) {
-        cc_active_job->inspection->live_path = full;
+        struct cc_inspection *reply = cc_active_job->inspection;
+        reply->live_path = full;
+        /* Retain only the checked identity, never a pointer into the closing book. */
+        reply->file.kind = record->kind;
+        reply->file.key = record->key;
+        reply->file.verified = record->verified;
         full = NULL;
     } else {
         field(full, strlen(full));

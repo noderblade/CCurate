@@ -168,6 +168,7 @@ static void set_group_lock(struct desk *d, int index, gboolean locked);
 static void toggle_lock(struct desk *d, int index);
 static void undo_layout(struct desk *d);
 static void finish_layout(struct desk *d);
+static int split_span(GtkWidget *pane);
 
 /* Each split hides as a whole when its last visible tab is moved away.
  * The three built-in groups remain available for automatic placement. */
@@ -208,6 +209,12 @@ static void release_checked_target(struct page *p)
 {
     if (p->type == appearance_view)
         cc_appearance_closed(p);
+    if (p->type == source_details && p->summary) {
+        stop_directory(p);
+        ++p->serial;
+        gtk_widget_set_visible(p->summary, FALSE);
+        clear_box(p->summary);
+    }
     if (p->type != jobs)
         return;
     ++p->serial;
@@ -896,6 +903,24 @@ static int automatic_group(struct desk *d, int preferred)
     return d->active;
 }
 
+/* GTK keeps the old position while one side is empty. On a smaller
+ * display the divider may no longer fit, hiding the first Details tab.
+ * Preserve in-range positions, including a fully collapsed pane. */
+static void fit_empty_inspector(struct desk *d, int group)
+{
+    GtkWidget *dock = d->docks[group];
+    GtkWidget *parent = gtk_widget_get_parent(dock);
+    if (current(d, group) || d->floating[group] || !GTK_IS_PANED(parent) ||
+        gtk_paned_get_end_child(GTK_PANED(parent)) != dock) {
+        return;
+    }
+    GtkPaned *pane = GTK_PANED(parent);
+    int span = split_span(parent);
+    if (span > (int)d->grip && gtk_paned_get_position(pane) > span - (int)d->grip) {
+        gtk_paned_set_position(pane, span / 2);
+    }
+}
+
 /* A pinned preview belongs to its own path. It must not swallow a request
  * to update a follower in another group or change the selection on restore. */
 static struct page *inspector(struct desk *d, enum view type, gboolean explicit_focus)
@@ -969,6 +994,7 @@ static struct page *inspector(struct desk *d, enum view type, gboolean explicit_
                 group = i;
                 break;
             }
+    fit_empty_inspector(d, group);
     follower = new_tab(d, type, NULL, group);
     render(follower);
     return follower;
@@ -1473,6 +1499,35 @@ static void apply_sources(struct desk *d, const struct cc_status *state)
     }
 }
 
+/* Only a successful detach followed by authoritative status closes source tabs.
+ * Do not turn the discarded views into a layout undo across project revisions. */
+static void finish_removal(struct desk *d)
+{
+    g_autofree char *id = g_object_steal_data(G_OBJECT(d->window), "removed-source");
+    if (!id || d->restoring || lookup(d, id))
+        return;
+    g_hash_table_remove(d->expanded, id);
+    if (!g_strcmp0(d->selected_id, id)) {
+        replace(&d->selected_id, "");
+        replace(&d->selected, "");
+    }
+    for (int i = 0; i < d->n_groups; ++i) {
+        GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
+        for (int j = gtk_notebook_get_n_pages(book); j-- > 0;) {
+            GtkWidget *w = gtk_notebook_get_nth_page(book, j);
+            struct page *tab = g_object_get_data(G_OBJECT(w), "page");
+            if (tab && !tab->tab_pinned && !tab->pinned && !g_strcmp0(tab->id, id)) {
+                stop_directory(tab);
+                ++tab->serial;
+                gtk_notebook_remove_page(book, j);
+            }
+        }
+    }
+    if (!current(d, d->active))
+        show(d, overview, NULL, main_group);
+    message(d, "Source removed from this project. The catalog and original files are unchanged.");
+}
+
 static void status_done(struct desk *d, struct page *p, char **lines, const char *error)
 {
     (void)p;
@@ -1498,6 +1553,7 @@ static void status_done(struct desk *d, struct page *p, char **lines, const char
     d->placements = state->placements;
     d->planned = state->planned;
     apply_sources(d, state);
+    finish_removal(d);
     storage_totals(d);
     cc_review_synced(d);
     cc_remember_catalog_links(d);
@@ -4119,7 +4175,7 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
         gdk_keyval_to_lower(key) == GDK_KEY_r && (state & GDK_CONTROL_MASK) &&
         !(state & GDK_ALT_MASK)) {
         char **s = lookup(d, p->id);
-        if (d->busy || d->loading || !s || !*s[root] || binding_conflict(s)) {
+        if (cc_refresh_blocked(d) || !s || !*s[root] || binding_conflict(s)) {
             render(p);
             message(d, "Source unavailable or busy. Reloaded the catalog view.");
         } else {

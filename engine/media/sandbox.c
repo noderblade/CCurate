@@ -7,6 +7,7 @@
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <stddef.h>
+#include <string.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -196,19 +197,30 @@ static int restrict_calls(bool scratch)
     return syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC, &filter);
 #else
     (void)scratch;
+    errno = ENOSYS;
     return -1;
 #endif
 }
 
+static int restriction_failed(struct cc_error *err, const char *stage)
+{
+    int saved = errno;
+    return cc_fail(err, "Media sandbox / %s (%d)    %s", stage, saved, strerror(saved));
+}
+
 int cc_media_sandbox(const char *file, const struct cc_project *p, struct cc_error *err)
 {
-    if (!!file == !!p || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
-        return cc_fail(err, "Cannot initialize Linux media restrictions");
+    if (!!file == !!p)
+        return cc_fail(err, "Linux media sandbox requires one file or project");
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
+        return restriction_failed(err, "no new privileges");
     if (p && cc_prepare_review_guards(p, err))
         return -1;
     int scoped = restrict_reads(file, p);
-    if (scoped < 0 || restrict_calls(p != NULL))
-        return cc_fail(err, "Cannot apply Linux media restrictions");
+    if (scoped < 0)
+        return restriction_failed(err, "Landlock");
+    if (restrict_calls(p != NULL))
+        return restriction_failed(err, "seccomp");
     return scoped;
 }
 #endif

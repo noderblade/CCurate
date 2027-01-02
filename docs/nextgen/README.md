@@ -193,4 +193,4 @@ The archive records what actually happened. The file on page 25 was selected on 
 
 Linux defines the functional baseline. Windows and macOS builds are required. Bring platform gaps back for an explicit decision before narrowing any behavior. The [platform review](Requirements.md#platform-issues-to-bring-back-to-the-owner) records known Windows gaps and unverified macOS parity.
 
-UX 03 and decisions A–H are accepted. The owner declined built-in backup (I). [The implementation plan](Implementation.md) describes the work before coding begins. The current program still uses the earlier build and storage code.
+UX 03 and decisions A–H are accepted. The owner declined built-in backup (I). [The implementation plan](Implementation.md) records the original sequence. The current branch builds the GTK workspace, CLI and media reader with GNU Make. See the [implementation record](Status.md) for active formats, tested workflows and open work.

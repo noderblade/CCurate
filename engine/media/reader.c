@@ -1,13 +1,16 @@
 #include "reader.h"
 #include "sandbox.h"
+#include "ccurate/root.h"
 #include <archive.h>
 #include <archive_entry.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <gio/gio.h>
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libswscale/swscale.h>
 #include <poppler.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
@@ -39,7 +42,19 @@ struct media_info {
     int position, count;
     unsigned samples;
     char facts[4096];
+    struct cc_error problem;
 };
+
+static GdkPixbuf *failed(struct media_info *info, const char *fmt, ...) G_GNUC_PRINTF(2, 3);
+
+static GdkPixbuf *failed(struct media_info *info, const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    g_vsnprintf(info->problem.message, sizeof(info->problem.message), fmt, args);
+    va_end(args);
+    return NULL;
+}
 
 /* Facts travel as one bounded, escaped field. Never send a tag to a markup parser. */
 static void fact(struct media_info *info, const char *key, const char *value)
@@ -57,12 +72,13 @@ static void fact(struct media_info *info, const char *key, const char *value)
 
 static GdkPixbuf *document(const char *file, int size, struct media_info *info)
 {
-    g_autofree char *uri = g_filename_to_uri(file, NULL, NULL);
+    g_autoptr(GError) error = NULL;
+    g_autofree char *uri = g_filename_to_uri(file, NULL, &error);
     if (!uri)
-        return NULL;
-    PopplerDocument *doc = poppler_document_new_from_file(uri, NULL, NULL);
+        return failed(info, "PDF / URI    %s", error->message);
+    PopplerDocument *doc = poppler_document_new_from_file(uri, NULL, &error);
     if (!doc)
-        return NULL;
+        return failed(info, "PDF / Poppler    %s", error ? error->message : "Cannot open document");
     info->kind = "pdf";
     info->count = poppler_document_get_n_pages(doc);
     g_autofree char *title = poppler_document_get_title(doc);
@@ -76,12 +92,13 @@ static GdkPixbuf *document(const char *file, int size, struct media_info *info)
                             : NULL;
     g_object_unref(doc);
     if (!page)
-        return NULL;
+        return failed(info, "PDF / Poppler    Cannot read page %u of %d",
+                      (unsigned)info->position + 1, info->count);
     double w, h;
     poppler_page_get_size(page, &w, &h);
     if (!(w > 0 && h > 0 && w < 1000000 && h < 1000000)) {
         g_object_unref(page);
-        return NULL;
+        return failed(info, "PDF / Poppler    Invalid page dimensions %.2f × %.2f", w, h);
     }
     double scale = size / MAX(w, h);
     cairo_surface_t *surface = cairo_image_surface_create(
@@ -92,13 +109,17 @@ static GdkPixbuf *document(const char *file, int size, struct media_info *info)
     cairo_scale(cr, scale, scale);
     poppler_page_render(page, cr);
     GdkPixbuf *pix = cairo_status(cr) == CAIRO_STATUS_SUCCESS ? raster(surface) : NULL;
+    if (!pix)
+        failed(info, "PDF / Cairo    %s", cairo_status(cr) == CAIRO_STATUS_SUCCESS
+                                               ? "Cannot allocate page image"
+                                               : cairo_status_to_string(cairo_status(cr)));
     cairo_destroy(cr);
     cairo_surface_destroy(surface);
     g_object_unref(page);
     return pix;
 }
 
-static GdkPixbuf *text_card(const char *file, bool zip, const char *tags)
+static GdkPixbuf *text_card(const char *file, bool zip, const char *tags, struct media_info *info)
 {
     char bytes[4097] = {0};
     g_auto(GStrv) lines = NULL;
@@ -107,7 +128,7 @@ static GdkPixbuf *text_card(const char *file, bool zip, const char *tags)
     } else if (zip) {
         struct archive *a = archive_read_new();
         if (!a)
-            return NULL;
+            return failed(info, "Archive / libarchive    Cannot allocate reader");
         archive_read_support_filter_all(a);
         archive_read_support_format_all(a);
         if (archive_read_open_filename(a, file, 16384) == ARCHIVE_OK) {
@@ -119,18 +140,25 @@ static GdkPixbuf *text_card(const char *file, bool zip, const char *tags)
                 g_strlcat(bytes, "\n", sizeof(bytes));
             }
         }
+        if (!*bytes)
+            failed(info, "Archive / libarchive    %s", archive_error_string(a)
+                                                          ? archive_error_string(a)
+                                                          : "No readable entries");
         archive_read_free(a);
-        if (!*bytes) {
+        if (!*bytes)
             return NULL;
-        }
     } else {
         int fd = open(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
         if (fd < 0)
-            return NULL;
+            return failed(info, "Text / open    %s", g_strerror(errno));
         ssize_t got = read(fd, bytes, sizeof(bytes) - 1);
+        int saved = errno;
         close(fd);
-        if (got < 1 || memchr(bytes, 0, got))
-            return NULL;
+        if (got < 1)
+            return failed(info, "Text / read    %s", got ? g_strerror(saved) : "Empty file");
+        if (memchr(bytes, 0, got))
+            return failed(info, "No supported decoder matched this binary file. "
+                                "Text probe found a NUL in the first %zd bytes.", got);
     }
     g_autofree char *safe = g_utf8_make_valid(bytes, -1);
     lines = g_strsplit(safe, "\n", 25);
@@ -145,7 +173,9 @@ static GdkPixbuf *text_card(const char *file, bool zip, const char *tags)
         cairo_move_to(cr, 16, 24 + i * 21);
         cairo_show_text(cr, lines[i]);
     }
-    GdkPixbuf *pix = raster(surface);
+    GdkPixbuf *pix = cairo_status(cr) == CAIRO_STATUS_SUCCESS ? raster(surface) : NULL;
+    if (!pix)
+        failed(info, "Text / Cairo    Cannot render the preview card");
     cairo_destroy(cr);
     cairo_surface_destroy(surface);
     return pix;
@@ -178,11 +208,17 @@ static GdkPixbuf *video(const char *file, int size, struct media_info *info, boo
         av_strdup("mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,wav,flac,ogg,mp3,aiff,aac");
     if (!fmt->format_whitelist || !fmt->protocol_whitelist)
         goto done;
-    if (avformat_open_input(&fmt, file, NULL, NULL) < 0)
+    int status = avformat_open_input(&fmt, file, NULL, NULL);
+    if (status < 0) {
+        failed(info, "FFmpeg / open (%d)    %s", status, av_err2str(status));
         goto done;
+    }
     fmt->io_open = deny_nested;
-    if (avformat_find_stream_info(fmt, NULL) < 0)
+    status = avformat_find_stream_info(fmt, NULL);
+    if (status < 0) {
+        failed(info, "FFmpeg / stream info (%d)    %s", status, av_err2str(status));
         goto done;
+    }
     int stream = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, &decoder, 0);
     if (stream >= 0 && (fmt->streams[stream]->disposition & AV_DISPOSITION_ATTACHED_PIC)) {
         stream = -1;
@@ -215,17 +251,25 @@ static GdkPixbuf *video(const char *file, int size, struct media_info *info, boo
         }
         if (stream < 0 && audio >= 0 && !info->position) {
             info->kind = "audio";
-            pix = text_card(NULL, false, info->facts);
+            pix = text_card(NULL, false, info->facts, info);
             goto done;
         }
     }
-    if (stream < 0 || !(codec = avcodec_alloc_context3(decoder)))
+    if (stream < 0) {
+        failed(info, "FFmpeg    No playable video stream at index %d (%d)", info->position, stream);
+        goto done;
+    }
+    if (!(codec = avcodec_alloc_context3(decoder)))
         goto done;
     codec->thread_count = 1;
     codec->max_pixels = 64000000;
-    if (avcodec_parameters_to_context(codec, fmt->streams[stream]->codecpar) < 0 ||
-        avcodec_open2(codec, decoder, NULL) < 0)
+    status = avcodec_parameters_to_context(codec, fmt->streams[stream]->codecpar);
+    if (status >= 0)
+        status = avcodec_open2(codec, decoder, NULL);
+    if (status < 0) {
+        failed(info, "FFmpeg / %s (%d)    %s", decoder->name, status, av_err2str(status));
         goto done;
+    }
     info->kind = "video";
     AVStream *track = fmt->streams[stream];
     if (fmt->duration > 0) {
@@ -241,6 +285,8 @@ static GdkPixbuf *video(const char *file, int size, struct media_info *info, boo
     if (info->position) {
 
         if (info->position >= info->count) {
+            failed(info, "Video    Index %d outside the available %d steps",
+                   info->position, info->count);
             goto done;
         }
         int64_t usec = info->samples ? av_rescale(fmt->duration, info->position, info->count)
@@ -252,7 +298,9 @@ static GdkPixbuf *video(const char *file, int size, struct media_info *info, boo
         if (track->start_time != AV_NOPTS_VALUE) {
             seek += track->start_time;
         }
-        if (av_seek_frame(fmt, stream, seek, AVSEEK_FLAG_BACKWARD) < 0) {
+        status = av_seek_frame(fmt, stream, seek, AVSEEK_FLAG_BACKWARD);
+        if (status < 0) {
+            failed(info, "FFmpeg / seek (%d)    %s", status, av_err2str(status));
             goto done;
         }
         avcodec_flush_buffers(codec);
@@ -260,6 +308,7 @@ static GdkPixbuf *video(const char *file, int size, struct media_info *info, boo
     for (int i = 0; i < 8192; i++) {
         int read_result = av_read_frame(fmt, packet);
         if (read_result < 0 && read_result != AVERROR_EOF) {
+            failed(info, "FFmpeg / read (%d)    %s", read_result, av_err2str(read_result));
             break;
         }
         bool end = read_result == AVERROR_EOF;
@@ -301,6 +350,9 @@ static GdkPixbuf *video(const char *file, int size, struct media_info *info, boo
         break;
     }
 done:
+    if (!pix && !info->problem.message[0])
+        failed(info, "FFmpeg / %s    No renderable frame at index %d",
+               decoder ? decoder->name : "initialization", info->position);
     avcodec_free_context(&codec);
     av_packet_free(&packet);
     av_frame_free(&frame);
@@ -314,17 +366,55 @@ static GdkPixbuf *sample(const char *file, int size, bool preview, struct media_
     struct stat st;
     int fd = open(file, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0)
-        return NULL;
-    bool ok = !fstat(fd, &st) && S_ISREG(st.st_mode) && read(fd, header, sizeof(header)) > 0;
+        return failed(info, "Source / open (%d)    %s", errno, g_strerror(errno));
+    if (fstat(fd, &st)) {
+        int saved = errno;
+        close(fd);
+        return failed(info, "Source / fstat (%d)    %s", saved, g_strerror(saved));
+    }
+    if (!S_ISREG(st.st_mode)) {
+        close(fd);
+        return failed(info, "Source    Preview requires a regular file");
+    }
+    ssize_t length = pread(fd, header, sizeof(header), 0);
+    if (length <= 0) {
+        int saved = errno;
+        close(fd);
+        return length ? failed(info, "Source / read (%d)    %s", saved, g_strerror(saved))
+                      : failed(info, "Source    Empty file (0 bytes)");
+    }
+    int w = 0, h = 0;
+    /* A JPEG comment or profile can contain an apparent video signature.
+     * Recognize the start marker first and reuse the probed descriptor. */
+    if (!memcmp(header, "\xff\xd8\xff", 3)) {
+        FILE *input = fdopen(fd, "rb");
+        if (!input) {
+            int saved = errno;
+            close(fd);
+            return failed(info, "JPEG / fdopen (%d)    %s", saved, g_strerror(saved));
+        }
+        info->kind = "image";
+        g_autoptr(GdkPixbuf) pix = info->position
+            ? failed(info, "JPEG    Only index 0 is available")
+            : cc_jpeg_image(input, size, &w, &h, &info->problem);
+        struct stat after;
+        bool stable = !fstat(fd, &after) && cc_stat_unchanged(&st, &after) &&
+                      !lstat(file, &after) && cc_stat_unchanged(&st, &after);
+        fclose(input);
+        if (!stable)
+            return failed(info, "JPEG    Source changed during decoding. Refresh and retry.");
+        snprintf(info->facts, sizeof(info->facts), "Original    %d × %d px\nDecoder    libjpeg\n",
+                 w, h);
+        return g_steal_pointer(&pix);
+    }
     close(fd);
-    if (!ok)
-        return NULL;
     if (!memcmp(header, "%PDF-", 5))
         return document(file, size, info);
     if (!memcmp(header, "PK\003\004", 4) || !memcmp(header, "7z\xbc\xaf\x27\x1c", 6) ||
         !memcmp(header, "Rar!", 4)) {
         info->kind = "archive";
-        return preview && !info->position ? text_card(file, true, NULL) : NULL;
+        return preview && !info->position ? text_card(file, true, NULL, info)
+                                         : failed(info, "Archive    Only index 0 is available");
     }
     if (!memcmp(header + 4, "ftyp", 4) || !memcmp(header, "\032E\337\243", 4) ||
         !memcmp(header + 8, "AVI ", 4) || !memcmp(header + 8, "WAVE", 4) ||
@@ -334,20 +424,26 @@ static GdkPixbuf *sample(const char *file, int size, bool preview, struct media_
         return video(file, size, info, preview);
     }
     if (info->position) {
-        return NULL;
+        return failed(info, "Still image or text    Only index 0 is available");
     }
-    int w = 0, h = 0;
-    if (gdk_pixbuf_get_file_info(file, &w, &h) && w > 0 && h > 0 && (int64_t)w * h < 200000000) {
-        g_autoptr(GdkPixbuf) raw = gdk_pixbuf_new_from_file_at_scale(file, size, size, TRUE, NULL);
-        if (!raw) {
-            return NULL;
-        }
+    if (gdk_pixbuf_get_file_info(file, &w, &h)) {
+        if (w <= 0 || h <= 0 || (int64_t)w * h >= CC_IMAGE_PIXELS)
+            return failed(info, "GdkPixbuf    Invalid dimensions %d × %d px (limit < %d pixels)",
+                          w, h, CC_IMAGE_PIXELS);
+        g_autoptr(GError) error = NULL;
+        g_autoptr(GdkPixbuf) raw = gdk_pixbuf_new_from_file_at_scale(file, size, size, TRUE, &error);
+        if (!raw)
+            return failed(info, "GdkPixbuf    %s", error ? error->message : "Image load failed");
         info->kind = "image";
         snprintf(info->facts, sizeof(info->facts), "Original    %d × %d px\n", w, h);
         return gdk_pixbuf_apply_embedded_orientation(raw);
     }
+    const char *hint = cc_format_name(cc_format_hint(header, length));
+    if (strcmp(hint, "unknown"))
+        return failed(info, "Header    %s\nGdkPixbuf    No loader recognized a readable image "
+                            "(%jd bytes)", hint, (intmax_t)st.st_size);
     info->kind = "text";
-    return preview ? text_card(file, false, NULL) : NULL;
+    return preview ? text_card(file, false, NULL, info) : NULL;
 }
 
 GdkPixbuf *cc_review_image(const char *file, int position, unsigned limit, int *count)
@@ -376,8 +472,10 @@ static void cancel(int sig)
 int main(int argc, char **argv)
 {
 #ifdef __linux__
-    if (cc_media_descriptors(argc >= 5 && !strcmp(argv[3], "--progress-pipe")))
+    if (cc_media_descriptors(argc >= 5 && !strcmp(argv[3], "--progress-pipe"))) {
+        fprintf(stderr, "Cannot close inherited media descriptors\n");
         return 1;
+    }
 #endif
 #ifdef __APPLE__
     cc_macos_resources();
@@ -391,6 +489,7 @@ int main(int argc, char **argv)
         g_autofree char *path = g_canonicalize_filename(argv[2], NULL);
         uint64_t position = 0;
         if (inspect && (!g_ascii_string_to_unsigned(argv[3], 10, 0, INT_MAX, &position, NULL))) {
+            fprintf(stderr, "Invalid page or frame index (expected 0 to %d)\n", INT_MAX);
             return 1;
         }
 #ifdef __linux__
@@ -402,7 +501,20 @@ int main(int argc, char **argv)
 #endif
         struct media_info info = {.kind = "file", .count = 1, .position = (int)position};
         g_autoptr(GdkPixbuf) pix = sample(path, 1024, true, &info);
-        if (pix && inspect) {
+        if (!pix) {
+            fprintf(stderr, "%s\n", *info.problem.message ? info.problem.message
+                                                           : "Cannot allocate the preview image");
+            return 1;
+        }
+        g_autofree char *data = NULL;
+        gsize n = 0;
+        g_autoptr(GError) error = NULL;
+        if (!gdk_pixbuf_save_to_buffer(pix, &data, &n, "png", &error, NULL)) {
+            fprintf(stderr, "GdkPixbuf / PNG output    %s\n",
+                    error ? error->message : "Encoding failed");
+            return 1;
+        }
+        if (inspect) {
             gboolean uncertain = FALSE;
             g_autofree char *type = g_content_type_guess(path, NULL, 0, &uncertain);
             g_autofree char *mime = type ? g_content_type_get_mime_type(type) : NULL;
@@ -413,10 +525,11 @@ int main(int argc, char **argv)
                 return 1;
             }
         }
-        g_autofree char *data = NULL;
-        gsize n = 0;
-        return !pix || !gdk_pixbuf_save_to_buffer(pix, &data, &n, "png", NULL, NULL) ||
-               fwrite(data, 1, n, stdout) != n || fflush(stdout);
+        if (fwrite(data, 1, n, stdout) != n || fflush(stdout)) {
+            fprintf(stderr, "Preview output    %s\n", g_strerror(errno));
+            return 1;
+        }
+        return 0;
     }
     if (argc >= 5 && (!strcmp(argv[1], "quality") || !strcmp(argv[1], "similarity"))) {
         signal(SIGINT, cancel);

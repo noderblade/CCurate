@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #endif
 #include "ccurate/folders.h"
+#include "ccurate/links.h"
 #include "ccurate/statistics_page.h"
 #include "ccurate/project.h"
 #include "../engine/compare/sets.h"
@@ -607,7 +608,25 @@ static void test_mixed_approval(void)
     scan(b, "b.cci", "b");
     check(!run("add", "p", a, "original", "first", "lost", "second"));
     check(!run("approve", "p"));
+    struct cc_removal_impact impact = {0};
+    job.removal = &impact;
+    check(!run("impact-detach", "p", a) && !*output && impact.blocked == 2 &&
+          !strcmp(impact.first, "first"));
+    check(!run("impact-detach", "p", b) && !*output && !impact.first && !impact.blocked &&
+          impact.affected == 1 && *impact.snapshot);
+    char proof[65];
+    memcpy(proof, impact.snapshot, sizeof(proof));
+    atomic_int cancelled = 1;
+    job.cancel = &cancelled;
+    check(run("impact-detach", "p", a) < 0 && !*impact.snapshot && !impact.first);
+    job.cancel = NULL;
+    job.removal = NULL;
+    cc_removal_clear(&impact);
+    check(!run("impact-detach", "p", a) && !strcmp(output, "removal\t2\t0\t0\t0\tfirst\n"));
     check(!run("detach", "p", spare));
+    job.expected = proof;
+    check(run("detach", "p", b) < 0 && strstr(error.message, "changed"));
+    job.expected = NULL;
     check(!run("verify", "p"));
     bad_reference("second-origin");
     test_metadata_flags();
@@ -711,6 +730,20 @@ static void test_shared_exclusion(void)
     cc_statistics_clear(&stats);
     check(!stats.ready && !stats.length && !stats.copies[0].path);
     job.statistics = NULL;
+    check(!run("archive-file", "out", ledger.uuid, "x") && strstr(output, "/out/x\n"));
+    struct cc_location location = {0};
+    struct cc_inspection file = {.items = &location, .capacity = 1};
+    job.inspection = &file;
+    check(!run("locations", "p", a, "x", "0", "1", "--inspect"));
+    check(file.file.verified && file.file.key.size == 3);
+    struct cc_key expected = file.file.key;
+    check(!run("archive-file", "out", ledger.uuid, "x"));
+    check(!*output && file.live_path && file.file.kind == CC_FILE && file.file.verified &&
+          !cc_key_cmp(&file.file.key, &expected));
+    check(run("archive-file", "out", ledger.uuid, "missing") < 0);
+    check(!file.live_path && !file.file.verified && !file.file.key.size);
+    cc_inspection_clear(&file);
+    job.inspection = NULL;
     check(!run("export", "out"));
     check(!strstr(output, "hide/") && !strstr(output, "hide2/"));
     check(!chdir(".."));
@@ -1021,6 +1054,12 @@ static void test_simultaneous_scans(void)
     check(!mkdir("simultaneous", 0700) && !chdir("simultaneous"));
     check(!mkdir("left", 0700) && !mkdir("right", 0700) && !mkdir("other", 0700));
     check(!run("init", "project", "Simultaneous scans"));
+    check(!mkdir("linked", 0700) && !mkdir("linked/folder", 0700));
+    put("linked/folder/original", "one");
+    check(!run("scan", "project", "linked.cci", "linked", "Linked", ""));
+    char linked[37];
+    memcpy(linked, output, 36);
+    linked[36] = 0;
     char initial[65];
     get_snapshot(initial);
     struct scan_sync sync = {.gate = PTHREAD_MUTEX_INITIALIZER, .ready = PTHREAD_COND_INITIALIZER,
@@ -1041,7 +1080,35 @@ static void test_simultaneous_scans(void)
     check(strstr(error.message, "busy"));
     check(cc_guard("scan/manual admission", true, &error) < 0);
     check(!run("status", "project"));
+    /* Read current publications while two new inventories are on hold.
+     * An independent process still cannot change the linked catalog. */
+    put("linked/folder/extra", "two");
+    struct cc_folder_check children = {0};
+    job.folder_check = &children;
+    check(!run("check-folder", "project", linked, "folder") && !*output);
+    check(children.added == 1 && children.same == 1 && !children.missing &&
+          !children.changed && !children.unresolved);
+    check(run("check-folder", "project", linked, "absent") < 0);
+    check(!children.added && !children.same && !children.trusted);
+    job.expected = "stale";
+    check(run("check-folder", "project", linked, "folder") < 0 && !children.added);
+    job.expected = initial;
+    atomic_int cancelled = 1;
+    job.cancel = &cancelled;
+    check(run("check-folder", "project", linked, "folder") < 0 && !children.added);
+    job.cancel = NULL;
+    job.folder_check = NULL;
+    check(!run("check-folder", "project", linked, "folder"));
+    check(strstr(output, "children\t") == output && strstr(output, "\t1\t0\t0\t1\t0\n"));
+    check(run("incremental", "project", linked, "folder") < 0 && strstr(error.message, "busy"));
     job.scan_batch = sync.batch;
+    check(run("detach", "project", linked) < 0 && strstr(error.message, "busy"));
+    check(!run("incremental", "project", linked, "folder"));
+    check(run("refresh", "project", linked) < 0 && strstr(error.message, "changed"));
+    job.expected = NULL;
+    get_snapshot(initial);
+    check(!run("directory", "project", linked, "folder", "name", "", "0", "10"));
+    check(strstr(output, "folder/extra"));
     check(run("scan", "project", "left/unsafe.cci", "other", "Third", "") < 0);
     check(strstr(error.message, "outside") && access("left/unsafe.cci", F_OK));
     sync.release = true;
@@ -1060,6 +1127,8 @@ static void test_simultaneous_scans(void)
     check(!pthread_mutex_destroy(&sync.gate));
     check(!run("status", "project"));
     check(strstr(output, "left.cci") && strstr(output, "right.cci") && strstr(output, "third.cci"));
+    check(!run("directory", "project", linked, "folder", "name", "", "0", "10"));
+    check(strstr(output, "folder/extra"));
     check(!chdir(".."));
 }
 

@@ -77,11 +77,77 @@ def inspect(path, index, expect=0):
         assert fields[0] == b"CCPV1" and int(fields[2]) == index
         assert data.startswith(b"\x89PNG\r\n\x1a\n")
         return fields, data
+    assert not cp.stdout and cp.stderr, (path, cp.stdout[:100], cp.stderr)
+    return cp.stderr
 
 
 import base64
 import shutil
 import wave
+
+# Synthetic 16 × 8 red fields. Keep JPEG tests independent of Pillow, external
+# commands, camera files and installed GdkPixbuf JPEG modules.
+progressive = base64.b64decode(
+    b"/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwc"
+    b"KDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIy"
+    b"MjIyMjIyMjIyMjIyMjIyMjIyMjL/wgARCAAIABADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAVAQEB"
+    b"AAAAAAAAAAAAAAAAAAAFBv/aAAwDAQACEAMQAAABigy4/8QAFBABAAAAAAAAAAAAAAAAAAAAEP/aAAgBAQABBQI//8QA"
+    b"FBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPwF//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPwF//8QAFBAB"
+    b"AAAAAAAAAAAAAAAAAAAAEP/aAAgBAQAGPwI//8QAFBABAAAAAAAAAAAAAAAAAAAAEP/aAAgBAQABPyE//9oADAMBAAIA"
+    b"AwAAABAH/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPxB//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEB"
+    b"PxB//8QAFBABAAAAAAAAAAAAAAAAAAAAEP/aAAgBAQABPxA//9k=")
+adobe = base64.b64decode(
+    b"/9j/7gAOQWRvYmUAZAAAAAAA/9sAQwAIBgYHBgUIBwcHCQkICgwUDQwLCwwZEhMPFB0aHx4dGhwcICQuJyAiLCMcHCg3"
+    b"KSwwMTQ0NB8nOT04MjwuMzQy/8AAFAgACAAQBEMRAE0RAFkRAEsRAP/EABYAAQEBAAAAAAAAAAAAAAAAAAAHCP/EABQQ"
+    b"AQAAAAAAAAAAAAAAAAAAAAD/2gAOBEMATQBZAEsAAD8Av7P7P6/gD//Z")
+
+def first_rgb(data):
+    # The first PNG pixel has no filter neighbors.
+    idat = bytearray()
+    at = 8
+    while at < len(data):
+        size = struct.unpack_from(">I", data, at)[0]
+        if data[at + 4:at + 8] == b"IDAT":
+            idat.extend(data[at + 8:at + 8 + size])
+        at += size + 12
+    return zlib.decompress(idat)[1:4]
+
+
+with tempfile.TemporaryDirectory() as work:
+    os.chdir(work)
+    # "WAVE" at offset 8 previously dispatched this valid JPEG to FFmpeg.
+    comment = b"\xff\xfe\x00\x08x:WAVE"
+    tiff = b"II*\0" + struct.pack("<IHHHII", 8, 1, 0x0112, 3, 1, 6) + bytes(4)
+    app1 = b"\xff\xe1" + struct.pack(">H", len(tiff) + 8) + b"Exif\0\0" + tiff
+    for name, image, dimensions in [
+            ("adobe.jpg", adobe, (1024, 512)),
+            ("progressive.jpg", progressive, (1024, 512)),
+            ("tagged.dat", progressive[:2] + comment + app1 + progressive[2:], (512, 1024))]:
+        Path(name).write_bytes(image)
+        fields, data = inspect(name, 0)
+        facts = base64.b64decode(fields[4])
+        assert fields[1] == b"image" and b"libjpeg" in facts and b"16 " in facts, fields
+        assert struct.unpack_from(">II", data, 16) == dimensions
+        r, g, b = first_rgb(data)
+        assert r >= 250 and g < 5 and b < 5, (name, r, g, b)
+        assert Path(name).read_bytes() == image
+    assert b"index 0" in inspect("progressive.jpg", 1, 1)
+    Path("broken.jpg").write_bytes(progressive[:-8])
+    assert b"JPEG / libjpeg" in inspect("broken.jpg", 0, 1)
+    large = bytearray(progressive)
+    struct.pack_into(">HH", large, large.index(b"\xff\xc2") + 5, 20000, 10000)
+    Path("large.jpg").write_bytes(large)
+    assert b"200000000" in inspect("large.jpg", 0, 1)
+    Path("empty").touch()
+    assert b"Empty file" in inspect("empty", 0, 1)
+    Path("binary").write_bytes(b"X\x00Y")
+    assert b"binary file" in inspect("binary", 0, 1)
+    Path("invalid.pdf").write_bytes(b"%PDF-1.6\n")
+    assert b"Poppler" in inspect("invalid.pdf", 0, 1)
+    Path("invalid.zip").write_bytes(b"PK\x03\x04")
+    assert b"libarchive" in inspect("invalid.zip", 0, 1)
+    print("Progressive and CMYK JPEG, EXIF rotation, pixel limits and decoder errors passed")
+
 
 with tempfile.TemporaryDirectory() as work:
     os.chdir(work)

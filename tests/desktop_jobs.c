@@ -1795,6 +1795,7 @@ static void large_workspace(struct desk *d)
 
 #include "scan_attempts.h"
 #include "actions_ui.h"
+#include "remove_source.h"
 #include "statistics_ui.h"
 #include "wide_comparison.h"
 #include "manual_resume.h"
@@ -1882,7 +1883,10 @@ static void check_utility_undo(struct desk *d)
 #include "shortcuts_ui.h"
 #include "folder_scroll.h"
 #include "inspector_scroll.h"
+#include "checksum_ui.h"
+#include "preview_ui.h"
 #include "usage_scroll.h"
+#include "scan_browse.h"
 
 static void check_appearance_open(struct desk *d)
 {
@@ -2013,6 +2017,11 @@ static gboolean exercise(gpointer data)
         gtk_window_destroy(GTK_WINDOW(d->window));
         return G_SOURCE_REMOVE;
     }
+    if (g_getenv("CC_TEST_REMOVE_SOURCE")) {
+        check_remove_source(d);
+        gtk_window_destroy(GTK_WINDOW(d->window));
+        return G_SOURCE_REMOVE;
+    }
     if (g_getenv("CC_TEST_RETRY_STREAM")) {
         check_retry_stream(d);
         gtk_window_destroy(GTK_WINDOW(d->window));
@@ -2040,13 +2049,18 @@ static gboolean exercise(gpointer data)
         return G_SOURCE_REMOVE;
     }
     if (g_getenv("CC_TEST_INSPECTOR")) {
+        check_file_checksums(d);
         check_inspector_scroll(d);
         gtk_window_destroy(GTK_WINDOW(d->window));
         return G_SOURCE_REMOVE;
     }
     if (g_getenv("CC_TEST_BROWSE_FOLDERS")) {
+#ifdef __linux__
+        check_scan_browsing(d);
+#else
         check_folder_scroll(d);
         check_usage_scroll(d);
+#endif
         gtk_window_destroy(GTK_WINDOW(d->window));
         return G_SOURCE_REMOVE;
     }
@@ -2314,6 +2328,7 @@ static gboolean exercise(gpointer data)
     await_widget(physical, "private-000 → Sorted/result-000", FALSE);
     click(physical, "Preview copy");
     await_widget(physical, "Verified archived copy    /    Sorted/result-000", FALSE);
+    check_checksum_value(physical, "Archive SHA-512", "file-0");
     click(physical, "Select in Manage files");
     GtkExpander *manage_files = g_object_get_data(G_OBJECT(physical->box), "manage");
     g_assert_true(gtk_expander_get_expanded(manage_files));
@@ -2408,6 +2423,7 @@ static gboolean exercise(gpointer data)
     await_widget(physical, "New content", FALSE);
     check_floating_group(d);
     check_pinned_previews(d);
+    check_preview_diagnostics(d);
     check_appearance_open(d);
     check_toolbar(d);
     check_custom_appearance(d);

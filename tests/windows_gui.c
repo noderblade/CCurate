@@ -576,6 +576,14 @@ int main(int argc, char **argv)
     g_assert_nonnull(find_control(v->table, "Malformed or truncated embedded fields.", FALSE));
     reader_click(v, "alias.bin");
     g_assert_nonnull(find_control(v->properties, "SHA-512", FALSE));
+    g_assert_nonnull(find_control(v->properties, "Copy SHA-512", TRUE));
+    g_autofree char *digest =
+        g_compute_checksum_for_string(G_CHECKSUM_SHA512, "\x89PNG\r\n\x1a\ncase matters", -1);
+    GtkWidget *checksum = find_control(v->properties, digest, FALSE);
+    g_assert_nonnull(checksum);
+    g_assert_true(gtk_label_get_selectable(GTK_LABEL(checksum)));
+    g_assert_true(gtk_label_get_wrap(GTK_LABEL(checksum)));
+    g_assert_cmpint(gtk_label_get_ellipsize(GTK_LABEL(checksum)), ==, PANGO_ELLIPSIZE_NONE);
     /* Simulate a Windows issue page on either platform. The filename
      * is displayed decoded and kept byte-exact for the reader. */
     v->can_refresh = v->can_reuse = TRUE;
@@ -842,6 +850,7 @@ int main(int argc, char **argv)
     reader_click(v, "100%.jpg");
     g_assert_nonnull(find_control(v->properties, "Recorded archive placement", FALSE));
     g_assert_nonnull(find_control(v->properties, "SHA-512", FALSE));
+    g_assert_nonnull(find_control(v->properties, "Copy SHA-512", TRUE));
     reader_click(v, "Recorded originals");
     g_assert_nonnull(find_control(v->table, "Alias.bin", FALSE));
     g_assert_nonnull(find_control(v->table, "Family/Żaba:2026.jpg", FALSE));

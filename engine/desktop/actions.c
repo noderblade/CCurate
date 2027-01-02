@@ -1,4 +1,5 @@
 #include "context.h"
+#include "links.h"
 #include "icons.h"
 #include "marks.h"
 #include "shortcuts.h"
@@ -81,7 +82,7 @@ static const struct command actions[] = {
      selected, view_count},
     {"exclude", "list-remove-all-symbolic", "Exclude from catalog", "",
      "Remove indexed paths from all linked projects after review", source_view, scan},
-    {"unlink", "media-eject-symbolic", "Remove source from project", "",
+    {"unlink", "list-remove-symbolic", "Remove source from project", "",
      "Review the link without deleting the catalog", source_view, source_details},
     {"refresh", "view-refresh-symbolic", "Refresh folder", "", "Choose check, update or rehash",
      folder, view_count},
@@ -272,7 +273,9 @@ static void open_page(const struct command *op, struct desk *d, const char *id)
     const char *name = op->name;
     /* Select the requested operation on the form. Opening a command never
      * starts a whole-device read or resets the user's other input fields. */
-    if (op->page == scan || g_str_has_prefix(name, "verify")) {
+    if (!strcmp(name, "unlink")) {
+        cc_review_removal(page);
+    } else if (op->page == scan || g_str_has_prefix(name, "verify")) {
         g_autofree char *key = g_strconcat("palette-", name, NULL);
         GtkWidget *control = find_target(page->content, key);
         if (control && gtk_widget_grab_focus(control)) {

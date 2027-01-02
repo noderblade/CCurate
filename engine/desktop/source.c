@@ -5,6 +5,8 @@
 #include "folder_picker.h"
 #include "attempts.h"
 #include "links.h"
+#include "ccurate/links.h"
+#include "confirmation.h"
 #include "path_check.h"
 
 /* A dialog keeps its entry alive, but the form and its signal handlers'
@@ -1043,11 +1045,6 @@ static void source_cmd(GtkWidget *button, gpointer data)
             request(d, p, exclusion_reviewed, "exclusion-impact", d->project, p->id, arg, NULL);
             return;
         }
-    } else if (!strcmp(cmd, "detach") && !g_object_get_data(G_OBJECT(button), "confirm")) {
-        g_object_set_data(G_OBJECT(button), "confirm", GINT_TO_POINTER(1));
-        gtk_button_set_label(GTK_BUTTON(button), "Confirm unlink");
-        message(d, "Only the project link is removed. Original files and the catalog stay intact.");
-        return;
     }
     if (!strcmp(cmd, "describe")) {
         request(d, NULL, changed, cmd, d->project, p->id, value(button, "name"),
@@ -1211,7 +1208,7 @@ static void run_folder_refresh(GtkWidget *button, gpointer data)
     char **s = lookup(d, p->id);
     GtkEditable *entry = g_object_get_data(G_OBJECT(button), "folder");
     const char *path = entry ? gtk_editable_get_text(entry) : p->path;
-    if (d->busy || d->loading || d->restoring || !d->snapshot[0]) {
+    if (cc_refresh_blocked(d) || !d->snapshot[0]) {
         message(d, "Wait for the current project operation before refreshing.");
         return;
     }
@@ -1281,24 +1278,26 @@ static void checked_children(struct desk *d, struct page *p, char **lines, const
         return;
     }
     GtkLabel *result = GTK_LABEL(watch->result);
-    g_auto(GStrv) fields_out = !error && lines[0] ? fields(lines[0], 7) : NULL;
-    if (!fields_out) {
+    (void)lines;
+    const struct cc_folder_check *reply = g_object_get_data(G_OBJECT(p->box), "folder-check");
+    if (error || !reply) {
         gtk_check_button_set_active(GTK_CHECK_BUTTON(watch->enabled), FALSE);
         gtk_label_set_text(result, error ? error : "Could not check this folder.");
         gtk_widget_set_tooltip_text(p->box, gtk_label_get_text(result));
         gtk_widget_add_css_class(p->box, "gold");
         return;
     }
-    gboolean changes = strcmp(fields_out[1], "matched") || strcmp(fields_out[2], "0") ||
-                       strcmp(fields_out[3], "0") || strcmp(fields_out[4], "0") ||
-                       strcmp(fields_out[6], "0");
+    gboolean changes = !reply->trusted || reply->added || reply->missing || reply->changed ||
+                       reply->unresolved;
     g_autoptr(GDateTime) now = g_date_time_new_now_local();
     g_autofree char *when = g_date_time_format(now, "%H:%M:%S");
     g_autofree char *report = g_strdup_printf(
-        "%s%s added    /    %s missing    /    %s changed\n"
-        "%s matching attributes    /    %s unresolved\nChecked at %s",
-        strcmp(fields_out[1], "matched") ? "Source identity uncertain.\n" : "", fields_out[2],
-        fields_out[3], fields_out[4], fields_out[5], fields_out[6], when);
+        "%s%" G_GUINT64_FORMAT " added    /    %" G_GUINT64_FORMAT " missing    /    %"
+        G_GUINT64_FORMAT " changed\n%" G_GUINT64_FORMAT " matching attributes    /    %"
+        G_GUINT64_FORMAT " unresolved\nChecked at %s",
+        reply->trusted ? "" : "Source identity uncertain.\n", (guint64)reply->added,
+        (guint64)reply->missing, (guint64)reply->changed, (guint64)reply->same,
+        (guint64)reply->unresolved, when);
     gtk_label_set_text(result, report);
     gtk_widget_set_tooltip_text(p->box, report);
     if (changes) {
@@ -1317,7 +1316,8 @@ static void check_children(GtkWidget *button, gpointer data)
     struct page *p = &watch->query;
     struct desk *d = p->desk;
     GtkLabel *result = GTK_LABEL(watch->result);
-    if (watch->busy || d->busy || d->loading || d->restoring || !d->snapshot[0]) {
+    if (watch->busy || cc_catalog_read_blocked(d) || d->loading || d->restoring ||
+        !d->snapshot[0]) {
         if (button && !watch->busy) {
             gtk_label_set_text(result, "Wait for the current operation to finish and try again.");
         }
@@ -1456,6 +1456,115 @@ static void detail_value(GtkWidget *box, const char *title, const char *text)
     gtk_label_set_wrap_mode(GTK_LABEL(item), PANGO_WRAP_WORD_CHAR);
 }
 
+static void cancel_removal(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct page *p = data;
+    stop_directory(p);
+    ++p->serial;
+    gtk_widget_grab_focus(p->apply);
+    gtk_widget_set_visible(p->summary, FALSE);
+    clear_box(p->summary);
+}
+
+static void confirm_removal(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    struct desk *d = p->desk;
+    const char *proof = g_object_get_data(G_OBJECT(button), "snapshot");
+    if (d->busy || d->loading || d->restoring) {
+        message(d, "Wait for the current project change before removing a source.");
+        return;
+    }
+    if (!gtk_widget_is_sensitive(button) || !gtk_widget_get_root(button) ||
+        !lookup(d, p->id) || !proof || strcmp(proof, d->snapshot)) {
+        message(d, "The project changed. Review source removal again.");
+        return;
+    }
+    gtk_widget_set_sensitive(p->summary, FALSE);
+    request(d, NULL, changed, "detach", d->project, p->id, NULL);
+}
+
+static void removal_reviewed(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    (void)lines;
+    if (!p || !gtk_widget_get_root(p->box))
+        return;
+    const struct cc_removal_impact *effect = g_object_get_data(G_OBJECT(p->box), "removal-impact");
+    GtkWidget *panel = p->summary;
+    GtkWidget *body = g_object_get_data(G_OBJECT(panel), "impact");
+    GtkWidget *confirm = g_object_get_data(G_OBJECT(panel), "confirm");
+    clear_box(body);
+    if (error || !effect || strcmp(effect->snapshot, d->snapshot)) {
+        scan_warning(body, "gold", error ? error : "Project changed. Review source removal again.");
+        return;
+    }
+    if (effect->blocked) {
+        caption(body, "gold", "Removal blocked    /    %" G_GUINT64_FORMAT " dependent %s",
+                (guint64)effect->blocked, effect->blocked == 1 ? "placement" : "placements");
+        scan_warning(body, "sub", "Change the preferred original or remove each dependent "
+                                  "placement in Virtual output first.");
+        g_autofree char *dest = cc_display_path(effect->first);
+        detail_value(body, "FIRST DEPENDENT OUTPUT", dest);
+        GtkWidget *open =
+            action(body, "Show in Virtual output", "link", G_CALLBACK(cc_show_placement), p);
+        g_object_set_data_full(G_OBJECT(open), "output", g_strdup(effect->first), g_free);
+        return;
+    }
+    caption(body, "mono", "Project decisions removed    %" G_GUINT64_FORMAT,
+            (guint64)effect->decisions);
+    caption(body, "mono", "Plan undo and redo entries cleared    %" G_GUINT64_FORMAT,
+            (guint64)effect->history);
+    caption(body, "mono", "Placements to review again    %" G_GUINT64_FORMAT,
+            (guint64)effect->affected);
+    if (effect->affected)
+        scan_warning(body, "gold", "This source supplied alternate originals. Review and approve "
+                                   "the plan again before copying.");
+    scan_warning(body, "sub", "You can attach the catalog again. This will not restore removed "
+                              "decisions or undo history.");
+    g_object_set_data_full(G_OBJECT(confirm), "snapshot", g_strdup(effect->snapshot), g_free);
+    gtk_widget_set_sensitive(confirm, TRUE);
+}
+
+void cc_review_removal(struct page *p)
+{
+    if (!p || p->type != source_details)
+        return;
+    struct desk *d = p->desk;
+    char **s = lookup(d, p->id);
+    if (!s || !p->summary || d->busy || d->loading || d->restoring || !*d->snapshot) {
+        message(d, "Wait for the project to finish loading or updating, then review removal.");
+        return;
+    }
+    GtkWidget *panel = p->summary;
+    clear_box(panel);
+    gtk_widget_set_visible(panel, TRUE);
+    caption(panel, "strong", "Remove %s from %s?", s[label], d->name);
+    detail_value(panel, "SOURCE UUID", p->id);
+    g_autofree char *path = cc_display_path(s[catalog]);
+    detail_value(panel, "CATALOG FILE", path);
+    scan_warning(panel, "sub", "Only this project changes. Original files, the catalog, "
+                               "other projects and completed archive records stay intact.");
+    GtkWidget *body = column(panel, 4);
+    caption(body, "sub", "Checking project decisions and planned outputs…");
+    GtkWidget *bar = row(panel, 6);
+    GtkWidget *cancel = action(bar, "Cancel", "primary", G_CALLBACK(cancel_removal), p);
+    GtkWidget *confirm = action(bar, "Confirm removal", "border", G_CALLBACK(confirm_removal), p);
+    gtk_widget_set_sensitive(confirm, FALSE);
+    g_object_set_data(G_OBJECT(panel), "impact", body);
+    g_object_set_data(G_OBJECT(panel), "confirm", confirm);
+    cc_review_choices(bar, cancel, confirm);
+    request(d, p, removal_reviewed, "impact-detach", d->project, p->id, NULL);
+}
+
+static void review_removal(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct page *p = data;
+    cc_review_removal(p->type == source_details
+                          ? p : show(p->desk, source_details, p->id, main_group));
+}
+
 /* A stable source identity is independent of the file inspector selection.
  * Use only project status so this tab also works with a missing catalog. */
 static void source_information(struct page *p, char **s)
@@ -1468,7 +1577,7 @@ static void source_information(struct page *p, char **s)
     gboolean missing = !g_strcmp0(s[field_count], "missing");
     gboolean stale = !g_strcmp0(s[field_count], "changed");
     gboolean conflict = binding_conflict(s);
-    caption(p->header, "strong", "  Source details    /    Read only");
+    caption(p->header, "strong", "  Source details");
     caption(p->content, "title", "%s", s[label]);
     GtkWidget *links = row(p->content, 6);
     link_view(links, d, scan, p->id, missing ? "Locate catalog" : "Scan and manage", "link");
@@ -1476,6 +1585,10 @@ static void source_information(struct page *p, char **s)
         link_view(links, d, files, p->id, "Browse files", "border");
         link_view(links, d, usage, p->id, "Disk Usage", "border");
     }
+    p->apply = action(links, "Remove from project…", "border", G_CALLBACK(review_removal), p);
+    p->summary = column(p->content, 6);
+    gtk_widget_add_css_class(p->summary, "card");
+    gtk_widget_set_visible(p->summary, FALSE);
     GtkWidget *identity = column(p->content, 5);
     gtk_widget_add_css_class(identity, "card");
     caption(identity, missing || stale || conflict ? "gold" : "strong", "%s",
@@ -1711,7 +1824,7 @@ void edit_source(struct page *p)
             location(box, "CATALOG FILE", s[catalog], GTK_FILE_CHOOSER_ACTION_OPEN);
         GtkWidget *options = row(box, 6);
         command(options, p, "Locate catalog", "locate", catalog_path);
-        command(options, p, "Unlink source", "detach", NULL);
+        action(options, "Remove from project…", "border", G_CALLBACK(review_removal), p);
         if (s[field_count] && !strcmp(s[field_count], "missing")) {
             caption(box, "gold", "Catalog missing. Locate the file for this source UUID.");
             return;

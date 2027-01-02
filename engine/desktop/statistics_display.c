@@ -299,11 +299,8 @@ static void file_info(GtkWidget *box, struct page *p, const struct cc_statistics
         g_autofree char *when = timestamp(page->observed_at, FALSE);
         caption(box, "sub", "Path %s    /    observed %s", page->availability, when);
     }
+    cc_file_checksum(box, info, FALSE);
     if (file->verified) {
-        char digest[129];
-        cc_hex(file->key.sha512, 64, digest);
-        GtkWidget *hash = caption(box, "mono", "Indexed SHA-512    %s", digest);
-        gtk_label_set_selectable(GTK_LABEL(hash), TRUE);
         caption(box, "sub", "%" G_GUINT64_FORMAT " catalog paths on %" G_GUINT64_FORMAT
                 " sources    /    %s", info->paths, info->sources,
                 !file->key.size ? "Empty marker stays separate" : "Matching size and SHA-512");

@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "file_evidence.h"
 #include "row_window.h"
 #include "win_compare.h"
 #include "win_media.h"
@@ -1078,7 +1079,11 @@ static void show_file(struct catalog_view *v, char **lines)
             g_auto(GStrv) part = fields(lines[i], 2);
             if (!part)
                 continue;
-            property(box, part[0], part[1]);
+            if (!strcmp(part[0], "SHA-512")) {
+                cc_checksum_value(box, part[0], part[1]);
+            } else {
+                property(box, part[0], part[1]);
+            }
             file |= !strcmp(part[0], "kind") && !strcmp(part[1], "file");
             nonempty |= !strcmp(part[0], "bytes") && strcmp(part[1], "0");
             complete |= !strcmp(part[0], "state") && !strcmp(part[1], "complete");
@@ -1128,7 +1133,7 @@ static void show_file(struct catalog_view *v, char **lines)
     }
     property(box, "Modified (ns)", f[8]);
     if (atoi(f[3])) {
-        property(box, "SHA-512", f[4]);
+        cc_checksum_value(box, "SHA-512", f[4]);
         reader_button(v, box, "Known locations", reader_locations, NULL);
     } else if (!strcmp(f[0], "file"))
         caption(box, "gold", "Content unverified");

@@ -3,6 +3,8 @@
 #include "ui.h"
 #include "ccurate/statistics_page.h"
 
+void cc_checksum_value(GtkWidget *box, const char *heading, const char *hash);
+void cc_file_checksum(GtkWidget *box, const struct cc_inspection *info, gboolean archived);
 void cc_file_evidence(struct page *p, GtkWidget *box, const struct cc_inspection *info);
 
 const struct cc_statistics_page *cc_statistics_reply(struct page *p);

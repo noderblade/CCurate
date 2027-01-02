@@ -8,6 +8,7 @@ struct capture {
     void *context;
     char original[40], digitized[40], modified[40];
     bool unavailable, expected;
+    unsigned orientation;
 };
 
 static uint16_t u16(const uint8_t *p, bool little)
@@ -62,6 +63,13 @@ static bool directory(struct capture *c, const uint8_t *data, size_t size, uint3
         unsigned type = u16(field + 2, little);
         uint32_t len = u32(field + 4, little);
         uint32_t at = u32(field + 8, little);
+        if (!c->emit) {
+            if (tag == 0x0112 && type == 3 && len == 1) {
+                c->orientation = u16(field + 8, little);
+                return true;
+            }
+            continue;
+        }
         if (!nested && tag == 0x8769) {
             if (type != 4 || len != 1 || !directory(c, data, size, at, little, true)) {
                 return false;
@@ -89,6 +97,12 @@ static bool exif(struct capture *c, const uint8_t *p, size_t n)
     }
     bool little = p[0] == 'I';
     return u16(p + 2, little) == 42 && directory(c, p, n, u32(p + 4, little), little, false);
+}
+
+unsigned cc_exif_orientation(const uint8_t *bytes, size_t length)
+{
+    struct capture c = {0};
+    return exif(&c, bytes, length) && c.orientation <= 8 ? c.orientation : 0;
 }
 
 static bool jpeg(struct capture *c, const uint8_t *p, size_t n)

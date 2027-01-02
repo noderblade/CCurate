@@ -143,7 +143,7 @@ struct cc_row_sources {
     uint32_t index[CC_ROW_SOURCES];
     size_t count;
 };
-/* Shared only by overlapping new-source scans in a single workspace.
+/* Shared by new-source scans and a serialized refresh in one workspace.
  * Release after every cc_run using this batch has returned. */
 struct cc_scan_batch;
 struct cc_scan_batch *cc_scan_batch_new(void);
@@ -258,7 +258,9 @@ struct cc_job {
     struct cc_listing *listing; /* optional directory, ordered or virtual output rows */
     struct cc_coverage_page *coverage; /* optional output for scoped coverage */
     struct cc_status *status; /* optional caller-owned status response */
+    struct cc_folder_check *folder_check; /* optional direct child counts, valid on success */
     struct cc_binding_report *binding_report; /* optional root review */
+    struct cc_removal_impact *removal; /* optional source removal review */
     struct cc_review *target;
     const char *review_token; /* CLI cross-process review, empty until supplied */
     FILE *output;

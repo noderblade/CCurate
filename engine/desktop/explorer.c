@@ -1,6 +1,7 @@
 #include "ui.h"
 #include "attempts.h"
 #include "icons.h"
+#include "links.h"
 
 static void source_context(GtkGestureClick *gesture, int count, double x, double y, gpointer data)
 {
@@ -48,7 +49,9 @@ static void open_source(GtkWidget *button, gpointer data)
     GtkWidget *menu = gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER);
     if (menu)
         gtk_popover_popdown(GTK_POPOVER(menu));
-    if (beside) {
+    if (g_object_get_data(G_OBJECT(button), "remove")) {
+        cc_review_removal(show(d, source_details, id, main_group));
+    } else if (beside) {
         cc_open_beside(d, type, id);
     } else if (type == files) {
         cc_open_source_root(d, id);
@@ -89,6 +92,12 @@ static void source_actions(struct desk *d, GtkWidget *name, char **source)
             g_object_set_data_full(G_OBJECT(b), "id", g_strdup(source[uuid]), g_free);
         }
     }
+    put(options, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
+    GtkWidget *remove = action(options, "Remove from project…", "border", G_CALLBACK(open_source), d);
+    cc_button_icon(remove, "list-remove-symbolic");
+    gtk_widget_set_tooltip_text(remove, "Review dependencies. Keep the catalog and original files.");
+    g_object_set_data(G_OBJECT(remove), "remove", GINT_TO_POINTER(1));
+    g_object_set_data_full(G_OBJECT(remove), "id", g_strdup(source[uuid]), g_free);
     GtkGesture *right = gtk_gesture_click_new();
     gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(right), GDK_BUTTON_SECONDARY);
     gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(right), GTK_PHASE_CAPTURE);

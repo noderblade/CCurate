@@ -6,6 +6,7 @@
 #include "file_legend.h"
 #include "icons.h"
 #include "marks.h"
+#include "preview.h"
 #include "row_window.h"
 #include "typography.h"
 #include "ui.h"
@@ -2616,156 +2617,12 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
     list_marks(p);
 }
 
-static void media_step(GtkWidget *button, gpointer data)
-{
-    struct page *p = data;
-    p->media_position = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "target"));
-    if (p->type == archive) {
-        cc_preview_archive(p, FALSE);
-        return;
-    }
-    render(p);
-}
-
-static void media_controls(GtkWidget *panel, struct page *p, const char *format, guint at,
-                           guint count)
-{
-    if (count < 2) {
-        return;
-    }
-    gboolean pdf = !strcmp(format, "pdf");
-    GtkWidget *nav = row(panel, 6);
-    GtkWidget *prev = action(nav, pdf ? "‹ Page" : "−10 s", "border", G_CALLBACK(media_step), p);
-    g_object_set_data(G_OBJECT(prev), "target", GUINT_TO_POINTER(at ? at - 1 : 0));
-    gtk_widget_set_sensitive(prev, at > 0);
-    g_object_set_data(G_OBJECT(prev), "media-back", GINT_TO_POINTER(1));
-    if (pdf) {
-        caption(nav, "mono", "%u / %u", at + 1, count);
-    } else {
-        caption(nav, "mono", "%" G_GUINT64_FORMAT " s", (guint64)at * 10);
-    }
-    GtkWidget *next = action(nav, pdf ? "Page ›" : "+10 s", "border", G_CALLBACK(media_step), p);
-    g_object_set_data(G_OBJECT(next), "target", GUINT_TO_POINTER(at + 1));
-    gtk_widget_set_sensitive(next, at + 1 < count);
-    g_object_set_data(G_OBJECT(next), "media-next", GINT_TO_POINTER(1));
-}
-
-/* Only the current panel can accept a decoder reply. The binary tail stays out of
- * the line-oriented command path. All metadata is rendered as selectable text. */
-static gboolean media_result(GtkWidget *panel, GBytes *bytes)
-{
-    gsize size = 0;
-    const char *buf = g_bytes_get_data(bytes, &size);
-    const char *nl = size ? memchr(buf, '\n', MIN(size, 8192)) : NULL;
-    if (!nl || size > 16 * 1024 * 1024) {
-        return FALSE;
-    }
-    g_autofree char *header = g_strndup(buf, nl - buf);
-    g_auto(GStrv) parts = g_strsplit(header, "\t", -1);
-    guint64 at, count;
-    if (g_strv_length(parts) != 5 || strcmp(parts[0], "CCPV1") ||
-        !g_ascii_string_to_unsigned(parts[2], 10, 0, G_MAXINT, &at, NULL) ||
-        !g_ascii_string_to_unsigned(parts[3], 10, 1, G_MAXINT, &count, NULL) || at >= count) {
-        return FALSE;
-    }
-    gsize offset = nl - buf + 1;
-    g_autoptr(GBytes) image = g_bytes_new_from_bytes(bytes, offset, size - offset);
-    g_autoptr(GdkTexture) texture = gdk_texture_new_from_bytes(image, NULL);
-    struct page *p = g_object_get_data(G_OBJECT(panel), "owner");
-    if (!p || !texture || !gtk_widget_get_root(panel)) {
-        return FALSE;
-    }
-    media_controls(panel, p, parts[1], at, count);
-    if (strcmp(parts[1], "audio")) {
-        GtkWidget *picture = put(panel, gtk_picture_new(), NULL);
-        gtk_widget_set_size_request(picture, 200, 150);
-        gtk_picture_set_paintable(GTK_PICTURE(picture), GDK_PAINTABLE(texture));
-    }
-    gsize length = 0;
-    g_autofree guchar *raw = g_base64_decode(parts[4], &length);
-    if (length && length <= 4096) {
-        g_autofree char *facts = g_utf8_make_valid((char *)raw, length);
-        GtkWidget *label_widget = caption(panel, "mono", "%s", g_strchomp(facts));
-        gtk_label_set_selectable(GTK_LABEL(label_widget), TRUE);
-        gtk_label_set_max_width_chars(GTK_LABEL(label_widget), 46);
-        gtk_label_set_ellipsize(GTK_LABEL(label_widget), PANGO_ELLIPSIZE_NONE);
-        gtk_label_set_wrap(GTK_LABEL(label_widget), TRUE);
-        gtk_label_set_wrap_mode(GTK_LABEL(label_widget), PANGO_WRAP_WORD_CHAR);
-    }
-    return TRUE;
-}
-
-static void preview_ready(GObject *source, GAsyncResult *result, gpointer data)
-{
-    GWeakRef *ref = data;
-    g_autoptr(GObject) panel = g_weak_ref_get(ref);
-    g_weak_ref_clear(ref);
-    g_free(ref);
-    g_autoptr(GBytes) bytes = NULL;
-    gboolean ok = g_subprocess_communicate_finish(G_SUBPROCESS(source), result, &bytes, NULL, NULL);
-    if (!panel)
-        return;
-    g_object_set_data(source, "finished", GINT_TO_POINTER(1));
-    clear_box(GTK_WIDGET(panel));
-    if (ok && g_subprocess_get_successful(G_SUBPROCESS(source)) && bytes &&
-        media_result(GTK_WIDGET(panel), bytes)) {
-        return;
-    }
-    caption(GTK_WIDGET(panel), "gold", "Cannot decode this page or frame. Check the source.");
-    if (gtk_widget_get_root(GTK_WIDGET(panel))) {
-        struct page *p = g_object_get_data(panel, "owner");
-        if (p && p->media_position) {
-            action(GTK_WIDGET(panel), "Return to start", "border", G_CALLBACK(media_step), p);
-        }
-    }
-}
-
-static void release_preview(gpointer data)
-{
-    GSubprocess *child = data;
-    if (!g_object_get_data(G_OBJECT(child), "finished"))
-        g_subprocess_force_exit(child);
-    g_object_unref(child);
-}
-
-static void load_preview(struct desk *d, struct page *p, char **lines, const char *error)
-{
-    GtkWidget *panel = g_object_get_data(G_OBJECT(p->box), "preview-panel");
-    clear_box(panel);
-    (void)lines;
-    const char *path = d->inspection_reply ? d->inspection_reply->live_path : NULL;
-    if (!path || !g_path_is_absolute(path)) {
-        caption(panel, "gold", "%s", error ? error : "Live file unavailable");
-        return;
-    }
-    g_autofree char *folder = g_path_get_dirname(d->cli);
-#ifdef G_OS_WIN32
-    g_autofree char *media = g_build_filename(folder, "ccurate-media.exe", NULL);
-#else
-    g_autofree char *media = g_build_filename(folder, "ccurate-media", NULL);
-#endif
-    g_autofree char *position = g_strdup_printf("%u", p->media_position);
-    g_object_set_data(G_OBJECT(panel), "owner", p);
-    g_autoptr(GSubprocess) child =
-        g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL,
-                         media, "inspect", path, position, NULL);
-    if (!child) {
-        caption(panel, "gold", "Preview helper unavailable.");
-        return;
-    }
-    caption(panel, "sub", "Reading preview…");
-    g_object_set_data_full(G_OBJECT(panel), "decoder", g_object_ref(child), release_preview);
-    GWeakRef *ref = g_new0(GWeakRef, 1);
-    g_weak_ref_init(ref, G_OBJECT(panel));
-    g_subprocess_communicate_async(child, NULL, NULL, preview_ready, ref);
-}
-
 void cc_decode_file(struct desk *d, struct page *p, gboolean open_external)
 {
     if (open_external) {
         open_live(d, p, NULL, NULL);
     } else {
-        load_preview(d, p, NULL, NULL);
+        cc_load_preview(d, p, NULL, NULL);
     }
 }
 
@@ -2927,11 +2784,12 @@ static void catalog_details(struct page *p, GtkWidget *paths, const struct cc_in
         caption(paths, "strong", "%s    ·    %s    ·    %s", entry_kind, size,
                 file->verified ? "Empty file" : "No verified content");
     }
+    cc_file_checksum(paths, info, FALSE);
     GtkWidget *details = put(paths, gtk_expander_new(NULL), NULL);
     g_autofree char *summary =
         g_strdup_printf("Indexed metadata    /    %s    ·    Modified %s",
                         file->meta_flags & CC_META_INCOMPLETE ? "partial" : "complete", modified);
-    gtk_expander_set_label(GTK_EXPANDER(details), summary);
+    gtk_expander_set_label_widget(GTK_EXPANDER(details), caption(NULL, NULL, "%s", summary));
     gtk_expander_set_expanded(GTK_EXPANDER(details), p->type == file_details);
     GtkWidget *fields = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
     gtk_expander_set_child(GTK_EXPANDER(details), fields);
@@ -2946,18 +2804,6 @@ static void catalog_details(struct page *p, GtkWidget *paths, const struct cc_in
             file->uid, file->gid, file->meta_flags & CC_META_LOCAL_OWNER ? "local" : "numeric");
     caption(fields, "sub", "%" G_GUINT64_FORMAT " bytes    ·    Extended metadata    %zu bytes",
             (guint64)file->key.size, info->attribute_bytes);
-    if (file->verified) {
-        char hash[129];
-        cc_hex(file->key.sha512, 64, hash);
-        caption(fields, "small", "INDEXED SHA-512");
-        GtkWidget *digest = caption(fields, "mono", "%s", hash);
-        gtk_label_set_ellipsize(GTK_LABEL(digest), PANGO_ELLIPSIZE_NONE);
-        gtk_label_set_wrap(GTK_LABEL(digest), TRUE);
-        gtk_label_set_wrap_mode(GTK_LABEL(digest), PANGO_WRAP_CHAR);
-        gtk_label_set_max_width_chars(GTK_LABEL(digest), 64);
-        gtk_label_set_selectable(GTK_LABEL(digest), TRUE);
-        gtk_widget_set_tooltip_text(digest, "Indexed SHA-512. Select to copy.");
-    }
     if (file->verified && !info->planned && !info->partial) {
         g_autofree char *dest = project_path(p->desk->dest, p->selection);
         p->entry =
@@ -3137,12 +2983,26 @@ static void locations(struct desk *d, struct page *p, char **lines, const char *
     (void)lines;
     const struct cc_inspection *info = d->inspection_reply;
     if (error || !info || !info->file.path) {
-        caption(p->content, "gold", "%s", error ? error : "Indexed metadata unavailable");
+        const char *why = error ? error : "Indexed metadata unavailable";
+        if (p->type == preview)
+            cc_preview_problem(p->content, why);
+        else
+            caption(p->content, "gold", "%s", why);
         return;
     }
     const struct cc_entry *file = &info->file;
-    GtkWidget *line = row(p->content, 20);
     char **selected = lookup(d, p->path);
+    if (p->type == preview) {
+        const char *reason = file->kind != CC_FILE ? "This entry is not a regular file."
+                             : !file->verified    ? info->read_problem
+                             : !selected          ? "Source missing from this project."
+                             : binding_conflict(selected) ? "Resolve the binding conflict in Sources."
+                             : !*selected[root]   ? "Source offline. Reconnect in Sources."
+                                                  : NULL;
+        if (reason)
+            cc_preview_problem(p->content, *reason ? reason : "A verified file read is required.");
+    }
+    GtkWidget *line = row(p->content, 20);
     if (p->type == file_details) {
         caption(p->header, "small", "INDEXED DETAILS");
     } else if (selected && *selected[root] && !binding_conflict(selected)) {
@@ -3160,7 +3020,7 @@ static void locations(struct desk *d, struct page *p, char **lines, const char *
             if (p->hex_view) {
                 read_hex(p, NULL, p->byte_offset / CC_HEX_BYTES);
             } else
-                request(d, p, load_preview, "live-path", d->project, p->path, p->selection, NULL);
+                request(d, p, cc_load_preview, "live-path", d->project, p->path, p->selection, NULL);
         }
     }
     GtkWidget *paths = stretch(column(line, 6));

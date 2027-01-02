@@ -8,11 +8,11 @@ CCurate helps you decide which files to keep across multiple mounted folders. Sc
 
 ## Build on Linux
 
-GNU Make, a C11 compiler, pkg-config, OpenSSL libcrypto, libzstd, GTK 4, Fontconfig, GdkPixbuf, GLib/GIO, Poppler GLib, libarchive and FFmpeg development libraries are required for the full application. On Debian with GTK 4.12 or newer, install the following packages.
+GNU Make, a C11 compiler, pkg-config, OpenSSL libcrypto, libzstd, GTK 4, Fontconfig, GdkPixbuf, libjpeg, GLib/GIO, Poppler GLib, libarchive and FFmpeg development libraries are required for the full application. On Debian with GTK 4.12 or newer, install the following packages.
 
 ~~~sh
 sudo apt install build-essential pkg-config libssl-dev libzstd-dev libgtk-4-dev libfontconfig1-dev \
-    libgdk-pixbuf-2.0-dev libpoppler-glib-dev libarchive-dev libavcodec-dev \
+    libgdk-pixbuf-2.0-dev libjpeg-dev libpoppler-glib-dev libarchive-dev libavcodec-dev \
     libavformat-dev libavutil-dev libswscale-dev
 make -j4 all
 ./out/ccurate
@@ -25,7 +25,7 @@ Plain `make`, `make all` and `make -j all` build the same three programs. Keep t
 On Arch Linux, build against the GTK and FFmpeg versions installed on the machine. To install for the current user, run these commands from the source directory.
 
 ~~~sh
-sudo pacman -S --needed base-devel pkgconf openssl zstd gtk4 gdk-pixbuf2 poppler-glib libarchive ffmpeg shared-mime-info desktop-file-utils
+sudo pacman -S --needed base-devel pkgconf openssl zstd gtk4 gdk-pixbuf2 libjpeg-turbo poppler-glib libarchive ffmpeg shared-mime-info desktop-file-utils
 make -j4 all
 make install PREFIX="$HOME/.local"
 update-mime-database "$HOME/.local/share/mime"
@@ -39,7 +39,7 @@ The launcher expects the installation's bin directory on PATH. The application o
 On macOS, build with the Apple command line tools, Python 3 and the following Homebrew dependencies.
 
 ~~~sh
-brew install make pkgconf gtk4 openssl@3 zstd poppler libarchive ffmpeg
+brew install make pkgconf gtk4 openssl@3 zstd jpeg-turbo poppler libarchive ffmpeg
 export PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix libarchive)/lib/pkgconfig"
 export CFLAGS="-O2 -I$(brew --prefix openssl@3)/include -I$(brew --prefix zstd)/include"
 export LDFLAGS="-L$(brew --prefix openssl@3)/lib -L$(brew --prefix zstd)/lib"
@@ -71,8 +71,10 @@ The project file now uses [CCPROJ revision 3](engine/project/FORMAT.md). Start a
 - **Appearance** opens a [settings tab](docs/nextgen/Workspace.md#appearance). **Actions** or **F2** opens a searchable list with icons, shortcuts and availability hints. Use **Ctrl+plus**, **Ctrl+minus** and **Ctrl+0** for text zoom and reset. In Files, **Ctrl+G** opens the source-relative path entry. **Find → Filters** builds a [combined search](docs/nextgen/Search.md) across catalogs. Try `? ext:raw,cr2 sources:1 plan:out` for raw images with a single known source still outside the plan. **Saved** remembers the query and **Report** exports every matching row.
 - In **Files**, **Ctrl+F** switches to unsecured entries, including eligible empty folders. Planned entries remain visible. Use **Verify destination before filtering** for a fresh check of the actual archive. **Ctrl+H** opens the original names in Archive and brings you back to the same Files tab.
 - **Find** sorts the complete result. Click a heading to sort and click again to reverse. Scroll or drag the scrollbar to reach any match. The same controls work for distinct content, intersections, shared pairs and single-source results.
+- To unlink a disk, right-click its name in **Project Explorer** or press **Shift+F10** and choose **Remove from project…**. Review affected decisions and plan history before confirming. The source files, catalog, other projects and archive stay intact. [Review dependencies](docs/nextgen/Refresh.md#catalog-links-and-relocation) before removing a source used in the plan.
+- While a new source scans, you can browse and search linked catalogs, check a live folder or refresh one linked source. Project updates are serialized.
 - **Files → Refresh folder** compares direct children without changing the catalog. In a subfolder, update or rehash just that subtree. The publication still needs room for a whole replacement catalog. See [verification and scope limits](docs/nextgen/Refresh.md).
-- **Preview** shows the recorded metadata and all known locations offline. Hover over a repeated file name in Files or Find for up to six project locations without changing the selection. Click a location in Preview to pin that original. Expand **Indexed metadata** for the full SHA-512 and timestamps. On connected sources, **Show hex** or **Ctrl+X** displays 256 live bytes with a decimal or hexadecimal jump field. This view does not reverify content or change any catalog.
+- **Preview** shows the recorded metadata and all known locations offline. Hover over a repeated file name in Files or Find for up to six project locations without changing the selection. Click a location in Preview to pin that original. Find all 128 hexadecimal digits under **Indexed SHA-512** in Preview, Details or file Statistics. **Copy SHA-512** copies the recorded value even offline. Expand **Indexed metadata** for timestamps. A preview failure shows selectable diagnostic text in place of the image. On connected sources, **Show hex** or **Ctrl+X** displays 256 live bytes with a decimal or hexadecimal jump field. This view does not reverify content or change any catalog.
 - **Files → Compare folders** ranks candidate folders on other sources by shared bytes. Inspect same-name conflicts, renamed matches, metadata changes, missing items and extras in a separate tab. See [folder comparisons](docs/nextgen/Folders.md).
 - **Disk Usage** groups paths by extension, detected format, creation or modification year, size band, verified source count or status. Compare logical bytes, distinct bytes and path counts. A digest represented in several buckets counts once inside each bucket. Use the independent overall total for the whole scope.
 - Open **Decisions** on a selected item. **Ctrl+P** toggles review, **F8** rejects a path or subtree in this project and **Shift+F8** restores eligibility. A rejection leaves the source and its catalog intact. Content labels follow all verified aliases. Path labels identify a specific location.
@@ -101,7 +103,7 @@ Click a source in **Project Explorer** or focus it and press **Enter** to open i
 
 Files, Find and Virtual output have one continuous scrollbar per list. The desktop reads rows around the viewport as you scroll. Column headings stay above the rows and follow them horizontally. In **Appearance → Scrollbars**, choose a width and vertical visibility separately for file lists and other panels. In Disk Usage the chart and percentages refer to the current location and filters throughout the list. Open a folder to change scope. Go back to return to the previous position.
 
-Use **Ctrl+S** or click a header to sort the entire current folder, including rows outside the viewport. Click again or press **Ctrl+Shift+S** to reverse the direction. Folders stay first. Press **/** to focus the case-sensitive name filter, **Enter** to apply and **Esc** in the field to clear it. **Ctrl+T** switches between modification and creation time. Unknown creation times sort last. Use **Alt+Left** and **Alt+Right** for folder history. A long sort can be cancelled inside the tab. **Ctrl+R** starts an incremental scan on a connected source. **Ctrl+Shift+R** requests a rehash.
+Use **Ctrl+S** or click a header to sort the entire current folder, including rows outside the viewport. Click again or press **Ctrl+Shift+S** to reverse the direction. Folders stay first. Press **/** to focus the case-sensitive name filter, **Enter** to apply and **Esc** in the field to clear it. **Ctrl+T** switches between modification and creation time. Unknown creation times sort last. Use **Alt+Left** and **Alt+Right** to pan Files or Find. Use **Alt+Shift+Left** and **Alt+Shift+Right** for folder history. These defaults can be changed in Appearance. A long sort can be cancelled inside the tab. **Ctrl+R** starts an incremental scan on a connected source. **Ctrl+Shift+R** requests a rehash.
 
 Use **Enter** to open a folder or focus Preview on a selected file. **Ctrl+Enter** and double-click open the original in its associated application. That application can change the original. **Ctrl+PgUp** and **Ctrl+PgDn** scroll one screen. Reordering follows the focused source and path. If the selection is no longer visible, choose another row before opening, reviewing or rejecting an individual item.
 
