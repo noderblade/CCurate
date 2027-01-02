@@ -1,3 +1,5 @@
+#include "ccurate/maintenance_reply.h"
+#include <inttypes.h>
 #include "row_window.h"
 #include "confirmation.h"
 
@@ -72,12 +74,30 @@ static void clear_item(GtkWidget *button, gpointer data)
     (void)button;
     struct page *p = data;
     GObject *obj = G_OBJECT(p->box);
-    GtkEditable *from = g_object_get_data(obj, "recorded");
-    g_object_set_data(G_OBJECT(from), "raw-destination", NULL);
-    gtk_editable_set_editable(from, TRUE);
-    gtk_editable_set_text(from, "");
-    gtk_editable_set_text(g_object_get_data(obj, "actual"), "");
+    GtkEditable *paths[] = {g_object_get_data(obj, "recorded"), g_object_get_data(obj, "actual")};
+    for (size_t i = 0; i < G_N_ELEMENTS(paths); ++i) {
+        g_object_set_data(G_OBJECT(paths[i]), "raw-destination", NULL);
+        gtk_editable_set_editable(paths[i], TRUE);
+        gtk_editable_set_text(paths[i], "");
+    }
     reset_review(NULL, p);
+}
+
+static gboolean select_path(GtkEditable *field, const char *path)
+{
+    gboolean raw = !g_utf8_validate(path, -1, NULL) || strpbrk(path, "\r\n\t");
+    g_autofree char *escaped = raw ? g_uri_escape_string(path, "/", FALSE) : NULL;
+    gtk_editable_set_text(field, raw ? escaped : path);
+    gtk_editable_set_editable(field, !raw);
+    if (raw)
+        g_object_set_data_full(G_OBJECT(field), "raw-destination", g_strdup(path), g_free);
+    return raw;
+}
+
+static const char *selected_path(GtkEditable *field)
+{
+    const char *raw = g_object_get_data(G_OBJECT(field), "raw-destination");
+    return raw ? raw : gtk_editable_get_text(field);
 }
 
 void cc_select_archive_item(struct page *p, const char *path, const char *candidate)
@@ -88,17 +108,11 @@ void cc_select_archive_item(struct page *p, const char *path, const char *candid
         return;
     clear_item(NULL, p);
     gtk_expander_set_expanded(manage, TRUE);
-    GtkEditable *from = g_object_get_data(obj, "recorded");
-    gboolean raw = !g_utf8_validate(path, -1, NULL) || strpbrk(path, "\r\n\t");
-    g_autofree char *escaped = raw ? g_uri_escape_string(path, "/", FALSE) : NULL;
-    gtk_editable_set_text(from, raw ? escaped : path);
-    gtk_editable_set_editable(from, !raw);
-    if (raw)
-        g_object_set_data_full(G_OBJECT(from), "raw-destination", g_strdup(path), g_free);
+    gboolean raw = select_path(g_object_get_data(obj, "recorded"), path);
     if (candidate)
-        gtk_editable_set_text(g_object_get_data(obj, "actual"), candidate);
+        raw |= select_path(g_object_get_data(obj, "actual"), candidate);
     gtk_widget_grab_focus(g_object_get_data(obj, candidate ? "actual" : "relocate-action"));
-    message(p->desk, raw ? "Escaped recorded path selected. Clear selection to type another path."
+    message(p->desk, raw ? "Escaped archive path selected. Clear selection to type another path."
                          : "Review the selected archive item before making any change.");
 }
 
@@ -111,16 +125,15 @@ static void completed_edit(struct desk *d, struct page *p, char **lines, const c
     }
     reset_review(NULL, p);
     GtkWidget *review = g_object_get_data(G_OBJECT(p->box), "maintenance-review");
-    if (error) {
-        caption(review, "gold", "%s", error);
+    const struct cc_maintenance_reply *reply =
+        g_object_get_data(G_OBJECT(p->box), "maintenance-reply");
+    if (error || !reply || reply->kind != CC_MAINT_DONE) {
+        caption(review, "gold", "%s", error ? error : "Inspect the archive for current mappings.");
         return;
     }
     g_object_set_data(G_OBJECT(p->box), "inventory", NULL);
-    g_object_set_data(G_OBJECT(p->box), "archive-scope", NULL);
-    clear_box(g_object_get_data(G_OBJECT(p->box), "archive-list"));
-    g_object_set_data(G_OBJECT(p->box), "archive-verified", NULL);
-    g_object_set_data(G_OBJECT(p->box), "archive-file", NULL);
-    clear_box(g_object_get_data(G_OBJECT(p->box), "archive-preview"));
+    cc_clear_archive_index(p);
+    cc_release_restore(p, NULL);
     clear_box(g_object_get_data(G_OBJECT(p->box), "report"));
     caption(review, "mint", "Operation completed. Inspect the archive for current mappings.");
 }
@@ -183,34 +196,33 @@ static gboolean show_mappings(struct mapping_pages *pages, GtkWidget *list, guin
     if (start >= end || !cc_rows_seek(list ? list : rows, stream, start, batch, 0))
         return FALSE;
     g_autoptr(GString) text = g_string_new(NULL);
-    g_autofree char *line = NULL;
-    size_t size = 0;
     for (guint64 i = start; i < end; i++) {
-        ssize_t n = getline(&line, &size, stream);
-        if (n <= 0 || line[n - 1] != '\n')
+        struct cc_archive_detail entry;
+        if (!cc_archive_detail_read(stream, &entry))
             return FALSE;
-        line[n - 1] = 0;
-        g_auto(GStrv) entry = fields(line, pages->restore ? 12 : 4);
-        gboolean omitted = pages->restore && entry && !strcmp(entry[0], "restore-omitted");
-        if (!entry || (!omitted && strcmp(entry[0], pages->restore ? "restore-path" : "link")))
-            return FALSE;
-        g_autofree char *path = cc_display_path(entry[2]);
-        g_autofree char *target = cc_display_path(entry[3]);
+        g_autofree char *path = cc_display_path(entry.path);
+        g_autofree char *target = cc_display_path(entry.destination);
         g_string_truncate(text, 0);
-        if (pages->restore) {
-            gint64 ns = g_ascii_strtoll(entry[8], NULL, 10);
+        if (pages->restore && entry.kind >= CC_DETAIL_FILE) {
+            gint64 ns = entry.mtime_ns;
             gint64 seconds = ns / 1000000000 - (ns % 1000000000 < 0);
             g_autoptr(GDateTime) time = g_date_time_new_from_unix_local(seconds);
             g_autofree char *date = g_date_time_format(time, "%Y-%m-%d %H:%M:%S %z");
+            const char *path_kind = entry.kind == CC_DETAIL_OMITTED ? "Omitted (rejected)" :
+                               entry.kind == CC_DETAIL_FILE ? "file" : "folder";
             g_string_append_printf(text,
-                "%s    %s → %s    /    %s bytes\n"
-                "    Mode %s    UID %s    GID %s    Modified %s (%s ns)\n"
+                "%s    %s → %s    /    %" PRIu64 " bytes\n"
+                "    Mode %04o    UID %u    GID %u    Modified %s (%" PRId64 " ns)\n"
                 "    Archive %s    Destination %s    Metadata %s\n",
-                omitted ? "Omitted (rejected)" : entry[1], target, path, entry[4], entry[5], entry[6], entry[7], date, entry[8],
-                entry[9], entry[10], entry[11]);
+                path_kind, target, path, entry.bytes, entry.mode, entry.uid, entry.gid,
+                date, entry.mtime_ns, entry.availability, entry.conflict, entry.metadata);
+        } else if (!pages->restore && entry.kind == CC_DETAIL_MAPPING) {
+            g_string_append_printf(text, "%s    %s → %s\n", entry.source, path, target);
         } else {
-            g_string_append_printf(text, "%s    %s → %s\n", entry[1], path, target);
+            cc_archive_detail_clear(&entry);
+            return FALSE;
         }
+        cc_archive_detail_clear(&entry);
         GtkWidget *value = caption(rows, "mono", "%s", text->str);
         gtk_label_set_selectable(GTK_LABEL(value), TRUE);
         gtk_label_set_ellipsize(GTK_LABEL(value), PANGO_ELLIPSIZE_NONE);
@@ -259,16 +271,12 @@ static gboolean mapping_pages_new(struct page *p, GtkWidget *panel, GtkWidget *b
     return show_mappings(pages, NULL, 0);
 }
 
-static gboolean mapping_list(struct page *p, GtkWidget *panel, GtkWidget *body, char **lines)
+static gboolean mapping_list(struct page *p, GtkWidget *panel, GtkWidget *body,
+                             const struct cc_maintenance_reply *reply)
 {
-    const char *total = lines[1];
-    if (total && (g_str_has_prefix(total, "recovery\t") ||
-                  g_str_has_prefix(total, "relocation\t")))
-        total = lines[2];
-    guint64 count;
-    if (!total || !g_str_has_prefix(total, "links\t") ||
-        !g_ascii_string_to_unsigned(total + 6, 10, 0, G_MAXUINT64, &count, NULL))
+    if (!reply->has_links)
         return FALSE;
+    guint64 count = reply->links;
     if (!count) {
         g_object_set_data(G_OBJECT(p->box), "management-links", NULL);
         char **args = g_object_get_data(G_OBJECT(p->box), "maintenance");
@@ -278,7 +286,7 @@ static gboolean mapping_list(struct page *p, GtkWidget *panel, GtkWidget *body, 
             caption(body, "sub", "No original source names are attached to this folder.");
             return TRUE;
         }
-        return !strcmp(lines[1], "recovery\tuntracked");
+        return reply->untracked;
     }
     return mapping_pages_new(p, panel, body, count, NULL);
 }
@@ -311,8 +319,10 @@ static void reviewed(struct desk *d, struct page *p, char **lines, const char *e
     }
     GtkWidget *review = g_object_get_data(obj, "maintenance-review");
     clear_box(review);
-    g_auto(GStrv) result = !error && lines[0] ? fields(lines[0], 4) : NULL;
-    if (!result || strcmp(result[0], "review") || strlen(result[1]) != 64) {
+    (void)lines;
+    const struct cc_maintenance_reply *reply = g_object_get_data(obj, "maintenance-reply");
+    if (error || !reply || reply->kind != CC_MAINT_REVIEW || strlen(reply->token) != 64 ||
+        strcmp(reply->snapshot, d->snapshot)) {
         reset_review(NULL, p);
         caption(review, "gold", "%s", error ? error : "Review expired. Check the file again.");
         return;
@@ -322,16 +332,13 @@ static void reviewed(struct desk *d, struct page *p, char **lines, const char *e
     gboolean recovery = !folder && !strcmp(pending_args[4], "recover");
     gboolean move = !folder && !strcmp(pending_args[4], "relocate");
     gboolean interrupted = !folder && !strcmp(pending_args[4], "finish-move");
-    g_auto(GStrv) receipt = interrupted && lines[1] ? fields(lines[1], 4) : NULL;
-    if (interrupted && (!receipt || strcmp(receipt[0], "relocation") ||
-                        (strcmp(receipt[1], "cancel") && strcmp(receipt[1], "mapping") &&
-                         strcmp(receipt[1], "cleanup")))) {
+    if (interrupted && (!reply->from || !reply->to || reply->step == CC_MOVE_NONE)) {
         incomplete_links(p);
         return;
     }
     gsize n = g_strv_length(pending_args);
     char **args = g_renew(char *, g_object_steal_data(obj, "maintenance"), n + 2);
-    args[n] = g_strdup(result[1]);
+    args[n] = g_strdup(reply->token);
     args[n + 1] = NULL;
     g_object_set_data_full(obj, "maintenance", args, (GDestroyNotify)g_strfreev);
     GtkWidget *panel = column(review, 8);
@@ -341,19 +348,19 @@ static void reviewed(struct desk *d, struct page *p, char **lines, const char *e
     gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(frame), TRUE);
     GtkWidget *body = column(NULL, 6);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(frame), body);
-    g_autofree char *from = cc_display_path(interrupted ? receipt[2] : folder ? args[4] : args[5]);
-    caption(body, "strong", "%s    /    %s", args[3], result[3]);
+    g_autofree char *from = cc_display_path(interrupted ? reply->from : folder ? args[4] : args[5]);
+    caption(body, "strong", "%s    /    %s", args[3], reply->uuid);
     const char *confirm;
     if (folder) {
         caption(body, "gold", "Create or finish this physical archive folder?    %s", from);
         confirm = "Create physical folder";
     } else if (interrupted) {
-        g_autofree char *to = cc_display_path(receipt[3]);
-        caption(body, "strong", "%s mappings    %s → %s", result[2], from, to);
-        if (!strcmp(receipt[1], "mapping")) {
+        g_autofree char *to = cc_display_path(reply->to);
+        caption(body, "strong", "%" PRIu64 " mappings    %s → %s", reply->placements, from, to);
+        if (reply->step == CC_MOVE_MAPPING) {
             caption(body, "gold", "The item moved. Update the archive mappings at the new path?");
             confirm = "Finish mapping update";
-        } else if (!strcmp(receipt[1], "cancel")) {
+        } else if (reply->step == CC_MOVE_CANCEL) {
             caption(body, "gold", "The item stayed at its original path. Clear the unfinished move?");
             confirm = "Keep original path";
         } else {
@@ -368,12 +375,12 @@ static void reviewed(struct desk *d, struct page *p, char **lines, const char *e
     } else if (recovery) {
         caption(body, "strong", "Recover the staged file at its original path?    %s", from);
         caption(body, "sub", "Existing files are never replaced. Recovery does not resume removal.");
-        if (lines[1] && !strcmp(lines[1], "recovery\tuntracked"))
+        if (reply->untracked)
             caption(body, "gold", "The mapping was retired. The recovered file will be untracked.");
         confirm = "Recover staged file";
     } else {
         g_autofree char *to = cc_display_path(args[6]);
-        caption(body, "strong", "%s mappings    %s → %s", result[2], from, to);
+        caption(body, "strong", "%" PRIu64 " mappings    %s → %s", reply->placements, from, to);
         if (move) {
             caption(body, "gold", "Move the physical item and update its recorded paths?");
             confirm = "Move physical item";
@@ -383,7 +390,7 @@ static void reviewed(struct desk *d, struct page *p, char **lines, const char *e
         }
     }
 #ifdef G_OS_UNIX
-    if (!folder && !mapping_list(p, panel, body, lines)) {
+    if (!folder && !mapping_list(p, panel, body, reply)) {
 #else
     if (!folder) {
 #endif
@@ -404,7 +411,7 @@ static void reviewed(struct desk *d, struct page *p, char **lines, const char *e
     GtkWidget *buttons = row(panel, 8);
     GtkWidget *cancel = action(buttons, "Cancel", "primary", G_CALLBACK(reset_review), p);
     GtkWidget *apply = action(buttons, confirm, "border", G_CALLBACK(apply_change), p);
-    g_object_set_data_full(G_OBJECT(apply), "snapshot", g_strdup(d->snapshot), g_free);
+    g_object_set_data_full(G_OBJECT(apply), "snapshot", g_strdup(reply->snapshot), g_free);
     g_object_set_data(obj, "maintenance-action", apply);
     cc_review_choices(panel, cancel, apply);
 }
@@ -415,10 +422,8 @@ static void request_edit(GtkWidget *button, gpointer data)
     struct desk *d = p->desk;
     GObject *obj = G_OBJECT(p->box);
     const char *root_path = gtk_editable_get_text(GTK_EDITABLE(p->entry));
-    GtkEditable *recorded = g_object_get_data(obj, "recorded");
-    const char *raw = g_object_get_data(G_OBJECT(recorded), "raw-destination");
-    const char *from = raw ? raw : gtk_editable_get_text(recorded);
-    const char *to = gtk_editable_get_text(g_object_get_data(obj, "actual"));
+    const char *from = selected_path(g_object_get_data(obj, "recorded"));
+    const char *to = selected_path(g_object_get_data(obj, "actual"));
     const char *op = g_object_get_data(G_OBJECT(button), "verb");
     gboolean folder = !strcmp(op, "archive-folder");
     gboolean relocate = !strcmp(op, "review-relocate");
@@ -435,6 +440,7 @@ static void request_edit(GtkWidget *button, gpointer data)
         caption(review, "gold", "Choose the archive root and enter the required relative paths.");
         return;
     }
+    cc_release_restore(p, "Check the restore destination again after archive maintenance.");
     const char *effect = interrupted ? "finish-move" : relocate ? "relocate" : moving ? "accept-move" :
                          !strcmp(op, "review-recover") ? "recover" : "remove";
     const char *pending_args[] = {d->cli, folder ? "archive-folder" : "archive-manage", d->project,

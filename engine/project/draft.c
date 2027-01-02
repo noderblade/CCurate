@@ -280,6 +280,8 @@ static int batch_edit(struct cc_project *p, struct cc_batch *batch, size_t sourc
     }
     size_t added = p->n - batch->before;
     if (batch->preview) {
+        if (mixed && cc_active_job && cc_active_job->review_reply)
+            return 0;
         uint64_t total = p->planned_bytes, extra = total - previous_bytes;
         fprintf(cc_output(), "impact\t%zu\t%llu\t%zu\t%llu\n", added,
                 (unsigned long long)extra, p->duplicates, (unsigned long long)total);

@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "maintenance_internal.h"
 
 #ifndef _WIN32
 #include <time.h>
@@ -6,24 +7,16 @@
 /* The local schedule is independent of the archive and project. The saved
  * chain tip binds every check to one exact prefix of the append-only book.
  * A later run can adopt new operations without confusing a fork for a resume. */
-enum check_result { due, failed, skipped, verified, results };
-enum check_mode { configured, due_only, complete_scope, one_path, modes };
 static const char *const labels[] = {"due", "failed", "skipped", "verified"};
 static const char *const reasons[] = {"ok", "pending", "inaccessible", "content", "metadata",
                                       "unstable"};
 static const char *const mode_labels[] = {"configured", "due", "all", "path"};
 
-struct last_run {
-    uint64_t started, finished, requested, checked, failures, skips;
-    enum check_mode mode;
-    bool interrupted;
-};
-
 struct observation {
     const char *path;
     uint64_t bytes, success, attempt, serial, last_read;
     enum cc_check_reason reason;
-    enum check_result result;
+    enum cc_schedule_state result;
 };
 
 struct schedule {
@@ -34,7 +27,7 @@ struct schedule {
     struct observation *rows;
     size_t count;
     struct stat original;
-    struct last_run run;
+    struct cc_schedule_run run;
     uint8_t *image;
 };
 
@@ -77,10 +70,10 @@ static int decode(struct schedule *s, size_t length)
     memcpy(s->digest, p + 53, 32);
     uint64_t count = read64(p + 85);
     p += 93;
-    s->run = (struct last_run){read64(p), read64(p + 8), read64(p + 16), read64(p + 24),
+    s->run = (struct cc_schedule_run){read64(p), read64(p + 8), read64(p + 16), read64(p + 24),
                                read64(p + 32), read64(p + 40), p[48], p[49] != 0};
-    const struct last_run *run = &s->run;
-    if (run->mode >= modes || p[49] > 1 || run->checked > run->requested ||
+    const struct cc_schedule_run *run = &s->run;
+    if (run->mode >= CC_SCHEDULE_MODES || p[49] > 1 || run->checked > run->requested ||
         run->failures > run->checked || run->skips > run->checked - run->failures ||
         run->started > INT64_MAX || run->finished > INT64_MAX ||
         (!run->interrupted && run->requested != run->checked)) {
@@ -118,15 +111,15 @@ static int decode(struct schedule *s, size_t length)
         nul = memchr(p, 0, end - p);
         row->path = (const char *)p;
         if (!nul || !cc_safe_dest(row->path) || !in_scope(s->scope, row->path) ||
-            row->result >= results || row->success > INT64_MAX || row->attempt > INT64_MAX ||
+            row->result >= CC_SCHEDULE_STATES || row->success > INT64_MAX || row->attempt > INT64_MAX ||
             row->reason >= CC_CHECK_REASONS || row->last_read > INT64_MAX ||
             (i && row->serial <= row[-1].serial) ||
-            (row->result == failed && row->reason <= CC_CHECK_PENDING) ||
-            (row->result == skipped && row->reason != CC_CHECK_PENDING) ||
-            ((row->result == due || row->result == verified) && row->reason != CC_CHECK_OK) ||
-            (row->result == due && (row->success || row->attempt || row->last_read)) ||
-            (row->result != due && !row->attempt) ||
-            (row->result == verified && row->success != row->attempt))
+            (row->result == CC_SCHEDULE_FAILED && row->reason <= CC_CHECK_PENDING) ||
+            (row->result == CC_SCHEDULE_SKIPPED && row->reason != CC_CHECK_PENDING) ||
+            ((row->result == CC_SCHEDULE_DUE || row->result == CC_SCHEDULE_VERIFIED) && row->reason != CC_CHECK_OK) ||
+            (row->result == CC_SCHEDULE_DUE && (row->success || row->attempt || row->last_read)) ||
+            (row->result != CC_SCHEDULE_DUE && !row->attempt) ||
+            (row->result == CC_SCHEDULE_VERIFIED && row->success != row->attempt))
             return -1;
         p = nul + 1;
     }
@@ -244,14 +237,14 @@ done:
 
 static uint64_t next_due(const struct schedule *s, const struct observation *row)
 {
-    return row->result == verified ? row->success + s->days * 86400 : 0;
+    return row->result == CC_SCHEDULE_VERIFIED ? row->success + s->days * 86400 : 0;
 }
 
-static enum check_result status(const struct schedule *s, const struct observation *row,
+static enum cc_schedule_state status(const struct schedule *s, const struct observation *row,
                                 uint64_t now)
 {
-    if (row->result == verified && (now < row->success || now >= next_due(s, row)))
-        return due;
+    if (row->result == CC_SCHEDULE_VERIFIED && (now < row->success || now >= next_due(s, row)))
+        return CC_SCHEDULE_DUE;
     return row->result;
 }
 
@@ -266,11 +259,11 @@ static void field(FILE *out, const char *path)
     }
 }
 
-static bool matches(const char *filter, enum check_result result)
+static bool matches(const char *filter, enum cc_schedule_state result)
 {
     return !filter || !strcmp(filter, "all") || !strcmp(labels[result], filter) ||
-           (!strcmp(filter, "attention") && result != verified) ||
-           (!strcmp(filter, "upcoming") && result == verified);
+           (!strcmp(filter, "attention") && result != CC_SCHEDULE_VERIFIED) ||
+           (!strcmp(filter, "upcoming") && result == CC_SCHEDULE_VERIFIED);
 }
 
 static int deadline_order(const void *left, const void *right)
@@ -287,15 +280,15 @@ static int report(const struct schedule *s, const struct cc_check_request *query
 {
     uint64_t offset = query->offset, limit = query->limit;
     const char *filter = query->filter;
-    uint64_t totals[results] = {0};
+    uint64_t totals[CC_SCHEDULE_STATES] = {0};
     uint64_t now = time(NULL);
     uint64_t selected = 0, earliest = 0, oldest = 0, checked = 0;
     for (size_t i = 0; i < s->count; i++) {
         const struct observation *row = s->rows + i;
-        enum check_result state = status(s, row, now);
+        enum cc_schedule_state state = status(s, row, now);
         ++totals[state];
         selected += matches(filter, state);
-        if (state == verified && (!earliest || next_due(s, row) < earliest)) {
+        if (state == CC_SCHEDULE_VERIFIED && (!earliest || next_due(s, row) < earliest)) {
             earliest = next_due(s, row);
         }
         if (row->success) {
@@ -306,20 +299,48 @@ static int report(const struct schedule *s, const struct cc_check_request *query
         }
     }
     FILE *out = cc_output();
-    fprintf(out, "schedule\t%s\t%" PRIu64 "\t", s->uuid, s->days);
-    field(out, s->scope);
-    fprintf(out, "\t%zu", s->count);
-    for (size_t i = 0; i < results; i++)
-        fprintf(out, "\t%" PRIu64, totals[i]);
-    fputc('\n', out);
-    if (filter) {
-        const struct last_run *run = &s->run;
-        fprintf(out, "run\t%s\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64
-                     "\t%" PRIu64 "\t%" PRIu64 "\t%u\t%" PRIu64 "\t%" PRIu64
-                     "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\n",
-                mode_labels[run->mode], run->started, run->finished, run->requested,
-                run->checked, run->failures, run->skips, (unsigned)run->interrupted,
-                selected, earliest, checked, oldest, s->scope_success, s->scope_read);
+    struct cc_maintenance_reply *reply = cc_maintenance();
+    if (reply) {
+        struct cc_schedule_page *page = &reply->schedule;
+        reply->scope = strdup(s->scope);
+        if (!reply->scope)
+            return cc_fail(err, "Cannot retain audit schedule scope");
+        memcpy(reply->uuid, s->uuid, sizeof(reply->uuid));
+        memcpy(reply->digest, s->digest, sizeof(reply->digest));
+        /* The schedule checksum also covers individual item timestamps
+         * and outcomes. Header counts alone cannot identify a new run. */
+        memcpy(page->version.publication, s->image + s->original.st_size - 32, 32);
+        memcpy(page->version.totals, totals, sizeof(totals));
+        page->run = s->run;
+        page->days = s->days;
+        page->count = s->count;
+        page->selected = selected;
+        page->earliest = earliest;
+        page->checked = checked;
+        page->oldest = oldest;
+        page->scope_success = s->scope_success;
+        page->scope_read = s->scope_read;
+        reply->offset = offset;
+        uint64_t available = offset < selected ? selected - offset : 0;
+        size_t rows = available < limit ? available : limit;
+        if (rows && !(page->rows = calloc(rows, sizeof(*page->rows))))
+            return cc_fail(err, "Cannot retain audit schedule rows");
+    } else {
+        fprintf(out, "schedule\t%s\t%" PRIu64 "\t", s->uuid, s->days);
+        field(out, s->scope);
+        fprintf(out, "\t%zu", s->count);
+        for (size_t i = 0; i < CC_SCHEDULE_STATES; i++)
+            fprintf(out, "\t%" PRIu64, totals[i]);
+        fputc('\n', out);
+        if (filter) {
+            const struct cc_schedule_run *run = &s->run;
+            fprintf(out, "run\t%s\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64
+                         "\t%" PRIu64 "\t%" PRIu64 "\t%u\t%" PRIu64 "\t%" PRIu64
+                         "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\n",
+                    mode_labels[run->mode], run->started, run->finished, run->requested,
+                    run->checked, run->failures, run->skips, (unsigned)run->interrupted,
+                    selected, earliest, checked, oldest, s->scope_success, s->scope_read);
+        }
     }
     /* The durable image was already published in serial order. Only the
      * disposable report may reorder observations to show the next deadlines. */
@@ -335,6 +356,21 @@ static int report(const struct schedule *s, const struct cc_check_request *query
             continue;
         }
         --limit;
+        if (reply) {
+            struct cc_schedule_row *r = reply->schedule.rows + reply->schedule.length++;
+            r->path = strdup(row->path);
+            if (!r->path)
+                return cc_fail(err, "Cannot retain audit path");
+            r->state = status(s, row, now);
+            r->reason = row->reason;
+            r->success = row->success;
+            r->attempt = row->attempt;
+            r->serial = row->serial;
+            r->last_read = row->last_read;
+            r->deadline = next_due(s, row);
+            r->bytes = row->bytes;
+            continue;
+        }
         fputs("check\t", out);
         field(out, row->path);
         fprintf(out, "\t%s\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64,
@@ -345,6 +381,10 @@ static int report(const struct schedule *s, const struct cc_check_request *query
                     row->last_read, row->serial);
         }
         fputc('\n', out);
+    }
+    if (reply) {
+        reply->kind = CC_MAINT_SCHEDULE;
+        return 0;
     }
     return fflush(out) || ferror(out) ? cc_fail(err, "Cannot write audit status") : 0;
 }
@@ -445,7 +485,7 @@ static bool selected_for_run(const struct cc_check_request *query, const struct 
     if (query->path) {
         return !strcmp(query->path, row->path);
     }
-    return query->all || status(s, row, s->run.started) != verified;
+    return query->all || status(s, row, s->run.started) != CC_SCHEDULE_VERIFIED;
 }
 
 static int run_checks(struct schedule *s, struct cc_book *book,
@@ -455,9 +495,9 @@ static int run_checks(struct schedule *s, struct cc_book *book,
     if (start <= 0) {
         return cc_fail(err, "Cannot timestamp this audit");
     }
-    struct last_run *run = &s->run;
-    *run = (struct last_run){.started = (uint64_t)start,
-                             .mode = query->path ? one_path : query->all ? complete_scope : due_only};
+    struct cc_schedule_run *run = &s->run;
+    *run = (struct cc_schedule_run){.started = (uint64_t)start,
+                             .mode = query->path ? CC_SCHEDULE_ONE_PATH : query->all ? CC_SCHEDULE_COMPLETE_SCOPE : CC_SCHEDULE_DUE_ONLY};
     for (size_t i = 0; i < s->count; i++) {
         run->requested += selected_for_run(query, s, s->rows + i);
     }
@@ -482,10 +522,10 @@ static int run_checks(struct schedule *s, struct cc_book *book,
         struct cc_error problem = {0};
         const struct cc_entry *entry = &op->item.origins->entry;
         enum cc_check_reason reason = CC_CHECK_PENDING;
-        enum check_result result = skipped;
+        enum cc_schedule_state result = CC_SCHEDULE_SKIPPED;
         if (op->state == CC_COMPLETE) {
             result = cc_verify_observation(book->root, row->path, entry, true, &reason,
-                                           &problem) ? failed : verified;
+                                           &problem) ? CC_SCHEDULE_FAILED : CC_SCHEDULE_VERIFIED;
         }
         if (cc_cancelled) {
             break; /* The interrupted read cannot change this row. */
@@ -497,16 +537,16 @@ static int run_checks(struct schedule *s, struct cc_book *book,
         row->attempt = (uint64_t)now;
         row->reason = reason;
         row->result = result;
-        if (result == verified) {
+        if (result == CC_SCHEDULE_VERIFIED) {
             row->success = row->attempt;
-        } else if (result == skipped) {
+        } else if (result == CC_SCHEDULE_SKIPPED) {
             ++run->skips;
         } else if (++run->failures <= 20) {
             cc_progress("Failed check for %s. %s\n", row->path, problem.message);
         }
         if (entry->kind == CC_FILE) {
             has_files = true;
-            if (result == verified || reason == CC_CHECK_METADATA)
+            if (result == CC_SCHEDULE_VERIFIED || reason == CC_CHECK_METADATA)
                 row->last_read = row->attempt;
             else
                 read_all = false;
@@ -551,7 +591,7 @@ int cc_schedule(const struct cc_check_request *query, struct cc_error *err)
     }
     if (query->filter) {
         bool valid = false;
-        for (size_t i = 0; i < results; ++i) {
+        for (size_t i = 0; i < CC_SCHEDULE_STATES; ++i) {
             valid |= matches(query->filter, i);
         }
         if (!valid) {
@@ -574,7 +614,12 @@ int cc_schedule(const struct cc_check_request *query, struct cc_error *err)
             rc = -1;
         }
     }
-    if (rc >= 0 && report(&s, query, err)) {
+    if (rc >= 0 && query->target && cc_maintenance()) {
+        /* GTK always rereads the durable schedule after a write, including
+         * partial or interrupted runs. Do not construct a second report. */
+        cc_maintenance()->kind = CC_MAINT_SAVED;
+        memcpy(cc_maintenance()->uuid, s.uuid, sizeof(s.uuid));
+    } else if (rc >= 0 && report(&s, query, err)) {
         rc = -1;
     }
     cc_book_close(&book);

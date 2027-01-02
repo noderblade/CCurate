@@ -1,3 +1,4 @@
+#include "ccurate/usage_page.h"
 /* Compare every virtual position with a fresh CLI cursor walk after the
  * producing worker has already released its project and catalog handles. */
 static void check_usage_positions(char *mode, char *scope, char *id, char *dir, size_t total)
@@ -68,5 +69,32 @@ static void test_usage_index(void)
     check(run("usage", "p", "--tree", "3", "name", "all", "-", "source", id, "absent") < 0);
     check(!job.usage_index);
     job.index_usage = false;
+    job.native_usage = true;
+    check(!run("usage", "p", "--tree", "3", "name", "all", "-", "source", id, "sub"));
+    const struct cc_usage_page *page = cc_usage_page(job.usage_index);
+    check(!*output && page && page->kind == CC_USAGE_TREE && page->total.children == 73);
+    check(page->length && page->nodes[0].level == 1 && !strcmp(page->nodes[0].path, "sub/!%\t"));
+    struct cc_usage_entry row;
+    check(cc_usage_entry(job.usage_index, 0, &row) && row.bytes == 4 && !row.directory);
+    check(!strcmp(row.prefix, "sub/") && !strcmp(row.path, "!%\t") && !strcmp(row.id, id));
+    check(!cc_usage_entry(job.usage_index, 73, &row));
+    cc_usage_index_free(job.usage_index);
+    job.usage_index = NULL;
+    check(!run("usage-groups", "p", id, "sub", "extension", "0", "0", "--report", ""));
+    page = cc_usage_page(job.usage_index);
+    check(!*output && page && page->kind == CC_USAGE_GROUPS && page->groups == 1);
+    check(cc_usage_entry(job.usage_index, 0, &row) && !strcmp(row.path, "No extension"));
+    check(row.files == 73 && row.bytes == page->total.bytes);
+    cc_usage_index_free(job.usage_index);
+    job.usage_index = NULL;
+    check(!run("usage-groups", "p", id, "sub", "extension", "0", "0", "--report", "",
+               "No extension"));
+    page = cc_usage_page(job.usage_index);
+    check(!*output && page && page->kind == CC_USAGE_MEMBERS &&
+          cc_usage_index_count(job.usage_index) == 73);
+    check(cc_usage_entry(job.usage_index, 72, &row) && !strcmp(row.id, id));
+    cc_usage_index_free(job.usage_index);
+    job.usage_index = NULL;
+    job.native_usage = false;
     check(!chdir(".."));
 }

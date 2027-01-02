@@ -1,8 +1,10 @@
 #include "manual_pause.h"
+#include "ccurate/review_reply.h"
 #include "marks.h"
 #include "row_window.h"
 #include "ui.h"
 #include <glib/gstdio.h>
+#include <inttypes.h>
 #ifdef G_OS_UNIX
 #include <unistd.h>
 #endif
@@ -80,8 +82,7 @@ static void link_file(struct manual *m, GtkWidget *box, const char *id, const ch
         caption(box, "gold", "Source unavailable");
         return;
     }
-    g_autofree char *name = g_filename_display_name(path);
-    g_strdelimit(name, "\n\r\t", ' ');
+    g_autofree char *name = cc_display_path(path);
     g_autofree char *title = g_strdup_printf("%s    /    %s", s[label], name);
     GtkWidget *button = action(box, title, "link", G_CALLBACK(inspect), m);
     g_object_set_data_full(G_OBJECT(button), "source", g_strdup(id), g_free);
@@ -109,37 +110,28 @@ static void toggle_dismiss(GtkWidget *button, gpointer data)
     }
 }
 
-static gboolean present(struct manual *m, GtkWidget *batch, const char *line)
+static gboolean present(struct manual *m, GtkWidget *batch, const struct cc_manual_finding *item)
 {
-    g_auto(GStrv) entry = fields(line, 4);
-    if (!entry) {
-        return FALSE;
-    }
-    gboolean pair = !strcmp(entry[0], "candidate");
-    gboolean skipped = !strcmp(entry[0], "skipped");
-    if ((!pair && !skipped && strcmp(entry[0], "review")) || (pair && (!entry[4] || !entry[5]))) {
-        return FALSE;
-    }
     GtkWidget *line_box = row(batch, 10);
     GtkWidget *body = stretch(column(line_box, 2));
-    link_file(m, body, entry[pair ? 4 : 3], entry[1]);
-    if (pair) {
-        link_file(m, body, entry[5], entry[2]);
-    }
-    caption(body, skipped ? "gold" : "sub", "%s%s", skipped ? "Skipped    /    " : "",
-            entry[pair ? 3 : 2]);
+    link_file(m, body, item->source[0], item->path[0]);
+    if (item->pair)
+        link_file(m, body, item->source[1], item->path[1]);
+    g_autofree char *reason = cc_display_path(item->reason);
+    caption(body, item->skipped ? "gold" : "sub", "%s%s",
+            item->skipped ? "Skipped    /    " : "", reason);
     /* Only a digest of a publication-bound finding is saved. No past file
      * attributes, absolute paths or candidate content persist here. */
     g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_SHA256);
     g_checksum_update(sum, (const guchar *)m->token, -1);
-    for (guint i = 0; i <= (guint)pair; ++i) {
-        char **s = lookup(m->p->desk, entry[pair ? 4 + i : 3]);
+    for (guint i = 0; i <= (guint)item->pair; ++i) {
+        char **s = lookup(m->p->desk, item->source[i]);
         if (!s || g_strv_length(s) <= publication_token) {
             return FALSE;
         }
         g_checksum_update(sum, (const guchar *)s[publication_token], -1);
     }
-    g_checksum_update(sum, (const guchar *)line, -1);
+    g_checksum_update(sum, (const guchar *)item->wire, -1);
     const char *key = g_checksum_get_string(sum);
     gboolean was = g_key_file_has_key(m->dismissed, "dismissed", key, NULL);
     GtkWidget *toggle =
@@ -175,35 +167,26 @@ static void read_findings(struct page *p, GtkWidget *list, guint64 offset)
     gboolean ok = !g_strcmp0(m->snapshot, p->desk->snapshot) && file &&
                   !(offset % finding_batch) && index < bookmarks->len &&
                   !fseek(file, g_array_index(bookmarks, long, index), SEEK_SET);
-    gchar part[4096];
-    g_autoptr(GString) line = g_string_new(NULL);
     guint count = 0;
     gboolean more = FALSE;
     while (ok) {
         long pos = ftell(file);
-        g_string_truncate(line, 0);
-        while (fgets(part, sizeof(part), file)) {
-            g_string_append(line, part);
-            if (line->len && line->str[line->len - 1] == '\n')
-                break;
-        }
-        if (!line->len || line->str[line->len - 1] != '\n') {
-            ok = !ferror(file) && !line->len;
+        struct cc_manual_finding item;
+        enum cc_finding_result status = cc_manual_next(file, &item);
+        if (status != CC_FINDING_ROW) {
+            ok = status == CC_FINDING_END;
             break;
         }
-        if (g_str_has_prefix(line->str, "checkpoint\t") ||
-            g_str_has_prefix(line->str, "examined\t") ||
-            g_str_has_prefix(line->str, "incomplete\t"))
-            break;
         if (count == finding_batch) {
+            cc_finding_clear(&item);
             ok = pos >= 0;
             more = TRUE;
             if (index + 1 == bookmarks->len)
                 g_array_append_val(bookmarks, pos);
             break;
         }
-        g_string_truncate(line, line->len - 1);
-        ok = present(m, batch, line->str);
+        ok = present(m, batch, &item);
+        cc_finding_clear(&item);
         ++count;
     }
     if (!ok) {
@@ -516,37 +499,24 @@ static void finished(struct desk *d, struct page *p, char **lines, const char *e
         caption(m->summary, "sub",
                 "Review the current scope before explicitly starting a new run.");
     }
-    if (!file || g_strcmp0(m->snapshot, d->snapshot) || fseek(file, 0, SEEK_END)) {
+    if (!file || g_strcmp0(m->snapshot, d->snapshot))
         return;
-    }
-    long end = ftell(file);
-    if (end <= 0 || fseek(file, MAX(0L, end - 512L), SEEK_SET)) {
-        return;
-    }
-    char tail[513];
-    while (fgets(tail, sizeof(tail), file)) {
-        if (error && g_str_has_prefix(tail, "checkpoint\t")) {
-            g_strchomp(tail);
-            g_auto(GStrv) parts = fields(tail, 3);
-            guint64 offset;
-            if (parts && g_str_has_prefix(parts[1], m->token) &&
-                g_ascii_string_to_unsigned(parts[2], 10, 0, (guint64)end, &offset, NULL)) {
-                replace(&m->checkpoint, parts[1]);
-                m->committed = (long)offset;
-                caption(m->summary, "mint",
-                        "Checkpoint available. Review the same scope to resume.");
-            }
+    struct cc_manual_totals totals;
+    if (cc_manual_footer(file, m->token, &totals)) {
+        if (error && *totals.checkpoint) {
+            replace(&m->checkpoint, totals.checkpoint);
+            m->committed = (long)totals.committed;
+            caption(m->summary, "mint", "Checkpoint available. Review the same scope to resume.");
         }
-        if (g_str_has_prefix(tail, "examined\t") || g_str_has_prefix(tail, "incomplete\t")) {
-            g_strchomp(tail);
-            g_auto(GStrv) totals = fields(tail, 6);
-            if (totals) {
-                caption(m->summary, "strong",
-                        "%s   ·   %s examined    /    %s findings    /    %s skipped",
-                        !strcmp(m->tool, "quality") ? "Metadata quality" : "Similarity", totals[1],
-                        totals[3], totals[5]);
-            }
-        }
+        if (!error && totals.incomplete)
+            caption(m->summary, "gold", "The helper returned incomplete analysis results.");
+        caption(m->summary, "strong",
+                "%s   ·   %" G_GUINT64_FORMAT " examined    /    %" G_GUINT64_FORMAT
+                " findings    /    %" G_GUINT64_FORMAT " skipped",
+                !strcmp(m->tool, "quality") ? "Metadata quality" : "Similarity", totals.examined,
+                totals.findings, totals.skipped);
+    } else if (!error) {
+        caption(m->summary, "gold", "Missing or malformed analysis summary. Repeat the review.");
     }
     clear_box(m->results);
     cc_panel_scroll(m->p->scroller);
@@ -726,20 +696,24 @@ static void reviewed(struct desk *d, struct page *p, char **lines, const char *e
         return;
     }
     clear_box(m->summary);
-    g_auto(GStrv) result = !error && lines && lines[0] ? fields(lines[0], 7) : NULL;
-    if (!result || strcmp(result[0], "manual") || g_strcmp0(m->snapshot, d->snapshot)) {
+    (void)lines;
+    const struct cc_review_reply *reply = g_object_get_data(G_OBJECT(p->box), "review-reply");
+    if (error || !reply || reply->kind != CC_REVIEW_MANUAL ||
+        g_strcmp0(m->snapshot, d->snapshot) || strcmp(reply->snapshot, d->snapshot)) {
         caption(m->summary, "gold", "%s", error ? error : "Scope changed. Review it again.");
         return;
     }
-    replace(&m->token, result[6]);
+    const struct cc_manual_review *result = &reply->manual;
+    replace(&m->token, result->token);
     if (m->restored && (!m->checkpoint || !g_str_has_prefix(m->checkpoint, m->token))) {
         caption(m->summary, "gold", "Saved scope no longer matches. Start a fresh review.");
         return;
     }
     gboolean quality = !strcmp(m->tool, "quality");
-    g_autofree char *amount = size_text(result[2]);
-    caption(m->summary, "strong", "%s files   ·   %s   ·   %s unverified   ·   %s offline",
-            result[1], amount, result[3], result[4]);
+    g_autofree char *amount = g_format_size_full(result->bytes, G_FORMAT_SIZE_IEC_UNITS);
+    caption(m->summary, "strong",
+            "%" PRIu64 " files   ·   %s   ·   %" PRIu64 " unverified   ·   %" PRIu64 " offline",
+            result->files, amount, result->incomplete, result->offline);
     const char *checks = setting(m->pairs, "--checks");
     const char *samples = setting(m->pairs, "--samples");
     if (!quality)
@@ -754,10 +728,10 @@ static void reviewed(struct desk *d, struct page *p, char **lines, const char *e
                         "inputs are reported.");
     if (live)
         caption(m->summary, "sub",
-                "%s nonempty verified files on connected sources. Live access is checked during "
+                "%" PRIu64 " nonempty verified files on connected sources. Live access is checked during "
                 "the run.",
-                result[5]);
-    if (strcmp(result[1], "0") && (quality || strcmp(result[5], "0"))) {
+                result->readable);
+    if (result->files && (quality || result->readable)) {
         GtkWidget *buttons = row(m->summary, 8);
         action(buttons, quality ? "Run metadata quality" : "Run similarity", "primary",
                G_CALLBACK(launch), m);

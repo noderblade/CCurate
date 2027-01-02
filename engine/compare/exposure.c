@@ -1,5 +1,7 @@
 #include "suppliers.h"
 #include "ccurate/source_order.h"
+#include "ccurate/review_reply.h"
+#include <unistd.h>
 #include "../session/usage_groups.h"
 
 #include <errno.h>
@@ -199,6 +201,121 @@ static void print_example(FILE *out, const struct example *example, const char *
     fputc('\n', out);
 }
 
+static struct cc_read_total read_total(struct tally t)
+{
+    return (struct cc_read_total){t.count, t.bytes};
+}
+
+static void loss_summary(FILE *out, const struct cc_loss_review *loss)
+{
+    const char *names[] = {"total", "lost", "reduced", "unaffected", "planned-lost",
+                           "lost-after-plan", "verified-lost", "lost-after-verified"};
+    const struct cc_read_total *values[] = {&loss->total, &loss->lost, &loss->reduced,
+                                             &loss->unaffected, &loss->planned, &loss->outside,
+                                             &loss->verified, &loss->exposed};
+    for (size_t i = 0; i < sizeof(values) / sizeof(*values); ++i) {
+        if (i == 6) {
+            fprintf(out, "unverified\t%" PRIu64 "\t%" PRIu64 "\n",
+                    loss->removed_pending, loss->remaining_pending);
+            if (!*loss->archive) {
+                fputs("archive\tunknown\n", out);
+                return;
+            }
+            fprintf(out, "archive\t%s\t%" PRId64 "\t%" PRIu64 "\n", loss->archive,
+                    loss->checked, loss->pending_ops);
+        }
+        fprintf(out, "%s\t%" PRIu64 "\t%" PRIu64 "\n", names[i], values[i]->count,
+                values[i]->bytes);
+    }
+}
+
+/* Process-private framing. No catalog addresses, escaped path text or
+ * references to a live volume cross the worker boundary. */
+struct loss_record {
+    struct cc_key key;
+    char uuid[37];
+    uint8_t reduced, planned, archive;
+    uint32_t length;
+};
+
+static bool save_group(FILE *stream, const struct example *row, bool reduced, bool planned,
+                       enum cc_loss_archive archive)
+{
+    size_t length = strlen(row->entry.path);
+    if (!length || length > UINT32_MAX)
+        return false;
+    struct loss_record record = {.key = row->entry.key, .reduced = reduced, .planned = planned,
+                                 .archive = archive, .length = (uint32_t)length};
+    memcpy(record.uuid, row->uuid, sizeof(record.uuid));
+    return fwrite(&record, sizeof(record), 1, stream) == 1 &&
+           fwrite(row->entry.path, 1, length, stream) == length;
+}
+
+/* Export can run while GTK scrolls. Its independent offset leaves the
+ * display's stdio position and per-page bookmarks untouched. */
+static bool read_bytes(FILE *stream, off_t *at, void *data, size_t count)
+{
+    if (!at)
+        return fread(data, 1, count, stream) == count;
+    uint8_t *bytes = data;
+    while (count) {
+        ssize_t got = pread(fileno(stream), bytes, count, *at);
+        if (got < 0 && errno == EINTR)
+            continue;
+        if (got <= 0)
+            return false;
+        *at += got;
+        bytes += got;
+        count -= (size_t)got;
+    }
+    return true;
+}
+
+static bool load_group(FILE *stream, off_t *at, struct cc_loss_row *row)
+{
+    struct loss_record record;
+    if (!read_bytes(stream, at, &record, sizeof(record)) || !record.length ||
+        record.length > 64u * 1024 * 1024 || !record.key.size || record.uuid[36] ||
+        memchr(record.uuid, 0, 36) || record.reduced > 1 || record.planned > 1 ||
+        record.archive > CC_LOSS_UNCOVERED)
+        return false;
+    char *path = malloc((size_t)record.length + 1);
+    if (!path || !read_bytes(stream, at, path, record.length) || memchr(path, 0, record.length)) {
+        free(path);
+        return false;
+    }
+    path[record.length] = 0;
+    *row = (struct cc_loss_row){.key = record.key, .path = path, .reduced = record.reduced,
+                                .planned = record.planned, .archive = record.archive};
+    memcpy(row->uuid, record.uuid, sizeof(row->uuid));
+    return true;
+}
+
+bool cc_loss_read(FILE *stream, struct cc_loss_row *row)
+{
+    return load_group(stream, NULL, row);
+}
+
+bool cc_loss_export(FILE *stream, FILE *out, const struct cc_loss_review *loss)
+{
+    loss_summary(out, loss);
+    off_t at = 0;
+    uint64_t count = loss->lost.count + loss->reduced.count;
+    for (uint64_t i = 0; i < count; ++i) {
+        struct cc_loss_row row;
+        if (ferror(out) || !load_group(stream, &at, &row))
+            return false;
+        struct example example = {.uuid = row.uuid, .entry = {.path = row.path, .key = row.key}};
+        print_example(out, &example, row.reduced ? "reduced" : "lost",
+                      row.planned ? "planned" : "outside",
+                      row.archive == CC_LOSS_UNKNOWN ? "unknown" :
+                      row.archive == CC_LOSS_VERIFIED ? "verified" : "uncovered");
+        free(row.path);
+    }
+    char extra;
+    return !ferror(out) && pread(fileno(stream), &extra, 1, at) == 0;
+}
+
 static int page_value(const char *text, uint64_t *value)
 {
     char *end;
@@ -215,9 +332,12 @@ int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err)
         ids += 2;
         n -= 2;
     }
+    struct cc_review_reply *reply = cc_active_job ? cc_active_job->review_reply : NULL;
     FILE *details = cc_active_job ? cc_active_job->exposure : NULL;
     uint64_t skip = 0, limit = UINT64_MAX;
     if (ids && n >= 4 && !strcmp(ids[0], "--details")) {
+        if (reply)
+            return cc_fail(err, "Use the full private stream for simulation details");
         if (page_value(ids[1], &skip) || page_value(ids[2], &limit)) {
             return cc_fail(err, "Choose a valid affected group page");
         }
@@ -360,16 +480,22 @@ int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err)
                 cc_entry_clear(&row.entry);
                 goto done;
             }
-            print_example(details, &row, left ? "reduced" : "lost",
-                          planned ? "planned" : "outside",
-                          !target ? "unknown" : archived ? "verified" : "uncovered");
+            bool ok = true;
+            if (reply)
+                ok = save_group(details, &row, left, planned,
+                                !target ? CC_LOSS_UNKNOWN :
+                                archived ? CC_LOSS_VERIFIED : CC_LOSS_UNCOVERED);
+            else
+                print_example(details, &row, left ? "reduced" : "lost",
+                              planned ? "planned" : "outside",
+                              !target ? "unknown" : archived ? "verified" : "uncovered");
             cc_entry_clear(&row.entry);
-            if (ferror(details)) {
+            if (!ok || ferror(details)) {
                 cc_fail(err, "Cannot write affected content groups");
                 goto done;
             }
             limit--;
-        } else if (!details && affected && bucket->count <= EXAMPLES_PER_KIND &&
+        } else if (!reply && !details && affected && bucket->count <= EXAMPLES_PER_KIND &&
                    remember(&p->sources[sample.index], &sample.group,
                             &examples[left][bucket->count - 1], rows, err)) {
             goto done;
@@ -378,21 +504,26 @@ int cc_exposure(struct cc_project *p, int n, char **ids, struct cc_error *err)
             cc_progress("Simulated %" PRIu64 " distinct contents", all.count);
         }
     }
-    report("total", all);
-    report("lost", lost);
-    report("reduced", reduced);
-    report("unaffected", unaffected);
-    report("planned-lost", covered);
-    report("lost-after-plan", outside);
-    fprintf(cc_output(), "unverified\t%" PRIu64 "\t%" PRIu64 "\n", unresolved[1], unresolved[0]);
-    if (target) {
-        fprintf(cc_output(), "archive\t%s\t%lld\t%zu\n", p->archive, (long long)checked,
-                pending_ops);
-        report("verified-lost", saved);
-        report("lost-after-verified", exposed);
-    } else {
-        fprintf(cc_output(), "archive\tunknown\n");
+    struct cc_loss_review result = {
+        .total = read_total(all), .lost = read_total(lost), .reduced = read_total(reduced),
+        .unaffected = read_total(unaffected), .planned = read_total(covered),
+        .outside = read_total(outside), .verified = read_total(saved), .exposed = read_total(exposed),
+        .removed_pending = unresolved[1], .remaining_pending = unresolved[0],
+        .checked = checked, .pending_ops = pending_ops};
+    if (target)
+        memcpy(result.archive, p->archive, sizeof(result.archive));
+    if (reply) {
+        if (details && (fflush(details) || ferror(details))) {
+            cc_fail(err, "Cannot finish affected content groups");
+            goto done;
+        }
+        reply->kind = CC_REVIEW_LOSS;
+        reply->loss = result;
+        memcpy(reply->snapshot, p->snapshot, sizeof(reply->snapshot));
+        rc = 0;
+        goto done;
     }
+    loss_summary(cc_output(), &result);
     for (size_t i = 0; i < 2; i++) {
         for (size_t j = 0; j < EXAMPLES_PER_KIND && examples[i][j].uuid; j++) {
             print_example(cc_output(), &examples[i][j], i ? "reduced" : "lost", NULL, NULL);
@@ -673,11 +804,6 @@ void cc_source_order_clear(struct cc_order_reply *reply)
     free(reply->items);
     free(reply->donors);
     *reply = (struct cc_order_reply){0};
-}
-
-static struct cc_read_total read_total(struct tally t)
-{
-    return (struct cc_read_total){t.count, t.bytes};
 }
 
 /* Preserve the producer's rank order. Eligibility sets use the original

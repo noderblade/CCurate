@@ -1,5 +1,6 @@
 #include "ccurate/root.h"
 #include "internal.h"
+#include "maintenance_internal.h"
 
 #ifndef _WIN32
 #include "ccurate/scratch.h"
@@ -32,16 +33,27 @@ static void display_path(FILE *out, const char *text)
     }
 }
 
-static void issue(struct restore_summary *t, const struct restore_entry *item, const char *why)
+static int issue(struct restore_summary *t, const struct restore_entry *item, const char *why,
+                 struct cc_error *err)
 {
     if (!cc_active_job || t->samples >= 32)
-        return;
+        return 0;
     ++t->samples;
+    if (cc_maintenance()) {
+        struct cc_restore_reply *reply = &cc_maintenance()->restore;
+        struct cc_restore_example *e = reply->examples + reply->samples++;
+        e->reason = strdup(why);
+        e->path = strdup(item->entry->path);
+        e->destination = strdup(item->archive_path);
+        return !e->reason || !e->path || !e->destination
+                   ? cc_fail(err, "Cannot retain restore issues") : 0;
+    }
     fprintf(cc_output(), "restore-issue\t%s\t", why);
     display_path(cc_output(), item->entry->path);
     fputc('\t', cc_output());
     display_path(cc_output(), item->archive_path);
     fputc('\n', cc_output());
+    return 0;
 }
 
 /* Only the metadata applied to the new inode is projected. Keep every
@@ -61,6 +73,16 @@ static int mapping(const struct cc_entry *e, const char *archive, const char *ta
     FILE *details = cc_active_job ? cc_active_job->links : NULL;
     if (!details)
         return 0;
+    if (cc_maintenance()) {
+        enum cc_detail_kind kind = !strcmp(tag, "restore-omitted") ? CC_DETAIL_OMITTED :
+                                   e->kind == CC_FILE ? CC_DETAIL_FILE : CC_DETAIL_FOLDER;
+        if (!cc_archive_detail_write(details, kind, e->path, archive, NULL,
+                                     e->kind == CC_FILE ? e->key.size : 0, e, availability,
+                                     destination, metadata))
+            return cc_fail(err, "Cannot write restore path details");
+        ++cc_maintenance()->links;
+        return 0;
+    }
     fprintf(details, "%s\t%s\t", tag, e->kind == CC_FILE ? "file" : "folder");
     display_path(details, e->path);
     fputc('\t', details);
@@ -93,7 +115,8 @@ static int inspect_original(struct restore_summary *t, int dest, struct restore_
         item->unavailable = "Parent directory excluded from restore";
     if (item->unavailable) {
         ++t->missing;
-        issue(t, item, item->unavailable);
+        if (issue(t, item, item->unavailable, err))
+            return -1;
     }
     struct cc_parent parent;
     gid_t group = 0;
@@ -110,12 +133,14 @@ static int inspect_original(struct restore_summary *t, int dest, struct restore_
     }
     if (rc < 0) {
         ++t->conflicts;
-        issue(t, item, *naming.message ? naming.message : "Existing or unsafe restore path");
+        if (issue(t, item, *naming.message ? naming.message : "Existing or unsafe restore path", err))
+            return -1;
     }
     if (!cc_metadata_supported(e) ||
         (rc >= 0 && !(e->meta_flags & CC_META_LOCAL_OWNER) && group != e->gid)) {
         ++t->unsupported;
-        issue(t, item, "Metadata or ownership needs review");
+        if (issue(t, item, "Metadata or ownership needs review", err))
+            return -1;
     } else if (cc_log_only(e) || e->meta_flags & CC_META_LOCAL_OWNER) {
         ++t->recorded_only;
     }
@@ -262,18 +287,40 @@ static int plan_restore(struct cc_book *book, const char *uuid, const char *subt
         return cc_fail(err, "Cannot finish restore path details");
     if (cc_book_check(book, err) || !cc_bound(dest, to))
         return cc_fail(err, "Archive or restore destination changed during review");
-    if (cc_active_job)
+    if (cc_maintenance()) {
+        struct cc_maintenance_reply *reply = cc_maintenance();
+        reply->kind = CC_MAINT_RESTORE;
+        memcpy(reply->uuid, book->uuid, sizeof(reply->uuid));
+        reply->has_links = cc_active_job->links != NULL;
+        struct cc_restore_reply *r = &reply->restore;
+        r->all = all;
+        r->available_only = cc_active_job->available_only;
+        r->local_owner = cc_active_job->local_owner;
+        r->files = t.files;
+        r->directories = t.directories;
+        r->empty = t.empty;
+        r->bytes = t.bytes;
+        r->missing = t.missing;
+        r->conflicts = t.conflicts;
+        r->unsupported = t.unsupported;
+        r->recorded_only = t.recorded_only;
+        r->skipped = t.skipped;
+        r->skipped_files = t.skipped_files;
+        r->omitted = t.omitted;
+        r->omitted_bytes = t.omitted_bytes;
+    } else if (cc_active_job) {
         fprintf(cc_output(), "restore-summary\t%zu\t%zu\t%zu\t%" PRIu64
                 "\t%zu\t%zu\t%zu\t%zu\t%zu\n", t.files, t.directories, t.empty, t.bytes,
                 t.missing, t.conflicts, t.unsupported, t.recorded_only, t.samples);
-    if (cc_active_job)
         fprintf(cc_output(), "restore-retention\t%s\t%zu\t%zu\t%" PRIu64 "\t%zu\t%" PRIu64 "\n",
                 all ? "all" : "retained", t.files - t.skipped_files,
                 t.directories - (t.skipped - t.skipped_files), t.bytes, t.omitted, t.omitted_bytes);
+    }
     if (!*n)
         return cc_fail(err, "All names in this scope were rejected. Review all original names "
                             "to include them");
-    if (cc_active_job && (cc_active_job->available_only || cc_active_job->local_owner))
+    if (cc_active_job && !cc_maintenance() &&
+        (cc_active_job->available_only || cc_active_job->local_owner))
         fprintf(cc_output(), "restore-policy\t%zu\t%zu\t%s\n", *n - t.skipped, t.skipped,
                 cc_active_job->local_owner ? "local" : "recorded");
     if (t.skipped == *n)
@@ -357,6 +404,8 @@ static int review_restore(const struct cc_book *book, int root, const char *to, 
             return cc_fail(err, "Cannot pin the checked restore destination");
         memcpy(pin->snapshot, token, sizeof(token));
         memcpy(pin->uuid, book->uuid, sizeof(book->uuid));
+    } else if (cc_maintenance()) {
+        memcpy(cc_maintenance()->token, token, sizeof(token));
     } else {
         fprintf(cc_output(), "review\t%s\n", token);
     }

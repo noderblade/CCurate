@@ -1,3 +1,4 @@
+#include "ccurate/review_reply.h"
 #include "row_window.h"
 #include "chart_style.h"
 #include "compare_chart.h"
@@ -626,14 +627,18 @@ static void refresh_comparison(struct page *p)
         render(p);
 }
 
-static void combination_row(GtkWidget *box, struct plot *plot, char **entry)
+static const struct cc_matrix_page *matrix_reply(struct page *p)
 {
-    /* Membership follows the checked order and may exceed 64 bits. */
-    guint width = (plot->ids->len + 7) / 8;
-    g_autofree guint8 *mask = g_malloc0(width);
-    for (const char *digit = entry[1]; *digit; ++digit) {
+    const struct cc_review_reply *r = g_object_get_data(G_OBJECT(p->box), "review-reply");
+    return r && r->kind == CC_REVIEW_MATRIX ? &r->matrix : NULL;
+}
+
+/* The separate reader process still transports decimal membership masks. */
+static gboolean reader_members(const char *decimal, guint8 *mask, guint width)
+{
+    for (const char *digit = decimal; *digit; ++digit) {
         if (!g_ascii_isdigit(*digit))
-            return;
+            return FALSE;
         guint carry = *digit - '0';
         for (guint j = 0; j < width; ++j) {
             carry += 10u * mask[j];
@@ -641,8 +646,14 @@ static void combination_row(GtkWidget *box, struct plot *plot, char **entry)
             carry >>= 8;
         }
         if (carry)
-            return;
+            return FALSE;
     }
+    return TRUE;
+}
+
+static void combination_row(GtkWidget *box, struct plot *plot, const guint8 *mask,
+                            guint64 group_count, guint64 size)
+{
     g_autoptr(GString) ids = g_string_new(NULL);
     g_autoptr(GString) title = g_string_new(NULL);
     for (guint i = 0; i < plot->ids->len; ++i) {
@@ -654,7 +665,7 @@ static void combination_row(GtkWidget *box, struct plot *plot, char **entry)
                                    (char *)g_ptr_array_index(plot->labels, i), source[label]);
         }
     }
-    g_autofree char *bytes = size_text(entry[3]);
+    g_autofree char *bytes = g_format_size_full(size, G_FORMAT_SIZE_IEC_UNITS);
     GtkWidget *line = row(box, 10);
     GtkWidget *button = stretch(put(line, group_button(plot, title->str, "only", ids->str), NULL));
     GtkWidget *text = gtk_button_get_child(GTK_BUTTON(button));
@@ -663,7 +674,7 @@ static void combination_row(GtkWidget *box, struct plot *plot, char **entry)
         gtk_label_set_max_width_chars(GTK_LABEL(text), 80);
         gtk_widget_set_tooltip_text(button, title->str);
     }
-    caption(line, "sub", "%s groups    /    %s", entry[2], bytes);
+    caption(line, "sub", "%" G_GUINT64_FORMAT " groups    /    %s", group_count, bytes);
 }
 
 static void request_comparison(struct page *p, GPtrArray *args, response_fn done)
@@ -695,7 +706,17 @@ void cc_append_combinations(struct page *p, char **lines)
             continue;
         guint64 total = 0;
         GtkWidget *batch = column(NULL, 8);
-        for (char **item = lines; item && *item; ++item) {
+        const struct cc_matrix_page *native = matrix_reply(p);
+        if (native && native->count == plot->ids->len) {
+            total = native->combinations;
+            if (!p->offset && !cc_rows_fetched(p))
+                caption(box, "sub", "%" G_GUINT64_FORMAT " combinations", total);
+            for (size_t i = 0; i < native->length; ++i) {
+                const struct cc_matrix_set *set = &native->sets[i];
+                combination_row(batch, plot, set->members, set->groups, set->bytes);
+            }
+        }
+        for (char **item = lines; !native && item && *item; ++item) {
             g_auto(GStrv) entry = fields(*item, 2);
             if (!entry)
                 continue;
@@ -704,7 +725,11 @@ void cc_append_combinations(struct page *p, char **lines)
                 if (!p->offset && !cc_rows_fetched(p))
                     caption(box, "sub", "%s combinations", entry[1]);
             } else if (!strcmp(entry[0], "combination") && entry[2] && entry[3]) {
-                combination_row(batch, plot, entry);
+                guint width = (plot->ids->len + 7) / 8;
+                g_autofree guint8 *mask = g_malloc0(width);
+                if (reader_members(entry[1], mask, width))
+                    combination_row(batch, plot, mask, g_ascii_strtoull(entry[2], NULL, 10),
+                                    g_ascii_strtoull(entry[3], NULL, 10));
             }
         }
         g_object_set_data(G_OBJECT(batch), "combination-owner", plot);
@@ -1070,6 +1095,27 @@ static void matrix_entry(GtkWidget *grid, struct plot *plot, const char *label_t
                         b - left + 1, a - top + 1, 1, 1);
 }
 
+static void copy_bin(struct plot *plot, GtkWidget *box, gboolean by_source,
+                     gboolean partial, struct cc_multiplicity bin, guint64 *group_count,
+                     guint64 *bytes)
+{
+    GtkWidget *line = row(box, 6);
+    g_autofree char *copies = g_strdup_printf("%" G_GUINT64_FORMAT, (guint64)bin.copies);
+    if (!partial) {
+        g_autofree char *amount = g_format_size_full(bin.bytes, G_FORMAT_SIZE_IEC_UNITS);
+        g_autofree char *name = g_strdup_printf("Exactly %s   ·   %" G_GUINT64_FORMAT "   /   %s",
+                                               copies, (guint64)bin.groups, amount);
+        stretch(put(line, group_button(plot, name, by_source ? "sources" : "paths", copies), NULL));
+    }
+    g_autofree char *total = g_format_size_full(*bytes, G_FORMAT_SIZE_IEC_UNITS);
+    g_autofree char *at_least = g_strdup_printf("≥ %s   ·   %" G_GUINT64_FORMAT "   /   %s",
+                                               copies, *group_count, total);
+    stretch(put(line, group_button(plot, at_least, by_source ? "min-sources" : "min-paths",
+                                   copies), NULL));
+    *group_count -= bin.groups;
+    *bytes -= bin.bytes;
+}
+
 void cc_compare_rows(struct desk *d, struct page *p, char **lines)
 {
     GtkWidget *box = p->content;
@@ -1187,8 +1233,54 @@ void cc_compare_rows(struct desk *d, struct page *p, char **lines)
                 "Exact combinations and differences require complete coverage. Counts below are "
                 "verified lower bounds.");
     GtkWidget *pairs = card(box, "Pair comparison    /    Distinct bytes counted once per pair");
+    const struct cc_matrix_page *native = matrix_reply(p);
+    if (native) {
+        if (native->count != plot->ids->len) {
+            caption(graph, "gold", "The checked source list changed. Refresh this view.");
+            return;
+        }
+        if (native->unverified) {
+            caption(graph, "gold", "%" G_GUINT64_FORMAT
+                    " unverified files can change overlaps and exclusive groups.",
+                    (guint64)native->unverified);
+            caption(sets, "gold", "Partial coverage    ·    %" G_GUINT64_FORMAT
+                    " unverified files excluded", (guint64)native->unverified);
+        }
+        if (!partial && (!actions || actions->plan)) {
+            g_autofree char *amount = g_format_size_full(native->single_bytes, G_FORMAT_SIZE_IEC_UNITS);
+            g_autofree char *name = g_strdup_printf("One checked source, outside the plan    ·    %"
+                G_GUINT64_FORMAT " groups    /    %s", (guint64)native->single_groups, amount);
+            put(graph, group_button(plot, name, "unplanned", "1"), NULL);
+        }
+        for (int i = 0; i < 2; ++i) {
+            guint64 group_count = native->groups, bytes = native->bytes;
+            size_t n = i ? native->path_bins : native->count;
+            const struct cc_multiplicity *bins = native->bins + (i ? native->count : 0);
+            for (size_t j = 0; j < n; ++j)
+                copy_bin(plot, i ? paths : buckets, !i, partial, bins[j], &group_count, &bytes);
+        }
+        for (size_t i = 0; i < native->links; ++i) {
+            const struct cc_matrix_link *e = &native->edges[i];
+            edge(plot, e->a, e->b, e->bytes);
+            struct edge *v = &g_array_index(plot->edges, struct edge, plot->edges->len - 1);
+            v->groups = e->groups;
+            v->elsewhere = partial ? G_MAXUINT64 : e->elsewhere;
+            v->exclusive = e->exclusive;
+        }
+        if (!wide)
+            for (guint a = 0; a < available; ++a)
+                for (guint b = a + 1; b < available; ++b) {
+                    struct edge e = lookup_edge(plot, a, b);
+                    g_autofree char *size = g_format_size_full(e.bytes, G_FORMAT_SIZE_IEC_UNITS);
+                    g_autofree char *only = g_strdup_printf("%s,%s", (char *)plot->ids->pdata[a],
+                                                            (char *)plot->ids->pdata[b]);
+                    matrix_entry(grid, plot, size, only, top, left, a, b);
+                    matrix_entry(grid, plot, size, only, top, left, b, a);
+                    pair_details(pairs, plot, a, b, partial);
+                }
+    }
     guint64 remaining_count[2] = {0}, remaining_size[2] = {0};
-    for (char **item = lines; *item; item++) {
+    for (char **item = lines; !native && item && *item; item++) {
         g_auto(GStrv) entry = fields(*item, 2);
         if (!entry) {
             continue;
@@ -1210,31 +1302,18 @@ void cc_compare_rows(struct desk *d, struct page *p, char **lines)
             remaining_size[0] = remaining_size[1] = g_ascii_strtoull(entry[2], NULL, 10);
         }
     }
-    for (char **item = lines; *item; item++) {
+    for (char **item = lines; !native && item && *item; item++) {
         g_auto(GStrv) entry = fields(*item, 4);
         if (!entry)
             continue;
         if (!strcmp(entry[0], "bucket") || !strcmp(entry[0], "paths")) {
             gboolean by_source = !strcmp(entry[0], "bucket");
             guint index = by_source ? 0 : 1;
-            GtkWidget *line = row(by_source ? buckets : paths, 6);
-            g_autofree char *amount = size_text(entry[3]);
-            g_autofree char *name =
-                g_strdup_printf("Exactly %s   ·   %s   /   %s", entry[1], entry[2], amount);
-            if (!partial)
-                stretch(put(line,
-                            group_button(plot, name, by_source ? "sources" : "paths", entry[1]),
-                            NULL));
-            g_autofree char *total =
-                g_format_size_full(remaining_size[index], G_FORMAT_SIZE_IEC_UNITS);
-            g_autofree char *at_least = g_strdup_printf("≥ %s   ·   %" G_GUINT64_FORMAT "   /   %s",
-                                                        entry[1], remaining_count[index], total);
-            stretch(
-                put(line,
-                    group_button(plot, at_least, by_source ? "min-sources" : "min-paths", entry[1]),
-                    NULL));
-            remaining_count[index] -= g_ascii_strtoull(entry[2], NULL, 10);
-            remaining_size[index] -= g_ascii_strtoull(entry[3], NULL, 10);
+            struct cc_multiplicity bin = {g_ascii_strtoull(entry[1], NULL, 10),
+                                          g_ascii_strtoull(entry[2], NULL, 10),
+                                          g_ascii_strtoull(entry[3], NULL, 10)};
+            copy_bin(plot, by_source ? buckets : paths, by_source, partial, bin,
+                     &remaining_count[index], &remaining_size[index]);
         } else if (!strcmp(entry[0], "link") && entry[4] && entry[5]) {
             guint a = g_ascii_strtoull(entry[1], NULL, 10);
             guint b = g_ascii_strtoull(entry[2], NULL, 10);
@@ -1458,6 +1537,18 @@ static void usage_text(GtkWidget *widget, const char *value)
     gtk_widget_set_tooltip_text(widget, text);
 }
 
+static guint64 usage_value(const struct cc_usage_entry *entry, guint measure)
+{
+    switch (measure) {
+    case 1: return entry->files;
+    case 2: return entry->distinct;
+    case 3: return entry->bytes - entry->distinct - entry->unverified;
+    case 4: return entry->growth;
+    case 5: return entry->unverified;
+    default: return entry->bytes;
+    }
+}
+
 static void usage_bind(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data)
 {
     struct page *p = data;
@@ -1465,34 +1556,33 @@ static void usage_bind(GtkSignalListItemFactory *factory, GtkListItem *item, gpo
     GtkWidget *line = gtk_list_item_get_child(item);
     GtkWidget *button = g_object_get_data(G_OBJECT(item), "open");
     GtkWidget *amount = gtk_widget_get_last_child(line);
-    g_auto(GStrv) entry = cc_usage_item(item, members ? 4 : 8);
-    gboolean valid = entry && !strcmp(entry[0], members ? "match" : "bucket");
-    gtk_widget_set_sensitive(button, valid);
+    const struct cc_usage_entry *entry = cc_usage_item(item);
+    gtk_widget_set_sensitive(button, entry != NULL);
     GtkWidget *detail = members ? gtk_widget_get_first_child(line)
                                 : gtk_widget_get_next_sibling(button);
-    if (!valid) {
+    if (!entry) {
         usage_text(button, "Cannot read measurement");
         usage_text(detail, "");
         usage_text(amount, "");
         return;
     }
     if (members) {
-        char **s = lookup(p->desk, entry[1]);
-        g_autofree char *name = g_strdup_printf("%s    [%.8s]", s ? s[label] : "Unavailable", entry[1]);
+        char **s = lookup(p->desk, entry->id);
+        g_autofree char *name = g_strdup_printf("%s    [%.8s]", s ? s[label] : "Unavailable", entry->id);
         usage_text(detail, name);
-        g_autofree char *path = cc_display_path(entry[2]);
+        g_autofree char *path = cc_display_path(entry->path);
         usage_text(button, path);
-        g_object_set_data_full(G_OBJECT(button), "source", g_strdup(entry[1]), g_free);
-        g_object_set_data_full(G_OBJECT(button), "path", g_strdup(entry[2]), g_free);
+        g_object_set_data_full(G_OBJECT(button), "source", g_strdup(entry->id), g_free);
+        g_object_set_data_full(G_OBJECT(button), "path", g_strdup(entry->path), g_free);
     } else {
-        g_autofree char *name = usage_label(p, entry[1]);
+        g_autofree char *name = usage_label(p, entry->path);
         usage_text(button, name);
-        g_object_set_data_full(G_OBJECT(button), "bucket", g_strdup(entry[1]), g_free);
-        g_autofree char *files_text = g_strdup_printf("%s files", entry[3]);
+        g_object_set_data_full(G_OBJECT(button), "bucket", g_strdup(entry->path), g_free);
+        g_autofree char *files_text = g_strdup_printf("%" G_GUINT64_FORMAT " files", (guint64)entry->files);
         usage_text(detail, files_text);
     }
-    guint measure_index = members ? 3 : p->usage_measure == 1 ? 2 : 2 + p->usage_measure;
-    g_autofree char *value = size_text(entry[measure_index]);
+    guint measure = members || p->usage_measure == 1 ? 0 : p->usage_measure;
+    g_autofree char *value = g_format_size_full(usage_value(entry, measure), G_FORMAT_SIZE_IEC_UNITS);
     usage_text(amount, value);
 }
 
@@ -1525,10 +1615,13 @@ static void usage_detail(struct page *p, GListModel *model)
         caption(p->content, "sub", "No files in this group.");
 }
 
-static void usage_rows(struct page *p, char **lines)
+static void usage_rows(struct page *p)
 {
     struct cc_usage_index *index = g_object_steal_data(G_OBJECT(p->content), "usage-index");
-    if (!index) {
+    const struct cc_usage_page *page = cc_usage_page(index);
+    gboolean members = p->selection && *p->selection;
+    if (!page || page->kind != (members ? CC_USAGE_MEMBERS : CC_USAGE_GROUPS)) {
+        cc_usage_index_free(index);
         caption(p->content, "gold", "Missing usage index. Apply this selection again.");
         return;
     }
@@ -1551,32 +1644,27 @@ static void usage_rows(struct page *p, char **lines)
     }
     GtkWidget *area = card(p->content, usage_headings[p->usage_mode]);
     {
-        g_auto(GStrv) totals = lines[0] ? fields(lines[0], 9) : NULL;
-        if (!totals || strcmp(totals[0], "totals")) {
-            caption(area, "gold", "Missing usage totals");
-            return;
-        }
-        g_autofree char *logical_bytes = size_text(totals[1]);
-        g_autofree char *unique = size_text(totals[3]);
-        guint64 n = g_ascii_strtoull(totals[4], NULL, 10);
+        const struct cc_usage_entry *scope = &page->total;
+        g_autofree char *logical_bytes = g_format_size_full(scope->bytes, G_FORMAT_SIZE_IEC_UNITS);
+        g_autofree char *unique = g_format_size_full(scope->distinct, G_FORMAT_SIZE_IEC_UNITS);
+        guint64 n = page->groups;
         GtkWidget *nav = row(area, 8);
-        stretch(caption(nav, "strong", "%s files    /    %s logical    /    %s verified distinct",
-                        totals[2], logical_bytes, unique));
+        stretch(caption(nav, "strong", "%" G_GUINT64_FORMAT " files    /    %s logical    /    %s verified distinct",
+                        (guint64)scope->files, logical_bytes, unique));
         if (n != g_list_model_get_n_items(model)) {
             caption(area, "gold", "Incomplete group index. Apply this selection again.");
             return;
         }
         caption(nav, "sub", "%" G_GUINT64_FORMAT " groups", n);
-        if (strcmp(totals[5], "0"))
-            caption(area, "gold", "%s unverified files excluded from distinct bytes.", totals[5]);
-        g_autofree char *repeated = size_text(totals[6]);
-        g_autofree char *growth = size_text(totals[7]);
-        g_autofree char *unverified_size = size_text(totals[8]);
+        if (page->pending)
+            caption(area, "gold", "%" G_GUINT64_FORMAT " unverified files excluded from distinct bytes.",
+                    (guint64)page->pending);
+        g_autofree char *repeated = g_format_size_full(usage_value(scope, 3), G_FORMAT_SIZE_IEC_UNITS);
+        g_autofree char *growth = g_format_size_full(scope->growth, G_FORMAT_SIZE_IEC_UNITS);
+        g_autofree char *unverified_size = g_format_size_full(scope->unverified, G_FORMAT_SIZE_IEC_UNITS);
         caption(area, "mono", "%s repeated    /    %s potential plan growth    /    %s unverified",
                 repeated, growth, unverified_size);
-        cc_capacity_scope(p, area, g_ascii_strtoull(totals[3], NULL, 10),
-                          g_ascii_strtoull(totals[8], NULL, 10),
-                          g_ascii_strtoull(totals[5], NULL, 10), TRUE);
+        cc_capacity_scope(p, area, scope->distinct, scope->unverified, page->pending, TRUE);
         if (p->usage_measure >= 2 && p->usage_measure != 5)
             caption(area, "sub",
                     "Groups may overlap. The overall total counts identical bytes once.");
@@ -1611,22 +1699,23 @@ static void usage_rows(struct page *p, char **lines)
     g_object_set_data(G_OBJECT(toggle), "usage-page", p);
     plot->buckets = usage_list(p, line, model, FALSE);
     guint64 total = 0;
-    for (char **item = lines + 1; *item; item++) {
-        g_auto(GStrv) entry = fields(*item, 8);
-        if (!entry)
-            continue;
-        gboolean rest = !strcmp(entry[0], "remainder");
-        if (!rest && strcmp(entry[0], "bucket"))
-            continue;
-        guint64 weight = g_ascii_strtoull(entry[2 + p->usage_measure], NULL, 10);
+    guint64 individual = page->groups - page->remaining;
+    for (guint64 i = 0; i < individual + !!page->remaining; ++i) {
+        struct cc_usage_entry entry = page->tail;
+        gboolean rest = i == individual;
+        if (!rest && !cc_usage_entry(index, i, &entry))
+            break;
+        guint64 weight = usage_value(&entry, p->usage_measure);
         total += weight;
         edge(plot, 0, 0, weight);
-        g_autofree char *name = rest ? g_strdup_printf("%s more groups", entry[1])
-                                    : usage_label(p, entry[1]);
+        g_autofree char *name = rest ? g_strdup_printf("%" G_GUINT64_FORMAT " more groups",
+                                                       (guint64)page->remaining)
+                                     : usage_label(p, entry.path);
         g_ptr_array_add(plot->labels, g_utf8_make_valid(name, -1));
-        g_ptr_array_add(plot->targets, rest ? NULL : g_strdup(entry[1]));
+        g_ptr_array_add(plot->targets, rest ? NULL : g_strdup(entry.path));
         if (rest)
-            caption(canvas, "sub", "Last segment combines %s more groups.", entry[1]);
+            caption(canvas, "sub", "Last segment combines %" G_GUINT64_FORMAT " more groups.",
+                    (guint64)page->remaining);
     }
     plot->bounds = g_new0(cairo_rectangle_t, plot->labels->len);
     g_free(plot->text);
@@ -1949,6 +2038,68 @@ static void inventory(struct desk *d, GtkWidget *parent, const struct cc_overvie
     }
 }
 
+/* A matrix is expensive for a wide project. Build it on demand in a fresh
+ * comparison, without mutating a pinned or independently filtered tab. */
+static void open_scope_matrix(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct page *p = data;
+    struct page *view = cc_new_tab(p->desk, compare, NULL, main_group);
+    if (p->type == capacity) {
+        GHashTableIter iter;
+        gpointer id;
+        g_hash_table_iter_init(&iter, p->omit);
+        while (g_hash_table_iter_next(&iter, &id, NULL))
+            g_hash_table_add(view->omit, g_strdup(id));
+    }
+    render(view);
+}
+
+static void bind_copy_count(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer unused)
+{
+    (void)factory;
+    (void)unused;
+    GtkStringObject *record = gtk_list_item_get_item(item);
+    gtk_list_item_set_child(item, caption(NULL, "mono", "%s", gtk_string_object_get_string(record)));
+}
+
+static void copy_counts(struct page *p, const struct cc_overview *data)
+{
+    if (!data->groups)
+        return;
+    GtkWidget *box = column(p->content, 6);
+    GtkWidget *bar = row(box, 10);
+    GtkWidget *expander = put(bar, gtk_toggle_button_new_with_label("Verified copy counts"), "border");
+    action(bar, "Open pair matrix", "link", G_CALLBACK(open_scope_matrix), p);
+    GtkStringList *model = gtk_string_list_new(NULL);
+    for (guint i = 0; i < 2; ++i) {
+        size_t length = i ? data->path_bins : data->source_bins;
+        const struct cc_multiplicity *bins = i ? data->by_path : data->by_source;
+        for (size_t j = 0; j < length; ++j) {
+            g_autofree char *size = g_format_size_full(bins[j].bytes, G_FORMAT_SIZE_IEC_UNITS);
+            g_autofree char *line = g_strdup_printf(
+                "%s  %8" G_GUINT64_FORMAT "    /    %8" G_GUINT64_FORMAT " groups    /    %s",
+                i ? "Paths  " : "Sources", bins[j].copies, bins[j].groups, size);
+            gtk_string_list_append(model, line);
+        }
+    }
+    GtkListItemFactory *factory = gtk_signal_list_item_factory_new();
+    g_signal_connect(factory, "bind", G_CALLBACK(bind_copy_count), NULL);
+    GtkWidget *counts = column(box, 5);
+    caption(counts, "sub", "%zu of %zu catalogs    /    Verified content only    /    "
+                           "Multiple paths can share one source.", data->count, data->requested);
+    GtkWidget *list = gtk_list_view_new(GTK_SELECTION_MODEL(gtk_no_selection_new(G_LIST_MODEL(model))),
+                                        factory);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(list), GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   "Verified copy counts by source and path", -1);
+    GtkWidget *frame = scroll(counts, list);
+    gtk_widget_set_vexpand(frame, FALSE);
+    gtk_widget_set_size_request(frame, -1, 150);
+    gtk_widget_set_visible(counts, FALSE);
+    g_object_bind_property(expander, "active", counts, "visible", G_BINDING_SYNC_CREATE);
+    g_object_set_data(G_OBJECT(expander), "counts", list);
+}
+
 static void overview_rows(struct desk *d, struct page *p, char **lines, const char *error)
 {
     clear_box(p->content);
@@ -1959,7 +2110,7 @@ static void overview_rows(struct desk *d, struct page *p, char **lines, const ch
         return;
     }
     if (p->type == usage) {
-        usage_rows(p, lines);
+        usage_rows(p);
         return;
     }
     if (p->type == compare) {
@@ -1984,6 +2135,7 @@ static void overview_rows(struct desk *d, struct page *p, char **lines, const ch
                                 : "Capacity Planner    /    Offline    /    Selected catalogs";
         capacity_form(p, p->content, title, data->bytes, data->unresolved, data->pending,
                       data->requested == data->count);
+        copy_counts(p, data);
         return;
     }
     guint64 bytes = data->bytes, on_one = data->single, unverified = data->pending;
@@ -2008,6 +2160,7 @@ static void overview_rows(struct desk *d, struct page *p, char **lines, const ch
         link_view(known, d, compare, NULL, "Inspect verified overlaps", "link");
         if (!d->unavailable)
             link_view(known, d, capacity, NULL, "Estimate capacity range", "link");
+        copy_counts(p, data);
         inventory(d, box, data, TRUE);
         return;
     }
@@ -2035,6 +2188,7 @@ static void overview_rows(struct desk *d, struct page *p, char **lines, const ch
     caption(planning, "link", "≈ %.2f GB", bytes / 1e9);
     caption(planning, "sub", "Before overhead and free space.");
     link_view(planning, d, capacity, NULL, "Test a drive size", "primary");
+    copy_counts(p, data);
     inventory(d, box, data, FALSE);
 }
 

@@ -27,16 +27,81 @@ static gboolean action_key(GtkWidget *widget, guint key, GdkModifierType state)
     return handled;
 }
 
+/* Display changes must preserve both pending filter input and the
+ * destination draft. Check the keyboard and command routes separately. */
+static void check_column_reset(struct page *p)
+{
+    struct desk *d = p->desk;
+    GtkWidget *table = p->table;
+    GtkWidget *editor = g_object_get_data(G_OBJECT(p->header), "query");
+    if (p->type == files) {
+        focus_folder_filter(p);
+        editor = gtk_widget_get_ancestor(gtk_root_get_focus(GTK_ROOT(d->window)), GTK_TYPE_ENTRY);
+    }
+    g_assert_true(GTK_IS_ENTRY(editor));
+    gtk_editable_set_text(GTK_EDITABLE(editor), "unfinished filter");
+    gtk_editable_set_text(GTK_EDITABLE(p->entry), "unsaved output");
+    int width = p->widths[0];
+    for (guint route = 0; route < 3; ++route) {
+        p->widths[0] = 77;
+        cc_scale_columns(d);
+        gtk_widget_grab_focus(editor);
+        GtkWidget *focus = gtk_root_get_focus(GTK_ROOT(d->window));
+        if (!route) {
+            guint key = GDK_KEY_x;
+            GdkModifierType modifiers = GDK_CONTROL_MASK;
+            const char *command;
+            g_assert_false(cc_shortcut_resolve(d, &key, &modifiers, TRUE, &command));
+            g_assert_true(action_key(d->window, GDK_KEY_x, GDK_CONTROL_MASK | GDK_ALT_MASK));
+            g_assert_true(gtk_root_get_focus(GTK_ROOT(d->window)) == focus);
+        } else if (route == 1) {
+            struct page *picker = choose_command(d, TRUE, "resetcolumns");
+            g_assert_true(current(d, d->active) == p);
+            close_tab(NULL, picker);
+        } else {
+            GtkMenuButton *menu = g_object_get_data(G_OBJECT(p->actions), "columns");
+            gtk_menu_button_popup(menu);
+            GtkWidget *popup = GTK_WIDGET(gtk_menu_button_get_popover(menu));
+            GtkWidget *item = find_widget(popup, "Reset widths", TRUE);
+            g_assert_nonnull(item);
+            g_signal_emit_by_name(item, "clicked");
+        }
+        g_assert_true(p->table == table);
+        g_assert_cmpint(p->widths[0], ==, width);
+        g_assert_cmpstr(gtk_editable_get_text(GTK_EDITABLE(editor)), ==, "unfinished filter");
+        g_assert_cmpstr(gtk_editable_get_text(GTK_EDITABLE(p->entry)), ==, "unsaved output");
+    }
+    gtk_editable_set_text(GTK_EDITABLE(editor), p->type == files ? "" : p->path);
+}
+
 /* Use the row's controller and activate real menu entries. Keep the
  * default application closed even when a file is already selected. */
 static void check_row_context(struct desk *d, const char *id)
 {
     struct page *p = show(d, files, id, main_group);
     settle();
+    while (!p->table)
+        pump("row menu table");
+    first_paint(p->table);
+    check_column_reset(p);
+    GtkWidget *other = gtk_widget_get_next_sibling(gtk_widget_get_first_child(p->table));
+    GtkWidget *name = g_object_get_data(G_OBJECT(other), "name-button");
+    g_signal_emit_by_name(name, "clicked");
+    struct page *view = current(d, lower_group);
+    g_assert_cmpint(view->type, ==, preview);
+    struct page *details = cc_new_tab(d, file_details, NULL, side_group);
+    render(details);
+    d->active = main_group;
+    first_paint(p->table);
+    g_autofree char *original = g_strdup(p->selection);
+    g_assert_cmpstr(view->selection, ==, original);
+    g_assert_cmpstr(details->selection, ==, original);
+    GtkWidget *origin = gtk_widget_get_first_child(p->table);
+    const char *path = g_object_get_data(G_OBJECT(origin), "mark-path");
     for (guint repeat = 0; repeat < 2; ++repeat) {
-        while (!p->table)
-            pump("row menu table");
-        GtkWidget *line = gtk_widget_get_first_child(p->table);
+        GtkWidget *line = repeat ? other : origin;
+        if (repeat)
+            view->pinned = TRUE;
         GtkWidget *button = g_object_get_data(G_OBJECT(line), "name-button");
         g_assert_true(gtk_widget_grab_focus(button));
         while (!gtk_widget_get_mapped(line))
@@ -63,7 +128,14 @@ static void check_row_context(struct desk *d, const char *id)
         g_assert_true(gtk_root_get_focus(window) == last);
         g_assert_true(action_key(popup, GDK_KEY_Escape, 0));
         g_assert_true(gtk_root_get_focus(window) == button);
+        g_assert_cmpstr(p->selection, ==, g_object_get_data(G_OBJECT(line), "mark-path"));
+        g_assert_cmpstr(details->selection, ==, p->selection);
+        g_assert_cmpstr(view->selection, ==, path);
         g_assert_cmpuint(g_hash_table_size(p->marks), ==, repeat);
+        if (repeat) {
+            line = origin;
+            gtk_widget_grab_focus(g_object_get_data(G_OBJECT(line), "name-button"));
+        }
         g_assert_true(action_key(line, GDK_KEY_Menu, 0));
         popup = gtk_widget_get_last_child(line);
         g_assert_true(GTK_IS_POPOVER(popup));
@@ -74,6 +146,19 @@ static void check_row_context(struct desk *d, const char *id)
         settle();
         g_assert_cmpuint(g_hash_table_size(p->marks), ==, !repeat);
     }
+    /* F9 temporarily covers the listing. Resolve the real visible item
+     * in its tab, then dispatch the same mark toggle as the row menu. */
+    gtk_widget_grab_focus(g_object_get_data(G_OBJECT(origin), "name-button"));
+    first_paint(p->table);
+    struct page *picker = choose_command(d, TRUE, "toggle-mark");
+    g_assert_true(current(d, d->active) == p);
+    g_assert_true(g_hash_table_contains(p->marks, path));
+    close_tab(NULL, picker);
+    gtk_widget_grab_focus(g_object_get_data(G_OBJECT(origin), "name-button"));
+    g_assert_true(browser_key(p, GDK_KEY_space, 0));
+    g_assert_cmpuint(g_hash_table_size(p->marks), ==, 0);
+    close_tab(NULL, details);
+    close_tab(NULL, view);
     close_tab(NULL, p);
 }
 

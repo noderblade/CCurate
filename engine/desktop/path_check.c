@@ -1,4 +1,5 @@
 #include "path_check.h"
+#include "ccurate/loss.h"
 #include "ccurate/project.h"
 #include "ui.h"
 #include <errno.h>
@@ -73,7 +74,7 @@ gboolean cc_separate_destination(char **roots, const char *path, gboolean tree)
 #ifdef G_OS_UNIX
 /* Publish only complete, private snapshots. */
 gboolean cc_export_tsv(FILE *stream, char **roots, const char *destination, const char *header,
-                       gboolean diagnostics)
+                       const struct cc_loss_review *loss)
 {
     g_autofree char *path = cc_canonical(destination);
     if (!path || !cc_separate_destination(roots, path, FALSE))
@@ -84,19 +85,12 @@ gboolean cc_export_tsv(FILE *stream, char **roots, const char *destination, cons
     if (fd < 0)
         return FALSE;
     FILE *out = fdopen(fd, "wb");
-    gboolean ok = out && !fseeko(stream, 0, SEEK_SET);
+    gboolean ok = out && (loss || !fseeko(stream, 0, SEEK_SET));
     if (ok && header)
         ok = fputs(header, out) >= 0;
-    if (ok && diagnostics) {
-        ok = cc_issue_export(stream, out);
-    } else {
-        g_autofree char *line = NULL;
-        size_t cap = 0;
-        while (ok && getline(&line, &cap, stream) >= 0) {
-            ok = fputs(line, out) >= 0;
-        }
-    }
-    ok = ok && feof(stream) && !ferror(stream) && !fflush(out) && !fsync(fd);
+    if (ok)
+        ok = loss ? cc_loss_export(stream, out, loss) : cc_issue_export(stream, out);
+    ok = ok && !fflush(out) && !fsync(fd);
     if (out ? fclose(out) : close(fd))
         ok = FALSE;
     ok = ok && !link(tmp, path);

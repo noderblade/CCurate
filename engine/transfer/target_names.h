@@ -13,6 +13,7 @@ struct cc_target_names {
     struct _GHashTable *boundaries;
 };
 
+void cc_target_conflicts(size_t count);
 enum cc_target_policy cc_restricted_names(int fd);
 void cc_name_boundary(struct cc_target_names *names, const char *path, enum cc_target_policy policy);
 int cc_existing_name(struct cc_target_names *names, const char *path, struct cc_error *err);

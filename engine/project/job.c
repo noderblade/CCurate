@@ -1,4 +1,5 @@
 #include "job.h"
+#include "queue.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -389,6 +390,7 @@ static int unfinished(const struct cc_project *p, const uint8_t *map, const stru
     if (!seen) {
         return cc_fail(err, "Cannot list the original sources");
     }
+    struct cc_queue_reply *reply = cc_active_job ? cc_active_job->queue : NULL;
     FILE *out = cc_output();
     for (size_t i = 0; i < p->n && limit && !cc_cancelled; ++i) {
         enum cc_record_state state = row_state(map, i);
@@ -409,9 +411,20 @@ static int unfinished(const struct cc_project *p, const uint8_t *map, const stru
         } else if (state == CC_UNSETTLED) {
             reason = reason_for(cause, folder);
         }
-        fputs("unfinished\t", out);
-        escape_path(out, item->dest);
-        fprintf(out, "\t%" PRIu64 "\t%s\t", folder ? UINT64_C(0) : item->key.size, reason);
+        struct cc_queue_row *entry = reply ? &reply->rows[reply->length++] : NULL;
+        if (entry) {
+            entry->dest = strdup(item->dest);
+            entry->bytes = folder ? 0 : item->key.size;
+            entry->reason = reason;
+            if (!entry->dest) {
+                free(seen);
+                return cc_fail(err, "Cannot retain unfinished path");
+            }
+        } else {
+            fputs("unfinished\t", out);
+            escape_path(out, item->dest);
+            fprintf(out, "\t%" PRIu64 "\t%s\t", folder ? UINT64_C(0) : item->key.size, reason);
+        }
         bool first = true;
         for (uint32_t j = 0; !folder && j < item->n_facts && !cc_cancelled; ++j) {
             const struct cc_fact *fact = item->facts + j;
@@ -420,22 +433,39 @@ static int unfinished(const struct cc_project *p, const uint8_t *map, const stru
                 continue;
             }
             seen[source] = i + 1;
-            fprintf(out, "%s%s", first ? "" : ",", p->sources[source].uuid);
+            if (entry) {
+                if (cc_queue_eligible(entry, p->sources[source].uuid, err)) {
+                    free(seen);
+                    return -1;
+                }
+            } else {
+                fprintf(out, "%s%s", first ? "" : ",", p->sources[source].uuid);
+            }
             first = false;
         }
         if (wait) {
             uint32_t index = origin_index(wait);
             const struct cc_fact *fact = item->facts + index;
             uint32_t source = p->stamps[fact->stamp].source;
-            fprintf(out, "\t%s\t", p->sources[source].uuid);
-            escape_path(out, index ? fact->alias : item->path);
-        } else {
+            if (entry) {
+                memcpy(entry->supplier, p->sources[source].uuid, 37);
+                entry->path = strdup(index ? fact->alias : item->path);
+                if (!entry->path) {
+                    free(seen);
+                    return cc_fail(err, "Cannot retain supplier path");
+                }
+            } else {
+                fprintf(out, "\t%s\t", p->sources[source].uuid);
+                escape_path(out, index ? fact->alias : item->path);
+            }
+        } else if (!entry) {
             fputs("\t\t", out);
         }
-        fputc('\n', out);
+        if (!entry)
+            fputc('\n', out);
     }
     free(seen);
-    return cc_cancelled || ferror(out) ? cc_fail(err, "Unfinished listing interrupted") : 0;
+    return cc_cancelled || (!reply && ferror(out)) ? cc_fail(err, "Unfinished listing interrupted") : 0;
 }
 
 int cc_job_details(const char *file, const struct cc_project *p, uint64_t offset, uint64_t limit,
@@ -524,20 +554,47 @@ int cc_job_details(const char *file, const struct cc_project *p, uint64_t offset
             return cc_fail(err, "Interrupted or inconsistent local evidence");
         }
     }
-    fprintf(cc_output(), "history\t%s\t%" PRIu64 "\t%s\t%s", p->archive, v[checked_at],
-            same ? "same-revision" : "older-revision", running ? "copying" : states[v[phase]]);
-    for (size_t i = planned; i <= folders; i++) {
-        fprintf(cc_output(), "\t%" PRIu64, v[i]);
-    }
-    fputc('\n', cc_output());
-    if (same && (options & CC_JOB_TOTALS)) {
-        const enum cc_record_state order[] = {CC_FINISHED, CC_NEED_SOURCE, CC_OUTSTANDING,
-                                              CC_UNSETTLED};
-        fputs("states", cc_output());
-        for (size_t i = 0; i < sizeof(order) / sizeof(*order); ++i) {
-            fprintf(cc_output(), "\t%" PRIu64 "\t%" PRIu64, entries[order[i]], sizes[order[i]]);
+    struct cc_queue_reply *reply = cc_active_job ? cc_active_job->queue : NULL;
+    if (reply) {
+        size_t outstanding = same ? p->n - entries[CC_FINISHED] : 0;
+        if (cc_queue_begin(reply, outstanding, offset, limit, 0, err)) {
+            free(map);
+            return -1;
+        }
+        reply->local = true;
+        reply->same = same;
+        memcpy(reply->archive, p->archive, 37);
+        memcpy(reply->revision, r.revision, 36);
+        memcpy(reply->publication, r.check, 32);
+        reply->phase = running ? "copying" : states[v[phase]];
+        reply->checked_at = v[checked_at];
+        reply->planned = (struct cc_queue_total){v[planned], v[planned_bytes]};
+        reply->copied = (struct cc_queue_total){v[copied], v[copied_bytes]};
+        reply->reused = (struct cc_queue_total){v[reused], v[reused_bytes]};
+        reply->folders = v[folders];
+        if (same && (options & CC_JOB_TOTALS)) {
+            const enum cc_record_state order[] = {CC_FINISHED, CC_NEED_SOURCE, CC_OUTSTANDING,
+                                                  CC_UNSETTLED};
+            for (size_t i = 0; i < 4; ++i)
+                reply->states[i] = (struct cc_queue_total){entries[order[i]], sizes[order[i]]};
+            reply->has_states = true;
+        }
+    } else {
+        fprintf(cc_output(), "history\t%s\t%" PRIu64 "\t%s\t%s", p->archive, v[checked_at],
+                same ? "same-revision" : "older-revision", running ? "copying" : states[v[phase]]);
+        for (size_t i = planned; i <= folders; i++) {
+            fprintf(cc_output(), "\t%" PRIu64, v[i]);
         }
         fputc('\n', cc_output());
+        if (same && (options & CC_JOB_TOTALS)) {
+            const enum cc_record_state order[] = {CC_FINISHED, CC_NEED_SOURCE, CC_OUTSTANDING,
+                                                  CC_UNSETTLED};
+            fputs("states", cc_output());
+            for (size_t i = 0; i < sizeof(order) / sizeof(*order); ++i) {
+                fprintf(cc_output(), "\t%" PRIu64 "\t%" PRIu64, entries[order[i]], sizes[order[i]]);
+            }
+            fputc('\n', cc_output());
+        }
     }
     int rc = same && limit ? unfinished(p, map, waits, offset, limit, v[issue], err) : 0;
     free(map);

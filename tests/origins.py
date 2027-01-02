@@ -27,6 +27,10 @@ def origins_case(binaries):
         run('init', project, 'Originals')
         uid = run('scan', project, 'one.cci', first, 'Primary', '').decode().strip()
         run('scan', project, 'two.cci', second, 'Secondary', '')
+        for i in range(3):
+            extra = folder / f'extra-{i}'
+            extra.mkdir()
+            run('scan', project, f'extra-{i}.cci', extra, f'Extra {i}', '')
         run('add', project, uid, *(v for name in names for v in (name, name)), 'selected', raw)
         before = run('plan', project)
         env = dict(os.environ, XDG_CONFIG_HOME=str(folder / 'config'), GTK_A11Y='none',

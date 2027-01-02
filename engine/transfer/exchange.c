@@ -1,5 +1,6 @@
 #include "ccurate/inspection.h"
 #include "internal.h"
+#include "maintenance_internal.h"
 #include <stdio.h>
 #include <sys/file.h>
 
@@ -98,7 +99,9 @@ int cc_archive_exchange(const char *target, const char *file, bool importing, st
             goto done;
         }
         rc = copy_index(&book, folder, UNCHECKED, err);
-        if (!rc) {
+        if (!rc && cc_maintenance())
+            cc_maintenance()->kind = CC_MAINT_IMPORT;
+        else if (!rc) {
             fprintf(cc_output(), "Unchecked index imported. Audit before using the archive.\n");
         }
     } else {
@@ -121,7 +124,9 @@ int cc_archive_exchange(const char *target, const char *file, bool importing, st
             goto done;
         }
         rc = copy_index(&book, folder, leaf, err);
-        if (!rc) {
+        if (!rc && cc_maintenance())
+            cc_maintenance()->kind = CC_MAINT_INDEX;
+        else if (!rc) {
             fprintf(cc_output(), "Portable archive index saved.\n");
         }
     }
@@ -185,7 +190,11 @@ int cc_archive_activate(const char *target, struct cc_error *err)
         cc_fail(err, "Could not activate safely. Check the destination and current ledger");
         goto release;
     }
-    fprintf(cc_output(), "Verified and activated %zu placements.\n", book.count);
+    if (cc_maintenance()) {
+        cc_maintenance()->kind = CC_MAINT_ACTIVATE;
+        cc_maintenance()->placements = book.count;
+    } else
+        fprintf(cc_output(), "Verified and activated %zu placements.\n", book.count);
     rc = 0;
 release:
     cc_book_close(&book);
@@ -273,6 +282,11 @@ int cc_archive_file(const char *target, const char *identity, const char *path, 
     } else if (cc_active_job && cc_active_job->inspection) {
         struct cc_inspection *reply = cc_active_job->inspection;
         reply->live_path = full;
+        if (cc_maintenance()) {
+            cc_maintenance()->kind = CC_MAINT_FILE;
+            memcpy(cc_maintenance()->uuid, book.uuid, sizeof(book.uuid));
+            memcpy(cc_maintenance()->digest, book.digest, sizeof(book.digest));
+        }
         /* Retain only the checked identity, never a pointer into the closing book. */
         reply->file.kind = record->kind;
         reply->file.key = record->key;
@@ -306,27 +320,27 @@ static bool attached_import(const struct cc_book *book, int root, const char *ta
 
 struct live_check {
     const struct cc_operation *op;
-    const char *result;
+    enum cc_archive_result result;
 };
 
-static const char *check_mapping(int root, const struct cc_operation *op)
+static enum cc_archive_result check_mapping(int root, const struct cc_operation *op)
 {
     if (op->state != CC_COMPLETE)
-        return "pending";
+        return CC_NAME_INCOMPLETE;
     struct cc_error problem = {0};
     enum cc_check_reason reason;
     if (!cc_verify_observation(root, op->item.dest, &op->item.origins->entry, true, &reason,
                                &problem))
-        return "matched";
+        return CC_NAME_MATCHED;
     switch (reason) {
     case CC_CHECK_ACCESS:
-        return "inaccessible";
+        return CC_NAME_INACCESSIBLE;
     case CC_CHECK_BYTES:
-        return op->item.origins->entry.kind == CC_DIR ? "type" : "content";
+        return op->item.origins->entry.kind == CC_DIR ? CC_NAME_TYPE : CC_NAME_CONTENT;
     case CC_CHECK_METADATA:
-        return "metadata";
+        return CC_NAME_METADATA;
     default:
-        return "unstable";
+        return CC_NAME_UNSTABLE;
     }
 }
 
@@ -394,6 +408,12 @@ int cc_archive_names(const char *target, const char *uuid, const char *folder,
         qsort(names, n, sizeof(*names), compare_name);
     }
     uint64_t count = 0;
+    struct cc_maintenance_reply *reply = cc_maintenance();
+    if (!rc && reply && n && limit) {
+        reply->names = calloc(n < limit ? n : (size_t)limit, sizeof(*reply->names));
+        if (!reply->names)
+            rc = cc_fail(err, "Cannot reserve original name rows");
+    }
     for (size_t i = 0; !rc && i < n; ++i) {
         const struct name *name = names + i;
         if (cc_cancelled) {
@@ -407,39 +427,72 @@ int cc_archive_names(const char *target, const char *uuid, const char *folder,
             continue;
         }
         const struct cc_operation *op = name->op;
-        const char *state = unchecked || book.root < 0 ? "unchecked" :
-                            op->state == CC_COMPLETE ? "recorded" : "pending";
-        fprintf(cc_output(), "name\t%s\t%s\t", !*uuid ? "source" : name->directory ? "dir" : "file",
-                name->origin->uuid);
-        field(name->leaf, name->length);
-        fputc('\t', cc_output());
-        field(name->origin->label, strlen(name->origin->label));
-        fputc('\t', cc_output());
-        if (name->mapped) {
-            field(op->item.dest, strlen(op->item.dest));
-        }
-        fprintf(cc_output(), "\t%s\t%" PRIu64 "\t%" PRIu64, state,
-                name->directory ? 0 : name->origin->entry.key.size, op->completed);
+        enum cc_archive_state state = unchecked || book.root < 0 ? CC_NAME_UNCHECKED :
+                                     op->state == CC_COMPLETE ? CC_NAME_RECORDED : CC_NAME_PENDING;
+        enum cc_archive_subject kind = !*uuid ? CC_NAME_SOURCE :
+                                       name->directory ? CC_NAME_FOLDER : CC_NAME_FILE;
+        enum cc_archive_result result = CC_NAME_UNTESTED;
         if (identity && name->mapped) {
             size_t k = 0;
             while (k < checked && seen[k].op != op)
                 ++k;
             if (k == checked) {
                 seen[k] = (struct live_check){op, check_mapping(root, op)};
-                failed += strcmp(seen[k].result, "matched") != 0;
+                failed += seen[k].result != CC_NAME_MATCHED;
                 ++checked;
             }
-            fprintf(cc_output(), "\t%s", seen[k].result);
+            result = seen[k].result;
         }
+        const char *dest = name->mapped ? op->item.dest : "";
+        uint64_t bytes = name->directory ? 0 : name->origin->entry.key.size;
+        if (reply) {
+            struct cc_archive_name *row = reply->names + reply->length++;
+            row->kind = kind;
+            row->state = state;
+            row->result = result;
+            memcpy(row->uuid, name->origin->uuid, sizeof(row->uuid));
+            row->leaf = strndup(name->leaf, name->length);
+            row->label = strdup(name->origin->label);
+            row->destination = strdup(dest);
+            row->bytes = bytes;
+            row->completed = op->completed;
+            if (!row->leaf || !row->label || !row->destination)
+                rc = cc_fail(err, "Cannot retain original name details");
+            continue;
+        }
+        static const char *const kinds[] = {"source", "dir", "file"};
+        static const char *const states[] = {"unchecked", "recorded", "pending"};
+        static const char *const results[] = {"", "matched", "inaccessible", "type",
+                                              "content", "metadata", "pending", "unstable"};
+        fprintf(cc_output(), "name\t%s\t%s\t", kinds[kind], name->origin->uuid);
+        field(name->leaf, name->length);
+        fputc('\t', cc_output());
+        field(name->origin->label, strlen(name->origin->label));
+        fputc('\t', cc_output());
+        field(dest, strlen(dest));
+        fprintf(cc_output(), "\t%s\t%" PRIu64 "\t%" PRIu64, states[state], bytes, op->completed);
+        if (result != CC_NAME_UNTESTED)
+            fprintf(cc_output(), "\t%s", results[result]);
         fputc('\n', cc_output());
     }
     if (!rc && (cc_cancelled || (identity && unchecked && !attached_import(&book, root, target))))
         rc = cc_fail(err, "Page check interrupted or target changed. Browse the archive again");
     if (!rc && !cc_snapshot_check(&book, err)) {
-        fprintf(cc_output(), "page\t%" PRIu64 "\t%s", count, book.uuid);
-        if (identity)
-            fprintf(cc_output(), "\t%zu\t%zu", checked, failed);
-        fputc('\n', cc_output());
+        if (reply) {
+            reply->kind = CC_MAINT_NAMES;
+            memcpy(reply->uuid, book.uuid, sizeof(book.uuid));
+            memcpy(reply->digest, book.digest, sizeof(book.digest));
+            reply->total = count;
+            reply->offset = offset;
+            reply->verifying = identity != NULL;
+            reply->checked = checked;
+            reply->failed = failed;
+        } else {
+            fprintf(cc_output(), "page\t%" PRIu64 "\t%s", count, book.uuid);
+            if (identity)
+                fprintf(cc_output(), "\t%zu\t%zu", checked, failed);
+            fputc('\n', cc_output());
+        }
         if (failed) {
             cc_fail(err, "Review the affected original names. No changes were made");
             rc = 2;

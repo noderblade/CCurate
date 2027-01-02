@@ -54,6 +54,13 @@ def exercise(folder, binaries):
     verify('restore-context')
     (folder / '63.cci').rename(folder / 'unavailable')
     verify('partial-context')
+    (folder / 'unavailable').rename(folder / '63.cci')
+    for i in range(70, 130):
+        source = folder / f'disk-{i}'
+        source.mkdir()
+        (source / 'distributed').write_bytes(b'ten sources')
+        command('scan', project, folder / f'{i}.cci', source, f'Disk {i + 1}', '')
+    verify('counts')
     print('GTK wide blocks, exact sets, offline comparison tabs and partial recovery passed.')
 
 

@@ -5,17 +5,12 @@
 /* Persist stable command identifiers, never display labels or array indexes.
  * Existing context-sensitive keys continue to use their original handlers.
  * Commands without a built-in accelerator use the same path as Actions. */
-struct definition {
-    const char *id, *group, *name, *label;
-    guint key;
-    GdkModifierType mods;
-};
 #define C GDK_CONTROL_MASK
 #define A GDK_ALT_MASK
 #define S GDK_SHIFT_MASK
 #define B(id, group, name, label, key, mods) {id, group, name, label, GDK_KEY_##key, mods}
 #define U(id, group, name) {id, group, name, "", 0, 0}
-static const struct definition bindings[] = {
+static const struct cc_shortcut_spec bindings[] = {
     B("help", "Workspace", "Keyboard and safety help", "F1", F1, 0),
     B("actions", "Workspace", "Search actions", "F2", F2, 0),
     B("command", "Workspace", "Type a command", "F9", F9, 0),
@@ -136,6 +131,12 @@ static const struct definition bindings[] = {
 #undef U
 G_STATIC_ASSERT(G_N_ELEMENTS(bindings) <= CC_BINDING_LIMIT);
 
+const struct cc_shortcut_spec *cc_shortcut_defaults(gsize *length)
+{
+    *length = G_N_ELEMENTS(bindings);
+    return bindings;
+}
+
 static const char *label_at(const struct desk *d, guint i)
 {
     return d && d->shortcuts[i].key ? d->shortcuts[i].label : bindings[i].label;
@@ -251,7 +252,7 @@ gboolean cc_shortcut_resolve(const struct desk *d, guint *key, GdkModifierType *
             return FALSE;
         return !(mods & C) || physical == GDK_KEY_Escape;
     }
-    const struct definition *def = bindings + i;
+    const struct cc_shortcut_spec *def = bindings + i;
     if (editing) {
         if (!(mods & (A | C)) && !(physical >= GDK_KEY_F1 && physical <= GDK_KEY_F24))
             return FALSE;
@@ -262,12 +263,13 @@ gboolean cc_shortcut_resolve(const struct desk *d, guint *key, GdkModifierType *
              (physical >= GDK_KEY_Home && physical <= GDK_KEY_End)))
             return FALSE;
         /* Ordering checks the applied query before refreshing the view.
+         * Resetting widths only updates the existing columns in place.
          * Selection operations must never act behind an editor. */
         gboolean ordering = !strcmp(def->id, "sort") || !strcmp(def->id, "reverse") ||
                             !strcmp(def->id, "sort-name") || !strcmp(def->id, "sort-size") ||
                             !strcmp(def->id, "date") || !strcmp(def->id, "path");
-        if ((!strcmp(def->group, "Files") && !ordering) || !strcmp(def->group, "Sources") ||
-            !strcmp(def->group, "Archive"))
+        if ((!strcmp(def->group, "Files") && !ordering && strcmp(def->id, "resetcolumns")) ||
+            !strcmp(def->group, "Sources") || !strcmp(def->group, "Archive"))
             return FALSE;
     }
     if (!def->key) {
@@ -521,7 +523,7 @@ static void switched(GtkListBox *list, GtkListBoxRow *item, gpointer data)
         notice(e, "Try another command or shortcut.", FALSE);
         return;
     }
-    const struct definition *def = bindings + i;
+    const struct cc_shortcut_spec *def = bindings + i;
     g_autofree char *line = g_strdup_printf("%s    ·    Default    %s", def->name,
                                             *def->label ? def->label : "Unassigned");
     gtk_label_set_text(GTK_LABEL(e->selection), line);
@@ -537,7 +539,7 @@ static gboolean matches(GtkListBoxRow *row_widget, gpointer data)
     int i = gtk_list_box_row_get_index(row_widget);
     if (i < 0)
         return FALSE;
-    const struct definition *def = bindings + i;
+    const struct cc_shortcut_spec *def = bindings + i;
     g_autofree char *all =
         g_strjoin(" ", def->group, def->name, def->id, def->label, label_at(e->desk, i), NULL);
     g_autofree char *text = g_utf8_casefold(all, -1);
@@ -718,7 +720,7 @@ GtkWidget *cc_shortcuts_editor(GtkWidget *box, struct page *p)
     g_object_set_data(G_OBJECT(box), "shortcut-frame", frame);
     gtk_widget_set_vexpand(frame, TRUE);
     for (guint i = 0; i < G_N_ELEMENTS(bindings); ++i) {
-        const struct definition *def = bindings + i;
+        const struct cc_shortcut_spec *def = bindings + i;
         GtkWidget *line = row(NULL, 12);
         gtk_widget_add_css_class(line, "band");
         GtkWidget *group = caption(line, "sub", "%s", def->group);

@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "ccurate/review_reply.h"
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
@@ -204,6 +205,28 @@ int cc_edit_impact(struct cc_project *p, const char *from, const char *to, struc
     struct change_totals b = different ? beneath(p, next) : a;
     uint64_t total = p->planned_bytes;
     if (cc_plan_edit(p, from, to, err)) {
+        goto done;
+    }
+    struct cc_review_reply *reply = cc_active_job->review_reply;
+    if (reply) {
+        reply->kind = CC_REVIEW_EDIT;
+        memcpy(reply->snapshot, p->snapshot, sizeof(reply->snapshot));
+        struct cc_edit_review *edit = &reply->edit;
+        *edit = (struct cc_edit_review){.count = change.count, .bytes = change.bytes,
+                                        .empty = change.empty, .folders = change.folders,
+                                        .before = total, .after = p->planned_bytes,
+                                        .parents = different ? 2 : 1};
+        edit->parent[0].before = a.bytes;
+        edit->parent[0].after = beneath(p, old).bytes;
+        edit->parent[0].path = old;
+        old = NULL;
+        if (different) {
+            edit->parent[1].before = b.bytes;
+            edit->parent[1].after = beneath(p, next).bytes;
+            edit->parent[1].path = next;
+            next = NULL;
+        }
+        rc = cc_cancelled ? cc_fail(err, "Edit preview interrupted") : 0;
         goto done;
     }
     fprintf(cc_output(), "edit\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64

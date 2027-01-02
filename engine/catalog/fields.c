@@ -29,10 +29,20 @@ static void record(struct tags *t, const char *name, enum cc_field_type type,
                    const uint8_t *data, size_t n)
 {
     size_t length = strlen(name);
-    if (!length || length > 64 || n > CC_TAG_BYTES ||
-        t->size + n + length + 9 > CC_TAG_BYTES || t->count >= CC_TAG_COUNT) {
+    if (!length || length > 64 || t->count >= CC_TAG_COUNT) {
         t->issue = CC_HEADER_LIMIT;
         return;
+    }
+    if (n > CC_TAG_BYTES || t->size + n + length + 9 > CC_TAG_BYTES) {
+        /* When possible keep the field identity. Never present a shortened
+         * value as the original, or discard earlier observations. */
+        static const uint8_t reason[] = "Value exceeds the remaining catalog field budget";
+        t->issue = CC_HEADER_LIMIT;
+        type = CC_UNAVAILABLE;
+        data = reason;
+        n = sizeof(reason) - 1;
+        if (t->size + n + length + 9 > CC_TAG_BYTES)
+            return;
     }
     uint8_t *p = t->bytes + t->size;
     p[0] = (uint8_t)length;
@@ -71,6 +81,9 @@ static const char *exif_name(unsigned id)
     case 0x10f: return "Make";
     case 0x110: return "Model";
     case 0x112: return "Orientation";
+    case 0x11a: return "XResolution";
+    case 0x11b: return "YResolution";
+    case 0x128: return "ResolutionUnit";
     case 0x131: return "Software";
     case 0x132: return "DateTime";
     case 0x13b: return "Artist";
@@ -79,23 +92,36 @@ static const char *exif_name(unsigned id)
     case 0x829a: return "ExposureTime";
     case 0x829d: return "FNumber";
     case 0x83bb: return "IPTC";
+    case 0x8822: return "ExposureProgram";
     case 0x8827: return "ISO";
     case 0x9003: return "DateTimeOriginal";
     case 0x9004: return "DateTimeDigitized";
     case 0x9010: return "OffsetTime";
     case 0x9011: return "OffsetTimeOriginal";
     case 0x9012: return "OffsetTimeDigitized";
+    case 0x9201: return "ShutterSpeedValue";
+    case 0x9202: return "ApertureValue";
+    case 0x9204: return "ExposureBiasValue";
+    case 0x9207: return "MeteringMode";
+    case 0x9208: return "LightSource";
+    case 0x9209: return "Flash";
     case 0x920a: return "FocalLength";
     case 0x9286: return "UserComment";
     case 0x9290: return "SubSecTime";
     case 0x9291: return "SubSecTimeOriginal";
     case 0x9292: return "SubSecTimeDigitized";
+    case 0xa001: return "ColorSpace";
     case 0xa002: return "PixelXDimension";
     case 0xa003: return "PixelYDimension";
+    case 0xa402: return "ExposureMode";
+    case 0xa403: return "WhiteBalance";
+    case 0xa405: return "FocalLengthIn35mmFilm";
     case 0xa420: return "ImageUniqueID";
+    case 0xa430: return "CameraOwnerName";
     case 0xa431: return "BodySerialNumber";
     case 0xa433: return "LensMake";
     case 0xa434: return "LensModel";
+    case 0xa435: return "LensSerialNumber";
     default: return NULL;
     }
 }
@@ -184,7 +210,11 @@ static bool jpeg(struct tags *t, const uint8_t *p, size_t n)
             return false;
         const uint8_t *value = p + at + 2;
         size_t size = length - 2;
-        if (marker == 0xe1 && size >= 6 && !memcmp(value, "Exif\0\0", 6)) {
+        if (marker == 0xe0 && size >= 14 && !memcmp(value, "JFIF\0", 5)) {
+            number(t, "JFIF density unit", value[7]);
+            number(t, "JFIF X density", word(value + 8, false));
+            number(t, "JFIF Y density", word(value + 10, false));
+        } else if (marker == 0xe1 && size >= 6 && !memcmp(value, "Exif\0\0", 6)) {
             if (!exif(t, value, size))
                 missing(t, "EXIF", CC_HEADER_INVALID);
         } else if (marker == 0xe1 && size >= 29 &&
@@ -197,6 +227,9 @@ static bool jpeg(struct tags *t, const uint8_t *p, size_t n)
         } else if (marker >= 0xc0 && marker <= 0xc3 && size >= 5) {
             number(t, "Width", word(value + 3, false));
             number(t, "Height", word(value + 1, false));
+            number(t, "Sample precision", value[0]);
+            if (size >= 6)
+                number(t, "Components", value[5]);
         }
         at += length;
     }
@@ -219,6 +252,16 @@ static bool png(struct tags *t, const uint8_t *p, size_t n)
             number(t, "Width", integer(data, false));
             number(t, "Height", integer(data + 4, false));
             number(t, "Bit depth", data[8]);
+            number(t, "Color type", data[9]);
+            number(t, "Interlace method", data[12]);
+        } else if (!memcmp(kind, "pHYs", 4) && length == 9) {
+            number(t, "Pixels per unit X", integer(data, false));
+            number(t, "Pixels per unit Y", integer(data + 4, false));
+            number(t, "Pixel unit", data[8]);
+        } else if (!memcmp(kind, "gAMA", 4) && length == 4) {
+            number(t, "Gamma × 100000", integer(data, false));
+        } else if (!memcmp(kind, "sRGB", 4) && length == 1) {
+            number(t, "Rendering intent", data[0]);
         } else if (!memcmp(kind, "eXIf", 4)) {
             if (!exif(t, data, length))
                 missing(t, "EXIF", CC_HEADER_INVALID);
@@ -252,6 +295,44 @@ static bool png(struct tags *t, const uint8_t *p, size_t n)
     return false;
 }
 
+/* FLAC, Vorbis and Opus all use little-endian lengths in their comments.
+ * Preserve duplicate keys and original value bytes, including embedded NUL. */
+static bool comments(struct tags *t, const uint8_t *tags, size_t length, bool framing)
+{
+    if (length < 8)
+        return false;
+    size_t vendor = integer(tags, true);
+    if (vendor > length - 8)
+        return false;
+    record(t, "Vendor", CC_TEXT, tags + 4, vendor);
+    size_t count = integer(tags + 4 + vendor, true), at = vendor + 8;
+    for (size_t j = 0; j < count; ++j) {
+        if (t->count >= CC_TAG_COUNT) {
+            t->issue = CC_HEADER_LIMIT;
+            return true;
+        }
+        if (length - at < 4)
+            return false;
+        size_t size = integer(tags + at, true);
+        at += 4;
+        if (size > length - at)
+            return false;
+        const uint8_t *end = memchr(tags + at, '=', size);
+        size_t name = end ? (size_t)(end - (tags + at)) : 0;
+        if (!name || memchr(tags + at, 0, name))
+            return false;
+        if (name > 64) {
+            missing(t, "Comment name", CC_HEADER_LIMIT);
+        } else {
+            char key[65] = {0};
+            memcpy(key, tags + at, name);
+            record(t, key, CC_TEXT, end + 1, size - name - 1);
+        }
+        at += size;
+    }
+    return !framing || (at < length && (tags[at] & 1));
+}
+
 static bool flac(struct tags *t, const uint8_t *p, size_t n)
 {
     for (size_t i = 4; i <= n && n - i >= 4;) {
@@ -260,37 +341,170 @@ static bool flac(struct tags *t, const uint8_t *p, size_t n)
         i += 4;
         if (length > n - i)
             return false;
-        if ((kind & 127) == 4) {
-            const uint8_t *tags = p + i;
-            if (length < 8)
+        if ((kind & 127) == 0) {
+            if (length != 34)
                 return false;
-            size_t vendor = integer(tags, true);
-            if (vendor > length - 8)
-                return false;
-            record(t, "Vendor", CC_TEXT, tags + 4, vendor);
-            size_t count = integer(tags + 4 + vendor, true), at = vendor + 8;
-            for (size_t j = 0; j < count; ++j) {
-                if (length - at < 4)
-                    return false;
-                size_t size = integer(tags + at, true);
-                at += 4;
-                if (size > length - at)
-                    return false;
-                const uint8_t *end = memchr(tags + at, '=', size);
-                size_t name = end ? (size_t)(end - (tags + at)) : 0;
-                if (!name || name > 64 || memchr(tags + at, 0, name))
-                    return false;
-                char key[65] = {0};
-                memcpy(key, tags + at, name);
-                record(t, key, CC_TEXT, end + 1, size - name - 1);
-                at += size;
-            }
+            uint32_t audio = integer(p + i + 10, false);
+            number(t, "Sample rate", audio >> 12);
+            number(t, "Channels", ((audio >> 9) & 7) + 1);
+            number(t, "Bits per sample", ((audio >> 4) & 31) + 1);
+        } else if ((kind & 127) == 4 && !comments(t, p + i, length, false)) {
+            return false;
         }
         if (kind & 128)
             return true;
         i += length;
     }
     return false;
+}
+
+/* Follow just the identification and comment packets of the first logical
+ * Ogg stream. A continued packet can cross page boundaries. Its assembled
+ * size can never exceed the sampled bytes, irrespective of tag lengths. */
+static bool ogg_packets(struct tags *t, const uint8_t *p, size_t n, uint8_t *packet)
+{
+    if (n < 27 || !(p[5] & 2))
+        return false;
+    uint32_t stream = integer(p + 14, true), sequence = integer(p + 18, true);
+    size_t at = 0, used = 0;
+    bool identified = false, opus = false;
+    while (n - at >= 27) {
+        const uint8_t *page = p + at;
+        size_t segments = page[26];
+        at += 27;
+        if (memcmp(page, "OggS\0", 5) || segments > n - at)
+            return false;
+        bool selected = stream == integer(page + 14, true);
+        if (selected && (sequence++ != integer(page + 18, true) ||
+                         (page[5] & 1) != (used != 0)))
+            return false;
+        at += segments;
+        for (size_t i = 0; i < segments; ++i) {
+            size_t length = page[27 + i];
+            if (length > n - at)
+                return false;
+            if (selected) {
+                memcpy(packet + used, p + at, length);
+                used += length;
+            }
+            at += length;
+            if (!selected || length == 255)
+                continue;
+            if (identified) {
+                size_t skip = opus ? 8 : 7;
+                if (used < skip || memcmp(packet, opus ? "OpusTags" : "\x03vorbis", skip))
+                    return false;
+                return comments(t, packet + skip, used - skip, !opus);
+            }
+            if (used >= 8 && !memcmp(packet, "OpusHead", 8)) {
+                if (used < 19 || packet[8] >= 16 || !packet[9])
+                    return false;
+                opus = true;
+                record(t, "Codec", CC_TEXT, packet, 4);
+                number(t, "Channels", packet[9]);
+                number(t, "Pre-skip", word(packet + 10, true));
+                number(t, "Input sample rate", integer(packet + 12, true));
+            } else if (used >= 7 && !memcmp(packet, "\x01vorbis", 7)) {
+                if (used < 30 || integer(packet + 7, true) || !packet[11] ||
+                    !integer(packet + 12, true) || !(packet[29] & 1))
+                    return false;
+                record(t, "Codec", CC_TEXT, packet + 1, 6);
+                number(t, "Channels", packet[11]);
+                number(t, "Sample rate", integer(packet + 12, true));
+            } else {
+                missing(t, "Ogg codec", CC_HEADER_UNSUPPORTED);
+                return true;
+            }
+            identified = true;
+            used = 0;
+        }
+    }
+    return false;
+}
+
+static bool ogg(struct tags *t, const uint8_t *p, size_t n)
+{
+    uint8_t *packet = malloc(n);
+    if (!packet) {
+        t->issue = CC_HEADER_MEMORY;
+        return false;
+    }
+    bool ok = ogg_packets(t, p, n, packet);
+    free(packet);
+    return ok;
+}
+
+/* Only read the file and DIB headers. Top-down rows use a negative signed
+ * height, except in the 12-byte core header where both sizes are unsigned. */
+static bool bmp(struct tags *t, const uint8_t *p, size_t n)
+{
+    if (n < 18)
+        return false;
+    uint32_t size = integer(p + 14, true);
+    if (size > n - 14)
+        return false;
+    if (size == 12) {
+        if (!word(p + 18, true) || !word(p + 20, true) || word(p + 22, true) != 1)
+            return false;
+        number(t, "Width", word(p + 18, true));
+        number(t, "Height", word(p + 20, true));
+        number(t, "Bits per pixel", word(p + 24, true));
+        return true;
+    }
+    if (size != 40 && size != 52 && size != 56 && size != 108 && size != 124) {
+        missing(t, "DIB header", CC_HEADER_UNSUPPORTED);
+        return true;
+    }
+    uint32_t width = integer(p + 18, true), height = integer(p + 22, true);
+    if (!width || width > INT32_MAX || !height || height == 0x80000000u || word(p + 26, true) != 1)
+        return false;
+    number(t, "Width", width);
+    number(t, "Height", height > INT32_MAX ? 0u - height : height);
+    number(t, "Top-down rows", height > INT32_MAX);
+    number(t, "Bits per pixel", word(p + 28, true));
+    number(t, "Compression", integer(p + 30, true));
+    return true;
+}
+
+/* Photoshop image resources are length-delimited. Skip layers and raster
+ * data entirely. Resource names and data each have independent even padding. */
+static bool psd(struct tags *t, const uint8_t *p, size_t n)
+{
+    if (n < 26 || !word(p + 12, false) || !integer(p + 14, false) || !integer(p + 18, false))
+        return false;
+    number(t, "Channels", word(p + 12, false));
+    number(t, "Height", integer(p + 14, false));
+    number(t, "Width", integer(p + 18, false));
+    number(t, "Bit depth", word(p + 22, false));
+    number(t, "Color mode", word(p + 24, false));
+    if (n < 34 || integer(p + 26, false) > n - 34)
+        return false;
+    size_t at = 30 + integer(p + 26, false), bytes = integer(p + at, false);
+    at += 4;
+    if (bytes > n - at)
+        return false;
+    size_t end = at + bytes;
+    while (at < end) {
+        if (end - at < 12 || memcmp(p + at, "8BIM", 4))
+            return false;
+        unsigned kind = word(p + at + 4, false);
+        size_t name = 1u + p[at + 6];
+        if (name + (name & 1) > end - at - 10)
+            return false;
+        at += 6 + name + (name & 1);
+        size_t length = integer(p + at, false);
+        at += 4;
+        if (length > end - at || (length & 1) > end - at - length)
+            return false;
+        if (kind == 0x0424)
+            record(t, "XMP", CC_TEXT, p + at, length);
+        else if (kind == 0x0404)
+            record(t, "IPTC", CC_BINARY, p + at, length);
+        else if (kind == 0x0422 && !exif(t, p + at, length))
+            missing(t, "EXIF", CC_HEADER_INVALID);
+        at += length + (length & 1);
+    }
+    return true;
 }
 
 static bool riff(struct tags *t, const uint8_t *p, size_t n)
@@ -300,6 +514,24 @@ static bool riff(struct tags *t, const uint8_t *p, size_t n)
         const uint8_t *kind = p + i, *data = kind + 8;
         size_t length = integer(kind + 4, true);
         i += 8;
+        if (i == 20 && !memcmp(p + 8, "WEBP", 4)) {
+            size_t available = length > n - i ? n - i : length;
+            if (!memcmp(kind, "VP8X", 4) && available >= 10) {
+                number(t, "Width", 1 + (integer(data + 4, true) & 0xffffff));
+                number(t, "Height", 1 + (integer(data + 6, true) >> 8));
+                number(t, "Alpha", !!(data[0] & 16));
+                number(t, "Animation", !!(data[0] & 2));
+            } else if (!memcmp(kind, "VP8L", 4) && available >= 5 && data[0] == 0x2f) {
+                uint32_t dims = integer(data + 1, true);
+                number(t, "Width", 1 + (dims & 0x3fff));
+                number(t, "Height", 1 + ((dims >> 14) & 0x3fff));
+                number(t, "Alpha", (dims >> 28) & 1);
+            } else if (!memcmp(kind, "VP8 ", 4) && available >= 10 &&
+                       !memcmp(data + 3, "\x9d\x01\x2a", 3)) {
+                number(t, "Width", word(data + 6, true) & 0x3fff);
+                number(t, "Height", word(data + 8, true) & 0x3fff);
+            }
+        }
         if (length > n - i) {
             if (!t->complete && !memcmp(kind, "data", 4))
                 return true;
@@ -481,8 +713,14 @@ static parser extractor(uint8_t hint)
         return jpeg;
     if (!strcmp(name, "png"))
         return png;
+    if (!strcmp(name, "bmp"))
+        return bmp;
+    if (!strcmp(name, "psd"))
+        return psd;
     if (!strcmp(name, "tiff") || !strcmp(name, "cr2"))
         return exif;
+    if (!strcmp(name, "ogg"))
+        return ogg;
     if (!strcmp(name, "flac"))
         return flac;
     if (!strcmp(name, "gif"))

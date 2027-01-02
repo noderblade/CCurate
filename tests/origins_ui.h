@@ -16,6 +16,35 @@ static void check_origin_pages(struct desk *d)
     g_assert_null(find_widget(p->content, "Review choice", TRUE));
     g_assert_null(g_object_get_data(G_OBJECT(p->header), "origin-snapshot"));
     render(p);
+    await_widget(p, "Review choice", TRUE);
+    GtkMenuButton *menu = g_object_get_data(G_OBJECT(p->header), "priority-menu");
+    gtk_menu_button_popup(menu);
+    GtkWidget *rank = find_widget(GTK_WIDGET(gtk_menu_button_get_popover(menu)),
+                                  "Rank originals", TRUE);
+    g_assert_nonnull(rank);
+    GtkDropDown **lists = g_object_get_data(G_OBJECT(rank), "lists");
+    g_autoptr(GString) all = g_string_new("metadata,name,path");
+    for (guint i = 0; i < d->sources->len; ++i) {
+        char **s = g_ptr_array_index(d->sources, i);
+        g_string_append_printf(all, ",%s", s[uuid]);
+    }
+    for (guint i = 0; i < 8; ++i)
+        gtk_drop_down_set_selected(lists[i], i + 1);
+    gtk_drop_down_set_selected(lists[7], 1);
+    g_signal_emit_by_name(rank, "clicked");
+    g_assert_cmpstr(p->selection, ==, rule);
+    gtk_drop_down_set_selected(lists[7], 8);
+    gtk_menu_button_popdown(menu);
+    g_signal_emit_by_name(rank, "clicked");
+    g_assert_cmpstr(p->selection, ==, all->str);
+    await_widget(p, "Review choice", TRUE);
+    menu = g_object_get_data(G_OBJECT(p->header), "priority-menu");
+    rank = find_widget(GTK_WIDGET(gtk_menu_button_get_popover(menu)), "Rank originals", TRUE);
+    lists = g_object_get_data(G_OBJECT(rank), "lists");
+    for (guint i = 0; i < 8; ++i)
+        g_assert_cmpuint(gtk_drop_down_get_selected(lists[i]), ==, i + 1);
+    replace(&p->selection, rule);
+    render(p);
     GtkWidget *offer = await_widget(p, "Review choice", TRUE);
     g_assert_cmpstr(g_object_get_data(G_OBJECT(offer), "path"), ==, raw);
     g_assert_nonnull(find_widget(p->header, last, FALSE));

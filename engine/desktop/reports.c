@@ -1,4 +1,6 @@
 #include "marks.h"
+#include "ccurate/review_reply.h"
+#include <inttypes.h>
 #include "statistics.h"
 #include "ui.h"
 #include "usage.h"
@@ -60,47 +62,53 @@ static void preview_ready(struct desk *d, struct page *p, char **lines, const ch
     GtkWidget *box = g_object_get_data(G_OBJECT(p->header), "report-preview");
     if (!box)
         return;
+    (void)lines;
     clear_box(box);
-    if (error) {
-        caption(box, "gold", "%s", error);
+    const struct cc_review_reply *reply = g_object_get_data(G_OBJECT(p->box), "review-reply");
+    GtkWidget *buttons = g_object_get_data(G_OBJECT(box), "buttons");
+    gtk_widget_set_sensitive(buttons, FALSE);
+    if (error || !reply || reply->kind != CC_REVIEW_REPORT ||
+        strcmp(reply->snapshot, d->snapshot) ||
+        g_strcmp0(g_object_get_data(G_OBJECT(box), "snapshot"), d->snapshot)) {
+        caption(box, "gold", "%s", error ? error : "Scope changed. Review the report again.");
         return;
     }
-    for (char **it = lines; it && *it; ++it) {
-        g_auto(GStrv) item = fields(*it, 3);
-        if (!item)
-            continue;
-        if (!strcmp(item[0], "example")) {
-            char **s = lookup(d, item[1]);
-            caption(box, "mono", "%s    /    %s", s ? s[label] : item[1], item[2]);
-        } else if (!strcmp(item[0], "coverage") && g_strv_length(item) >= 7) {
-            caption(box, "sub", "%s sources    /    %s empty files    /    %s of %s groups planned",
-                    item[5], item[4], item[1], item[2]);
-            caption(box, "sub", "%s verified bytes in the plan", item[3]);
-            if (strcmp(item[6], "0"))
-                caption(box, "gold", "%s unresolved files across the input catalogs", item[6]);
-        } else if (!strcmp(item[0], "summary") && g_strv_length(item) >= 7) {
-            caption(box, "strong", "%s files    /    %s logical bytes    /    %s distinct bytes",
-                    item[1], item[2], item[3]);
-            if (*item[5])
-                caption(box, "sub",
-                        "%s unverified files (%s bytes)    /    %s estimated additional bytes",
-                        item[4], item[5], item[6]);
-            else
-                caption(box, "sub",
-                        "%s unverified files    /    %s verified bytes outside the plan", item[4],
-                        item[6]);
-            GtkWidget *buttons = g_object_get_data(G_OBJECT(box), "buttons");
-            gtk_widget_set_sensitive(buttons, TRUE);
-        }
+    const struct cc_report_preview *page = &reply->report;
+    for (size_t i = 0; i < page->count; ++i) {
+        const char *id = page->examples[i].uuid;
+        char **s = lookup(d, id);
+        g_autofree char *path = cc_display_path(page->examples[i].path);
+        caption(box, "mono", "%s    /    %s", s ? s[label] : id, path);
     }
+    caption(box, "sub",
+            "%" PRIu64 " sources    /    %" PRIu64 " empty files    /    %" PRIu64
+            " of %" PRIu64 " groups planned",
+            page->sources, page->empty, page->covered_groups, page->groups);
+    caption(box, "sub", "%" PRIu64 " verified bytes in the plan", page->covered_bytes);
+    if (page->unresolved)
+        caption(box, "gold", "%" PRIu64 " unresolved files across the input catalogs",
+                page->unresolved);
+    caption(box, "strong",
+            "%" PRIu64 " files    /    %" PRIu64 " logical bytes    /    %" PRIu64 " distinct bytes",
+            page->files, page->logical, page->bytes);
+    if (page->usage)
+        caption(box, "sub",
+                "%" PRIu64 " unverified files (%" PRIu64 " bytes)    /    %" PRIu64
+                " estimated additional bytes",
+                page->unknown, page->pending, page->bytes - page->covered_bytes);
+    else
+        caption(box, "sub", "%" PRIu64 " unverified files    /    %" PRIu64
+                " verified bytes outside the plan", page->unknown, page->bytes - page->covered_bytes);
+    gtk_widget_set_sensitive(buttons, TRUE);
 }
 
 static void usage_scope(struct page *p, GtkWidget *box)
 {
     const char *id = cc_usage_source(p);
     char **s = lookup(p->desk, id);
+    g_autofree char *path = cc_display_path(p->path);
     caption(box, "strong", "%s    /%s    ·    Group by %s    ·    Measure %s",
-            s ? s[label] : cc_usage_title(p), p->path, cc_usage_dimension(p), usage_measure(p));
+            s ? s[label] : cc_usage_title(p), path, cc_usage_dimension(p), usage_measure(p));
     if (*cc_usage_expression(p))
         caption(box, "mono", "%s", cc_usage_expression(p));
     if (cc_usage_child(p))
@@ -111,8 +119,10 @@ static void usage_scope(struct page *p, GtkWidget *box)
         caption(box, "gold", "Only entries unsecured at the Files check");
     if (!p->usage_mode)
         caption(box, "sub", "Complete tree scope grouped by containing folder.");
-    if (p->usage_mode && p->selection && *p->selection)
-        caption(box, "sub", "Only this group    /    %s", p->selection);
+    if (p->usage_mode && p->selection && *p->selection) {
+        g_autofree char *selection = cc_display_path(p->selection);
+        caption(box, "sub", "Only this group    /    %s", selection);
+    }
     caption(box, "sub", "All matching paths. First five shown below.");
 }
 
@@ -312,8 +322,9 @@ static void report_options(GtkWidget *menu, gpointer data)
                 cc_whole_count(p), cc_whole_excluded(p));
         if (p->type == files) {
             char **s = lookup(p->desk, p->id);
+            g_autofree char *path = cc_display_path(p->path);
             caption(box, "sub", "%s    /%s    ·    Immediate children only", s ? s[label] : p->id,
-                    p->path);
+                    path);
             if (p->folder_filter && *p->folder_filter)
                 caption(box, "mono", "Child names containing %s", p->folder_filter);
             if (g_object_get_data(G_OBJECT(p->box), "pending-only"))

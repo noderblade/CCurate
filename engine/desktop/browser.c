@@ -1,4 +1,6 @@
 #include "ccurate/inspection.h"
+#include "ccurate/review_reply.h"
+#include <inttypes.h>
 #include "ccurate/root.h"
 #include "ccurate/base.h"
 #include "context.h"
@@ -100,26 +102,34 @@ static const char *mark_parts(struct page *p, const char *key, char **id)
     return lookup(p->desk, *id) ? key + 37 : NULL;
 }
 
-guint cc_hidden_marks(const struct page *p)
+static guint visible_count(const struct page *p, gboolean whole, const char **first)
 {
-    guint visible = 0, total = g_hash_table_size(p->marks);
-    if (p->table && total) {
-        for (GtkWidget *w = gtk_widget_get_first_child(p->table); w;
-             w = gtk_widget_get_next_sibling(w)) {
-            const char *path = g_object_get_data(G_OBJECT(w), "mark-path");
-            const char *id = g_object_get_data(G_OBJECT(w), "mark-source");
-            g_autofree char *key = path && id ? mark_key(p, id, path) : NULL;
-            if (key && g_hash_table_contains(p->marks, key)) {
-                visible++;
-            }
+    guint visible = 0;
+    for (GtkWidget *line = p->table ? gtk_widget_get_first_child(p->table) : NULL; line;
+         line = gtk_widget_get_next_sibling(line)) {
+        GtkCheckButton *check = g_object_get_data(G_OBJECT(line), "mark-check");
+        const char *key = check ? g_object_get_data(G_OBJECT(check), "path") : NULL;
+        if (key && (whole ? gtk_check_button_get_active(check)
+                          : g_hash_table_contains(p->marks, key)) &&
+            cc_row_visible(line)) {
+            if (first && !visible)
+                *first = key;
+            ++visible;
         }
     }
+    return visible;
+}
+
+guint cc_hidden_marks(const struct page *p)
+{
+    guint total = g_hash_table_size(p->marks);
+    guint visible = total ? visible_count(p, FALSE, NULL) : 0;
     return total - MIN(total, visible);
 }
 
-static char *mark_count(const struct page *p)
+static char *mark_count(const struct page *p, guint hidden)
 {
-    guint n = g_hash_table_size(p->marks), hidden = cc_hidden_marks(p);
+    guint n = g_hash_table_size(p->marks);
     guint64 *matches = g_object_get_data(G_OBJECT(p->box), "result-count");
     if (p->table && matches)
         return g_strdup_printf("%u marked · %u hidden%s · %" G_GUINT64_FORMAT " matches", n, hidden,
@@ -144,9 +154,53 @@ static void clear_marks(GtkWidget *button, gpointer data)
     render(p);
 }
 
-static void mark_state(struct page *p)
+/* Updating counts after a scroll must not cancel an in-flight review,
+ * or silently replace its estimate with the initial instruction. */
+static void mark_summary(struct page *p)
 {
     guint n = g_hash_table_size(p->marks);
+    gboolean whole = cc_whole_marks(p) != NULL;
+    const char *first = NULL;
+    guint visible = n || whole ? visible_count(p, whole, &first) : 0;
+    if (p->table) {
+        g_object_set_data_full(G_OBJECT(p->table), "first-mark", g_strdup(first), g_free);
+        g_object_set_data(G_OBJECT(p->table), "visible-marks", GUINT_TO_POINTER(visible));
+    }
+    gboolean hidden = !whole && p->table && n > visible;
+    GtkWidget *include = g_object_get_data(G_OBJECT(p->review), "include-hidden");
+    GtkWidget *keep = g_object_get_data(G_OBJECT(p->review), "keep-visible");
+    gtk_widget_set_visible(include, hidden && !cc_include_hidden(p));
+    gtk_widget_set_visible(keep, hidden);
+    gtk_widget_set_visible(p->review, n != 0 || whole);
+    if (whole) {
+        guint64 total = cc_whole_count(p);
+        g_autofree char *msg =
+            g_strdup_printf("%" G_GUINT64_FORMAT " marked · %u excluded · %" G_GUINT64_FORMAT
+                            " hidden included",
+                            total, cc_whole_excluded(p), total - MIN(visible, total));
+        gtk_label_set_text(GTK_LABEL(p->summary), msg);
+        gtk_widget_set_tooltip_text(p->summary, msg);
+        plan_action(p, "Review marked matches");
+        gtk_widget_set_sensitive(p->entry, FALSE);
+        gtk_widget_set_visible(g_object_get_data(G_OBJECT(p->review), "marked-paths"), FALSE);
+        return;
+    }
+    if (p->impact_pending)
+        return;
+    plan_action(p, p->impact_valid ? (hidden ? "Confirm all marked" : "Confirm additions")
+                                   : (n ? "Review marked" : "Add to plan"));
+    if (n) {
+        g_autofree char *count = mark_count(p, n - MIN(n, visible));
+        const char *impact = g_object_get_data(G_OBJECT(p->summary), "impact-note");
+        g_autofree char *msg =
+            g_strconcat(count, impact ? impact : "    /    Enter an output folder below", NULL);
+        gtk_label_set_text(GTK_LABEL(p->summary), msg);
+        gtk_widget_set_tooltip_text(p->summary, msg);
+    }
+}
+
+static void mark_state(struct page *p)
+{
     if (p->impact_pending) {
         p->serial++;
         stop_directory(p);
@@ -171,38 +225,8 @@ static void mark_state(struct page *p)
     }
     g_object_set_data(G_OBJECT(p->review), "impact-details", NULL);
     p->impact_pending = p->impact_valid = FALSE;
-    gboolean whole = cc_whole_marks(p) != NULL;
-    gboolean hidden = !whole && p->table && cc_hidden_marks(p);
-    GtkWidget *include = g_object_get_data(G_OBJECT(p->review), "include-hidden");
-    GtkWidget *keep = g_object_get_data(G_OBJECT(p->review), "keep-visible");
-    gtk_widget_set_visible(include, hidden && !cc_include_hidden(p));
-    gtk_widget_set_visible(keep, hidden);
-    gtk_widget_set_visible(p->review, n != 0 || whole);
-    if (whole) {
-        guint64 total = cc_whole_count(p), visible = 0;
-        for (GtkWidget *line = p->table ? gtk_widget_get_first_child(p->table) : NULL; line;
-             line = gtk_widget_get_next_sibling(line)) {
-            GtkCheckButton *check = g_object_get_data(G_OBJECT(line), "mark-check");
-            visible += check && gtk_check_button_get_active(check);
-        }
-        g_autofree char *msg =
-            g_strdup_printf("%" G_GUINT64_FORMAT " marked · %u excluded · %" G_GUINT64_FORMAT
-                            " marked outside the loaded rows",
-                            total, cc_whole_excluded(p), total - MIN(visible, total));
-        gtk_label_set_text(GTK_LABEL(p->summary), msg);
-        gtk_widget_set_tooltip_text(p->summary, msg);
-        plan_action(p, "Review marked matches");
-        gtk_widget_set_sensitive(p->entry, FALSE);
-        gtk_widget_set_visible(g_object_get_data(G_OBJECT(p->review), "marked-paths"), FALSE);
-        return;
-    }
-    plan_action(p, n ? "Review marked" : "Add to plan");
-    if (n) {
-        g_autofree char *count = mark_count(p);
-        g_autofree char *msg = g_strdup_printf("%s    /    Enter an output folder below", count);
-        gtk_label_set_text(GTK_LABEL(p->summary), msg);
-        gtk_widget_set_tooltip_text(p->summary, msg);
-    }
+    g_object_set_data(G_OBJECT(p->summary), "impact-note", NULL);
+    mark_summary(p);
 }
 
 static void recover_hidden(GtkWidget *button, gpointer data)
@@ -215,12 +239,26 @@ static void recover_hidden(GtkWidget *button, gpointer data)
         GHashTable *visible = cc_visible_marks(p);
         g_hash_table_unref(p->marks);
         p->marks = visible;
-        if (!g_hash_table_size(visible))
+        /* Preserve the viewport. A reload would scroll away from exactly
+         * the rows requested and discard any unapplied filter edits. */
+        for (GtkWidget *line = gtk_widget_get_first_child(p->table); line;
+             line = gtk_widget_get_next_sibling(line)) {
+            GtkCheckButton *check = g_object_get_data(G_OBJECT(line), "mark-check");
+            if (check && gtk_check_button_get_active(check) &&
+                !g_hash_table_contains(visible, g_object_get_data(G_OBJECT(check), "path"))) {
+                g_signal_handlers_block_matched(check, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, p);
+                gtk_check_button_set_active(check, FALSE);
+                g_signal_handlers_unblock_matched(check, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, p);
+            }
+        }
+        if (!g_hash_table_size(visible)) {
             g_clear_pointer(&p->batch_dest, g_free);
-        render(p);
-        return;
+            gtk_entry_set_placeholder_text(GTK_ENTRY(p->entry), "Relative output path");
+            gtk_editable_set_text(GTK_EDITABLE(p->entry), "");
+        }
+    } else {
+        g_object_set_data(G_OBJECT(p->review), "hidden-ok", GINT_TO_POINTER(1));
     }
-    g_object_set_data(G_OBJECT(p->review), "hidden-ok", GINT_TO_POINTER(1));
     mark_state(p);
     cc_usage_follow(p);
     cc_statistics_follow(p);
@@ -280,7 +318,7 @@ static void inspect_marks(GtkWidget *popover, gpointer data)
     struct page *p = data;
     GtkWidget *paths = column(NULL, 6);
     char **s = lookup(p->desk, p->id);
-    g_autofree char *count = mark_count(p);
+    g_autofree char *count = mark_count(p, cc_hidden_marks(p));
     caption(paths, "strong", "%s    /    %s", s ? s[label] : "", count);
     g_autoptr(GList) ordered = ordered_paths(p);
     for (GList *node = ordered; node; node = node->next) {
@@ -295,64 +333,70 @@ static void inspect_marks(GtkWidget *popover, gpointer data)
         g_autofree char *to = display_path(dest);
         caption(paths, "mono", "%s    /    %s    →    %s", src[label], from, to);
     }
-    char **details = g_object_get_data(G_OBJECT(p->review), "impact-details");
-    if (details && details[0] && *details[0]) {
+    const struct cc_review_reply *details = g_object_get_data(G_OBJECT(p->review), "impact-details");
+    if (details && details->impact.length)
         cc_plan_notices(paths, p);
-    }
-    for (guint i = 0; details && details[i]; ++i) {
-        g_auto(GStrv) entry = fields(details[i], 5);
-        if (entry && (!strcmp(entry[0], "repeat") || !strcmp(entry[0], "omitted"))) {
-            g_autofree char *requested = display_path(entry[3]);
-            g_autofree char *result = display_path(entry[4]);
-            caption(paths, "gold", "%s    %s    →    %s",
-                    !strcmp(entry[0], "repeat") ? "Placed elsewhere" : "Omitted", requested,
-                    result);
-        }
+    for (size_t i = 0; details && i < details->impact.length; ++i) {
+        const struct cc_review_notice *entry = details->impact.notices + i;
+        g_autofree char *requested = display_path(entry->requested);
+        g_autofree char *result = display_path(entry->existing ? entry->existing : entry->reason);
+        caption(paths, "gold", "%s    %s    →    %s", entry->existing ? "Placed elsewhere" : "Omitted",
+                requested, result);
     }
     GtkWidget *scroller = cc_file_scroll(scroll(NULL, paths));
     gtk_widget_set_size_request(scroller, 450, 230);
     gtk_popover_set_child(GTK_POPOVER(popover), scroller);
 }
 
+static void free_impact(gpointer data)
+{
+#ifdef G_OS_UNIX
+    cc_review_reply_clear(data);
+#endif
+    g_free(data);
+}
+
+static char *impact_summary(const struct cc_batch_impact *impact)
+{
+    g_autofree char *logical_size = g_format_size_full(impact->logical, G_FORMAT_SIZE_IEC_UNITS);
+    g_autofree char *unique = g_format_size_full(impact->distinct, G_FORMAT_SIZE_IEC_UNITS);
+    g_autofree char *overlap = g_format_size_full(impact->overlap, G_FORMAT_SIZE_IEC_UNITS);
+    return g_strdup_printf("%s logical · %s distinct · %s in plan · %" PRIu64 " empty · %" PRIu64
+                           " folders", logical_size, unique, overlap, impact->empty, impact->folders);
+}
+
 static void impact_ready(struct desk *d, struct page *p, char **lines, const char *error)
 {
-    (void)d;
+    (void)lines;
     p->impact_pending = FALSE;
-    if (cc_plan_choices(p, lines, error)) {
-        p->impact_valid = FALSE;
+    p->impact_valid = FALSE;
+    g_object_set_data(G_OBJECT(p->review), "impact-details", NULL);
+    if (cc_plan_choices(p, error))
         return;
-    }
-    g_auto(GStrv) result = !error && lines[0] ? fields(lines[0], 5) : NULL;
+    struct cc_review_reply *reply = g_object_get_data(G_OBJECT(p->box), "review-reply");
     g_autofree char *msg = NULL;
-    if (!result || strcmp(result[0], "impact")) {
-        msg = g_utf8_make_valid(error ? error : "No selection estimate returned", -1);
+    if (error || !reply || reply->kind != CC_REVIEW_BATCH || strcmp(reply->snapshot, d->snapshot)) {
+        msg = cc_display_path(error ? error : "No selection estimate returned");
     } else {
-        g_autofree char *added = size_text(result[2]);
-        g_autofree char *total = size_text(result[4]);
-        g_autofree char *count = mark_count(p);
-        msg =
-            g_strdup_printf("%s   /   +%s %s · +%s   /   %s %s skipped   /   Total %s", count,
-                            result[1], !strcmp(result[1], "1") ? "item" : "items", added, result[3],
-                            !strcmp(result[3], "1") ? "duplicate" : "duplicates", total);
-        if (lines[1] && lines[2]) {
-            g_auto(GStrv) skip = fields(lines[1], 2);
-            g_auto(GStrv) totals = fields(lines[2], 6);
-            if (skip && totals && !strcmp(totals[0], "summary")) {
-                g_autofree char *logical_size = size_text(totals[1]);
-                g_autofree char *unique = size_text(totals[2]);
-                g_autofree char *overlap = size_text(totals[5]);
-                char *longer = g_strdup_printf("%s\n%s logical · %s distinct · %s in plan · %s "
-                                               "empty · %s folders · %s omitted",
-                                               msg, logical_size, unique, overlap, totals[3],
-                                               totals[4], skip[1]);
-                g_free(msg);
-                msg = longer;
-                g_object_set_data_full(G_OBJECT(p->review), "impact-details", g_strdupv(lines + 3),
-                                       (GDestroyNotify)g_strfreev);
-            }
+        const struct cc_batch_impact *impact = &reply->impact;
+        g_autofree char *added = g_format_size_full(impact->extra, G_FORMAT_SIZE_IEC_UNITS);
+        g_autofree char *total = g_format_size_full(impact->total, G_FORMAT_SIZE_IEC_UNITS);
+        g_autofree char *summary = impact_summary(impact);
+        msg = g_strdup_printf(
+            "   /   +%" PRIu64 " %s · +%s   /   %" PRIu64 " %s skipped   /   Total %s\n"
+            "%s · %" PRIu64 " omitted",
+            impact->added, impact->added == 1 ? "item" : "items", added, impact->duplicates,
+            impact->duplicates == 1 ? "duplicate" : "duplicates", total, summary, impact->skipped);
+        if (impact->length) {
+            struct cc_review_reply *saved = g_new(struct cc_review_reply, 1);
+            *saved = *reply;
+            *reply = (struct cc_review_reply){0};
+            g_object_set_data_full(G_OBJECT(p->review), "impact-details", saved, free_impact);
         }
         p->impact_valid = TRUE;
-        plan_action(p, cc_hidden_marks(p) ? "Confirm all marked" : "Confirm additions");
+        g_object_set_data_full(G_OBJECT(p->summary), "impact-note", g_steal_pointer(&msg), g_free);
+        mark_summary(p);
+        return;
     }
     gtk_label_set_text(GTK_LABEL(p->summary), msg);
     gtk_widget_set_tooltip_text(p->summary, msg);
@@ -421,39 +465,53 @@ static void select_item(GtkWidget *button, struct page *p)
     gtk_widget_add_css_class(gtk_widget_get_parent(gtk_widget_get_parent(button)), "selected");
 }
 
+static void follow_inspectors(struct page *p, gboolean allow_open)
+{
+    struct desk *d = p->desk;
+    int active = d->active;
+    /* At high magnification a new bottom split would displace the file
+     * being marked. Follow existing previews, and let F3 open a new one. */
+    if (allow_open && d->scale < 250 && cc_file_scale(d) < 250) {
+        show(d, preview, NULL, lower_group);
+        show_details(d, FALSE);
+    } else {
+        for (int i = 0; i < d->n_groups; ++i) {
+            GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
+            for (int j = 0; j < gtk_notebook_get_n_pages(book); ++j) {
+                GtkWidget *view = gtk_notebook_get_nth_page(book, j);
+                struct page *tab = g_object_get_data(G_OBJECT(view), "page");
+                if (!tab || tab->pinned || (tab->type != preview && tab->type != file_details))
+                    continue;
+                tab->action_owner = p->layout_serial;
+                if (j == gtk_notebook_get_current_page(book))
+                    render(tab);
+                else
+                    g_object_set_data(G_OBJECT(view), "deferred-view", GINT_TO_POINTER(1));
+            }
+        }
+    }
+    d->active = active;
+    cc_statistics_follow(p);
+}
+
 void cc_focus_listing_item(struct page *p, GtkWidget *line)
 {
     GtkWidget *button = g_object_get_data(G_OBJECT(line), "name-button");
     gtk_widget_grab_focus(button);
-    if (!gtk_widget_has_css_class(line, "selected")) {
+    if (!gtk_widget_has_css_class(line, "selected") ||
+        g_strcmp0(p->desk->selected, p->selection) ||
+        g_strcmp0(p->desk->selected_id, p->selection_id)) {
         select_item(button, p);
-        cc_statistics_follow(p);
+        /* Opening a menu must not make room for a new preview under the pointer. */
+        follow_inspectors(p, FALSE);
     }
 }
 
 static void picked(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
-    struct desk *d = p->desk;
     select_item(button, p);
-    int active = d->active;
-    /* At high magnification a new bottom split would displace the file
-     * being marked. Follow existing previews, and let F3 open a new one. */
-    if (d->scale < 250 && cc_file_scale(d) < 250) {
-        show(d, preview, NULL, lower_group);
-    } else {
-        for (int i = 0; i < d->n_groups; ++i) {
-            GtkNotebook *book = GTK_NOTEBOOK(d->books[i]);
-            GtkWidget *view = gtk_notebook_get_nth_page(book, gtk_notebook_get_current_page(book));
-            struct page *tab = view ? g_object_get_data(G_OBJECT(view), "page") : NULL;
-            if (tab && tab->type == preview && !tab->pinned) {
-                render(tab);
-            }
-        }
-    }
-    show_details(d, FALSE);
-    d->active = active;
-    cc_statistics_follow(p);
+    follow_inspectors(p, TRUE);
 }
 
 /* Use one allocation so the navigation stacks retain their g_free contract. */
@@ -983,41 +1041,33 @@ static void cancel_results(GtkWidget *button, gpointer data)
 
 static void results_ready(struct desk *d, struct page *p, char **lines, const char *error)
 {
+    (void)lines;
     p->impact_pending = FALSE;
     char **scope = g_object_get_data(G_OBJECT(p->review), "all-files");
-    g_auto(GStrv) result = !error && lines[0] ? fields(lines[0], 5) : NULL;
-    g_auto(GStrv) skipped = result && lines[1] ? fields(lines[1], 2) : NULL;
-    if (!scope || !skipped || strcmp(result[0], "impact") || strcmp(skipped[0], "skipped")) {
+    const struct cc_review_reply *reply = g_object_get_data(G_OBJECT(p->box), "review-reply");
+    if (error || !scope || !reply || reply->kind != CC_REVIEW_BATCH ||
+        strcmp(reply->snapshot, d->snapshot)) {
         mark_state(p);
         message(d, error ? error : "Review failed. Reapply your query.");
         return;
     }
-    g_autofree char *added = size_text(result[2]);
-    g_autofree char *total = size_text(result[4]);
+    const struct cc_batch_impact *impact = &reply->impact;
+    g_autofree char *added = g_format_size_full(impact->extra, G_FORMAT_SIZE_IEC_UNITS);
+    g_autofree char *total = g_format_size_full(impact->total, G_FORMAT_SIZE_IEC_UNITS);
+    g_autofree char *summary = impact_summary(impact);
     g_autofree char *folder = display_path(scope[1]);
     g_autofree char *text = g_strdup_printf(
         "%s → %s%s%s\n"
-        "%s added · %s duplicates · %s skipped · +%s · total %s",
+        "%" PRIu64 " added · %" PRIu64 " duplicates · %" PRIu64 " skipped · +%s · total %s\n%s",
         p->type == files    ? "Matching children and subtrees"
         : cc_whole_marks(p) ? "Marked regular files"
                             : "All matching regular files",
-        folder, *folder ? "/" : "", p->type == files ? "<name>" : "<source UUID>/<path>", result[1],
-        result[3], skipped[1], added, total);
-    g_auto(GStrv) sums = lines[2] ? fields(lines[2], 6) : NULL;
-    if (sums && !strcmp(sums[0], "summary")) {
-        g_autofree char *logical_size = size_text(sums[1]);
-        g_autofree char *unique = size_text(sums[2]);
-        g_autofree char *overlap = size_text(sums[5]);
-        char *expanded =
-            g_strdup_printf("%s\n%s logical · %s distinct · %s in plan · %s empty · %s folders",
-                            text, logical_size, unique, overlap, sums[3], sums[4]);
-        g_free(text);
-        text = expanded;
-    }
+        folder, *folder ? "/" : "", p->type == files ? "<name>" : "<source UUID>/<path>",
+        impact->added, impact->duplicates, impact->skipped, added, total, summary);
     gtk_label_set_text(GTK_LABEL(p->summary), text);
     gtk_widget_set_tooltip_text(p->summary, text);
     GtkWidget *confirm = g_object_get_data(G_OBJECT(p->review), "confirm-results");
-    gtk_widget_set_sensitive(confirm, strcmp(result[1], "0") != 0);
+    gtk_widget_set_sensitive(confirm, impact->added != 0);
     p->impact_valid = TRUE;
 }
 
@@ -1555,8 +1605,8 @@ static void review_tree(GtkWidget *button, gpointer data)
     }
     if (!g_hash_table_size(p->marks)) {
         GtkWidget *item = file_row(p, -1);
-        if (!item) {
-            message(p->desk, "Select a file or folder first.");
+        if (!item || !cc_row_visible(item)) {
+            message(p->desk, "Choose a visible file or folder first");
             return;
         }
         gtk_check_button_set_active(g_object_get_data(G_OBJECT(item), "mark-check"), TRUE);
@@ -1581,11 +1631,11 @@ gboolean cc_listing_command(struct page *p, const char *name)
         return FALSE;
     GtkWidget *item = file_row(p, -1);
     if (!strcmp(name, "enter")) {
-        if (cc_listing_folder(p))
+        if (cc_listing_folder(p) && selection_ready(p))
             navigate(g_object_get_data(G_OBJECT(item), "name-button"), p);
     } else if (!strcmp(name, "toggle-mark")) {
         GtkCheckButton *check = item ? g_object_get_data(G_OBJECT(item), "mark-check") : NULL;
-        if (check && gtk_widget_is_sensitive(GTK_WIDGET(check)))
+        if (check && gtk_widget_is_sensitive(GTK_WIDGET(check)) && selection_ready(p))
             gtk_check_button_set_active(check, !gtk_check_button_get_active(check));
     } else if (!strcmp(name, "mark-all"))
         cc_mark_matches(p->actions, p);
@@ -1829,11 +1879,24 @@ static void set_columns(struct page *p, int mode, int only)
     }
 }
 
+void cc_reset_columns(struct page *p)
+{
+    /* A pending first listing will pick up the defaults when it arrives. */
+    if (!p->table || !p->headings)
+        memset(p->widths, 0, sizeof(p->widths));
+    else
+        set_columns(p, FALSE, -1);
+}
+
 static void columns_clicked(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
     int n = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "which")) - 1;
-    set_columns(p, !g_object_get_data(G_OBJECT(button), "reset"), n);
+    gboolean reset = g_object_get_data(G_OBJECT(button), "reset") != NULL;
+    if (reset)
+        cc_reset_columns(p);
+    else
+        set_columns(p, TRUE, n);
     GtkWidget *pop = gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER);
     if (pop) {
         gtk_popover_popdown(GTK_POPOVER(pop));
@@ -1864,7 +1927,7 @@ static void widths_menu(GtkWidget *menu, gpointer data)
         GtkWidget *fit = action(line, "Auto", "border", G_CALLBACK(columns_clicked), p);
         g_object_set_data(G_OBJECT(fit), "which", GINT_TO_POINTER(i + 1));
     }
-    file_action(box, "Fit visible rows", "Ctrl+Alt+W", "link", G_CALLBACK(columns_clicked), p);
+    file_action(box, "Fit loaded rows", "Ctrl+Alt+W", "link", G_CALLBACK(columns_clicked), p);
     GtkWidget *reset =
         file_action(box, "Reset widths", "Ctrl+Alt+X", "link", G_CALLBACK(columns_clicked), p);
     g_object_set_data(G_OBJECT(reset), "reset", GINT_TO_POINTER(1));
@@ -1942,7 +2005,7 @@ void cc_review_selection(struct page *p, gboolean on)
     g_ptr_array_add(args, g_strdup(on ? "on" : "off"));
     g_autofree char *count = whole ? g_strdup_printf("%" G_GUINT64_FORMAT " marked · %u excluded",
                                                      cc_whole_count(p), cc_whole_excluded(p))
-                                   : mark_count(p);
+                                   : mark_count(p, cc_hidden_marks(p));
     caption(form, "strong", "%s    /    %s", on ? "Mark reviewed" : "Clear review", count);
     caption(form, "sub", "Only these project decisions change. Files and placements stay intact.");
     if (whole) {
@@ -2165,6 +2228,10 @@ gboolean browser_key(struct page *p, guint key, GdkModifierType state)
         !in_table && (GTK_IS_BUTTON(focus) || GTK_IS_MENU_BUTTON(focus))) {
         return FALSE;
     }
+    if (item && (key == GDK_KEY_Return || key == GDK_KEY_KP_Enter || key == GDK_KEY_Right ||
+                 key == GDK_KEY_space || key == GDK_KEY_Insert) &&
+        !selection_ready(p))
+        return TRUE;
     if ((key == GDK_KEY_Return || key == GDK_KEY_KP_Enter || key == GDK_KEY_Right) && item) {
         GtkWidget *b = g_object_get_data(G_OBJECT(item), "name-button");
         if (g_object_get_data(G_OBJECT(b), "folder")) {
@@ -2328,9 +2395,8 @@ static void result_scope(struct page *p, gboolean no_rows)
     }
 }
 
-static void list_marks(struct page *p)
+static void follow_marks(struct page *p)
 {
-    mark_state(p);
     if (!cc_whole_marks(p) && !g_hash_table_size(p->marks))
         return;
     GtkNotebook *book = GTK_NOTEBOOK(p->desk->books[p->desk->active]);
@@ -2339,6 +2405,61 @@ static void list_marks(struct page *p)
         cc_usage_follow(p);
         cc_statistics_follow(p);
     }
+}
+
+/* The adjustment changes before GTK has allocated the rows at the new
+ * position. Coalesce wheel, scrollbar, resize and row-recycling events.
+ * The first marked key and count identify a contiguous slice of the
+ * current marks, even when a scroll replaces one mark with another. */
+static void marks_painted(GdkFrameClock *clock, GtkWidget *list)
+{
+    guint signal = g_signal_lookup("after-paint", GDK_TYPE_FRAME_CLOCK);
+    g_signal_handlers_disconnect_matched(clock, G_SIGNAL_MATCH_ID | G_SIGNAL_MATCH_DATA,
+                                         signal, 0, NULL, NULL, list);
+    if (!gtk_widget_get_mapped(list))
+        return;
+    struct page *p = g_object_get_data(G_OBJECT(list), "marks-owner");
+    gboolean whole = cc_whole_marks(p) != NULL;
+    if (p->table != list || (!whole && !g_hash_table_size(p->marks)) ||
+        g_object_get_data(G_OBJECT(p->review), "all-files"))
+        return;
+    const char *first = NULL;
+    guint visible = visible_count(p, whole, &first);
+    if (visible == GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(list), "visible-marks")) &&
+        !g_strcmp0(first, g_object_get_data(G_OBJECT(list), "first-mark")))
+        return;
+    mark_summary(p);
+    if (!whole && !cc_include_hidden(p))
+        follow_marks(p);
+}
+
+static void watch_marks(GtkWidget *list)
+{
+    if (!gtk_widget_get_mapped(list))
+        return;
+    struct page *p = g_object_get_data(G_OBJECT(list), "marks-owner");
+    if (!cc_whole_marks(p) && !g_hash_table_size(p->marks))
+        return;
+    GdkFrameClock *clock = gtk_widget_get_frame_clock(list);
+    guint signal = g_signal_lookup("after-paint", GDK_TYPE_FRAME_CLOCK);
+    if (clock && !g_signal_handler_find(clock, G_SIGNAL_MATCH_ID | G_SIGNAL_MATCH_DATA, signal, 0,
+                                        NULL, NULL, list)) {
+        g_signal_connect_object(clock, "after-paint", G_CALLBACK(marks_painted), list, 0);
+        gdk_frame_clock_request_phase(clock, GDK_FRAME_CLOCK_PHASE_AFTER_PAINT);
+    }
+}
+
+static void list_marks(struct page *p)
+{
+    GtkWidget *list = p->table;
+    GtkAdjustment *y = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(p->scroller));
+    g_object_set_data(G_OBJECT(list), "marks-owner", p);
+    g_signal_connect_object(y, "value-changed", G_CALLBACK(watch_marks), list, G_CONNECT_SWAPPED);
+    g_signal_connect_object(y, "changed", G_CALLBACK(watch_marks), list, G_CONNECT_SWAPPED);
+    g_signal_connect(list, "map", G_CALLBACK(watch_marks), NULL);
+    mark_state(p);
+    follow_marks(p);
+    watch_marks(list);
 }
 
 /* GtkButton normally consumes Enter as a single click. Only intercept
@@ -2359,6 +2480,10 @@ static gboolean activate_name(GtkEventControllerKey *keys, guint key, guint code
     if (g_object_get_data(G_OBJECT(item), "name-button") != focus)
         return FALSE;
     struct page *p = data;
+    if (!cc_row_visible(item)) {
+        message(p->desk, "Focus a visible file or folder first");
+        return TRUE;
+    }
     if (!gtk_widget_has_css_class(item, "selected"))
         picked(focus, p);
     return browser_key(p, key, state);
@@ -2532,7 +2657,7 @@ static void more_files(struct desk *d, struct page *p, char **lines, const char 
     GtkWidget *list = column(NULL, 0);
     file_lines(d, p, page, list, page->partial || (d->unavailable && !*p->id && !*p->path));
     cc_rows_merge(p, list, page->offset, page->length);
-    list_marks(p);
+    watch_marks(p->table);
 }
 
 static void listing(struct desk *d, struct page *p, char **lines, const char *error)
@@ -2877,7 +3002,7 @@ static char *display_field(const uint8_t *bytes, size_t count)
         g_autofree char *safe = cc_display_path(part);
         g_string_append(result, safe);
         if (end)
-            g_string_append(result, "\x00");
+            g_string_append(result, "\\x00");
         i = next + 1;
     }
     return g_string_free(g_steal_pointer(&result), FALSE);

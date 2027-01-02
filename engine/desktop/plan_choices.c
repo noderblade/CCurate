@@ -1,11 +1,14 @@
 #include "row_window.h"
+#include "ccurate/review_reply.h"
 #include "ui.h"
+#include <inttypes.h>
 
 /* Keep the exact source identities and destinations that were previewed.
  * A page owns its dialog and the worker only returns to the same live page. */
 struct choices {
     struct page *page;
     char **args, *snapshot;
+    char **originals;
     GtkWidget *window, *body, *notices;
     gboolean *skip;
     guint count;
@@ -22,6 +25,9 @@ static void free_choices(gpointer data)
         g_object_unref(c->window);
     }
     g_strfreev(c->args);
+    for (guint i = 0; i < c->count; ++i)
+        g_free(c->originals[i]);
+    g_free(c->originals);
     g_free(c->snapshot);
     g_free(c->skip);
     g_clear_pointer(&c->included, g_array_unref);
@@ -40,6 +46,7 @@ void cc_plan_capture(struct page *p, const char **argv)
     c->args = g_strdupv((char **)argv);
     c->snapshot = g_strdup(p->desk->snapshot);
     c->count = (g_strv_length(c->args) - 3) / 3;
+    c->originals = g_new0(char *, c->count);
     c->skip = g_new0(gboolean, c->count);
     g_object_set_data(G_OBJECT(p->box), "plan-choices", NULL);
     g_object_set_data_full(G_OBJECT(p->box), "planning-inputs", c, free_choices);
@@ -86,6 +93,7 @@ static GtkWidget *dialog(struct choices *c)
         g_object_set_data(G_OBJECT(c->page->box), "plan-choices", c->window);
     }
     c->notices = NULL;
+    g_object_set_data(G_OBJECT(c->window), "first-request", NULL);
     g_clear_pointer(&c->included, g_array_unref);
     clear_box(c->body);
     gtk_window_present(GTK_WINDOW(c->window));
@@ -154,7 +162,9 @@ static void toggle_request(GtkCheckButton *button, gpointer data)
 
 static void edit_request(GtkEditable *entry, gpointer data)
 {
-    replace(data, gtk_editable_get_text(entry));
+    const char *text = gtk_editable_get_text(entry);
+    const char *original = g_object_get_data(G_OBJECT(entry), "original-path");
+    replace(data, original && !*text ? original : text);
 }
 
 static void more_notices(struct page *p, GtkWidget *list, guint64 first)
@@ -180,15 +190,25 @@ static void request_rows(struct choices *c, GtkWidget *parent, GtkWidget *list, 
         gtk_check_button_set_active(keep, !c->skip[i]);
         gtk_widget_set_tooltip_text(GTK_WIDGET(keep), "Include this request");
         g_signal_connect(keep, "toggled", G_CALLBACK(toggle_request), &c->skip[i]);
-        stretch(caption(line, "mono", "%s    /    %s", s ? s[label] : arg[0], arg[1]));
-        gboolean utf8 = g_utf8_validate(arg[2], -1, NULL);
-        GtkWidget *dest = input(line, "Relative output path", utf8 ? arg[2] : "");
+        g_autofree char *path = cc_display_path(arg[1]);
+        stretch(caption(line, "mono", "%s    /    %s", s ? s[label] : arg[0], path));
+        /* An escaped name is a label, never editable text. Keep its exact bytes
+         * across scrolling, retries and edits until a replacement is supplied. */
+        const char *initial = c->originals[i] ? c->originals[i] : arg[2];
+        g_autofree char *shown = cc_display_path(initial);
+        gboolean escaped = strcmp(shown, initial) != 0;
+        GtkWidget *target = escaped ? column(line, 4) : line;
+        if (escaped) {
+            if (!c->originals[i])
+                c->originals[i] = g_strdup(initial);
+            caption(target, "mono", "Blank keeps    /%s", shown);
+        }
+        GtkWidget *dest = input(target, escaped ? "New UTF-8 output path" : "Relative output path",
+                                escaped && !strcmp(arg[2], initial) ? "" : arg[2]);
+        if (escaped)
+            g_object_set_data(G_OBJECT(dest), "original-path", c->originals[i]);
         if (!i) {
             g_object_set_data(G_OBJECT(c->window), "first-request", dest);
-        }
-        gtk_widget_set_sensitive(dest, utf8);
-        if (!utf8) {
-            gtk_widget_set_tooltip_text(dest, "This name cannot be edited in UTF-8.");
         }
         g_signal_connect(dest, "changed", G_CALLBACK(edit_request), &arg[2]);
     }
@@ -217,31 +237,31 @@ static void edit_requests(GtkWidget *button, gpointer data)
     action(bar, "Cancel", "border", G_CALLBACK(dismiss), c);
 }
 
-static void conflicts(struct choices *c, char **lines, const char *error)
+static void conflicts(struct choices *c, const struct cc_review_reply *reply, const char *error)
 {
     GtkWidget *body = dialog(c);
     caption(body, "strong", "Resolve output conflicts");
-    caption(body, "gold", "%s", error);
+    g_autofree char *message_text = cc_display_path(error);
+    caption(body, "gold", "%s", message_text);
     caption(
         body, "sub",
         "Change a destination or untick a request below. The entire plan will be checked again.");
     GtkWidget *box = column(NULL, 8);
     cc_file_scroll(scroll(body, box));
-    for (; *lines; lines++) {
-        g_auto(GStrv) entry = fields(*lines, 9);
-        if (!entry || strcmp(entry[0], "conflict")) {
-            continue;
-        }
+    size_t pairs = reply && reply->kind == CC_REVIEW_CONFLICTS ? reply->impact.collisions : 0;
+    for (size_t j = 0; j < pairs; ++j) {
         GtkWidget *pair = row(box, 12);
         gtk_box_set_homogeneous(GTK_BOX(pair), TRUE);
-        for (int i = 1; i < 9; i += 4) {
+        for (int i = 0; i < 2; ++i) {
+            const struct cc_review_side *entry = &reply->impact.conflicts[j].side[i];
             GtkWidget *side = column(pair, 2);
-            char **s = lookup(c->page->desk, entry[i + 1]);
+            char **s = lookup(c->page->desk, entry->uuid);
+            g_autofree char *path = cc_display_path(entry->path);
+            g_autofree char *dest = cc_display_path(entry->dest);
             caption(side, "small", "%s    /    %s",
-                    !strcmp(entry[i], "planned") ? "IN PLAN" : "NEW",
-                    s ? s[label] : "Virtual folder");
-            caption(side, "mono", "%s", entry[i + 2]);
-            caption(side, "gold", "→   /%s", entry[i + 3]);
+                    entry->planned ? "IN PLAN" : "NEW", s ? s[label] : "Virtual folder");
+            caption(side, "mono", "%s", path);
+            caption(side, "gold", "→   /%s", dest);
         }
     }
     request_rows(c, box, NULL, 0);
@@ -280,40 +300,40 @@ static void existing_action(GtkWidget *button, gpointer data)
     }
 }
 
-static void notice_rows(struct choices *c, guint64 total, char **lines)
+static void notice_rows(struct choices *c, guint64 total, const struct cc_batch_impact *impact)
 {
     GtkWidget *batch = column(NULL, 8);
-    for (; *lines; lines++) {
-        g_auto(GStrv) entry = fields(*lines, 5);
-        if (!entry || (strcmp(entry[0], "repeat") && strcmp(entry[0], "omitted"))) {
-            continue;
-        }
-        char **s = lookup(c->page->desk, entry[1]);
+    for (size_t i = 0; i < impact->length; ++i) {
+        const struct cc_review_notice *entry = impact->notices + i;
+        char **s = lookup(c->page->desk, entry->uuid);
         GtkWidget *box = column(batch, 5);
-        caption(box, "strong", "%s    /    %s", s ? s[label] : entry[1], entry[2]);
-        caption(box, "mono", "Requested    /%s", entry[3]);
-        if (!strcmp(entry[0], "omitted")) {
-            caption(box, "gold", "Omitted    /    %s", entry[4]);
+        g_autofree char *path = cc_display_path(entry->path);
+        g_autofree char *requested = cc_display_path(entry->requested);
+        caption(box, "strong", "%s    /    %s", s ? s[label] : entry->uuid, path);
+        caption(box, "mono", "Requested    /%s", requested);
+        if (!entry->existing) {
+            caption(box, "gold", "Omitted    /    %s", entry->reason);
             continue;
         }
-        if (g_strcmp0(entry[5], "planned")) {
-            caption(box, "link", "Identical content in this batch    /%s", entry[4]);
+        g_autofree char *existing = cc_display_path(entry->existing);
+        if (!entry->planned) {
+            caption(box, "link", "Identical content in this batch    /%s", existing);
             continue;
         }
-        caption(box, "mint", "Already in the plan    /%s", entry[4]);
+        caption(box, "mint", "Already in the plan    /%s", existing);
         GtkWidget *line = row(box, 6);
         GtkWidget *reveal =
             action(line, "Reveal in plan", "border", G_CALLBACK(existing_action), c);
-        g_object_set_data_full(G_OBJECT(reveal), "dest", g_strdup(entry[4]), g_free);
+        g_object_set_data_full(G_OBJECT(reveal), "dest", g_strdup(entry->existing), g_free);
         GtkWidget *prefer =
             action(line, "Review originals", "border", G_CALLBACK(existing_action), c);
-        g_object_set_data_full(G_OBJECT(prefer), "dest", g_strdup(entry[4]), g_free);
+        g_object_set_data_full(G_OBJECT(prefer), "dest", g_strdup(entry->existing), g_free);
         g_object_set_data(G_OBJECT(prefer), "originals", GINT_TO_POINTER(1));
-        if (strcmp(entry[3], entry[4])) {
+        if (strcmp(entry->requested, entry->existing)) {
             GtkWidget *move =
                 action(line, "Move to requested path", "border", G_CALLBACK(existing_action), c);
-            g_object_set_data_full(G_OBJECT(move), "dest", g_strdup(entry[4]), g_free);
-            g_object_set_data_full(G_OBJECT(move), "requested", g_strdup(entry[3]), g_free);
+            g_object_set_data_full(G_OBJECT(move), "dest", g_strdup(entry->existing), g_free);
+            g_object_set_data_full(G_OBJECT(move), "requested", g_strdup(entry->requested), g_free);
             gtk_widget_set_tooltip_text(
                 move, "Move this placement only. Its size and original stay the same.");
         }
@@ -328,7 +348,9 @@ static void requested_paths(struct page *p, GtkWidget *list, guint64 first)
     guint n = MIN(50, c->included->len - first);
     for (guint j = first; j < first + n; j++) {
         guint i = g_array_index(c->included, guint, j);
-        caption(batch, "mono", "%s   →   /%s", c->args[i * 3 + 4], c->args[i * 3 + 5]);
+        g_autofree char *path = cc_display_path(c->args[i * 3 + 4]);
+        g_autofree char *dest = cc_display_path(c->args[i * 3 + 5]);
+        caption(batch, "mono", "%s   →   /%s", path, dest);
     }
     if (list)
         cc_rows_update(list, batch, first, n);
@@ -342,35 +364,35 @@ static void preview_result(struct desk *d, struct page *p, char **lines, const c
     if (!c || (c->window && !gtk_widget_get_visible(c->window)) || !current_plan(c)) {
         return;
     }
+    (void)lines;
+    const struct cc_review_reply *reply = g_object_get_data(G_OBJECT(p->box), "review-reply");
     if (error) {
-        conflicts(c, lines, error);
+        conflicts(c, reply, error);
         return;
     }
-    g_auto(GStrv) impact = lines[0] ? fields(lines[0], 5) : NULL;
-    g_auto(GStrv) skipped = impact && lines[1] ? fields(lines[1], 2) : NULL;
-    g_auto(GStrv) summary = skipped && lines[2] ? fields(lines[2], 6) : NULL;
-    if (!summary || strcmp(impact[0], "impact") || strcmp(summary[0], "summary")) {
+    GtkWidget *list = cc_rows_fetched(p);
+    if (!reply || reply->kind != CC_REVIEW_BATCH || strcmp(reply->snapshot, c->snapshot) ||
+        reply->impact.offset != (list ? cc_rows_requested(list) : 0)) {
         message(d, "No preview was returned. Review your selection again.");
         return;
     }
-    guint64 n = g_ascii_strtoull(impact[3], NULL, 10) + g_ascii_strtoull(skipped[1], NULL, 10);
-    if (cc_rows_fetched(p)) {
+    const struct cc_batch_impact *impact = &reply->impact;
+    guint64 n = impact->duplicates + impact->skipped;
+    if (list) {
         if (c->notices)
-            notice_rows(c, n, lines + 3);
+            notice_rows(c, n, impact);
         return;
     }
     GtkWidget *body = dialog(c);
-    gboolean added = strcmp(impact[1], "0");
-    guint64 total = g_ascii_strtoull(impact[4], NULL, 10);
-    guint64 extra = g_ascii_strtoull(impact[2], NULL, 10);
-    caption(body, "strong", "%s additions    /    %s repeats    /    %s omitted", impact[1],
-            impact[3], skipped[1]);
-    caption(body, "mono", "Plan    %" G_GUINT64_FORMAT " → %s bytes    /    +%s bytes",
-            total - extra, impact[4], impact[2]);
+    gboolean added = impact->added > 0;
+    caption(body, "strong", "%" PRIu64 " additions    /    %" PRIu64 " repeats    /    %" PRIu64
+            " omitted", impact->added, impact->duplicates, impact->skipped);
+    caption(body, "mono", "Plan    %" PRIu64 " → %" PRIu64 " bytes    /    +%" PRIu64 " bytes",
+            impact->total - impact->extra, impact->total, impact->extra);
     caption(body, "sub",
-            "%s logical    /    %s distinct    /    %s already planned    /    %s empty files    / "
-            "   %s folders",
-            summary[1], summary[2], summary[5], summary[3], summary[4]);
+            "%" PRIu64 " logical    /    %" PRIu64 " distinct    /    %" PRIu64
+            " already planned    /    %" PRIu64 " empty files    /    %" PRIu64 " folders",
+            impact->logical, impact->distinct, impact->overlap, impact->empty, impact->folders);
     if (d->approved) {
         caption(body, "gold", "Any change to this plan will require a new approval.");
     }
@@ -387,7 +409,7 @@ static void preview_result(struct desk *d, struct page *p, char **lines, const c
     if (n) {
         caption(box, "small", "REPEATS AND OMISSIONS    /    %" G_GUINT64_FORMAT, n);
         c->notices = column(box, 6);
-        notice_rows(c, n, lines + 3);
+        notice_rows(c, n, impact);
     }
     GtkWidget *bar = row(body, 8);
     action(bar, "Edit requests", "border", G_CALLBACK(edit_requests), c);
@@ -414,17 +436,19 @@ void cc_plan_notices(GtkWidget *parent, struct page *p)
     }
 }
 
-gboolean cc_plan_choices(struct page *p, char **lines, const char *error)
+gboolean cc_plan_choices(struct page *p, const char *error)
 {
     struct choices *c = captured(p);
-    if (!c || !error || !lines[0] || !g_str_has_prefix(lines[0], "conflict\t")) {
+    const struct cc_review_reply *reply = g_object_get_data(G_OBJECT(p->box), "review-reply");
+    if (!c || !error || !reply || reply->kind != CC_REVIEW_CONFLICTS ||
+        strcmp(reply->snapshot, c->snapshot)) {
         return FALSE;
     }
     if (p->summary) {
         gtk_label_set_text(GTK_LABEL(p->summary), "Output conflicts. Review the destinations.");
     }
     if (current_plan(c)) {
-        conflicts(c, lines, error);
+        conflicts(c, reply, error);
     }
     return TRUE;
 }
@@ -436,14 +460,14 @@ static void single_result(struct desk *d, struct page *p, char **lines, const ch
         return;
     }
     if (error) {
-        if (!cc_plan_choices(p, lines, error)) {
+        if (!cc_plan_choices(p, error)) {
             message(d, error);
         }
         return;
     }
-    g_auto(GStrv) impact = lines[0] ? fields(lines[0], 5) : NULL;
-    if (impact && !strcmp(impact[0], "impact") && !strcmp(impact[3], "0") && lines[1] &&
-        !strcmp(lines[1], "skipped\t0")) {
+    const struct cc_review_reply *reply = g_object_get_data(G_OBJECT(p->box), "review-reply");
+    if (reply && reply->kind == CC_REVIEW_BATCH && !strcmp(reply->snapshot, c->snapshot) &&
+        !reply->impact.duplicates && !reply->impact.skipped) {
         run_selection(c, TRUE, NULL, 0);
         return;
     }

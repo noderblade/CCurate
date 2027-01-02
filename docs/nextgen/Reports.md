@@ -2,7 +2,9 @@
 
 Use **Report** on a [Statistics file list or Contribution summary](Statistics.md#source-contribution), in a Disk Usage chart, the comparison scope, an open group, an applied global search or a source directory with marked paths. Choose a new file outside source and archive trees. The desktop stages output before publishing a completed file and refuses to replace an existing file. Reports may contain private names, paths and SHA-512 digests. Source disks can stay offline. Every selected catalog file must be accessible.
 
-Open **Report** to check the applied scope before choosing a file. The preview samples up to five included paths and calculates totals for the full selection, including empty and unresolved counts. A changed filter, selection or publication requires a new preview. In the CLI, `preview` accepts the same scope as any report format.
+Open **Report** to check the applied scope before choosing a file. The desktop samples up to five included paths and calculates totals for the full selection, including empty and unresolved files in Disk Usage and Statistics. The sample displays control bytes and invalid UTF-8 bytes as `\xHH` and doubles literal backslashes. For example, a tab appears as `\x09` and the four literal characters appear as `\\x09`. Exports use the original names with the report encoding described below.
+
+A changed filter, selection or publication requires a new preview. The CLI `preview` accepts the same scope as any report format. For Disk Usage scopes, read the `empty` count from the final `total` row in the exported report.
 
 ## Export a grouped chart
 

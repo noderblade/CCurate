@@ -1,6 +1,7 @@
 /* Offline project reports describe decisions and catalog evidence. Execution
  * outcomes belong to the separate, destination-backed archive export. */
 #include "ccurate/report_text.h"
+#include "ccurate/review_reply.h"
 #include "ccurate/embedded.h"
 #include "internal.h"
 #include "search.h"
@@ -16,6 +17,7 @@ struct report {
     struct cc_project *p;
     struct cc_error *err;
     bool html, json, usage, preview;
+    struct cc_review_reply *reply;
     unsigned examples;
     uint64_t unresolved;
     bool *contributors;
@@ -52,12 +54,39 @@ static int emit(struct report *r, const struct row *row)
         if (!strcmp(row->type, "source"))
             r->unresolved += row->unknown;
         if (row->path && *row->path && strcmp(row->type, "scope") && r->examples < 5) {
-            fprintf(out, "example\t%s\t", row->uuid ? row->uuid : "");
-            escaped(row->path);
-            fputc('\n', out);
+            if (r->reply) {
+                struct cc_report_preview *page = &r->reply->report;
+                char *path = strdup(row->path);
+                if (!path)
+                    return cc_fail(r->err, "Out of memory copying report sample");
+                page->examples[page->count].path = path;
+                if (row->uuid && *row->uuid)
+                    memcpy(page->examples[page->count].uuid, row->uuid, 37);
+                ++page->count;
+            } else {
+                fprintf(out, "example\t%s\t", row->uuid ? row->uuid : "");
+                escaped(row->path);
+                fputc('\n', out);
+            }
             ++r->examples;
         } else if (!strcmp(row->type, "total")) {
             const struct cc_totals *t = row->total;
+            if (r->reply) {
+                struct cc_report_preview *page = &r->reply->report;
+                page->usage = r->usage;
+                page->files = row->files;
+                page->logical = row->logical;
+                page->bytes = t->bytes;
+                page->covered_bytes = t->covered_bytes;
+                page->groups = t->groups;
+                page->covered_groups = t->covered_groups;
+                page->empty = row->empty;
+                page->sources = row->sources;
+                page->unknown = row->unknown;
+                page->unresolved = r->unresolved;
+                page->pending = row->usage ? row->usage->pending : 0;
+                return cc_cancelled ? cc_fail(r->err, "Report preview cancelled") : 0;
+            }
             if (!r->usage)
                 fprintf(out,
                         "coverage\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64
@@ -600,6 +629,11 @@ int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err)
                        .html = !strcmp(args[0], "html")};
     r.usage = n > 1 && (!strcmp(args[1], "--usage") || !strcmp(args[1], "--usage-scope"));
     r.preview = !strcmp(args[0], "preview");
+    if (r.preview && cc_active_job && cc_active_job->review_reply) {
+        r.reply = cc_active_job->review_reply;
+        r.reply->kind = CC_REVIEW_REPORT;
+        memcpy(r.reply->snapshot, p->snapshot, sizeof(r.reply->snapshot));
+    }
     if (!r.preview && !r.json && !r.html && strcmp(args[0], "csv"))
         return cc_fail(err, "Expected csv, jsonl or html");
     bool groups = n > 1 && !strcmp(args[1], "--groups"),

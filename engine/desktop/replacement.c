@@ -1,3 +1,5 @@
+#include "ccurate/review_reply.h"
+#include <inttypes.h>
 #include "replacement.h"
 #include "issues.h"
 
@@ -46,25 +48,30 @@ static void proposal(struct desk *d, struct page *p, char **lines, const char *e
         caption(box, "gold", "The target changed. Repeat the check.");
         return;
     }
-    g_auto(GStrv) result = !error && lines[0] ? fields(lines[0], 11) : NULL;
-    if (!result || strcmp(result[0], "replacement")) {
+    (void)lines;
+    const struct cc_review_reply *reply = g_object_get_data(G_OBJECT(p->box), "review-reply");
+    if (error || !reply || reply->kind != CC_REVIEW_REPLACEMENT) {
         caption(box, "gold", "%s", error ? error : "Cannot review this path.");
         return;
     }
+    const struct cc_replacement *review = &reply->replacement;
     g_object_set_data_full(object, "snapshot", g_strdup(d->snapshot), g_free);
-    g_object_set_data_full(object, "token", g_strdup(result[1]), g_free);
-    caption(box, "strong", "Changed content    /    %s → %s bytes", result[2], result[3]);
-    caption(box, "mono", "Mode %s    /    Modified %s ns", result[6], result[7]);
-    caption(box, "mono", "%s attribute bytes    /    SHA-512 %s", result[8], result[9]);
-    if (*result[10]) {
-        caption(box, "gold", "New content already planned at /%s", result[10]);
-        caption(box, "sub", "After omission    /    %s → %s bytes", result[4], result[5]);
-    } else {
-        caption(box, "sub", "After replacement    /    %s → %s bytes", result[4], result[5]);
+    g_object_set_data_full(object, "token", g_strdup(review->token), g_free);
+    caption(box, "strong", "Changed content    /    %" PRIu64 " → %" PRIu64 " bytes",
+            review->old_size, review->new_size);
+    caption(box, "mono", "Mode %04o    /    Modified %" PRId64 " ns",
+            review->mode & 07777u, review->mtime);
+    caption(box, "mono", "%" PRIu64 " attribute bytes    /    SHA-512 %s",
+            review->attrs, review->hash);
+    if (review->duplicate) {
+        g_autofree char *path = cc_display_path(review->duplicate);
+        caption(box, "gold", "New content already planned at /%s", path);
     }
+    caption(box, "sub", "After %s    /    %" PRIu64 " → %" PRIu64 " bytes",
+            review->duplicate ? "omission" : "replacement", review->before, review->after);
     caption(box, "gold", "Both edits withdraw approval. Existing files are unchanged.");
     GtkWidget *line = row(box, 6);
-    if (!*result[10]) {
+    if (!review->duplicate) {
         action(line, "Use current file", "primary", G_CALLBACK(accept_change), p);
     }
     GtkWidget *omit = action(line, "Omit from plan", "border", G_CALLBACK(accept_change), p);

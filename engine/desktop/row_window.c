@@ -486,11 +486,13 @@ void cc_rows_merge(struct page *p, GtkWidget *more, guint64 offset, guint count)
 
 gboolean cc_row_visible(GtkWidget *row_widget)
 {
-    GtkWidget *frame = gtk_widget_get_ancestor(row_widget, GTK_TYPE_SCROLLED_WINDOW);
+    /* A notebook page temporarily covered by Actions still owns its
+     * last allocated viewport. Never count the horizontal scrollbar. */
+    GtkWidget *viewport = gtk_widget_get_ancestor(row_widget, GTK_TYPE_VIEWPORT);
     graphene_rect_t area;
-    return frame && gtk_widget_get_mapped(row_widget) &&
-           gtk_widget_compute_bounds(row_widget, frame, &area) &&
-           area.origin.y + area.size.height > 0 && area.origin.y < gtk_widget_get_height(frame);
+    return viewport && gtk_widget_get_visible(row_widget) && gtk_widget_get_height(viewport) > 0 &&
+           gtk_widget_compute_bounds(row_widget, viewport, &area) && area.size.height > 0 &&
+           area.origin.y + area.size.height > 0 && area.origin.y < gtk_widget_get_height(viewport);
 }
 
 guint cc_screen_rows(struct page *p)

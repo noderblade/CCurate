@@ -1,4 +1,6 @@
 #include "marks.h"
+#include "row_window.h"
+#include "ccurate/review_reply.h"
 
 /* A saved path is a navigation hint until the current table confirms
  * both the source and the occurrence. Marks have a separate scope. */
@@ -10,7 +12,7 @@ gboolean cc_visible_selection(const struct page *p)
          w = gtk_widget_get_next_sibling(w)) {
         if (!g_strcmp0(p->selection, g_object_get_data(G_OBJECT(w), "mark-path")) &&
             !g_strcmp0(p->selection_id, g_object_get_data(G_OBJECT(w), "mark-source")))
-            return TRUE;
+            return cc_row_visible(w);
     }
     return FALSE;
 }
@@ -240,30 +242,40 @@ void cc_marks_validate(struct page *p)
  * Check the same snapshot used for the count and keep the prior page live. */
 static void ready(struct desk *d, struct page *p, char **lines, const char *error)
 {
+    (void)lines;
+    const struct cc_review_reply *reply = g_object_get_data(G_OBJECT(p->box), "review-reply");
     g_auto(GStrv) scope = g_object_steal_data(G_OBJECT(p->box), "selecting-all");
     guint64 *count = g_object_get_data(G_OBJECT(p->box), "result-count");
     p->impact_pending = FALSE;
     g_object_set_data(G_OBJECT(p->header), "directory-progress", NULL);
     gtk_widget_set_visible(p->review, FALSE);
-    if (error || !count || !p->table || !same_scope(p, scope) || g_hash_table_size(p->marks)) {
+    if (error || !reply || reply->kind != CC_REVIEW_MARKS ||
+        g_strcmp0(reply->snapshot, d->snapshot) || !count || !p->table ||
+        !same_scope(p, scope) || g_hash_table_size(p->marks) || cc_whole_marks(p)) {
         message(d, error ? error : "Scope changed. Review the current results.");
         return;
     }
+    if (!cc_result_applied(p))
+        return;
+    if (reply->marks.whole) {
+        g_object_set_data_full(G_OBJECT(p->box), "whole-match", g_steal_pointer(&scope),
+                               (GDestroyNotify)g_strfreev);
+        render(p);
+        return;
+    }
     g_autoptr(GHashTable) marked = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-    for (char **it = lines; it && *it; ++it) {
-        if (!strcmp(*it, "whole")) {
-            g_object_set_data_full(G_OBJECT(p->box), "whole-match", g_steal_pointer(&scope),
-                                   (GDestroyNotify)g_strfreev);
-            render(p);
+    for (size_t i = 0; i < reply->marks.count; ++i) {
+        const struct cc_review_mark *item = reply->marks.items + i;
+        if (!lookup(d, item->uuid) || (p->type == files && strcmp(p->id, item->uuid)) ||
+            !item->path || !*item->path) {
+            message(d, "Results changed. Apply the filter and check the new count.");
             return;
         }
-        g_auto(GStrv) row = fields(*it, 3);
-        if (!row || strcmp(row[0], "mark"))
-            continue;
-        char *key = p->type == files ? g_strdup(row[2]) : g_strconcat(row[1], ":", row[2], NULL);
+        char *key = p->type == files ? g_strdup(item->path)
+                                     : g_strconcat(item->uuid, ":", item->path, NULL);
         g_hash_table_add(marked, key);
     }
-    if (g_hash_table_size(marked) != *count) {
+    if (reply->marks.count != *count || g_hash_table_size(marked) != *count) {
         message(d, "Results changed. Apply the filter and check the new count.");
         return;
     }
@@ -357,7 +369,7 @@ GHashTable *cc_visible_marks(struct page *p)
     for (GtkWidget *w = first; w; w = gtk_widget_get_next_sibling(w)) {
         GtkWidget *check = g_object_get_data(G_OBJECT(w), "mark-check");
         const char *key = check ? g_object_get_data(G_OBJECT(check), "path") : NULL;
-        if (key && g_hash_table_contains(p->marks, key))
+        if (key && g_hash_table_contains(p->marks, key) && cc_row_visible(w))
             g_hash_table_add(visible, g_strdup(key));
     }
     return visible;

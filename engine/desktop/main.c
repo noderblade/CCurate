@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "confirmation.h"
 #include "shortcuts.h"
 #include "icons.h"
 #include "marks.h"
@@ -230,6 +231,8 @@ static void release_checked_target(struct page *p)
     }
     if (p->type == scan && p->summary)
         cc_cancel_exclusion(p);
+    if (p->type == archive)
+        cc_close_archive(p);
     if (p->type == source_details && p->summary) {
         stop_directory(p);
         ++p->serial;
@@ -1208,6 +1211,8 @@ void render(struct page *p)
         p->type == scan || p->type == analysis)
         cc_panel_scroll(p->scroller);
     p->stop = p->job_label = p->activity_text = p->log_filter = NULL;
+    if (p->type == archive)
+        g_object_set_data(G_OBJECT(p->box), "checked-target", NULL);
     if (p->type == preview || p->type == archive)
         g_object_set_data(G_OBJECT(p->box), "preview-panel", NULL);
     clear_box(p->content);
@@ -1642,8 +1647,14 @@ void update_project(struct desk *d)
 void changed(struct desk *d, struct page *p, char **lines, const char *error)
 {
     (void)p;
-    if (!error && lines && lines[0] && g_uuid_string_is_valid(lines[0])) {
-        replace(&d->new_id, lines[0]);
+#ifdef G_OS_UNIX
+    (void)lines;
+    const char *id = d->status_reply ? d->status_reply->registered : NULL;
+#else
+    const char *id = lines ? lines[0] : NULL;
+#endif
+    if (!error && id && g_uuid_string_is_valid(id)) {
+        replace(&d->new_id, id);
         g_hash_table_add(d->expanded, g_strdup(d->new_id));
     }
     if (!error || !d->restoring)
@@ -2789,9 +2800,16 @@ static void restored(struct desk *d, struct page *unused, char **lines, const ch
     g_autoptr(GKeyFile) key = g_key_file_new();
     d->restoring = FALSE;
     gboolean loaded = FALSE;
-    if (!error && lines[0] && lines[0][0]) {
+#ifdef G_OS_UNIX
+    (void)lines;
+    const struct cc_status *reply = d->status_reply;
+    const char *encoded = reply && !strcmp(reply->revision, d->source_revision) ? reply->layout : NULL;
+#else
+    const char *encoded = lines ? lines[0] : NULL;
+#endif
+    if (!error && encoded && *encoded) {
         gsize len;
-        g_autofree guchar *raw = g_base64_decode(lines[0], &len);
+        g_autofree guchar *raw = g_base64_decode(encoded, &len);
         if (len && g_key_file_load_from_data(key, (char *)raw, len, G_KEY_FILE_NONE, NULL)) {
             int count = g_key_file_get_integer(key, "ui", "presets", NULL);
             for (int i = 0; i < count; i++) {
@@ -4054,8 +4072,7 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
         case GDK_KEY_x: {
             struct page *active = current(d, d->active);
             if (active && (active->type == files || active->type == search)) {
-                memset(active->widths, 0, sizeof(active->widths));
-                render(active);
+                cc_reset_columns(active);
             }
             return TRUE;
         }

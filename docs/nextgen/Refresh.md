@@ -96,7 +96,18 @@ ccurate exclusion-impact PROJECT SOURCE_UUID 'Photos/private' --projects OTHER_P
 
 ## Embedded fields and retry
 
-File Details and Preview display bounded header observations offline. During hashing the scanner samples up to 1 MiB for JPEG, TIFF, CR2, PNG, WebP, WAV, FLAC, GIF, AVI, AIFF, MP4, MOV and M4A signatures. It reads supported EXIF fields, JPEG APP13 payloads, XMP packets, PNG text, RIFF information, FLAC comments, GIF dimensions and comments, AIFF attributes and selected QuickTime movie and iTunes text fields when present. For recognized MP4, MOV and M4A containers, the scanner follows the top-level box lengths and can collect a complete movie box before or after a large media payload. Only structural data counts towards the 1 MiB sample. The SHA-512 pass still reads all bytes. A malformed length, missing movie box or exhausted budget leaves partial metadata coverage. Header inspection does not run either manual analysis. The indexed fields are a subset of the original file. Unsupported containers, larger headers, compressed fields and malformed metadata may require separate inspection.
+File Details and Preview display selected structural fields offline. The scanner samples up to 1 MiB while hashing. The catalog stores up to 256 fields with names of at most 64 bytes, within a 65,535-byte block per file. A value too large to fit can leave a named unavailable field instead. Coverage distinguishes missing or unsupported observations, unreadable headers and exhausted limits. Files with no supported fields in the sample may still have other metadata.
+
+| Header | Sampled observations |
+| --- | --- |
+| JPEG, TIFF, CR2 | Supported EXIF and GPS fields including camera, lens, exposure and date tags, JFIF density, JPEG APP13 payloads and XMP |
+| PNG, GIF, WebP | Dimensions, PNG pixel density, color and text fields, GIF comments, WebP canvas attributes and supported EXIF or XMP blocks |
+| BMP, PSD and PSB | Bitmap dimensions and bit depth, Photoshop image header and selected EXIF, IPTC and XMP image resources |
+| WAV, AVI, AIFF | RIFF information, WAVE audio format fields and AIFF attributes |
+| FLAC, Ogg | FLAC stream information and comments. The first Ogg stream can supply Opus or Vorbis identification and comments, including packets split across pages |
+| MP4, MOV, M4A | Selected movie and iTunes text fields from a movie box before or after a large media payload |
+
+For recognized MP4, MOV and M4A containers, the scanner follows the top-level box lengths and counts only structural data towards the sample. In other formats fields beyond the sampled prefix can be absent. The SHA-512 pass reads all bytes. Header inspection does not decode media, validate the entire container or start manual analysis. Previously indexed observations can be reused for unchanged files. A fresh full read captures the newer fields.
 
 ```sh
 ccurate locations PROJECT SOURCE_UUID photos/one.jpg 0 100 --embedded

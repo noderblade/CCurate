@@ -1,12 +1,14 @@
 #include "row_window.h"
 #include "ui.h"
+#include "ccurate/maintenance_reply.h"
+#include <inttypes.h>
 
 static void schedule_command(GtkWidget *button, gpointer data);
 
-static char *local_timestamp(const char *text)
+static char *local_timestamp(uint64_t stamp)
 {
-    gint64 stamp = g_ascii_strtoll(text, NULL, 10);
-    g_autoptr(GDateTime) time = stamp > 0 ? g_date_time_new_from_unix_local(stamp) : NULL;
+    g_autoptr(GDateTime) time = stamp > 0 && stamp <= G_MAXINT64
+                               ? g_date_time_new_from_unix_local((gint64)stamp) : NULL;
     return time ? g_date_time_format(time, "%Y-%m-%d %H:%M") : g_strdup("—");
 }
 
@@ -49,52 +51,53 @@ void cc_show_placement(GtkWidget *button, gpointer data)
     render(tab);
 }
 
-static const char *check_advice(const char *reason)
+static const char *check_advice(enum cc_check_reason reason)
 {
-    if (!strcmp(reason, "pending"))
+    if (reason == CC_CHECK_PENDING)
         return "Copy incomplete. Reconnect sources and resume the copy job before retrying.";
-    if (!strcmp(reason, "metadata"))
+    if (reason == CC_CHECK_METADATA)
         return "Metadata differs or could not be verified. Inspect permissions, times and attributes.";
-    if (!strcmp(reason, "content"))
+    if (reason == CC_CHECK_BYTES)
         return "Payload did not verify. Keep the originals and compare the archive before recovery.";
-    if (!strcmp(reason, "unstable"))
+    if (reason == CC_CHECK_UNSTABLE)
         return "The object changed during the check. Stop other writers and recheck.";
     return "Could not read the recorded object. Check its location, mount and permissions.";
 }
 
-static void check_item(GtkWidget *box, struct page *p, char **f)
+static void check_item(GtkWidget *box, struct page *p, const struct cc_schedule_row *f)
 {
-    gboolean verified = !strcmp(f[2], "verified");
-    gboolean problem = !strcmp(f[2], "failed") || !strcmp(f[2], "skipped");
+    static const char *const states[] = {"due", "failed", "skipped", "verified"};
+    gboolean verified = f->state == CC_SCHEDULE_VERIFIED;
+    gboolean problem = f->state == CC_SCHEDULE_FAILED || f->state == CC_SCHEDULE_SKIPPED;
     GtkWidget *item = row(box, 8);
-    caption(item, verified ? "mint" : "gold", "%s", f[2]);
-    g_autofree char *path = cc_display_path(f[1]);
+    caption(item, verified ? "mint" : "gold", "%s", states[f->state]);
+    g_autofree char *path = cc_display_path(f->path);
     stretch(caption(item, "strong", "%s", path));
-    g_autofree char *size = size_text(f[6]);
+    g_autofree char *size = g_format_size_full(f->bytes, G_FORMAT_SIZE_IEC_UNITS);
     caption(item, "mono", "%s", size);
     if (problem && p->desk->project && *p->desk->project) {
         GtkWidget *open = action(item, "Find in plan", "link", G_CALLBACK(cc_show_placement), p);
-        g_object_set_data_full(G_OBJECT(open), "output", g_strdup(f[1]), g_free);
+        g_object_set_data_full(G_OBJECT(open), "output", g_strdup(f->path), g_free);
     }
-    if (problem && g_utf8_validate(f[1], -1, NULL)) {
+    if (problem && g_utf8_validate(f->path, -1, NULL)) {
         GtkWidget *inspect = action(item, "Inspect", "border", G_CALLBACK(inspect_output), p);
-        g_object_set_data_full(G_OBJECT(inspect), "output", g_strdup(f[1]), g_free);
+        g_object_set_data_full(G_OBJECT(inspect), "output", g_strdup(f->path), g_free);
     }
     GtkWidget *retry = schedule_button(item, p, "Recheck item", "path");
-    g_object_set_data_full(G_OBJECT(retry), "output", g_strdup(f[1]), g_free);
+    g_object_set_data_full(G_OBJECT(retry), "output", g_strdup(f->path), g_free);
     if (problem)
-        caption(box, "gold", "%s", check_advice(f[7]));
-    g_autofree char *ok = local_timestamp(f[3]);
-    g_autofree char *last = local_timestamp(f[4]);
-    g_autofree char *due = local_timestamp(f[5]);
-    g_autofree char *read = local_timestamp(f[8]);
+        caption(box, "gold", "%s", check_advice(f->reason));
+    g_autofree char *ok = local_timestamp(f->success);
+    g_autofree char *last = local_timestamp(f->attempt);
+    g_autofree char *due = local_timestamp(f->deadline);
+    g_autofree char *read = local_timestamp(f->last_read);
     caption(box, "sub", "Last success %s    /    Last attempt %s    /    Next %s", ok, last,
             verified ? due : "now");
-    if (strcmp(f[8], "0"))
+    if (f->last_read)
         caption(box, "sub", "Last verified payload read %s", read);
 }
 
-static void check_pager(GtkWidget *box, struct page *p, char **run)
+static void check_pager(GtkWidget *box, struct page *p, uint64_t matching)
 {
     static const char *const labels[] = {"All", "Needs attention", "Due", "Failed",
                                          "Skipped", "Verified"};
@@ -113,8 +116,8 @@ static void check_pager(GtkWidget *box, struct page *p, char **run)
         gtk_widget_set_sensitive(upcoming, FALSE);
         caption(box, "sub", "Upcoming checks in deadline order. Earliest first.");
     }
-    if (strcmp(run[9], "0"))
-        caption(pager, "sub", "%s matching items", run[9]);
+    if (matching)
+        caption(pager, "sub", "%" PRIu64 " matching items", matching);
     else
         caption(pager, "sub", "No matching items.");
 }
@@ -124,61 +127,74 @@ static void more_checks(struct page *p, GtkWidget *list, guint64 first);
 static void checks(struct desk *d, struct page *p, char **lines, const char *error)
 {
     (void)d;
-    GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "checks");
-    if (!cc_rows_fetched(p))
+    (void)lines;
+    GObject *obj = G_OBJECT(p->box);
+    GtkWidget *box = g_object_get_data(obj, "checks");
+    GtkWidget *existing = cc_rows_fetched(p);
+    if (!existing)
         clear_box(box);
-    const char *problem = g_object_get_data(G_OBJECT(p->box), "check-error");
-    if (problem)
+    const char *problem = g_object_get_data(obj, "check-error");
+    if (problem && !existing)
         caption(box, "gold", "%s", problem);
-    if (error)
-        caption(box, "gold", "%s", error);
-    g_auto(GStrv) h = lines && *lines ? fields(*lines, 9) : NULL;
-    g_auto(GStrv) run = h && lines[1] ? fields(lines[1], 15) : NULL;
-    if (!h || strcmp(h[0], "schedule") || !run || strcmp(run[0], "run"))
+    const struct cc_maintenance_reply *reply = g_object_get_data(obj, "maintenance-reply");
+    if (error || !reply || reply->kind != CC_MAINT_SCHEDULE) {
+        const char *notice = error ? error : "Read the audit schedule again.";
+        if (existing)
+            cc_rows_problem(existing, notice);
+        else
+            caption(box, "gold", "%s", notice);
         return;
-    g_autofree char *identity = g_strconcat(lines[0], "\n", lines[1], NULL);
-    if (!cc_rows_fetched(p)) {
-        g_object_set_data_full(G_OBJECT(box), "schedule-state", g_strdup(identity), g_free);
-        g_autofree char *scope = cc_display_path(h[3]);
-        caption(box, "mono", "Archive %s    /    %s    /    every %s days", h[1],
-                *scope ? scope : "All outputs", h[2]);
-        caption(box, "strong",
-                "%s items    ·    %s due    ·    %s failed    ·    %s skipped    ·    %s verified",
-                h[4], h[5], h[6], h[7], h[8]);
-        if (strcmp(run[1], "configured")) {
-            g_autofree char *start = local_timestamp(run[2]);
-            g_autofree char *end = local_timestamp(run[3]);
-            gboolean stopped = !strcmp(run[8], "1");
-            caption(box, stopped ? "gold" : "sub",
-                    "Last run (%s) %s to %s    /    %s of %s processed    /    %s failed    /    %s skipped",
-                    run[1], start, end, run[5], run[4], run[6], run[7]);
-            if (stopped)
+    }
+    const struct cc_schedule_page *page = &reply->schedule;
+    if (!existing) {
+        g_object_set_data_full(G_OBJECT(box), "schedule-state",
+                               g_memdup2(&page->version, sizeof(page->version)), g_free);
+        g_autofree char *scope = cc_display_path(reply->scope);
+        caption(box, "mono", "Archive %s    /    %s    /    every %" PRIu64 " days",
+                reply->uuid, *scope ? scope : "All outputs", page->days);
+        const uint64_t *totals = page->version.totals;
+        caption(box, "strong", "%" PRIu64 " items    ·    %" PRIu64 " due    ·    %" PRIu64
+                " failed    ·    %" PRIu64 " skipped    ·    %" PRIu64 " verified", page->count,
+                totals[CC_SCHEDULE_DUE], totals[CC_SCHEDULE_FAILED], totals[CC_SCHEDULE_SKIPPED],
+                totals[CC_SCHEDULE_VERIFIED]);
+        const struct cc_schedule_run *run = &page->run;
+        if (run->mode != CC_SCHEDULE_CONFIGURED) {
+            static const char *const modes[] = {"configured", "due", "all", "path"};
+            g_autofree char *start = local_timestamp(run->started);
+            g_autofree char *end = local_timestamp(run->finished);
+            caption(box, run->interrupted ? "gold" : "sub",
+                    "Last run (%s) %s to %s    /    %" PRIu64 " of %" PRIu64
+                    " processed    /    %" PRIu64 " failed    /    %" PRIu64 " skipped",
+                    modes[run->mode], start, end, run->checked, run->requested,
+                    run->failures, run->skips);
+            if (run->interrupted)
                 caption(box, "gold", "Interrupted. Unfinished items retain their previous results.");
         }
-        g_autofree char *next = local_timestamp(run[10]);
-        g_autofree char *oldest = local_timestamp(run[12]);
-        caption(box, "sub", "Previously verified %s of %s    /    Oldest success %s    /    Next deadline %s",
-                run[11], h[4], oldest, next);
-        g_autofree char *full_success = local_timestamp(run[13]);
-        g_autofree char *full_read = local_timestamp(run[14]);
+        g_autofree char *next = local_timestamp(page->earliest);
+        g_autofree char *oldest = local_timestamp(page->oldest);
+        caption(box, "sub", "Previously verified %" PRIu64 " of %" PRIu64
+                "    /    Oldest success %s    /    Next deadline %s",
+                page->checked, page->count, oldest, next);
+        g_autofree char *full_success = local_timestamp(page->scope_success);
+        g_autofree char *full_read = local_timestamp(page->scope_read);
         caption(box, "sub", "Last full-scope success %s    /    Last full payload read %s",
                 full_success, full_read);
         caption(box, "sub", "Recorded outcomes only. Run a check to confirm current bytes and metadata.");
         if (problem)
             caption(box, "gold", "For an unavailable archive, locate it or defer until it returns.");
-        check_pager(box, p, run);
-    } else if (g_strcmp0(identity, g_object_get_data(G_OBJECT(box), "schedule-state"))) {
-        cc_rows_problem(cc_rows_fetched(p), "The schedule changed. Open Offline status again.");
-        return;
+        check_pager(box, p, page->selected);
+    } else {
+        const struct cc_schedule_version *prior = g_object_get_data(G_OBJECT(box), "schedule-state");
+        if (!prior || memcmp(prior, &page->version, sizeof(*prior))) {
+            cc_rows_problem(existing, "The schedule changed. Open Offline status again.");
+            return;
+        }
     }
     GtkWidget *batch = column(NULL, 10);
-    for (guint i = 2; lines[i] && i < 102; ++i) {
-        g_auto(GStrv) f = fields(lines[i], 10);
-        if (f && !strcmp(f[0], "check"))
-            check_item(column(batch, 5), p, f);
-    }
+    for (size_t i = 0; i < page->length; ++i)
+        check_item(column(batch, 5), p, page->rows + i);
     cc_file_scroll(p->scroller);
-    cc_rows_present(p, box, batch, g_ascii_strtoull(run[9], NULL, 10), more_checks);
+    cc_rows_present(p, box, batch, page->selected, more_checks);
 }
 
 static void more_checks(struct page *p, GtkWidget *list, guint64 first)

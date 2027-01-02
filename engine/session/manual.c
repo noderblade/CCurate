@@ -1,4 +1,5 @@
 #include "ccurate/manual.h"
+#include "ccurate/review_reply.h"
 #include "internal.h"
 #include "selection.h"
 #include <inttypes.h>
@@ -325,7 +326,17 @@ int cc_manual_walk(struct cc_project *p, const char *tool, int n, char **args, c
             visit_root(&scope, p->sources + item->id, item->path, err))
             goto done;
     }
-    if (!visit) {
+    if (!visit && cc_active_job && cc_active_job->review_reply) {
+        struct cc_review_reply *reply = cc_active_job->review_reply;
+        reply->kind = CC_REVIEW_MANUAL;
+        memcpy(reply->snapshot, p->snapshot, sizeof(reply->snapshot));
+        reply->manual = (struct cc_manual_review){.files = scope.files,
+                                                  .bytes = scope.bytes,
+                                                  .incomplete = scope.incomplete,
+                                                  .offline = scope.offline,
+                                                  .readable = scope.readable};
+        memcpy(reply->manual.token, token, sizeof(reply->manual.token));
+    } else if (!visit) {
         fprintf(cc_output(),
                 "manual\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%s\n",
                 scope.files, scope.bytes, scope.incomplete, scope.offline, scope.readable, token);

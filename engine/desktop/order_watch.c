@@ -1,3 +1,4 @@
+#include "ccurate/queue.h"
 #include "order_watch.h"
 #include <inttypes.h>
 
@@ -143,29 +144,31 @@ static void local_summary(struct watch *w, char **lines, const char *error)
     GtkWidget *box = w->query.box;
     if (!first)
         caption(box, "gold", "Source usage unconfirmed. Recheck the destination before resuming.");
-    g_auto(GStrv) h = !error && lines && *lines ? fields(*lines, 12) : NULL;
-    if (!h || strcmp(h[0], "history")) {
+    (void)lines;
+    const struct cc_queue_reply *page = g_object_get_data(G_OBJECT(box), "queue-page");
+    if (error || !page || !page->local) {
         if (error)
             caption(box, "gold", "%s", error);
         return;
     }
-    if (strcmp(h[3], "same-revision")) {
+    if (!page->same) {
         caption(box, "sub", "Only an older revision has a local checkpoint. Check the archive.");
         return;
     }
-    g_auto(GStrv) totals = lines[1] ? fields(lines[1], 9) : NULL;
-    if (!totals || strcmp(totals[0], "states"))
+    if (!page->has_states)
         return;
-    g_autoptr(GDateTime) stamp = g_date_time_new_from_unix_local(g_ascii_strtoll(h[2], NULL, 10));
+    g_autoptr(GDateTime) stamp = g_date_time_new_from_unix_local(page->checked_at);
     g_autofree char *when = stamp ? g_date_time_format(stamp, "%Y-%m-%d %H:%M:%S %Z") : NULL;
     GtkWidget *bar = row(box, 6);
     stretch(caption(bar, "strong", "Last local checkpoint    /    %s    /    %s",
-                    when ? when : "Unknown date", h[4]));
+                    when ? when : "Unknown date", page->phase));
     action(bar, "Dismiss", "link", G_CALLBACK(dismiss), w);
-    cc_checkpoint_phase(box, h[4]);
-    caption(box, "sub", "%s copied    /    %s reused    /    %s folders", h[7], h[9], h[11]);
-    caption(box, "sub", "%s finished    /    %s waiting    /    %s pending verification    /    "
-                        "%s uncertain or failed", totals[1], totals[3], totals[5], totals[7]);
+    cc_checkpoint_phase(box, page->phase);
+    caption(box, "sub", "%" PRIu64 " copied    /    %" PRIu64 " reused    /    %" PRIu64 " folders",
+            page->copied.count, page->reused.count, page->folders);
+    caption(box, "sub", "%" PRIu64 " finished    /    %" PRIu64 " waiting    /    %" PRIu64
+                        " pending verification    /    %" PRIu64 " uncertain or failed",
+            page->states[0].count, page->states[1].count, page->states[2].count, page->states[3].count);
     caption(box, "gold", "Historical counts may lag. Use Offline progress for affected paths.");
 }
 

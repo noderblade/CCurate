@@ -925,13 +925,25 @@ done:
     return rc;
 }
 
-static void emit(const struct tree *t, const struct node *parent, unsigned level)
+static int emit(const struct tree *t, const struct node *parent, unsigned level)
 {
     for (size_t i = 0; i < parent->kept; ++i) {
         const struct node *v = parent->children + i;
         const struct amount *a = &v->total;
         const struct cc_selection *origin = v->origin;
         bool linked = origin && origin->source < t->p->count;
+        if (cc_usage_page(t->index)) {
+            struct cc_usage_entry row = {
+                .level = level, .directory = v->directory, .id = v->id,
+                .path = v->path, .prefix = "", .bytes = a->bytes, .files = a->files,
+                .distinct = a->distinct, .unverified = a->unverified, .children = v->count,
+                .original_id = linked ? t->p->sources[origin->source].uuid : "",
+                .original_path = linked ? origin->path : ""
+            };
+            if (cc_usage_chart_node(t->index, &row, t->err) || emit(t, v, level + 1))
+                return -1;
+            continue;
+        }
         fprintf(cc_output(), "node\t%u\t%s\t%s\t", level, v->directory ? "dir" : "file", v->id);
         escaped(v->path);
         fprintf(cc_output(),
@@ -940,8 +952,10 @@ static void emit(const struct tree *t, const struct node *parent, unsigned level
                 linked ? t->p->sources[origin->source].uuid : "");
         escaped(linked ? origin->path : "");
         fputc('\n', cc_output());
-        emit(t, v, level + 1);
+        if (emit(t, v, level + 1))
+            return -1;
     }
+    return 0;
 }
 
 /* A grouped projection walks the same bounded scope as the tree. No top-N
@@ -1026,7 +1040,7 @@ int cc_usage_tree_resolved(struct cc_project *p, int n, char **args, cc_resolve_
     if ((t.combined && *t.dir) || (t.scope == PLAN && (n != 7 || t.focus >= 0 || t.eligible))) {
         return cc_fail(err, "Select a source before a folder or choose the entire plan");
     }
-    if (cc_active_job && cc_active_job->index_usage) {
+    if (cc_active_job && (cc_active_job->index_usage || cc_active_job->native_usage)) {
         t.index = cc_usage_index_new(err);
         if (!t.index)
             return -1;
@@ -1046,7 +1060,17 @@ int cc_usage_tree_resolved(struct cc_project *p, int n, char **args, cc_resolve_
     }
     if (!rc && t.index)
         rc = cc_usage_index_sort(t.index, t.reverse, err);
-    if (!rc) {
+    if (!rc && t.index && cc_active_job->native_usage) {
+        struct cc_usage_page *page = cc_usage_begin(t.index, CC_USAGE_TREE);
+        const struct amount *a = &root->total;
+        page->total = (struct cc_usage_entry){.bytes = a->bytes, .files = a->files,
+            .distinct = a->distinct, .unverified = a->unverified, .children = root->count};
+        page->pending = a->pending;
+        page->empty = a->empty;
+        page->covered = covered;
+        page->groups = a->groups;
+        rc = emit(&t, root, 1);
+    } else if (!rc) {
         struct amount *a = &root->total;
         fprintf(cc_output(),
                 "balance\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64

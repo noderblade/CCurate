@@ -1,5 +1,6 @@
 #include "path_check.h"
 #include "ui.h"
+#include "ccurate/status.h"
 
 /* A popover has a private request lifetime, just like a tab. An old response
  * cannot populate another project's notes after reset_tabs changes generation. */
@@ -25,14 +26,19 @@ static char *notes_text(struct page *p)
 
 static void notes_loaded(struct desk *d, struct page *p, char **lines, const char *error)
 {
-    (void)d;
-    g_auto(GStrv) result = !error && lines[0] ? fields(lines[0], 2) : NULL;
-    if (!result || strcmp(result[0], "notes") || !g_utf8_validate(result[1], -1, NULL)) {
+    (void)lines;
+    const struct cc_status *result = d->status_reply;
+    if (!error && result && strcmp(result->revision, d->source_revision))
+        error = "Project revision changed. Refresh the project before reloading notes.";
+    if (error || !result || !result->notes || !g_utf8_validate(result->notes, -1, NULL)) {
         gtk_label_set_text(GTK_LABEL(p->summary), error ? error : "Cannot read project notes.");
+        /* Keep a previously loaded draft accessible if reload failed. */
+        gtk_widget_set_sensitive(p->content, p->selection != NULL);
+        gtk_widget_set_sensitive(p->apply, p->selection != NULL);
         return;
     }
-    replace(&p->selection, result[1]);
-    gtk_text_buffer_set_text(notes_buffer(p), result[1], -1);
+    replace(&p->selection, result->notes);
+    gtk_text_buffer_set_text(notes_buffer(p), result->notes, -1);
     gtk_text_buffer_set_modified(notes_buffer(p), FALSE);
     gtk_widget_set_sensitive(p->content, TRUE);
     gtk_widget_set_sensitive(p->apply, TRUE);

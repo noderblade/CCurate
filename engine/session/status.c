@@ -6,6 +6,8 @@
 
 void cc_status_clear(struct cc_status *status)
 {
+    if (!status)
+        return;
     for (size_t i = 0; i < status->count; i++) {
         struct cc_source_status *row = &status->sources[i];
         free(row->label);
@@ -17,6 +19,8 @@ void cc_status_clear(struct cc_status *status)
     }
     free(status->sources);
     free(status->name);
+    free(status->notes);
+    free(status->layout);
     *status = (struct cc_status){0};
 }
 

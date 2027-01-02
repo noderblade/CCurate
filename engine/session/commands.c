@@ -1,11 +1,14 @@
 #include "ccurate/plan_check.h"
+#include "ccurate/maintenance_reply.h"
 #include "ccurate/statistics_page.h"
 #include "ccurate/inspection.h"
 #include "ccurate/decision_reply.h"
 #include "ccurate/pending.h"
 #include "ccurate/source_order.h"
+#include "ccurate/queue.h"
 #include "ccurate/folders.h"
 #include "ccurate/originals.h"
+#include "ccurate/review_reply.h"
 #include "ccurate/binding.h"
 #include "internal.h"
 #include "../project/job.h"
@@ -108,7 +111,10 @@ static int attach(struct cc_project *p, const char *path, const struct cc_root_h
     if (scanned)
         cc_remember_root(s, scanned);
     claim_binding(p, s);
-    fprintf(cc_output(), "%s\n", info->uuid);
+    if (cc_active_job->status)
+        memcpy(cc_active_job->status->registered, info->uuid, 37);
+    else
+        fprintf(cc_output(), "%s\n", info->uuid);
     return 0;
 }
 
@@ -392,6 +398,7 @@ static int mixed_batch(struct cc_project *p, const char *op, int n, char **args,
         n -= 2;
         args += 2;
     }
+    uint64_t before = p->planned_bytes, offset = batch.offset;
     int rc;
     if (strstr(op, "-results")) {
         bool scope = n >= 3 && !strcmp(args[0], "--from");
@@ -404,6 +411,13 @@ static int mixed_batch(struct cc_project *p, const char *op, int n, char **args,
         rc = cc_result_selection(p, scope ? n - 2 : 2, scope ? args + 2 : search, &batch, err);
     } else {
         rc = cc_plan_mixed(p, &batch, n, args, err);
+    }
+    if (batch.preview && cc_active_job->review_reply) {
+        if (!cc_cancelled && (!rc || batch.collisions) &&
+            cc_batch_reply(cc_active_job->review_reply, p, &batch, before, offset, err))
+            rc = -1;
+        cc_batch_clear(&batch);
+        return rc;
     }
     for (size_t i = 0; i < batch.collisions; ++i) {
         const struct cc_conflict *c = batch.conflicts + i;
@@ -498,9 +512,22 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
             if (strcmp(p->snapshot, expected))
                 return cc_fail(err, "Plan changed. Refresh the project before verification");
         }
-        return migration(p, is("job-status"), n, v, err);
+        int result = migration(p, is("job-status"), n, v, err);
+        if (!result && cc_active_job->queue && is("job-status"))
+            memcpy(cc_active_job->queue->revision, p->revision, 37);
+        return result;
     }
     if (is("notes") && !n) {
+        /* Notes remain readable even without access to linked catalogs.
+         * The project revision is available before opening any sources. */
+        struct cc_status *reply = cc_active_job->status;
+        if (reply) {
+            reply->notes = strdup(p->notes);
+            if (!reply->notes)
+                return cc_fail(err, "Cannot allocate project notes");
+            memcpy(reply->revision, p->revision, sizeof(reply->revision));
+            return 0;
+        }
         fputs("notes\t", cc_output());
         escaped(p->notes);
         fputc('\n', cc_output());
@@ -517,7 +544,14 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         return cc_project_store(file, p, false, err);
     }
     if (is("layout-load") && !n) {
-        fprintf(cc_output(), "%s\n", p->layout);
+        struct cc_status *reply = cc_active_job->status;
+        if (reply) {
+            reply->layout = strdup(p->layout);
+            if (!reply->layout)
+                return cc_fail(err, "Cannot allocate the saved workspace");
+            memcpy(reply->revision, p->revision, sizeof(reply->revision));
+        } else
+            fprintf(cc_output(), "%s\n", p->layout);
         return 0;
     }
     if (is("layout-save") && n == 1) {
@@ -588,6 +622,8 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
             }
         }
         if (!rc) {
+            if (cc_active_job->maintenance)
+                memcpy(cc_active_job->maintenance->snapshot, p->snapshot, sizeof(p->snapshot));
             rc = is("archive-folder")
                      ? cc_archive_folder(p, target, v[1], n == 3 ? v[2] : NULL, err)
                      : cc_manage_archive(p, target, n - 1, v + 1, err);
@@ -785,6 +821,11 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
             struct cc_target scope = {target, file, identity, target_fd, is("execute")};
             if (scope.execute)
                 pin_sources(p);
+            if (!scope.execute && cc_active_job->review_reply) {
+                struct cc_review_reply *r = cc_active_job->review_reply;
+                r->kind = CC_REVIEW_PREFLIGHT;
+                memcpy(r->snapshot, p->snapshot, sizeof(r->snapshot));
+            }
             rc = cc_plan_run(p, &scope, err);
             if (scope.execute)
                 unpin_sources(p);
@@ -808,6 +849,15 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         struct cc_replacement proposal;
         if (cc_plan_replace(p, v[0], n == 2 ? v[1] : NULL, NULL, &proposal, err)) {
             return -1;
+        }
+        struct cc_review_reply *reply = cc_active_job->review_reply;
+        if (reply) {
+            reply->kind = CC_REVIEW_REPLACEMENT;
+            memcpy(reply->snapshot, p->snapshot, sizeof(reply->snapshot));
+            reply->replacement = proposal;
+            if (proposal.duplicate && !(reply->replacement.duplicate = strdup(proposal.duplicate)))
+                return cc_fail(err, "Cannot retain duplicate output name");
+            return 0;
         }
         fprintf(cc_output(),
                 "replacement\t%s\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64
@@ -1070,24 +1120,56 @@ int cc_run(struct cc_job *job, int argc, char **argv, struct cc_error *err)
         *job->folder_check = (struct cc_folder_check){0};
     }
     cc_plan_check_clear(job->plan_check);
+    cc_status_clear(job->status);
+    cc_maintenance_clear(job->maintenance);
     cc_listing_clear(job->listing);
     cc_statistics_clear(job->statistics);
     cc_inspection_clear(job->inspection);
     cc_decision_reply_clear(job->decisions);
     cc_pending_clear(job->pending_list);
     cc_source_order_clear(job->source_order);
+    cc_queue_clear(job->queue);
     cc_folder_page_clear(job->folders);
     cc_origin_page_clear(job->origins);
+    cc_review_reply_clear(job->review_reply);
     cc_removal_clear(job->removal);
     cc_exclusion_clear(job->exclusion);
     cc_active_job = job;
     cc_stop_token = job->cancel;
     int rc = dispatch(argc, argv, err);
+    if (job->maintenance) {
+        enum cc_maintenance_kind kind = job->maintenance->kind;
+        /* Discrepancies and blocked restores still have complete review
+         * evidence. Never expose a partial page or cancelled review. */
+        bool report = kind == CC_MAINT_RESTORE ||
+                      (rc == 2 && (kind == CC_MAINT_NAMES || kind == CC_MAINT_INSPECT ||
+                                   kind == CC_MAINT_SAVED));
+        if (cc_cancelled && !cc_maintenance_published(kind)) {
+            if (kind == CC_MAINT_COMPARE) {
+                cc_usage_index_free(job->usage_index);
+                job->usage_index = NULL;
+            }
+            cc_maintenance_clear(job->maintenance);
+            rc = cc_fail(err, "Archive review cancelled");
+        } else if (rc && !report)
+            cc_maintenance_clear(job->maintenance);
+    }
+    if (job->status && job->status->layout && cc_cancelled)
+        rc = cc_fail(err, "Reading workspace cancelled");
+    if (job->status && job->status->notes && cc_cancelled)
+        rc = cc_fail(err, "Reading project notes cancelled");
+    if (job->review_reply && cc_cancelled)
+        rc = cc_fail(err, "Review cancelled");
+    if (job->queue && cc_cancelled)
+        rc = cc_fail(err, "Queue inspection cancelled");
+    if (rc)
+        cc_queue_clear(job->queue);
     if (job->plan_check && cc_cancelled) {
         cc_plan_check_clear(job->plan_check);
         rc = cc_fail(err, "Plan check cancelled");
     }
     if (rc) {
+        cc_status_clear(job->status);
         cc_listing_clear(job->listing);
         cc_statistics_clear(job->statistics);
         cc_inspection_clear(job->inspection);
@@ -1096,6 +1178,10 @@ int cc_run(struct cc_job *job, int argc, char **argv, struct cc_error *err)
         cc_source_order_clear(job->source_order);
         cc_folder_page_clear(job->folders);
         cc_origin_page_clear(job->origins);
+        if (job->review_reply &&
+            (cc_cancelled || (job->review_reply->kind != CC_REVIEW_CONFLICTS &&
+              !(job->review_reply->kind == CC_REVIEW_PREFLIGHT && job->review_reply->preflight.conflicts))))
+            cc_review_reply_clear(job->review_reply);
         cc_removal_clear(job->removal);
         cc_exclusion_clear(job->exclusion);
     }

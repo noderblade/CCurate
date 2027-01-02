@@ -17,6 +17,9 @@ struct cc_usage_index {
     char id[37];
     char *prefix;
     size_t prefix_size;
+    struct cc_usage_page page;
+    struct cc_usage_entry *nodes;
+    size_t allocated;
 };
 
 struct cc_usage_index *cc_usage_index_new(struct cc_error *err)
@@ -34,7 +37,48 @@ void cc_usage_index_free(struct cc_usage_index *index)
     cc_scratch_clear(&index->offsets);
     cc_scratch_clear(&index->records);
     free(index->prefix);
+    for (size_t i = 0; i < index->page.length; ++i) {
+        const struct cc_usage_entry *node = index->nodes + i;
+        free((char *)node->id);
+        free((char *)node->path);
+        free((char *)node->original_id);
+        free((char *)node->original_path);
+    }
+    free(index->nodes);
     free(index);
+}
+
+struct cc_usage_page *cc_usage_begin(struct cc_usage_index *index, enum cc_usage_kind kind)
+{
+    index->page.kind = kind;
+    return &index->page;
+}
+
+const struct cc_usage_page *cc_usage_page(const struct cc_usage_index *index)
+{
+    return index && index->page.kind ? &index->page : NULL;
+}
+
+int cc_usage_chart_node(struct cc_usage_index *index, const struct cc_usage_entry *row,
+                        struct cc_error *err)
+{
+    if (index->page.length == index->allocated) {
+        size_t capacity = index->allocated ? index->allocated * 2 : 32;
+        struct cc_usage_entry *nodes = realloc(index->nodes, capacity * sizeof(*nodes));
+        if (!nodes)
+            return cc_fail(err, "Cannot retain Disk Usage hierarchy");
+        index->allocated = capacity;
+        index->page.nodes = index->nodes = nodes;
+    }
+    struct cc_usage_entry *copy = index->nodes + index->page.length++;
+    *copy = *row;
+    copy->id = strdup(row->id);
+    copy->path = strdup(row->path);
+    copy->original_id = strdup(row->original_id);
+    copy->original_path = strdup(row->original_path);
+    if (!copy->id || !copy->path || !copy->original_id || !copy->original_path)
+        return cc_fail(err, "Cannot retain Disk Usage path");
+    return 0;
 }
 
 size_t cc_usage_index_count(const struct cc_usage_index *index)
@@ -105,10 +149,27 @@ int cc_usage_index_match(struct cc_usage_index *index, const char *uuid, const c
     return append(index, MATCH_ROW, uuid, path, &bytes, 1, "", "", err);
 }
 
-int cc_usage_index_diff(struct cc_usage_index *index, const char *category, const char *uuid,
+const char *cc_archive_category_key(enum cc_archive_category category)
+{
+    static const char *const labels[CC_DIFF_CATEGORIES] = {
+        "covered", "new-content", "archive-only", "new-name", "metadata", "new-marker",
+        "archive-marker", "unknown", "pending", "unconfirmed", "live-ok", "live-access",
+        "live-bytes", "live-metadata", "live-unstable"
+    };
+    return (unsigned)category < CC_DIFF_CATEGORIES ? labels[category] : "invalid";
+}
+
+int cc_usage_index_diff(struct cc_usage_index *index, enum cc_archive_category category,
+                        const char *uuid,
                         const char *source, const char *dest, uint64_t bytes, struct cc_error *err)
 {
-    return append(index, DIFF_ROW, uuid, source ? source : "", &bytes, 1, category,
+    /* The optional pair in the scratch record is a nonzero category
+     * byte followed by the raw destination, not a second source ID. */
+    _Static_assert(CC_DIFF_CATEGORIES < 128, "Category must fit in one byte");
+    if ((unsigned)category >= CC_DIFF_CATEGORIES)
+        return cc_fail(err, "Invalid archive difference category");
+    char tag[] = {(char)(category + 1), 0};
+    return append(index, DIFF_ROW, uuid, source ? source : "", &bytes, 1, tag,
                   dest ? dest : "", err);
 }
 
@@ -229,6 +290,72 @@ static char *encode(char *out, const char *s)
     return out;
 }
 
+bool cc_usage_entry(const struct cc_usage_index *index, size_t position,
+                    struct cc_usage_entry *row)
+{
+    *row = (struct cc_usage_entry){0};
+    if (!cc_usage_page(index) || position >= index->count)
+        return false;
+    const size_t *offsets = index->offsets.data;
+    const char *record = (const char *)index->records.data + offsets[position];
+    enum kind kind = *record & KIND_MASK;
+    struct key key = get_key(index, record);
+    row->id = key.id;
+    row->path = key.name;
+    row->prefix = row->original_id = row->original_path = "";
+    uint64_t v[6] = {0};
+    if (kind == MATCH_ROW) {
+        memcpy(&row->bytes, key.values, sizeof(row->bytes));
+        row->files = 1;
+    } else if (kind == BUCKET_ROW || kind == EXTENDED_ROW) {
+        memcpy(v, key.values, (kind == EXTENDED_ROW ? 5 : 3) * sizeof(*v));
+        row->bytes = v[0];
+        row->files = v[1];
+        row->distinct = v[2];
+        row->unverified = v[3];
+        row->growth = v[4];
+    } else if (kind == FILE_ROW || kind == DIRECTORY_ROW || kind == UNKNOWN_ROW) {
+        row->level = 1;
+        row->directory = kind == DIRECTORY_ROW;
+        size_t width = (row->directory ? 6 : 2) * sizeof(*v);
+        memcpy(v, key.values, width);
+        row->bytes = v[1];
+        row->files = row->directory ? v[2] : 1;
+        row->distinct = row->directory ? v[3] : kind == FILE_ROW ? v[1] : 0;
+        row->unverified = row->directory ? v[4] : kind == UNKNOWN_ROW ? v[1] : 0;
+        row->children = v[5];
+        row->prefix = index->prefix ? index->prefix : "";
+        if (*record & ORIGINAL) {
+            row->original_id = key.values + width;
+            row->original_path = row->original_id + strlen(row->original_id) + 1;
+        }
+    } else
+        return false;
+    return true;
+}
+
+bool cc_archive_difference(const struct cc_usage_index *index, size_t position,
+                           struct cc_archive_difference *difference)
+{
+    *difference = (struct cc_archive_difference){0};
+    if (!index || position >= index->count)
+        return false;
+    const size_t *offsets = index->offsets.data;
+    const char *record = (const char *)index->records.data + offsets[position];
+    if ((*record & KIND_MASK) != DIFF_ROW || !(*record & ORIGINAL))
+        return false;
+    struct key key = get_key(index, record);
+    const char *tag = key.values + sizeof(uint64_t);
+    if (*tag < 1 || *tag > CC_DIFF_CATEGORIES || tag[1])
+        return false;
+    difference->category = *tag - 1;
+    difference->uuid = key.id;
+    difference->path = key.name;
+    difference->destination = tag + 2;
+    memcpy(&difference->bytes, key.values, sizeof(difference->bytes));
+    return true;
+}
+
 char *cc_usage_index_row(const struct cc_usage_index *index, size_t position)
 {
     if (!index || position >= index->count)
@@ -253,7 +380,7 @@ char *cc_usage_index_row(const struct cc_usage_index *index, size_t position)
         return NULL;
     char *p = result;
     if (kind == DIFF_ROW) {
-        p += sprintf(p, "diff\t%s\t%s\t", origin, key.id);
+        p += sprintf(p, "diff\t%s\t%s\t", cc_archive_category_key(*origin - 1), key.id);
         p = encode(p, key.name);
         *p++ = '\t';
         p = encode(p, path);

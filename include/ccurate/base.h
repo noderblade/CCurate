@@ -115,9 +115,15 @@ struct cc_overlap_row {
     char uuid[37];
     uint64_t groups, bytes, unresolved;
 };
+struct cc_multiplicity {
+    uint64_t copies, groups, bytes;
+};
 struct cc_overview {
     struct cc_overlap_row *sources;
     size_t count, requested;
+    /* Nonempty buckets in ascending order, owned by sources. */
+    const struct cc_multiplicity *by_source, *by_path;
+    size_t source_bins, path_bins;
     uint64_t groups, bytes, outside, single, unresolved, pending;
 };
 /* Owned by one results or directory worker at a time. No catalog handles. */
@@ -248,18 +254,22 @@ struct cc_job {
     const struct cc_directory_cache *checked_directory;
     struct cc_compare_cache *comparisons;
     bool matrix_counts; /* Include exact two-source counts in every positive link. */
+    bool native_usage; /* indexed GTK measurement, no formatted CLI rows */
     bool index_usage; /* index siblings, buckets, members or archive differences */
     struct cc_usage_index *usage_index; /* initialize to NULL, caller frees after use */
     struct cc_overview *overview; /* Explorer and capacity, without CLI rows */
     struct cc_folder_page *folders; /* optional folder ranking or difference page */
     struct cc_origin_page *origins; /* optional alias ranking or plan review */
+    struct cc_review_reply *review_reply; /* report, manual scope or placement preview */
     struct cc_statistics_page *statistics; /* optional metric, location or evidence page */
     struct cc_pending_list *pending_list; /* optional catalog issues, ordered by row */
     struct cc_order_reply *source_order; /* optional source ranking and dependency page */
+    struct cc_queue_reply *queue; /* local checkpoints or a checked archive queue */
     struct cc_inspection *inspection; /* optional catalog detail, checked path or live bytes */
     struct cc_listing *listing; /* optional directory, ordered or virtual output rows */
     struct cc_decision_reply *decisions; /* optional item, labels or bounded members */
     struct cc_plan_check *plan_check; /* optional catalog validation or archive reconciliation */
+    struct cc_maintenance_reply *maintenance; /* optional archive review, mappings or inspection */
     struct cc_coverage_page *coverage; /* optional output for scoped coverage */
     struct cc_status *status; /* optional caller-owned status response */
     struct cc_folder_check *folder_check; /* optional direct child counts, valid on success */

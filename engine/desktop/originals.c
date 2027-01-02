@@ -5,8 +5,6 @@
 
 static const char *const rules[] = {"metadata", "name", "path"};
 
-enum { priority_count = 4 };
-
 static const char *priority(struct desk *d, guint index)
 {
     if (index < G_N_ELEMENTS(rules)) {
@@ -25,7 +23,7 @@ static void choose_rule(GtkWidget *button, gpointer data)
     struct page *p = data;
     GtkDropDown **lists = g_object_get_data(G_OBJECT(button), "lists");
     g_autoptr(GString) rule = g_string_new("");
-    for (guint i = 0; i < priority_count; i++) {
+    for (guint i = 0; i < CC_ORIGIN_RULES; i++) {
         guint index = gtk_drop_down_get_selected(lists[i]);
         const char *name = index ? priority(p->desk, index - 1) : NULL;
         if (!name) {
@@ -360,17 +358,24 @@ void originals_page(struct page *p)
     gtk_menu_button_set_label(GTK_MENU_BUTTON(menu), "Priorities");
     GtkWidget *popover = gtk_popover_new();
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);
+    g_object_set_data(G_OBJECT(p->header), "priority-menu", menu);
     GtkWidget *box = column(NULL, 6);
     cc_menu_content(popover, box);
     caption(box, "small", "FIRST PRIORITY TO LAST");
     const char *rule = p->selection && *p->selection ? p->selection : "metadata";
     g_auto(GStrv) parts = g_strsplit(rule, ",", -1);
     guint n = g_strv_length(parts);
-    GtkDropDown **lists = g_new0(GtkDropDown *, priority_count);
+    GtkDropDown **lists = g_new0(GtkDropDown *, CC_ORIGIN_RULES);
     g_autoptr(GString) summary = g_string_new("");
-    for (guint i = 0; i < priority_count; i++) {
-        GtkWidget *list =
-            put(box, gtk_drop_down_new(G_LIST_MODEL(g_object_ref(names)), NULL), NULL);
+    for (guint i = 0; i < CC_ORIGIN_RULES; i++) {
+        GtkWidget *line = row(box, 8);
+        caption(line, "mono", "%u", i + 1);
+        GtkWidget *list = stretch(put(line, gtk_drop_down_new(G_LIST_MODEL(g_object_ref(names)),
+                                                             NULL), NULL));
+        g_autofree char *title = g_strdup_printf("Priority %u", i + 1);
+        gtk_accessible_update_property(GTK_ACCESSIBLE(list), GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                       title, -1);
+        gtk_drop_down_set_enable_search(GTK_DROP_DOWN(list), TRUE);
         lists[i] = GTK_DROP_DOWN(list);
         for (guint j = 0; i < n && j < G_N_ELEMENTS(rules) + d->sources->len; j++) {
             if (!strcmp(priority(d, j), parts[i])) {

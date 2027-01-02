@@ -1,5 +1,6 @@
 #include "ccurate/project.h"
 #include "internal.h"
+#include "maintenance_internal.h"
 #include "move_note.h"
 
 #include <stdio.h>
@@ -308,8 +309,18 @@ static int finish_move(struct cc_book *book, const struct cc_project *project,
         !cc_unchanged(&before, &after))
         goto ambiguous;
     if (!expected) {
-        fprintf(cc_output(), "review\t%s\t%zu\t%s\n", review.token, count, book->uuid);
-        cc_relocation_paths(phase, note.from, note.to);
+        cc_management_result(book->uuid, review.token, count);
+        struct cc_maintenance_reply *reply = cc_maintenance();
+        if (reply) {
+            reply->step = publish ? CC_MOVE_MAPPING : moved ? CC_MOVE_CLEANUP : CC_MOVE_CANCEL;
+            reply->from = strdup(note.from);
+            reply->to = strdup(note.to);
+            if (!reply->from || !reply->to) {
+                cc_fail(err, "Cannot retain interrupted move details");
+                goto done;
+            }
+        } else
+            cc_relocation_paths(phase, note.from, note.to);
         rc = links ? cc_affected_links(book, path, err) : 0;
         goto done;
     }
@@ -319,7 +330,7 @@ static int finish_move(struct cc_book *book, const struct cc_project *project,
         goto done;
     if (cc_sync(book->control) || cc_move_finish(book, fd, &note, marked != 0, err))
         goto done;
-    fprintf(cc_output(), "completed\t%zu\n", count);
+    cc_management_result(book->uuid, NULL, count);
     rc = 0;
     goto done;
 ambiguous:
@@ -601,15 +612,17 @@ int cc_manage_archive(struct cc_project *p, const char *target, int n, char **ar
     if (!rc && (move || remove_file || check_transfer || check_recovery)) {
         rc = cc_book_check(&book, err);
         if (!rc) {
-            fprintf(cc_output(), "review\t%s\t%zu\t%s\n", review.token, matches, book.uuid);
+            cc_management_result(book.uuid, review.token, matches);
             if (links) {
-                if (check_recovery)
+                if (check_recovery && cc_maintenance())
+                    cc_maintenance()->untracked = detached;
+                else if (check_recovery)
                     fprintf(cc_output(), "recovery\t%s\n", detached ? "untracked" : "recorded");
                 rc = cc_affected_links(&book, detached ? NULL : move ? to : from, err);
             }
         }
     } else if (!rc) {
-        fprintf(cc_output(), "completed\t%zu\n", matches);
+        cc_management_result(book.uuid, NULL, matches);
     }
     cc_book_close(&book);
     return rc;

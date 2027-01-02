@@ -730,7 +730,7 @@ static void tree_ready(struct desk *d, struct page *p, char **lines, const char 
     (void)d;
     clear_box(p->content);
     breadcrumbs(p);
-    if (error || !lines || !*lines) {
+    if (error || !g_object_get_data(G_OBJECT(p->content), "usage-index")) {
         caption(p->content, "gold", "Incomplete    /    %s", error ? error : "No results");
         return;
     }

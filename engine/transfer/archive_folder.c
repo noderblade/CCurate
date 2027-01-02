@@ -1,5 +1,6 @@
 #include "ccurate/project.h"
 #include "internal.h"
+#include "maintenance_internal.h"
 #include "move_note.h"
 #include <sys/statvfs.h>
 
@@ -118,7 +119,7 @@ int cc_archive_folder(const struct cc_project *p, const char *target, char *path
         rc = -1;
     }
     if (!rc && !token) {
-        fprintf(cc_output(), "review\t%s\t1\t%s\n", reviewed, book.uuid);
+        cc_management_result(book.uuid, reviewed, 1);
     } else if (!rc) {
         if (cc_cancelled || strcmp(reviewed, token)) {
             rc = cc_fail(err, "Review expired. Check the selected archive folder again");
@@ -126,7 +127,7 @@ int cc_archive_folder(const struct cc_project *p, const char *target, char *path
                    cc_write_folder(&book, id, parent.fd, err)) {
             rc = -1;
         } else {
-            fprintf(cc_output(), "completed\t1\n");
+            cc_management_result(book.uuid, NULL, 1);
         }
     }
     if (parent.fd >= 0) {

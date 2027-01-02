@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "maintenance_internal.h"
 
 #ifndef _WIN32
 
@@ -217,6 +218,9 @@ int cc_managed_tree(struct cc_book *book, int fd, const char *path, struct cc_er
 int cc_affected_links(struct cc_book *book, const char *prefix, struct cc_error *err)
 {
     FILE *private = cc_active_job ? cc_active_job->links : NULL;
+    struct cc_maintenance_reply *reply = cc_maintenance();
+    if (reply && !private)
+        return cc_fail(err, "Archive mapping review needs a private stream");
     FILE *out = private ? private : cc_output();
     size_t n = prefix ? strlen(prefix) : 0;
     uint64_t count = 0;
@@ -229,6 +233,12 @@ int cc_affected_links(struct cc_book *book, const char *prefix, struct cc_error 
             if (cc_cancelled || ferror(out) || count == UINT64_MAX)
                 return cc_fail(err, "Incomplete archive mapping review");
             ++count;
+            if (reply) {
+                if (!cc_archive_detail_write(out, CC_DETAIL_MAPPING, p->origins[j].entry.path,
+                                             p->dest, p->origins[j].uuid, 0, NULL, NULL, NULL, NULL))
+                    return cc_fail(err, "Incomplete archive mapping review");
+                continue;
+            }
             fprintf(out, "link\t%s\t", p->origins[j].uuid);
             field(out, p->origins[j].entry.path);
             fputc('\t', out);
@@ -238,19 +248,31 @@ int cc_affected_links(struct cc_book *book, const char *prefix, struct cc_error 
     }
     if (cc_cancelled || ferror(out) || fflush(out) || cc_book_check(book, err))
         return cc_fail(err, "Incomplete archive mapping review");
-    if (private)
+    if (reply) {
+        reply->links = count;
+        reply->has_links = true;
+    } else if (private)
         fprintf(cc_output(), "links\t%" PRIu64 "\n", count);
     return 0;
 }
 
-static void finding(FILE *out, const char *kind, const char *path, const char *original,
+static bool finding(FILE *out, const char *kind, const char *path, const char *original,
                     uint64_t bytes)
 {
+    struct cc_maintenance_reply *reply = cc_maintenance();
+    if (reply) {
+        if (!cc_archive_detail_write(out, CC_DETAIL_FINDING, path, original, kind, bytes,
+                                     NULL, NULL, NULL, NULL))
+            return false;
+        ++reply->inspection.count;
+        return true;
+    }
     fprintf(out, "finding\t%s\t", kind);
     field(out, path);
     fputc('\t', out);
     field(out, original);
     fprintf(out, "\t%" PRIu64 "\n", bytes);
+    return !ferror(out);
 }
 
 static int report(struct inventory *inv, const struct cc_book *book, uint64_t offset,
@@ -282,8 +304,23 @@ static int report(struct inventory *inv, const struct cc_book *book, uint64_t of
         return cc_fail(err, "Archive inspection interrupted or destination changed");
     size_t changed = counts[content] + counts[metadata] + counts[type];
     FILE *out = cc_output();
-    fprintf(out, "inventory\t%s\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\n", book->uuid, counts[verified],
-            counts[missing], changed, inv->extras, candidates, ambiguous, counts[pending]);
+    struct cc_maintenance_reply *reply = cc_maintenance();
+    if (reply) {
+        if (!cc_active_job->output)
+            return cc_fail(err, "Archive inspection needs a private stream");
+        reply->kind = CC_MAINT_INSPECT;
+        memcpy(reply->uuid, book->uuid, sizeof(reply->uuid));
+        reply->inspection.verified = counts[verified];
+        reply->inspection.missing = counts[missing];
+        reply->inspection.changed = changed;
+        reply->inspection.extras = inv->extras;
+        reply->inspection.candidates = candidates;
+        reply->inspection.ambiguous = ambiguous;
+        reply->inspection.pending = counts[pending];
+    } else
+        fprintf(out, "inventory\t%s\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\n", book->uuid,
+                counts[verified], counts[missing], changed, inv->extras, candidates, ambiguous,
+                counts[pending]);
     for (size_t i = 0; i < inv->count && limit; i++) {
         const struct known *row = inv->rows + i;
         if (row->result == verified)
@@ -293,12 +330,16 @@ static int report(struct inventory *inv, const struct cc_book *book, uint64_t of
             continue;
         }
         const struct cc_entry *e = entry(row);
-        finding(out, labels[row->result], name(row), "", e->kind == CC_FILE ? e->key.size : 0);
+        if (cc_cancelled || !finding(out, labels[row->result], name(row), "",
+                                     e->kind == CC_FILE ? e->key.size : 0))
+            return cc_fail(err, "Cannot complete archive inventory report");
         limit--;
     }
     for (size_t i = offset; i < inv->extras && limit; i++, limit--) {
         const struct extra *item = inv->extra + i;
-        finding(out, item->kind, item->path, item->match ? name(item->match) : "", item->bytes);
+        if (cc_cancelled || !finding(out, item->kind, item->path,
+                                     item->match ? name(item->match) : "", item->bytes))
+            return cc_fail(err, "Cannot complete archive inventory report");
     }
     if (fflush(out) || ferror(out) || cc_cancelled)
         return cc_fail(err, "Cannot complete archive inventory report");

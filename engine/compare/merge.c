@@ -1,3 +1,4 @@
+#include "ccurate/review_reply.h"
 #include "ccurate/project.h"
 #include "members.h"
 #include "sets.h"
@@ -372,7 +373,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
     struct cc_overview *overview =
         cc_active_job && (capacity || (filter && filter->explorer)) ? cc_active_job->overview : NULL;
     /* Only small scopes are retained for reuse by a later matrix request.
-     * Wide overviews need one counter per source, never a full triangle. */
+     * Keep the two copy histograms in wide views without building a triangle. */
     bool compact = overview && (!cache || count > 128);
     size_t stride = compact ? 1 : count + 1;
     bool reused = false;
@@ -586,7 +587,7 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
             add(sets + mask, key.size);
         }
         add(buckets + k, key.size);
-        if (!compact && record(&paths, &length, &cap, occurrences, key.size))
+        if (record(&paths, &length, &cap, occurrences, key.size))
             goto oom;
         struct cc_entry e = {.key = key, .verified = true, .kind = CC_FILE};
         if (!cc_covered(p, &e, 0)) {
@@ -648,7 +649,12 @@ static int merge(struct cc_project *p, int n, char **ids, uint64_t offset, uint6
     }
 emit:
     if (overview) {
-        struct cc_overlap_row *rows = calloc(count + 1, sizeof(*rows));
+        /* One allocation retains the public lifetime of the overlap reply.
+         * count is bounded by the 4096-source comparison limit. */
+        const size_t fixed = count * (sizeof(struct cc_overlap_row) + sizeof(struct cc_multiplicity));
+        if (length > (SIZE_MAX - fixed) / sizeof(struct cc_multiplicity))
+            goto oom;
+        struct cc_overlap_row *rows = calloc(1, fixed + length * sizeof(struct cc_multiplicity));
         if (!rows)
             goto oom;
         for (size_t i = 0; i < count; ++i) {
@@ -658,12 +664,84 @@ emit:
             rows[i].bytes = shared.bytes;
             rows[i].unresolved = c[i].s->info->unverified ? c[i].remaining : 0;
         }
+        struct cc_multiplicity *bins = (void *)(rows + count);
+        size_t used = 0;
+        for (size_t i = 1; i <= count; ++i)
+            if (buckets[i].groups)
+                bins[used++] = (struct cc_multiplicity){i, buckets[i].groups, buckets[i].bytes};
+        for (size_t i = 0; i < length; ++i)
+            bins[used + i] = (struct cc_multiplicity){paths[i].value, paths[i].sum.groups,
+                                                    paths[i].sum.bytes};
         *overview = (struct cc_overview){.sources = rows, .count = count,
+                                        .by_source = bins, .source_bins = used,
+                                        .by_path = bins + used, .path_bins = length,
                                         .requested = filter ? p->count : count,
                                         .groups = all.groups, .bytes = all.bytes,
                                         .outside = outside.bytes,
                                         .single = filter && count < p->count ? 0 : only.bytes,
                                         .unresolved = unresolved, .pending = pending};
+        rc = 0;
+        goto done;
+    }
+    if (filter && filter->side && limit && cc_active_job && cc_active_job->review_reply) {
+        /* No per-pair strings, decimal masks or duplicates of zero edges.
+         * Use checked source positions throughout one frozen comparison. */
+        struct cc_review_reply *reply = cc_active_job->review_reply;
+        reply->kind = CC_REVIEW_MATRIX;
+        memcpy(reply->snapshot, p->snapshot, sizeof(reply->snapshot));
+        struct cc_matrix_page *page = &reply->matrix;
+        *page = (struct cc_matrix_page){.count = count, .groups = all.groups, .bytes = all.bytes,
+                                        .single_groups = only.groups, .single_bytes = only.bytes,
+                                        .unverified = pending, .path_bins = length};
+        if (length > SIZE_MAX - count ||
+            !(page->bins = calloc(count + length, sizeof(*page->bins))) ||
+            !(page->sets = calloc(limit, sizeof(*page->sets))))
+            goto oom;
+        for (size_t i = 0; i < count; ++i) {
+            struct total bin = buckets[i + 1];
+            page->bins[i] = (struct cc_multiplicity){i + 1, bin.groups, bin.bytes};
+        }
+        for (size_t i = 0; i < length; ++i)
+            page->bins[count + i] = (struct cc_multiplicity){paths[i].value, paths[i].sum.groups,
+                                                            paths[i].sum.bytes};
+        size_t capacity_links = 0;
+        for (size_t i = 0; i < count; ++i) {
+            if (cc_cancelled) {
+                cc_fail(err, "Comparison cancelled");
+                goto done;
+            }
+            if (!pairs[i * (count + 1)].groups)
+                continue;
+            for (size_t j = i + 1; j < count; ++j) {
+                struct total both = pairs[i * count + j], exact = pairs[j * count + i];
+                if (!both.groups)
+                    continue;
+                if (page->links == capacity_links) {
+                    capacity_links = capacity_links ? capacity_links * 2 : 32;
+                    void *next = realloc(page->edges, capacity_links * sizeof(*page->edges));
+                    if (!next)
+                        goto oom;
+                    page->edges = next;
+                }
+                page->edges[page->links++] = (struct cc_matrix_link){
+                    i, j, both.groups, both.bytes, exact.groups, both.bytes - exact.bytes};
+            }
+        }
+        if (sets) {
+            for (unsigned mask = 1; mask < (1u << count); ++mask) {
+                if (!sets[mask].groups)
+                    continue;
+                if (page->combinations++ < offset || page->length == limit)
+                    continue;
+                struct cc_matrix_set *set = page->sets + page->length++;
+                set->members[0] = mask & 255;
+                set->members[1] = mask >> 8;
+                set->groups = sets[mask].groups;
+                set->bytes = sets[mask].bytes;
+            }
+        } else if (wide && cc_sets_page(wide, offset, limit, err)) {
+            goto done;
+        }
         rc = 0;
         goto done;
     }

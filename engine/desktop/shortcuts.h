@@ -5,6 +5,13 @@
 struct desk;
 struct page;
 
+struct cc_shortcut_spec {
+    const char *id, *group, *name, *label;
+    guint key;
+    GdkModifierType mods;
+};
+const struct cc_shortcut_spec *cc_shortcut_defaults(gsize *length);
+
 /* An empty entry uses the built-in binding. VoidSymbol explicitly clears it. */
 struct cc_binding {
     guint key;

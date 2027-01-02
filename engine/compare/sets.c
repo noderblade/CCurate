@@ -3,6 +3,7 @@
  * per merge level bounds open files and avoids repeatedly rewriting a
  * large prefix for every additional batch. */
 #include "sets.h"
+#include "ccurate/review_reply.h"
 
 #include <inttypes.h>
 #include <stdlib.h>
@@ -258,6 +259,8 @@ static void print_bin(const struct bin *b)
 
 int cc_sets_page(struct cc_sets *s, uint64_t offset, uint64_t limit, struct cc_error *err)
 {
+    struct cc_review_reply *review = cc_active_job ? cc_active_job->review_reply : NULL;
+    struct cc_matrix_page *page = review && review->kind == CC_REVIEW_MATRIX ? &review->matrix : NULL;
     struct bin *row = NULL;
     if (s->sorted && offset < s->count) {
         if (fseeko(s->sorted, (off_t)(offset * s->step), SEEK_SET) || !(row = malloc(s->step)))
@@ -268,10 +271,22 @@ int cc_sets_page(struct cc_sets *s, uint64_t offset, uint64_t limit, struct cc_e
             free(row);
             return cc_fail(err, cc_cancelled ? "Comparison cancelled" : "Cannot read source sets");
         }
-        print_bin(row ? row : slot(s, (size_t)offset));
+        const struct bin *bin = row ? row : slot(s, (size_t)offset);
+        if (page) {
+            struct cc_matrix_set *set = page->sets + page->length++;
+            set->groups = bin->groups;
+            set->bytes = bin->bytes;
+            for (size_t i = 0; i < bin->width; ++i)
+                set->members[i] = bin->bits[bin->width - 1 - i];
+        } else {
+            print_bin(bin);
+        }
         ++offset;
     }
     free(row);
-    fprintf(cc_output(), "combinations\t%" PRIu64 "\n", s->count);
+    if (page)
+        page->combinations = s->count;
+    else
+        fprintf(cc_output(), "combinations\t%" PRIu64 "\n", s->count);
     return 0;
 }

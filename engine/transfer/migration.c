@@ -1,6 +1,7 @@
 #include "internal.h"
 
 #ifndef _WIN32
+#include "../project/queue.h"
 
 /* Join expected and recorded paths before walking the live archive. A live
  * entry is checked on the same descriptor bracketed by the walker's stability
@@ -274,7 +275,8 @@ struct source_totals {
 /* A source with thousands of identical aliases still counts just once
  * towards a given output. Different sources can supply overlapping bytes. */
 static int suppliers(struct source_totals *sources, const struct cc_placement *item,
-                     enum status_kind state, FILE *out, struct cc_error *err)
+                     enum status_kind state, FILE *out, struct cc_queue_row *entry,
+                     struct cc_error *err)
 {
     if (item->origins->entry.kind == CC_DIR || (state != pending_new && state != pending_intent))
         return 0;
@@ -289,7 +291,7 @@ static int suppliers(struct source_totals *sources, const struct cc_placement *i
         while (j < sources->count && strcmp(o->uuid, sources->items[j].uuid))
             j++;
         if (j == sources->count) {
-            if (out || j >= SIZE_MAX / sizeof(*sources->items))
+            if (out || entry || j >= SIZE_MAX / sizeof(*sources->items))
                 return cc_fail(err, "Invalid supplier count");
             struct supplier *items = realloc(sources->items, (j + 1) * sizeof(*items));
             if (!items)
@@ -301,7 +303,10 @@ static int suppliers(struct source_totals *sources, const struct cc_placement *i
         if (s->last == item)
             continue;
         s->last = item;
-        if (out) {
+        if (entry) {
+            if (cc_queue_eligible(entry, o->uuid, err))
+                return -1;
+        } else if (out) {
             fprintf(out, "%s%s", comma ? "," : "", o->uuid);
             comma = true;
         } else {
@@ -331,7 +336,7 @@ static int status_report(const struct migration *m, struct source_totals *source
             t.mismatch++;
             t.mismatch_bytes += payload(row->plan);
         } else if (state != recorded) {
-            if (suppliers(sources, row->plan, state, NULL, err))
+            if (suppliers(sources, row->plan, state, NULL, NULL, err))
                 return -1;
             t.pending++;
             t.pending_bytes += payload(row->plan);
@@ -340,16 +345,35 @@ static int status_report(const struct migration *m, struct source_totals *source
 
     /* Recorded here means a matching COMPLETE record. Only verify-migration
      * is permitted to report current payloads as verified. */
-    fprintf(out,
-            "job\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64
-            "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\n",
-            m->total.expected, m->total.expected_bytes, m->total.expected - t.pending - t.mismatch,
-            m->total.expected_bytes - t.pending_bytes - t.mismatch_bytes, t.pending,
-            t.pending_bytes, t.mismatch, t.mismatch_bytes, t.unexpected, t.unexpected_bytes);
+    struct cc_queue_reply *reply = cc_active_job ? cc_active_job->queue : NULL;
+    if (reply) {
+        if (cc_queue_begin(reply, t.pending + t.mismatch, offset, limit, sources->count, err))
+            return -1;
+        reply->states[0] = (struct cc_queue_total){m->total.expected, m->total.expected_bytes};
+        reply->states[1] = (struct cc_queue_total){
+            m->total.expected - t.pending - t.mismatch,
+            m->total.expected_bytes - t.pending_bytes - t.mismatch_bytes};
+        reply->states[2] = (struct cc_queue_total){t.pending, t.pending_bytes};
+        reply->states[3] = (struct cc_queue_total){t.mismatch, t.mismatch_bytes};
+        reply->states[4] = (struct cc_queue_total){t.unexpected, t.unexpected_bytes};
+        reply->has_states = true;
+    } else {
+        fprintf(out,
+                "job\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64
+                "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\n",
+                m->total.expected, m->total.expected_bytes, m->total.expected - t.pending - t.mismatch,
+                m->total.expected_bytes - t.pending_bytes - t.mismatch_bytes, t.pending,
+                t.pending_bytes, t.mismatch, t.mismatch_bytes, t.unexpected, t.unexpected_bytes);
+    }
     for (size_t i = 0; i < sources->count; i++) {
         struct supplier *s = sources->items + i;
         s->last = NULL;
-        fprintf(out, "supplier\t%s\t%" PRIu64 "\t%" PRIu64 "\n", s->uuid, s->count, s->bytes);
+        if (reply) {
+            memcpy(reply->suppliers[i].uuid, s->uuid, 37);
+            reply->suppliers[i].total = (struct cc_queue_total){s->count, s->bytes};
+        } else {
+            fprintf(out, "supplier\t%s\t%" PRIu64 "\t%" PRIu64 "\n", s->uuid, s->count, s->bytes);
+        }
     }
     static const char *const names[] = {"recorded", "new", "intent", "ready", "conflict", "extra"};
     for (size_t i = 0; i < m->count && limit; i++) {
@@ -363,6 +387,21 @@ static int status_report(const struct migration *m, struct source_totals *source
             offset--;
             continue;
         }
+        if (reply) {
+            struct cc_queue_row *entry = &reply->rows[reply->length++];
+            entry->dest = strdup(row->plan->dest);
+            if (!entry->dest)
+                return cc_fail(err, "Cannot retain queue path");
+            entry->bytes = payload(row->plan);
+            entry->reason = state == pending_new ? "Pending"
+                            : state == pending_intent ? "Started, awaiting verification"
+                            : state == pending_ready ? "Staged, verify publication"
+                                                     : "Approval conflict";
+            if (suppliers(sources, row->plan, state, NULL, entry, err))
+                return -1;
+            --limit;
+            continue;
+        }
         fputs("pending\t", out);
         const unsigned char *p = (const unsigned char *)row->plan->dest;
         for (; *p; p++) {
@@ -372,12 +411,12 @@ static int status_report(const struct migration *m, struct source_totals *source
                 fputc(*p, out);
         }
         fprintf(out, "\t%" PRIu64 "\t%s\t", payload(row->plan), names[state]);
-        if (suppliers(sources, row->plan, state, out, err))
+        if (suppliers(sources, row->plan, state, out, NULL, err))
             return -1;
         fputc('\n', out);
         limit--;
     }
-    return fflush(out) || ferror(out) ? cc_fail(err, "Cannot write job status") : 0;
+    return !reply && (fflush(out) || ferror(out)) ? cc_fail(err, "Cannot write job status") : 0;
 }
 
 int cc_migration_status(const char *target, const struct cc_placement *items, size_t n,
@@ -396,6 +435,13 @@ int cc_migration_status(const char *target, const struct cc_placement *items, si
         rc = status_report(&m, &sources, offset, limit, out, err);
     if (!rc)
         rc = cc_book_check(&book, err);
+    if (!rc && cc_active_job && cc_active_job->queue) {
+        struct cc_queue_reply *reply = cc_active_job->queue;
+        reply->connected = true;
+        memcpy(reply->archive, book.uuid, 37);
+        memcpy(reply->publication, book.digest, 32);
+        reply->generation = book.sequence;
+    }
     free(sources.items);
     free(m.rows);
     cc_book_close(&book);

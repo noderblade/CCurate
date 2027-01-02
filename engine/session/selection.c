@@ -8,6 +8,7 @@
 #include "../transfer/unsecured.h"
 #include "internal.h"
 #include "search.h"
+#include "ccurate/review_reply.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -25,10 +26,13 @@ int cc_selected_search(struct cc_project *p, struct cc_search *query, int n, cha
     return cc_complete_exceptions(&list, rc, err);
 }
 
+enum { MARK_LIMIT = 512 };
+
 struct selected {
     struct cc_exceptions exceptions;
     struct cc_project *p;
     struct cc_batch *batch;
+    struct cc_review_reply *reply;
     cc_match_fn visit;
     void *ctx;
     struct cc_result_source source;
@@ -42,12 +46,27 @@ static int remember(struct selected *s, size_t id, uint64_t row, const char *pat
     struct cc_batch *batch = s->batch;
     if (!batch) {
         size_t bytes = strlen(path);
-        if (s->marks == 512 || bytes > 4 * 1024 * 1024 - s->bytes) {
+        if (s->marks == MARK_LIMIT || bytes > 4 * 1024 * 1024 - s->bytes) {
             s->whole = true;
             return -1;
         }
         ++s->marks;
         s->bytes += bytes;
+        if (s->reply) {
+            struct cc_review_reply *reply = s->reply;
+            if (!reply->marks.items) {
+                reply->marks.items = calloc(MARK_LIMIT, sizeof(*reply->marks.items));
+                if (!reply->marks.items)
+                    return cc_fail(err, "Cannot allocate selected rows");
+            }
+            struct cc_review_mark *item = reply->marks.items + reply->marks.count;
+            item->path = strdup(path);
+            if (!item->path)
+                return cc_fail(err, "Cannot retain selected path");
+            memcpy(item->uuid, s->p->sources[id].uuid, sizeof(item->uuid));
+            ++reply->marks.count;
+            return 0;
+        }
         fprintf(cc_output(), "mark\t%s\t", s->p->sources[id].uuid);
         escaped(path);
         fputc('\n', cc_output());
@@ -212,9 +231,24 @@ int cc_visit_selected(struct cc_project *p, int n, char **args, cc_match_fn visi
 int cc_result_selection(struct cc_project *p, int n, char **args, struct cc_batch *batch,
                         struct cc_error *err)
 {
-    struct selected s = {.p = p, .batch = batch};
+    /* A scope either resolves in full or remains a compact whole scope.
+     * Keep partial paths private until the snapshot and exclusions pass. */
+    struct cc_review_reply *reply = !batch && cc_active_job ? cc_active_job->review_reply : NULL;
+    struct cc_review_reply pending = {.kind = CC_REVIEW_MARKS};
+    struct selected s = {.p = p, .batch = batch, .reply = reply ? &pending : NULL};
     int rc = evaluate(&s, n, args, err);
     rc = cc_complete_exceptions(&s.exceptions, rc, err);
+    if (reply) {
+        if (rc || s.whole)
+            cc_review_reply_clear(&pending);
+        if (rc && !s.whole)
+            return rc;
+        pending.kind = CC_REVIEW_MARKS;
+        pending.marks.whole = s.whole;
+        memcpy(pending.snapshot, p->snapshot, sizeof(pending.snapshot));
+        *reply = pending;
+        return 0;
+    }
     if (s.whole) {
         fputs("whole\n", cc_output());
         return 0;

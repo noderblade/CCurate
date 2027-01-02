@@ -214,8 +214,8 @@ The [Appearance tab](Workspace.md#appearance) previews changes across the worksp
 | ACT-60 | Color scheme | `Ctrl+Alt+T` | Appearance → Colors and layout → Theme. Preview fourteen palettes with a default or custom accent. Set the divider width, border contrast, alternating rows and spacing separately. |
 | ACT-61 | Monospace font | `Ctrl+Alt+F` | Appearance → Text and fonts. Search installed monospace families and styles, preview the selected face and keep system and bundled fallbacks. |
 | ACT-62 | Set column width | `Ctrl+Alt+C` | File list → Columns → Width. Resize by dragging, adjust one width inline or choose Auto. Keep the affected column visible. |
-| ACT-63 | Fit columns to visible rows | `Ctrl+Alt+W` | File list → Columns → Fit visible rows. Fit headers and visible values only, including sort indicators. |
-| ACT-64 | Reset column widths | `F9` → `resetcolumns` | File list → Columns → Reset widths. Restore responsive defaults for this pane only. |
+| ACT-63 | Fit columns to loaded rows | `Ctrl+Alt+W` | File list → Columns → Fit loaded rows. Fit headers, sort indicators and loaded values, including the small buffer of adjacent rows. |
+| ACT-64 | Reset column widths | `Ctrl+Alt+X` or `F9` → `resetcolumns` | File list → Columns → Reset widths. Restore defaults for this tab and preserve edits to the filter, query and destination. |
 
 ## Help and actions
 

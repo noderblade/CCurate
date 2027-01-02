@@ -1,7 +1,9 @@
 #include "internal.h"
+#include "maintenance_internal.h"
 
 #ifndef _WIN32
 #include "ccurate/scratch.h"
+#include "ccurate/review_reply.h"
 #include "move_note.h"
 #include "target_names.h"
 #include <dirent.h>
@@ -181,13 +183,33 @@ done:
     return rc;
 }
 
+static struct cc_preflight_review *preflight_reply(void)
+{
+    struct cc_review_reply *r = cc_active_job ? cc_active_job->review_reply : NULL;
+    return r && r->kind == CC_REVIEW_PREFLIGHT ? &r->preflight : NULL;
+}
+
+void cc_target_conflicts(size_t count)
+{
+    struct cc_preflight_review *review = preflight_reply();
+    if (review)
+        review->conflicts = count;
+    else if (cc_active_job)
+        fprintf(cc_output(), "conflicts\t%zu\n", count);
+}
+
 int cc_space(int root, uint64_t need, struct cc_error *err)
 {
     struct statvfs v;
     if (fstatvfs(root, &v) || !v.f_frsize) {
         return cc_fail(err, "Cannot determine available destination space");
     }
-    if (cc_active_job && v.f_bavail <= UINT64_MAX / v.f_frsize) {
+    if (cc_maintenance() && cc_maintenance()->kind == CC_MAINT_RESTORE) {
+        struct cc_restore_reply *restore = &cc_maintenance()->restore;
+        restore->space_known = v.f_bavail <= UINT64_MAX / v.f_frsize;
+        if (restore->space_known)
+            restore->available_bytes = (uint64_t)v.f_bavail * v.f_frsize;
+    } else if (cc_active_job && !preflight_reply() && v.f_bavail <= UINT64_MAX / v.f_frsize) {
         fprintf(cc_output(),
                 "Payload bytes to write    %" PRIu64 "\nAvailable bytes    %" PRIu64 "\n", need,
                 (uint64_t)v.f_bavail * v.f_frsize);
@@ -241,7 +263,12 @@ static int target_support(const struct cc_book *book, struct budget *budget, str
 #else
     bool readable = false;
 #endif
-    if (cc_active_job) {
+    struct cc_preflight_review *review = preflight_reply();
+    if (review) {
+        review->link_limit = limit;
+        review->no_attrs = budget->no_attrs;
+        review->readable_attrs = readable;
+    } else if (cc_active_job) {
         fputs("Target capabilities    /    Read-only inspection\n"
               "Archive lock    /    Acquired\n", cc_output());
         if (no_links)
@@ -287,7 +314,20 @@ static int space_report(const struct cc_book *book, const struct cc_placement *i
     if (budget->rounded > UINT64_MAX - ledger) {
         return cc_fail(err, "Requested space overflows");
     }
-    if (cc_active_job) {
+    struct cc_preflight_review *review = preflight_reply();
+    if (review) {
+        review->files = budget->files;
+        review->reuse = budget->reuse;
+        review->staged = budget->staged;
+        review->dirs = budget->dirs;
+        review->completed = budget->completed;
+        review->attrs = budget->attrs;
+        review->block = budget->block;
+        review->payload = budget->payload;
+        review->rounded = budget->rounded;
+        review->ledger = book->end;
+        review->growth = ledger;
+    } else if (cc_active_job) {
         fprintf(cc_output(),
                 "New files    %zu    /    Existing file matches    %zu    /    Staged    %zu\n"
                 "Explicit directories    %zu    /    Already complete    %zu\n"
@@ -307,6 +347,10 @@ static int space_report(const struct cc_book *book, const struct cc_placement *i
     struct statvfs v;
     if (fstatvfs(book->root, &v) || !v.f_frsize || v.f_frsize != budget->block) {
         return cc_fail(err, "Review destination allocation size again");
+    }
+    if (review && v.f_bavail <= UINT64_MAX / v.f_frsize) {
+        review->available = (uint64_t)v.f_bavail * v.f_frsize;
+        review->space_known = true;
     }
     uint64_t total = budget->rounded + ledger;
     if (total / v.f_frsize + !!(total % v.f_frsize) > v.f_bavail) {
@@ -488,7 +532,13 @@ static int check_path(struct cc_book *book, const struct cc_placement *p,
                 return cc_fail(err, "Target content or metadata conflict: %s", p->dest);
             }
             budget->reuse += !op;
-            if (cc_active_job && !op && budget->reuse <= 100) {
+            struct cc_preflight_review *review = preflight_reply();
+            if (review && !op && review->examples < sizeof(review->matches) / sizeof(*review->matches)) {
+                char *matched = strdup(p->dest);
+                if (!matched)
+                    return cc_fail(err, "Cannot retain existing output name");
+                review->matches[review->examples++] = matched;
+            } else if (!review && cc_active_job && !op && budget->reuse <= 100) {
                 fputs("reuse\t", cc_output());
                 field(p->dest);
                 fputc('\n', cc_output());
@@ -685,17 +735,22 @@ static int inspect(struct cc_book *book, const struct cc_placement *items, size_
         }
     }
     if (problems) {
-        if (cc_active_job)
-            fprintf(cc_output(), "conflicts\t%zu\n", problems);
+        cc_target_conflicts(problems);
         return -1;
     }
-    if (cc_active_job && folders) {
+    struct cc_preflight_review *review = preflight_reply();
+    if (review) {
+        review->folders = folders;
+        review->local_owners = local_owners;
+        review->log_only = log_only;
+    }
+    if (cc_active_job && !review && folders) {
         fprintf(cc_output(), "%zu new plan folders use local ownership and mode 0700.\n", folders);
     }
-    if (cc_active_job && local_owners)
+    if (cc_active_job && !review && local_owners)
         fprintf(cc_output(), "Local ownership for %zu outputs. Original IDs stay in provenance.\n",
                 local_owners);
-    if (cc_active_job && log_only)
+    if (cc_active_job && !review && log_only)
         fprintf(cc_output(), "Platform attributes kept only in provenance for %zu outputs.\n",
                 log_only);
     qsort(list, n, sizeof(*list), cc_placement_order);
@@ -784,9 +839,7 @@ static int inspect(struct cc_book *book, const struct cc_placement *items, size_
         return cc_fail(err, "Destination inspection cancelled");
     }
     if (problems) {
-        if (cc_active_job) {
-            fprintf(cc_output(), "conflicts\t%zu\n", problems);
-        }
+        cc_target_conflicts(problems);
         return -1;
     }
     if (space_report(book, items, n, ids, &budget, err) || cc_book_check(book, err)) {

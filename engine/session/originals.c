@@ -2,6 +2,7 @@
  * from the nearer end of the ranking, plus one row for tie detection. */
 #include "internal.h"
 #include "ccurate/originals.h"
+#include "ccurate/scratch.h"
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,6 +56,7 @@ static int priorities(struct cc_project *p, const char *input, struct priorities
 
 struct candidate {
     char *path;
+    size_t position;
     const char *uuid, *reason[CC_ORIGIN_RULES];
     enum cc_origin_state state;
     uint64_t rank[CC_ORIGIN_RULES];
@@ -66,6 +68,8 @@ struct candidate {
 
 struct page {
     struct candidate *items;
+    struct cc_scratch heap, names;
+    size_t used, discarded;
     size_t size, cap;
     uint64_t end, count;
     bool reverse;
@@ -135,8 +139,9 @@ static int save_row(struct cc_origin_page *reply, const struct cc_project *p,
         if (!item->current_path)
             return cc_fail(err, "Cannot allocate selected path");
     }
-    item->path = c->path;
-    c->path = NULL;
+    item->path = strdup(c->path);
+    if (!item->path)
+        return cc_fail(err, "Cannot retain original path");
     memcpy(item->uuid, c->uuid, sizeof(item->uuid));
     memcpy(item->reasons, c->reason, sizeof(item->reasons));
     item->mode = c->mode & 07777u;
@@ -158,37 +163,107 @@ static int compare(const struct page *p, const struct candidate *a, const struct
     return p->reverse ? order(b, a) : order(a, b);
 }
 
+/* Keep paths in a separate arena for deep ranks. Scratch growth can move
+ * both mappings. Rebind the live pointers from offsets only after success.
+ * Repack before growing if replacements left more holes than live names. */
+static int store_name(struct page *p, struct candidate *c, struct cc_error *err)
+{
+    size_t bytes = strlen(c->path) + 1;
+    if (bytes > p->names.bytes - p->used) {
+        if (p->discarded > p->used / 2) {
+            struct cc_scratch next = {0};
+            char *data = cc_scratch_grow(&next, p->names.bytes, 1);
+            if (!data)
+                return cc_fail(err, "Cannot compact ranking paths");
+            size_t pos = 0;
+            for (size_t i = 0; i < p->size; ++i) {
+                struct candidate *v = p->items + i;
+                size_t len = strlen(v->path) + 1;
+                memcpy(data + pos, v->path, len);
+                v->path = data + pos;
+                v->position = pos;
+                pos += len;
+            }
+            cc_scratch_clear(&p->names);
+            p->names = next;
+            p->discarded = 0;
+            p->used = pos;
+        }
+        if (bytes > p->names.bytes - p->used) {
+            size_t capacity = p->names.bytes ? p->names.bytes : 32768;
+            while (capacity - p->used < bytes) {
+                if (capacity > SIZE_MAX / 2)
+                    return cc_fail(err, "Ranking paths exceed addressable storage");
+                capacity *= 2;
+            }
+            char *data = cc_scratch_grow(&p->names, capacity, 1);
+            if (!data)
+                return cc_fail(err, "Cannot reserve ranking path storage");
+            for (size_t i = 0; i < p->size; ++i)
+                p->items[i].path = data + p->items[i].position;
+        }
+    }
+    char *name = (char *)p->names.data + p->used;
+    memcpy(name, c->path, bytes);
+    free(c->path);
+    c->path = name;
+    c->position = p->used;
+    p->used += bytes;
+    return 0;
+}
+
+static void clear_ranking(struct page *p)
+{
+    if (!p->names.data)
+        for (size_t i = 0; i < p->size; ++i)
+            free(p->items[i].path);
+    cc_scratch_clear(&p->names);
+    cc_scratch_clear(&p->heap);
+}
+
 /* The least useful retained candidate is the root of a max heap. */
+static void replace_top(struct page *p, struct candidate c, size_t length)
+{
+    size_t i = 0;
+    while (2 * i + 1 < length) {
+        size_t child = 2 * i + 1;
+        if (child + 1 < length && compare(p, p->items + child, p->items + child + 1) < 0)
+            child++;
+        if (compare(p, p->items + child, &c) <= 0)
+            break;
+        p->items[i] = p->items[child];
+        i = child;
+    }
+    p->items[i] = c;
+}
+
 static int retain(struct page *p, struct candidate c, struct cc_error *err)
 {
     p->count++;
+    if (p->size == p->end && (!p->size || compare(p, &c, p->items) >= 0)) {
+        free(c.path);
+        return 0;
+    }
+    if (p->end >= 4096 && store_name(p, &c, err)) {
+        free(c.path);
+        return -1;
+    }
     if (p->size == p->end) {
-        if (!p->size || compare(p, &c, p->items) >= 0) {
-            free(c.path);
-            return 0;
-        }
-        free(p->items[0].path);
-        size_t i = 0;
-        while (2 * i + 1 < p->size) {
-            size_t child = 2 * i + 1;
-            if (child + 1 < p->size && compare(p, p->items + child, p->items + child + 1) < 0)
-                child++;
-            if (compare(p, p->items + child, &c) <= 0)
-                break;
-            p->items[i] = p->items[child];
-            i = child;
-        }
-        p->items[i] = c;
+        if (p->names.data)
+            p->discarded += strlen(p->items[0].path) + 1;
+        else
+            free(p->items[0].path);
+        replace_top(p, c, p->size);
         return 0;
     }
     if (p->size == p->cap) {
         size_t cap = p->cap ? p->cap * 2 : 32;
         if (cap > p->end)
             cap = (size_t)p->end;
-        struct candidate *next =
-            cap > SIZE_MAX / sizeof(*next) ? NULL : realloc(p->items, cap * sizeof(*next));
+        struct candidate *next = cc_scratch_grow(&p->heap, cap, sizeof(*next));
         if (!next) {
-            free(c.path);
+            if (!p->names.data)
+                free(c.path);
             return cc_fail(err, "Cannot allocate candidate page");
         }
         p->items = next;
@@ -301,8 +376,31 @@ int cc_originals(struct cc_project *p, char **args, struct cc_error *err)
     for (size_t i = 0; i < p->count; i++)
         if (collect(&page, p, a, i, &rules, err))
             goto done;
-    if (page.size > 1)
-        qsort(page.items, page.size, sizeof(*page.items), order);
+    /* Pop only the requested window and its neighbors. The prefix heap
+     * yields largest first, the suffix heap smallest first. In particular
+     * a deep seek does not require sorting the skipped half of a huge set. */
+    size_t take = limit >= page.size ? page.size : (size_t)limit;
+    if (page.size - take >= 2)
+        take += 2;
+    else
+        take = page.size;
+    size_t start = page.size - take;
+    for (size_t n = page.size; n > start && n > 1; --n) {
+        if (cc_cancelled) {
+            cc_fail(err, "Origin ranking cancelled");
+            goto done;
+        }
+        struct candidate top = page.items[0];
+        replace_top(&page, page.items[n - 1], n - 1);
+        page.items[n - 1] = top;
+    }
+    if (page.reverse) {
+        for (size_t i = 0; i < take / 2; ++i) {
+            struct candidate tmp = page.items[start + i];
+            page.items[start + i] = page.items[page.size - 1 - i];
+            page.items[page.size - 1 - i] = tmp;
+        }
+    }
     if (reply) {
         reply->offset = offset;
         reply->total = page.count;
@@ -321,7 +419,7 @@ int cc_originals(struct cc_project *p, char **args, struct cc_error *err)
         fprintf(cc_output(), "\t%" PRIu64 "\n", a->key.size);
     }
     /* A suffix includes the preceding record, used only to detect ties. */
-    uint64_t first = page.reverse ? 1 : offset;
+    uint64_t first = page.reverse ? start + 1 : offset;
     for (uint64_t i = first; i < page.size && i - first < limit; i++) {
         if (cc_cancelled) {
             cc_fail(err, "Origin ranking cancelled");
@@ -344,9 +442,7 @@ int cc_originals(struct cc_project *p, char **args, struct cc_error *err)
     if (!rc && reply)
         reply->ready = true;
 done:
-    for (size_t i = 0; i < page.size; i++)
-        free(page.items[i].path);
-    free(page.items);
+    clear_ranking(&page);
     return rc;
 }
 
@@ -415,10 +511,7 @@ int cc_review_originals(struct cc_project *p, char **args, struct cc_error *err)
         } else if (!rc) {
             rc = cc_fail(err, "Missing planned content. Validate the plan again");
         }
-        for (size_t j = 0; j < page.size; j++) {
-            free(page.items[j].path);
-        }
-        free(page.items);
+        clear_ranking(&page);
         if (rc) {
             return -1;
         }

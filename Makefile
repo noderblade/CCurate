@@ -146,6 +146,7 @@ check: check-links cli $(OUT)/root-test $(OUT)/volume-test $(OUT)/catalog-test $
 	python3 tests/search.py $(OUT)/ccurate
 	python3 tests/source_order.py $(OUT)/ccurate
 	python3 tests/plan_edits.py $(OUT)/ccurate
+	python3 tests/rank_window.py $(OUT)/ccurate
 	python3 tests/replacements.py $(OUT)/ccurate
 # The admission tests take per-user locks shared by scanner and media workers.
 # Serialize these suites when requested together, even under make -j.
@@ -194,6 +195,10 @@ check-gui: all
 bench: $(OUT)/catalog-scale
 	$(OUT)/catalog-scale $(SCALE) $(SOURCES)
 ifeq ($(shell uname -s),Linux)
+.PHONY: check-install
+check-gui: check-install
+check-install: all
+	+bash tests/linux_install.sh "$(OUT)"
 install: install-desktop
 .PHONY: install-desktop
 install-desktop:

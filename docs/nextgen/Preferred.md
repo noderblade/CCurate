@@ -2,7 +2,7 @@
 
 Open **Originals** on a nonempty planned file. The selected origin provides metadata for its destination. The read-only list uses all attached catalog files and works with the source disks disconnected. Only verified regular files with the same length and full SHA-512 appear. Empty files keep their own identity.
 
-Open **Priorities** and choose up to four rules, highest priority first. Choose **Rank originals** to refresh the list. The second rule resolves ties in the first, the third resolves remaining ties and so on. Changing priorities leaves the approved placements untouched.
+Open **Priorities** and choose up to eight distinct rules, highest priority first. Choose **Rank originals** to refresh the list. The second rule resolves ties in the first, the third resolves remaining ties and so on. Changing priorities leaves the approved placements untouched.
 
 - **Metadata** gives one point for recorded extended attributes and one for recorded birth time. More points rank first. The list also shows permissions, modification time and attribute bytes.
 - **Name** prefers the exact, case-sensitive destination basename.

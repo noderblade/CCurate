@@ -408,12 +408,21 @@ static int output(const struct report *r, struct cc_error *err)
     if (t->count)
         qsort(t->rows, t->count, sizeof(*t->rows), by_usage);
     const struct cc_usage_bucket *all = &r->total;
-    fprintf(cc_output(), "totals\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%zu\t%" PRIu64, all->bytes,
-            all->files, all->distinct, t->count, r->unknown);
-    if (r->extended)
-        fprintf(cc_output(), "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64,
-                all->bytes - all->distinct - all->pending, all->growth, all->pending);
-    fputc('\n', cc_output());
+    struct cc_usage_page *page = r->index && cc_active_job->native_usage
+                                 ? cc_usage_begin(r->index, CC_USAGE_GROUPS) : NULL;
+    if (page) {
+        page->total = (struct cc_usage_entry){.bytes = all->bytes, .files = all->files,
+            .distinct = all->distinct, .unverified = all->pending, .growth = all->growth};
+        page->groups = t->count;
+        page->pending = r->unknown;
+    } else {
+        fprintf(cc_output(), "totals\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%zu\t%" PRIu64, all->bytes,
+                all->files, all->distinct, t->count, r->unknown);
+        if (r->extended)
+            fprintf(cc_output(), "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64,
+                    all->bytes - all->distinct - all->pending, all->growth, all->pending);
+        fputc('\n', cc_output());
+    }
     /* Keep chart work independent of list size. The tail sums individual
      * bucket weights, not the independently deduplicated scope totals. */
     enum { chart_labels = 60 };
@@ -434,6 +443,8 @@ static int output(const struct report *r, struct cc_error *err)
                 continue;
             }
         }
+        if (page)
+            continue;
         fputs("bucket\t", cc_output());
         escaped(b->name);
         fprintf(cc_output(), "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64, b->bytes, b->files,
@@ -443,7 +454,11 @@ static int output(const struct report *r, struct cc_error *err)
                     b->bytes - b->distinct - b->pending, b->growth, b->pending);
         fputc('\n', cc_output());
     }
-    if (r->index && t->count > chart_labels)
+    if (page && t->count > chart_labels) {
+        page->tail = (struct cc_usage_entry){.bytes = tail.bytes, .files = tail.files,
+            .distinct = tail.distinct, .unverified = tail.pending, .growth = tail.growth};
+        page->remaining = t->count - chart_labels;
+    } else if (r->index && t->count > chart_labels)
         fprintf(cc_output(), "remainder\t%zu\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64
                 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\n",
                 t->count - chart_labels, tail.bytes, tail.files, tail.distinct,
@@ -517,7 +532,7 @@ static int run_usage(struct cc_project *p, int id, const char *dir, const char *
     r.labels = calloc(p->count + 1, sizeof(*r.labels));
     if (!r.labels)
         return cc_fail(err, "Cannot allocate usage index");
-    if (!writer && cc_active_job && cc_active_job->index_usage) {
+    if (!writer && cc_active_job && (cc_active_job->index_usage || cc_active_job->native_usage)) {
         r.index = cc_usage_index_new(err);
         if (!r.index) {
             free(r.labels);
@@ -540,6 +555,8 @@ static int run_usage(struct cc_project *p, int id, const char *dir, const char *
             rc = writer->summary(writer->context, &r.total);
     } else if (!rc && !writer && !filter)
         rc = output(&r, err);
+    if (!rc && r.index && filter && cc_active_job->native_usage)
+        cc_usage_begin(r.index, CC_USAGE_MEMBERS);
     if (!rc && r.index)
         cc_active_job->usage_index = r.index;
     else if (r.index)

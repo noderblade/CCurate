@@ -1,3 +1,5 @@
+#include "ccurate/maintenance_reply.h"
+#include "ccurate/queue.h"
 #include "ccurate/plan_check.h"
 #include "ccurate/statistics_page.h"
 #include "ccurate/inspection.h"
@@ -7,6 +9,7 @@
 #include "ccurate/project.h"
 #include "ccurate/folders.h"
 #include "ccurate/originals.h"
+#include "ccurate/review_reply.h"
 #include "ccurate/coverage.h"
 #include "ccurate/decision_reply.h"
 #include "ui.h"
@@ -60,10 +63,12 @@ struct operation {
     struct cc_directory_cache *directory;
     gboolean checked_order, continuation, row_fetch;
     struct cc_plan_check check;
+    struct cc_maintenance_reply *maintenance;
     struct cc_decision_reply *decisions;
     struct cc_inspection *inspection;
     struct cc_statistics_page *statistics;
     struct cc_pending_list *pending_list;
+    struct cc_queue_reply queue;
     struct cc_order_reply *source_order;
     struct cc_removal_impact removal;
     struct cc_exclusion_review *exclusion;
@@ -71,6 +76,7 @@ struct operation {
     struct cc_listing listing;
     struct cc_folder_page folders;
     struct cc_origin_page origins;
+    struct cc_review_reply *review_reply;
     struct cc_folder_check children;
     struct cc_status status_reply;
     struct cc_overview overview;
@@ -592,8 +598,13 @@ static void release_inventory(gpointer data)
 static void scan_finished(struct operation *op, char **lines)
 {
     struct desk *d = op->desk;
+#ifdef G_OS_UNIX
+    (void)lines;
+    const char *id = !op->error && *op->status_reply.registered ? op->status_reply.registered : NULL;
+#else
     const char *id = !op->error && lines && lines[0] && g_uuid_string_is_valid(lines[0])
                          ? lines[0] : NULL;
+#endif
     GKeyFile *record = cc_attempt_record(op->attempt);
     cc_scan_ended(d, op->tag, op->args, id, op->error, atomic_load(&op->cancelled), record);
     if (id)
@@ -635,6 +646,9 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
     } else if (!p && widget &&
                (!strcmp(op->args[1], "live-path") || !strcmp(op->args[1], "hex"))) {
         p = g_object_get_data(widget, "preview-query");
+    } else if (!p && widget &&
+               (!strcmp(op->args[1], "archive-file") || !strcmp(op->args[1], "archive-names"))) {
+        p = g_object_get_data(widget, "archive-query");
     } else if (!p && widget && (!strcmp(op->args[1], "source-order") ||
                                 !strcmp(op->args[1], "job-progress"))) {
         p = g_object_get_data(widget, "order-query");
@@ -662,11 +676,22 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
     if ((!strcmp(op->args[1], "validate") || !strcmp(op->args[1], "verify-migration")) &&
         atomic_load(&op->cancelled))
         replace(&op->error, "Plan check cancelled.");
+    if ((op->queue.local || op->queue.connected) && atomic_load(&op->cancelled))
+        replace(&op->error, "Queue inspection cancelled.");
+    if (op->maintenance && !op->error && !cc_maintenance_published(op->maintenance->kind) &&
+        atomic_load(&op->cancelled))
+        replace(&op->error, "Archive review cancelled.");
     if (op->source_order && atomic_load(&op->cancelled)) {
         replace(&op->error, "Source order cancelled.");
     }
     if (op->origins.rows && atomic_load(&op->cancelled))
         replace(&op->error, "Ranking cancelled. No choices changed.");
+    if (op->review_reply) {
+        if (atomic_load(&op->cancelled))
+            replace(&op->error, "Review cancelled. No changes made.");
+        else if (op->review_reply->kind && strcmp(op->review_reply->snapshot, d->snapshot))
+            replace(&op->error, "The project changed. Review the current selection again.");
+    }
     release_directory(op->directory);
     if (op->timer)
         g_source_remove(op->timer);
@@ -697,7 +722,7 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
         cc_refresh_row(d, op->args[3], failure, TRUE);
     }
     gboolean current = !op->serial || (p && p->serial == op->serial);
-    if (op->origins.rows && p && !gtk_widget_get_root(GTK_WIDGET(widget)))
+    if ((op->origins.rows || op->review_reply) && p && !gtk_widget_get_root(GTK_WIDGET(widget)))
         current = FALSE;
     if (d->generation == op->generation && op->mutation && op->error) {
         const char *subject = op->tag ? op->args[5] : op->args[1];
@@ -787,7 +812,7 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
             g_object_set_data_full(widget, "issues", g_steal_pointer(&op->issues), release_inventory);
             g_object_set_data_full(widget, "issue-revision", g_strdup(op->snapshot), g_free);
         }
-        if (p && current && op->inventory)
+        if (p && current && op->inventory && (!op->maintenance || !atomic_load(&op->cancelled)))
             g_object_set_data_full(G_OBJECT(p->box), "inventory", g_steal_pointer(&op->inventory),
                                    release_inventory);
         if (p && current && !op->continuation && !strcmp(op->args[1], "directory")) {
@@ -808,6 +833,9 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
          * retains the cells it needs and no worker or catalog pointers. */
         if (current && p && *op->check.snapshot && !atomic_load(&op->cancelled))
             g_object_set_data(widget, "plan-check", &op->check);
+        if (current && p && op->maintenance && op->maintenance->kind &&
+            (cc_maintenance_published(op->maintenance->kind) || !atomic_load(&op->cancelled)))
+            g_object_set_data(widget, "maintenance-reply", op->maintenance);
         if (current && p && op->statistics && !op->error)
             g_object_set_data(widget, "statistics-page", op->statistics);
         if (current && p && op->exclusion && !op->error)
@@ -816,6 +844,9 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
             g_object_set_data(widget, "removal-impact", &op->removal);
         if (current && p && op->pending_list && !op->error)
             g_object_set_data(widget, "pending-list", op->pending_list);
+        if (current && p && (op->queue.local || op->queue.connected) && !op->error &&
+            !atomic_load(&op->cancelled))
+            g_object_set_data(widget, "queue-page", &op->queue);
         if (current && p && op->source_order && !op->error) {
             g_object_set_data(widget, "source-order", op->source_order);
         }
@@ -823,6 +854,11 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
             g_object_set_data(widget, "folder-page", &op->folders);
         if (current && p && op->origins.ready && !op->error)
             g_object_set_data(widget, "origin-page", &op->origins);
+        if (current && p && op->review_reply &&
+            (!op->error || op->review_reply->kind == CC_REVIEW_CONFLICTS ||
+             op->review_reply->kind == CC_REVIEW_PREFLIGHT) &&
+            !atomic_load(&op->cancelled) && !strcmp(op->review_reply->snapshot, d->snapshot))
+            g_object_set_data(widget, "review-reply", op->review_reply);
         if (current && p && op->listing.items && !op->error)
             g_object_set_data(widget, "listing-page", &op->listing);
         if (current && p && op->listing.items)
@@ -847,7 +883,8 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
             d->overview_reply = &op->overview;
         if (!op->error)
             d->inspection_reply = op->inspection;
-        if (op->status_reply.name)
+        if (!op->error && (op->status_reply.name || *op->status_reply.registered ||
+            ((op->status_reply.notes || op->status_reply.layout) && !atomic_load(&op->cancelled))))
             d->status_reply = &op->status_reply;
         if (*op->binding_reply.token)
             d->binding_reply = &op->binding_reply;
@@ -887,6 +924,8 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
         d->binding_reply = NULL;
         if (current && p && *op->check.snapshot)
             g_object_set_data(widget, "plan-check", NULL);
+        if (current && p && op->maintenance)
+            g_object_set_data(widget, "maintenance-reply", NULL);
         if (current && p && op->statistics)
             g_object_set_data(widget, "statistics-page", NULL);
         if (current && p && op->exclusion)
@@ -895,6 +934,8 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
             g_object_set_data(widget, "removal-impact", NULL);
         if (current && p && op->pending_list)
             g_object_set_data(widget, "pending-list", NULL);
+        if (current && p && (op->queue.local || op->queue.connected))
+            g_object_set_data(widget, "queue-page", NULL);
         if (current && p && op->source_order) {
             g_object_set_data(widget, "source-order", NULL);
         }
@@ -902,6 +943,8 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
             g_object_set_data(widget, "folder-page", NULL);
         if (current && p && op->origins.ready)
             g_object_set_data(widget, "origin-page", NULL);
+        if (current && p && op->review_reply)
+            g_object_set_data(widget, "review-reply", NULL);
         if (current && p && op->listing.items) {
             g_object_set_data(widget, "listing-page", NULL);
             g_object_set_data(widget, "listing-request", NULL);
@@ -914,6 +957,8 @@ cleanup:
     cc_usage_index_free(op->usage_index);
     release_aggregate(op->aggregate);
     cc_plan_check_clear(&op->check);
+    cc_maintenance_clear(op->maintenance);
+    g_free(op->maintenance);
     release_decisions(op->decisions);
     cc_coverage_clear(op->coverage);
     cc_status_clear(&op->status_reply);
@@ -924,12 +969,15 @@ cleanup:
     g_free(op->exclusion);
     cc_pending_clear(op->pending_list);
     g_free(op->pending_list);
+    cc_queue_clear(&op->queue);
     cc_source_order_clear(op->source_order);
     g_free(op->source_order);
     cc_folder_page_clear(&op->folders);
     g_free(op->folders.rows);
     cc_origin_page_clear(&op->origins);
     g_free(op->origins.rows);
+    cc_review_reply_clear(op->review_reply);
+    g_free(op->review_reply);
     if (op->inspection) {
         cc_inspection_clear(op->inspection);
         g_free(op->inspection->items);
@@ -1119,6 +1167,7 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                                  .available_only = op->available_only,
                                  .portable_names = op->portable_names,
                                  .all_originals = op->all_originals,
+                                 .review_reply = op->review_reply,
                                  .local_owner = op->local_owner,
                                  .issues = op->issues,
                                  .links = op->links,
@@ -1146,17 +1195,31 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                 job.removal = &op->removal;
             if (!strcmp(op->args[1], "validate") || !strcmp(op->args[1], "verify-migration"))
                 job.plan_check = &op->check;
+            if (inventory || !strcmp(op->args[1], "archive-names") ||
+                !strcmp(op->args[1], "compare-archive") || !strcmp(op->args[1], "audit") ||
+                !strcmp(op->args[1], "archive-verify") || !strcmp(op->args[1], "audit-status") ||
+                !strcmp(op->args[1], "audit-plan") || !strcmp(op->args[1], "audit-run") ||
+                !strcmp(op->args[1], "archive-file") || !strcmp(op->args[1], "archive-index") ||
+                !strcmp(op->args[1], "archive-import") || !strcmp(op->args[1], "archive-activate") ||
+                !strcmp(op->args[1], "archive-folder") || !strcmp(op->args[1], "archive-manage") ||
+                !strcmp(op->args[1], "restore-check"))
+                job.maintenance = op->maintenance = g_new0(struct cc_maintenance_reply, 1);
             if (decision_query(op->args[1]))
                 job.decisions = op->decisions = g_new0(struct cc_decision_reply, 1);
             if (!strcmp(op->args[1], "unverified"))
                 job.pending_list = op->pending_list = g_new0(struct cc_pending_list, 1);
+            if (!strcmp(op->args[1], "job-progress") || !strcmp(op->args[1], "job-status"))
+                job.queue = &op->queue;
             if (!strcmp(op->args[1], "source-order")) {
                 job.source_order = op->source_order = g_new0(struct cc_order_reply, 1);
             }
             if (!strcmp(op->args[1], "scope") && op->args[2] &&
                 !g_strcmp0(op->args[3], "--statistics"))
                 job.statistics = op->statistics = g_new0(struct cc_statistics_page, 1);
-            if (!strcmp(op->args[1], "status"))
+            if (!strcmp(op->args[1], "status") || !strcmp(op->args[1], "notes") ||
+                !strcmp(op->args[1], "layout-load") || !strcmp(op->args[1], "attach") ||
+                !strcmp(op->args[1], "init") || !strcmp(op->args[1], "scan") ||
+                !strcmp(op->args[1], "scan-resume"))
                 job.status = &op->status_reply;
             if (!strcmp(op->args[1], "check-folder")) {
                 job.folder_check = &op->children;
@@ -1203,6 +1266,7 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                     job.overview = &op->overview;
             }
             job.matrix_counts = op->origin == compare;
+            job.native_usage = op->origin == usage;
             job.index_usage = (op->origin == usage && (!strcmp(op->args[1], "usage") ||
                                !strcmp(op->args[1], "usage-groups"))) ||
                               (op->origin == archive && !strcmp(op->args[1], "compare-archive"));
@@ -1495,6 +1559,20 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
     gboolean folder_probe = p && !strcmp(argv[1], "list");
     gboolean report_preview = p && !strcmp(argv[1], "report") &&
                               argv[2] && argv[3] && !strcmp(argv[3], "preview");
+    gboolean placement = !strcmp(argv[1], "impact-mixed") || !strcmp(argv[1], "impact-eligible") ||
+                         !strcmp(argv[1], "preview-mixed") || !strcmp(argv[1], "preview-eligible");
+#ifdef G_OS_UNIX
+    if (p && (loss || report_preview || placement || !strcmp(argv[1], "impact-results") ||
+              (p->type == output && !strcmp(argv[1], "plan-details")) ||
+              (p->type == compare && !strcmp(argv[1], "compare") && argv[2] &&
+               !g_strcmp0(argv[3], "--sets")) ||
+              !strcmp(argv[1], "preflight") ||
+              !strcmp(argv[1], "impact-move") || !strcmp(argv[1], "impact-remove") ||
+              !strcmp(argv[1], "replacement") ||
+              (!strcmp(argv[1], "scope") && argv[2] &&
+               (!g_strcmp0(argv[3], "--analysis") || !g_strcmp0(argv[3], "--mark")))))
+        op->review_reply = g_new0(struct cc_review_reply, 1);
+#endif
     gboolean folders = !strcmp(argv[1], "folder-rank") || !strcmp(argv[1], "folder-diff");
     gboolean merged = !strcmp(argv[1], "compare") || !strcmp(argv[1], "capacity");
     gboolean usage_query = !strcmp(argv[1], "usage") || !strcmp(argv[1], "usage-groups");
@@ -1512,6 +1590,7 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         (!observer && !strcmp(argv[1], "source-order")) || !strcmp(argv[1], "locations") ||
         !strcmp(argv[1], "live-path") || !strcmp(argv[1], "hex") ||
         !strcmp(argv[1], "compare-archive") || !strcmp(argv[1], "plan-tree") ||
+        !strcmp(argv[1], "plan-details") ||
         decision_query(argv[1]) || !strcmp(argv[1], "coverage") ||
         report_preview || folder_probe || usage_query ||
         !strcmp(argv[1], "review-originals") || !strcmp(argv[1], "scope") ||
@@ -1548,7 +1627,7 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         g_object_set_data(G_OBJECT(p->box), "pending-read", op);
     g_mutex_init(&op->mutex);
     atomic_init(&op->cancelled, 0);
-    if (report_preview || folder_probe || (p && decision_query(argv[1]))) {
+    if (report_preview || folder_probe || (p && (placement || decision_query(argv[1])))) {
         /* The popover has its own progress message. Leave the existing
          * listing, cached order and captured selection scope intact. */
         stop_directory(p);

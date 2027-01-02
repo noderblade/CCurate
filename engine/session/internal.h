@@ -12,6 +12,9 @@ int cc_validate_plan(struct cc_project *p, struct cc_error *err);
 int cc_review_originals(struct cc_project *p, char **args, struct cc_error *err);
 int cc_originals(struct cc_project *p, char **args, struct cc_error *err);
 int cc_report(struct cc_project *p, int n, char **args, struct cc_error *err);
+int cc_batch_reply(struct cc_review_reply *reply, const struct cc_project *p,
+                   struct cc_batch *batch, uint64_t before, uint64_t offset,
+                   struct cc_error *err);
 void cc_folder_index_clear(struct cc_folder_index *index);
 int cc_folders(struct cc_project *p, bool detail, char **args, uint64_t offset, uint64_t limit,
                struct cc_error *err);

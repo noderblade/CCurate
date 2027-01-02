@@ -68,7 +68,9 @@ const char *cc_header_problem(const struct cc_entry *e)
         return "Insufficient space to record embedded fields.";
     switch (e->metadata[e->metadata_size - 5]) {
     case CC_HEADER_INVALID: return "Malformed or truncated embedded fields.";
-    case CC_HEADER_LIMIT: return "Embedded fields exceeded the header or catalog limit.";
+    case CC_HEADER_LIMIT:
+        return "Embedded metadata limit reached (1 MiB sample, 256 fields, 64-byte names, "
+               "65,535 bytes total). Some fields are unavailable.";
     case CC_HEADER_COMPRESSED: return "Compressed embedded fields could not be decoded.";
     case CC_HEADER_MEMORY: return "Insufficient memory to inspect embedded fields.";
     case CC_HEADER_READ: return "The embedded header could not be read.";

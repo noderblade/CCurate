@@ -1,5 +1,6 @@
 /* Included by session.c to exercise private checkpoints and real executions. */
 #include "../engine/project/job.h"
+#include "ccurate/queue.h"
 #include <signal.h>
 #include <sys/wait.h>
 
@@ -142,7 +143,25 @@ static void test_job_history(void)
     check(strstr(output, "states\t98\t196\t1\t1\t1\t1\t0\t0"));
     check(!run("job-progress", "p", "0", "2"));
     check(strstr(output, "unfinished\tfirst\t1\tSource offline") && strstr(output, "\tfirst\n"));
+    struct cc_queue_reply page = {0};
+    job.queue = &page;
+    check(!run("job-progress", "p", "0", "2", "--states") && !*output);
+    check(page.local && page.same && page.has_states && page.length == 2);
+    check(page.planned.count == 100 && page.copied.bytes == 196 && page.states[1].count == 1);
+    check(!strcmp(page.rows[0].dest, "first") && !strcmp(page.rows[0].path, "first"));
+    check(!strcmp(page.rows[0].supplier, b) && page.rows[0].count == 1 &&
+          !strcmp(page.rows[0].eligible[0], b));
+    check(!run("job-progress", "p", "1", "1") && !*output && !page.has_states);
+    check(page.length == 1 && !strcmp(page.rows[0].dest, "last"));
+    check(run("job-status", "p", "out") < 0 && !page.rows && !page.local);
     check(!rename("offline", "out"));
+    check(!run("job-status", "p", "out", "0", "1") && !*output);
+    check(page.connected && page.length == 1 && page.states[1].count == 98 &&
+          page.states[2].count == 2 && page.sources == 1 && !strcmp(page.suppliers[0].uuid, b));
+    check(page.rows[0].count == 1 && !strcmp(page.rows[0].eligible[0], b));
+    check(!run("job-status", "p", "out", "2", "1") && page.connected && !page.rows);
+    cc_queue_clear(&page);
+    job.queue = NULL;
     for (reason = CC_STOP_PAUSE; reason <= CC_STOP_CANCEL; ++reason) {
         check(!run("preflight", "p", "out"));
         check(run("execute", "p", "out") < 0 && cc_cancelled == reason);
@@ -169,6 +188,13 @@ static void test_job_history(void)
     review.fd = -1;
     check(!run("job-progress", "p", "--states"));
     check(strstr(output, "\trecorded\t100\t198\t100\t198\t0\t0\t0\n"));
+    job.queue = &page;
+    check(!run("job-progress", "p", "0", "100", "--states") && !*output);
+    check(page.local && page.same && !page.length && page.states[0].count == 100);
+    check(!run("job-status", "p", "out") && !*output);
+    check(page.connected && page.states[1].count == 100 && !page.length && !page.sources);
+    cc_queue_clear(&page);
+    job.queue = NULL;
     check(!run("verify-migration", "p", "out"));
     check(!chdir(".."));
     puts("Bounded checkpoint replay, crash, pause, cancellation and retry passed");

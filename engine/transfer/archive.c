@@ -1,6 +1,7 @@
 #include "ccurate/embedded.h"
 #include "ccurate/report_text.h"
 #include "internal.h"
+#include "maintenance_internal.h"
 
 #ifndef _WIN32
 int cc_open_archive(struct cc_book *book, const char *path, struct cc_error *err)
@@ -107,6 +108,17 @@ static int verify(const char *target, bool audit, const char *subtree, struct cc
     }
     if (!rc) {
         rc = cc_book_check(&book, err);
+    }
+    struct cc_maintenance_reply *reply = cc_maintenance();
+    if (!rc && reply) {
+        reply->target = strdup(target);
+        reply->scope = strdup(subtree ? subtree : "");
+        if (!reply->target || !reply->scope)
+            rc = cc_fail(err, "Cannot retain archive verification scope");
+        reply->kind = audit ? CC_MAINT_AUDIT : CC_MAINT_VERIFY;
+        memcpy(reply->uuid, book.uuid, sizeof(reply->uuid));
+        memcpy(reply->digest, book.digest, sizeof(reply->digest));
+        reply->placements = audit ? matched : book.count;
     }
     cc_book_close(&book);
     return rc;

@@ -1,5 +1,5 @@
 #include "row_window.h"
-#include "ui.h"
+#include "exposure.h"
 
 #ifdef G_OS_UNIX
 #include "path_check.h"
@@ -15,6 +15,7 @@ struct loss_report {
     guint64 shown;
     char *snapshot;
     guint64 count;
+    struct cc_loss_review loss;
 };
 
 static void free_report(gpointer data)
@@ -33,7 +34,7 @@ static void save(GTask *task, gpointer source, gpointer data, GCancellable *canc
     struct loss_report *r = data;
     (void)source;
     (void)cancel;
-    g_task_return_boolean(task, cc_export_tsv(r->stream, r->roots, r->path, r->header, 0));
+    g_task_return_boolean(task, cc_export_tsv(r->stream, r->roots, r->path, r->header, &r->loss));
 }
 
 static void saved(GObject *source, GAsyncResult *result, gpointer data)
@@ -90,40 +91,36 @@ static void show_groups(struct page *p, GtkWidget *list, guint64 first);
 static void read_groups(struct loss_report *r, GtkWidget *list, guint64 first)
 {
     struct page *p = r->page;
-    g_autofree char *line = NULL;
-    size_t size = 0;
     g_autoptr(GtkWidget) batch = g_object_ref_sink(column(NULL, 4));
     if (!list)
         g_object_set_data(G_OBJECT(batch), "report-data", r);
-    if (!cc_rows_seek(list ? list : batch, r->stream, first, 100, 0))
+    if (first >= r->count || !cc_rows_seek(list ? list : batch, r->stream, first, 100, 0))
         goto fail;
     guint n = MIN(100, r->count - first);
     for (guint i = 0; i < n; ++i) {
-        if (getline(&line, &size, r->stream) < 0) {
+        struct cc_loss_row entry;
+        if (!cc_loss_read(r->stream, &entry))
             goto fail;
-        }
-        g_auto(GStrv) entry = fields(g_strchomp(line), 8);
-        if (!entry || strcmp(entry[0], "affected")) {
-            goto fail;
-        }
-        char **s = lookup(r->page->desk, entry[4]);
+        char **s = lookup(r->page->desk, entry.uuid);
         GtkWidget *record = column(batch, 4);
         GtkWidget *item = row(record, 8);
-        g_autofree char *path = cc_display_path(entry[5]);
+        g_autofree char *path = cc_display_path(entry.path);
         GtkWidget *open = stretch(action(item, path, "link", G_CALLBACK(inspect_group), r));
-        g_object_set_data_full(G_OBJECT(open), "uuid", g_strdup(entry[4]), g_free);
-        g_object_set_data_full(G_OBJECT(open), "path", g_strdup(entry[5]), g_free);
+        g_object_set_data_full(G_OBJECT(open), "uuid", g_strdup(entry.uuid), g_free);
+        g_object_set_data_full(G_OBJECT(open), "path", entry.path, g_free);
+        char digest[129];
+        cc_hex(entry.key.sha512, sizeof(entry.key.sha512), digest);
         g_autofree char *tooltip =
-            g_strdup_printf("Inspect all known locations    /    %s", entry[2]);
+            g_strdup_printf("Inspect all known locations    /    %s", digest);
         gtk_widget_set_tooltip_text(open, tooltip);
-        g_autofree char *bytes = size_text(entry[3]);
+        g_autofree char *bytes = g_format_size_full(entry.key.size, G_FORMAT_SIZE_IEC_UNITS);
         caption(item, "mono", "%s", bytes);
-        caption(item, "sub", "%s", s ? s[label] : entry[4]);
-        const char *risk = !strcmp(entry[1], "lost") ? "No source left" : "Fewer sources";
-        const char *plan = !strcmp(entry[6], "planned") ? "In plan" : "Outside plan";
-        const char *archive_state = !strcmp(entry[7], "verified")    ? "Archive verified at check"
-                                    : !strcmp(entry[7], "uncovered") ? "No verified archive copy"
-                                                                     : "Archive unknown";
+        caption(item, "sub", "%s", s ? s[label] : entry.uuid);
+        const char *risk = entry.reduced ? "Fewer sources" : "No source left";
+        const char *plan = entry.planned ? "In plan" : "Outside plan";
+        const char *archive_state = entry.archive == CC_LOSS_VERIFIED ? "Archive verified at check"
+                                  : entry.archive == CC_LOSS_UNCOVERED ? "No verified archive copy"
+                                                                       : "Archive unknown";
         caption(record, "sub", "%s    /    %s    /    %s", risk, plan, archive_state);
     }
     gboolean done = r->shown == r->count;
@@ -147,21 +144,16 @@ static void show_groups(struct page *p, GtkWidget *list, guint64 first)
 }
 #endif
 
-void cc_loss_groups(struct page *p, GtkWidget *box, char **lines)
+void cc_loss_groups(struct page *p, GtkWidget *box, const struct cc_loss_review *loss)
 {
 #ifdef G_OS_UNIX
     FILE *stream = g_object_steal_data(G_OBJECT(p->box), "exposure");
     if (!stream) {
         return;
     }
-    guint64 count = 0;
-    for (char **line = lines; *line; line++) {
-        g_auto(GStrv) entry = fields(*line, 3);
-        if (entry && (!strcmp(entry[0], "lost") || !strcmp(entry[0], "reduced"))) {
-            count += g_ascii_strtoull(entry[1], NULL, 10);
-        }
-    }
+    guint64 count = loss->lost.count + loss->reduced.count;
     struct loss_report *r = g_new0(struct loss_report, 1);
+    r->loss = *loss;
     r->page = p;
     r->panel = column(box, 4);
     g_object_set_data_full(G_OBJECT(r->panel), "loss-report", r, free_report);
@@ -189,9 +181,6 @@ void cc_loss_groups(struct page *p, GtkWidget *box, char **lines)
     GStrv ids = g_object_get_data(G_OBJECT(p->box), "loss-scope");
     for (guint i = 0; ids && ids[i]; ++i)
         g_string_append_printf(header, "removed\t%s\n", ids[i]);
-    for (char **it = lines; *it; ++it)
-        if (**it)
-            g_string_append_printf(header, "%s\n", *it);
     r->header = g_string_free(g_steal_pointer(&header), FALSE);
     r->box = column(r->panel, 4);
     r->stream = stream;
@@ -205,6 +194,6 @@ void cc_loss_groups(struct page *p, GtkWidget *box, char **lines)
 #else
     (void)p;
     (void)box;
-    (void)lines;
+    (void)loss;
 #endif
 }

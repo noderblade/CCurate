@@ -390,9 +390,8 @@ int cc_check_names(struct cc_target_names *a, const struct cc_placement *items,
     if (cc_cancelled) {
         return cc_fail(err, "Name review cancelled");
     }
-    if (problems && cc_active_job) {
-        fprintf(cc_output(), "conflicts\t%zu\n", problems);
-    }
+    if (problems)
+        cc_target_conflicts(problems);
     return problems ? -1 : 0;
 }
 

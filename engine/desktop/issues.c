@@ -71,7 +71,7 @@ static void read_issues(GTask *task, gpointer source, gpointer data, GCancellabl
     struct issue_panel *a = data;
     if (a->export_path) {
         /* Only the public diagnostic fields leave the workspace. */
-        if (cc_export_tsv(a->stream, a->roots, a->export_path, NULL, TRUE))
+        if (cc_export_tsv(a->stream, a->roots, a->export_path, NULL, NULL))
             g_task_return_boolean(task, TRUE);
         else
             g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED,

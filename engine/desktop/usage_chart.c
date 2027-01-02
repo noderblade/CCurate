@@ -12,7 +12,9 @@ struct branch {
     struct chart *chart;
     struct branch *parent;
     GtkWidget *button, *expander;
-    char **fields;
+    char **fields; /* Only the external Windows reader passes serialized rows. */
+    char *source, *path, *original_id, *original_path;
+    gboolean directory;
     char *name, *description;
     GPtrArray *children;
     guint level;
@@ -41,6 +43,10 @@ static void free_branch(gpointer data)
     struct branch *v = data;
     g_ptr_array_unref(v->children);
     g_strfreev(v->fields);
+    g_free(v->source);
+    g_free(v->path);
+    g_free(v->original_id);
+    g_free(v->original_path);
     g_free(v->description);
     g_free(v->name);
     g_free(v);
@@ -70,26 +76,40 @@ static char *display_name(const char *name)
     return g_strdup(name);
 }
 
-static struct branch *append(struct chart *view, struct branch *parent, char **fields)
+static struct branch *append(struct chart *view, struct branch *parent, char **fields,
+                             const struct cc_usage_entry *entry)
 {
     struct branch *v = g_new0(struct branch, 1);
     v->chart = view;
     v->parent = parent;
     v->fields = fields;
     v->children = g_ptr_array_new_with_free_func(free_branch);
-    v->size = number(fields[parent ? 5 : 1]);
-    v->count = number(fields[parent ? 6 : 2]);
+    if (entry) {
+        v->size = entry->bytes;
+        v->count = entry->files;
+        v->distinct = entry->distinct;
+        v->pending = entry->unverified;
+        v->branches = entry->children;
+    } else {
+        v->size = number(fields[parent ? 5 : 1]);
+        v->count = number(fields[parent ? 6 : 2]);
+        v->distinct = number(fields[parent ? 7 : 3]);
+        v->pending = number(fields[parent ? 8 : 5]);
+        v->branches = number(fields[parent ? 9 : 10]);
+    }
     v->value = view->tab->usage_measure == 1 ? v->count : v->size;
-    v->distinct = number(fields[parent ? 7 : 3]);
-    v->pending = number(fields[parent ? 8 : 5]);
-    v->branches = number(fields[parent ? 9 : 10]);
     if (parent) {
         v->level = parent->level + 1;
         view->depth = MAX(view->depth, v->level);
         v->index = parent->children->len;
         g_ptr_array_add(parent->children, v);
-        char **s = lookup(view->tab->desk, fields[3]);
-        const char *path = fields[4];
+        v->source = g_strdup(entry ? entry->id : fields[3]);
+        v->path = entry ? g_strconcat(entry->prefix, entry->path, NULL) : g_strdup(fields[4]);
+        v->directory = entry ? entry->directory : !strcmp(fields[2], "dir");
+        v->original_id = g_strdup(entry ? entry->original_id : fields[10]);
+        v->original_path = g_strdup(entry ? entry->original_path : fields[11]);
+        char **s = lookup(view->tab->desk, v->source);
+        const char *path = v->path;
         const char *end = strrchr(path, '/');
         v->name = display_name(end ? end + 1 : !*path && s ? s[label] : path);
     } else {
@@ -385,19 +405,18 @@ static void open_branch(GtkWidget *button, gpointer data)
 {
     (void)button;
     struct branch *v = data;
-    char **r = v->fields;
     struct page *p = v->chart->tab;
     struct cc_usage_actions *actions = tree_actions(p);
     if (actions) {
-        actions->open(actions->owner, r);
-    } else if (!strcmp(r[2], "dir")) {
-        cc_usage_navigate(p, r[3], r[4]);
-    } else if (*r[10]) {
-        replace(&p->selection, r[4]);
-        cc_usage_open(p, r[10], r[11]);
+        actions->open(actions->owner, v->fields);
+    } else if (v->directory) {
+        cc_usage_navigate(p, v->source, v->path);
+    } else if (*v->original_id) {
+        replace(&p->selection, v->path);
+        cc_usage_open(p, v->original_id, v->original_path);
     } else {
-        replace(&p->selection, r[4]);
-        cc_usage_open(p, r[3], r[4]);
+        replace(&p->selection, v->path);
+        cc_usage_open(p, v->source, v->path);
     }
 }
 
@@ -586,7 +605,7 @@ gboolean cc_usage_tree_key(struct page *p, guint key, GdkModifierType state)
         if (!v)
             return FALSE;
         if (ctrl && !tree_actions(p))
-            cc_usage_reveal_at(p, v->fields[3], v->fields[4]);
+            cc_usage_reveal_at(p, v->source, v->path);
         else
             open_branch(NULL, v);
         return TRUE;
@@ -602,7 +621,7 @@ gboolean cc_usage_tree_key(struct page *p, guint key, GdkModifierType state)
             gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(v->expander), !expanded(v));
             return TRUE;
         }
-        if (key == GDK_KEY_Right && !strcmp(v->fields[2], "dir")) {
+        if (key == GDK_KEY_Right && v->directory) {
             open_branch(NULL, v);
             return TRUE;
         }
@@ -734,7 +753,7 @@ static void branch_line(struct branch *v, GtkWidget *box)
         gtk_widget_set_margin_start(detail, 14);
         gtk_widget_set_visible(detail, FALSE);
         g_object_set_data(G_OBJECT(expander), "children", detail);
-        char *path = g_strconcat(v->fields[3], ":", v->fields[4], NULL);
+        char *path = g_strconcat(v->source, ":", v->path, NULL);
         g_object_set_data_full(G_OBJECT(expander), "branch-path", path, g_free);
         g_signal_connect(expander, "toggled", G_CALLBACK(expand), v);
         if (g_hash_table_contains(expanded_branches(v->chart->tab), path)) {
@@ -746,13 +765,13 @@ static void branch_line(struct branch *v, GtkWidget *box)
     gtk_widget_set_size_request(swatch, 10, 12);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(swatch), paint_key, v, NULL);
     g_autofree char *name =
-        !strcmp(v->fields[2], "dir") ? g_strconcat(v->name, "/", NULL) : g_strdup(v->name);
+        v->directory ? g_strconcat(v->name, "/", NULL) : g_strdup(v->name);
     GtkWidget *button = stretch(action(line, name, "link", G_CALLBACK(open_branch), v));
     v->button = button;
     track_branch(button, v);
     gtk_widget_set_tooltip_text(button, v->description);
     g_object_set_data(G_OBJECT(button), "branch-name", v);
-    if (!g_strcmp0(v->fields[4], v->chart->tab->selection) && *v->fields[4]) {
+    if (!g_strcmp0(v->path, v->chart->tab->selection) && *v->path) {
         gtk_widget_add_css_class(line, "selected");
     }
     metrics(v->chart, line, v, parent);
@@ -824,12 +843,14 @@ static void bind_branch(GtkSignalListItemFactory *factory, GtkListItem *item, gp
     if (position < view->root->children->len) {
         v = g_ptr_array_index(view->root->children, position);
     } else {
-        g_auto(GStrv) r = cc_usage_item(item, 12);
-        if (!r || strcmp(r[0], "node") || strcmp(r[1], "1")) {
+        const struct cc_usage_entry *entry = cc_usage_item(item);
+        GtkStringObject *wire = view->stream ? gtk_list_item_get_item(item) : NULL;
+        g_auto(GStrv) r = wire ? fields(gtk_string_object_get_string(wire), 12) : NULL;
+        if (!entry && (!r || strcmp(r[0], "node") || strcmp(r[1], "1"))) {
             caption(box, "gold", "Cannot read this entry. Refresh Disk Usage.");
             return;
         }
-        v = append(view, view->root, g_steal_pointer(&r));
+        v = append(view, view->root, g_steal_pointer(&r), entry);
         g_ptr_array_steal_index(view->root->children, v->index);
         v->index = position;
     }
@@ -927,13 +948,30 @@ static void controls(struct chart *view, GtkWidget *nav)
     }
 }
 
-static void summary(struct chart *view)
+static void summary(struct chart *view, const struct cc_usage_page *page)
 {
     struct page *p = view->tab;
     char **r = view->root->fields;
     GtkWidget *box = column(p->content, 6);
     gtk_widget_add_css_class(box, "card");
     GtkWidget *nav = row(box, 6);
+    if (page) {
+        struct branch *root_branch = view->root;
+        g_autofree char *volume = g_format_size_full(root_branch->size, G_FORMAT_SIZE_IEC_UNITS);
+        stretch(caption(nav, "title", "%s    /    %" G_GUINT64_FORMAT " files", volume,
+                        root_branch->count));
+        controls(view, nav);
+        caption(box, "mono", "%" G_GUINT64_FORMAT " logical bytes    =    %" G_GUINT64_FORMAT
+                " distinct    +    %" G_GUINT64_FORMAT " repeated    +    %" G_GUINT64_FORMAT
+                " unverified", root_branch->size, root_branch->distinct,
+                root_branch->size - root_branch->distinct - root_branch->pending, root_branch->pending);
+        caption(box, "sub", "%" G_GUINT64_FORMAT " groups    ·    %" G_GUINT64_FORMAT
+                " empty files    ·    %" G_GUINT64_FORMAT " unverified files    ·    %"
+                G_GUINT64_FORMAT " bytes in plan    ·    %" G_GUINT64_FORMAT " additional verified bytes",
+                (guint64)page->groups, (guint64)page->empty, (guint64)page->pending,
+                (guint64)page->covered, root_branch->distinct - (guint64)page->covered);
+        return;
+    }
     g_autofree char *volume = size_text(r[1]);
     stretch(caption(nav, "title", "%s    /    %s files", volume, r[2]));
     controls(view, nav);
@@ -954,32 +992,37 @@ static void summary(struct chart *view)
 
 void cc_usage_render_tree(struct page *p, char **lines)
 {
-    g_auto(GStrv) totals = fields(lines[0], 13);
-    if (!totals || strcmp(totals[0], "balance")) {
+    struct cc_usage_index *index = g_object_steal_data(G_OBJECT(p->content), "usage-index");
+    const struct cc_usage_page *page = cc_usage_page(index);
+    g_auto(GStrv) totals = tree_actions(p) && lines && *lines ? fields(lines[0], 13) : NULL;
+    if (page ? page->kind != CC_USAGE_TREE || page->total.children != cc_usage_index_count(index)
+             : !totals || strcmp(totals[0], "balance")) {
+        cc_usage_index_free(index);
         caption(p->content, "gold", "Missing scope totals");
         return;
     }
     struct chart *view = g_new0(struct chart, 1);
     view->tab = p;
-    view->root = append(view, NULL, g_steal_pointer(&totals));
+    view->root = append(view, NULL, g_steal_pointer(&totals), page ? &page->total : NULL);
     struct branch *levels[6] = {view->root};
     unsigned level = 0;
-    for (char **s = lines + 1; *s && **s; ++s) {
-        g_auto(GStrv) r = fields(*s, 12);
-        guint64 depth = r ? number(r[1]) : 0;
-        if (!r || strcmp(r[0], "node") || !depth || depth > 5 || depth > level + 1) {
+    for (size_t i = 0; page ? i < page->length : lines[i + 1] && *lines[i + 1]; ++i) {
+        const struct cc_usage_entry *entry = page ? page->nodes + i : NULL;
+        g_auto(GStrv) r = entry ? NULL : fields(lines[i + 1], 12);
+        guint64 depth = entry ? entry->level : r ? number(r[1]) : 0;
+        if ((!entry && (!r || strcmp(r[0], "node"))) || !depth || depth > 5 || depth > level + 1) {
+            cc_usage_index_free(index);
             free_chart(view);
             caption(p->content, "gold", "Incomplete hierarchy");
             return;
         }
         level = depth;
-        levels[level] = append(view, levels[level - 1], g_steal_pointer(&r));
+        levels[level] = append(view, levels[level - 1], g_steal_pointer(&r), entry);
     }
-    summary(view);
-    if (!tree_actions(p)) {
-        char **r = view->root->fields;
-        cc_capacity_scope(p, p->content, number(r[3]), number(r[5]), number(r[6]), TRUE);
-    }
+    summary(view, page);
+    if (page)
+        cc_capacity_scope(p, p->content, page->total.distinct, page->total.unverified,
+                          page->pending, TRUE);
     GtkWidget *container = column(p->content, 10);
     g_object_set_data_full(G_OBJECT(container), "chart", view, free_chart);
     GtkWidget *split = put(container, gtk_paned_new(GTK_ORIENTATION_HORIZONTAL), NULL);
@@ -1002,7 +1045,6 @@ void cc_usage_render_tree(struct page *p, char **lines)
     GtkWidget *head = row(NULL, 6);
     stretch(caption(head, "small", "Name"));
     metrics(view, head, NULL, NULL);
-    struct cc_usage_index *index = g_object_steal_data(G_OBJECT(p->content), "usage-index");
     GtkWidget *rows;
     if (view->root->branches > view->root->children->len) {
         rows = branch_list(view, index, lines);

@@ -86,6 +86,7 @@ In Files and Find, use **Up** and **Down** to move focus by one row or **Page Up
 
 - Press **Space** to toggle the focused row’s mark. **Insert** also advances to the next row when possible.
 - **Selection → Mark visible rows** includes partly visible rows. **Invert visible rows** (`*`) toggles marks in that same area. Both leave offscreen marks alone.
+- The hidden count updates as you scroll. **Keep visible only** removes all marks outside the viewport, including rows still loaded above or below it. **Include hidden** keeps those marks in the operation. Statistics and Disk Usage follow the visible subset until you include the hidden marks.
 - **Mark all matching results** includes every match for the current filter, even those you have yet to scroll to. **Clear marks** removes all marks in the active tab, including hidden ones.
 
 ## Appearance

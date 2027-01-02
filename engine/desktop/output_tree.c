@@ -1,3 +1,5 @@
+#include "ccurate/review_reply.h"
+#include <inttypes.h>
 #include "ccurate/base.h"
 #include "context.h"
 #include "issues.h"
@@ -165,8 +167,9 @@ static void impact_ready(struct desk *d, struct page *p, char **lines, const cha
     GtkEditable *entry = g_object_get_data(object, "entry");
     const char *proposed = g_object_get_data(object, "proposed");
     clear_box(impact);
-    g_auto(GStrv) info = !error && lines[0] ? fields(lines[0], 7) : NULL;
-    if (!info || strcmp(info[0], "edit")) {
+    (void)lines;
+    const struct cc_review_reply *reply = g_object_get_data(G_OBJECT(p->box), "review-reply");
+    if (error || !reply || reply->kind != CC_REVIEW_EDIT) {
         caption(impact, "gold", "%s", error ? error : "Preview unavailable. Retry the edit.");
         return;
     }
@@ -174,14 +177,16 @@ static void impact_ready(struct desk *d, struct page *p, char **lines, const cha
         caption(impact, "sub", "The path changed. Review the new destination.");
         return;
     }
-    caption(impact, "strong", "%s placements    /    %s bytes", info[1], info[2]);
-    caption(impact, "sub", "%s empty files    /    %s explicit folders", info[3], info[4]);
-    caption(impact, "mono", "Plan    %s → %s bytes", info[5], info[6]);
-    for (char **line = lines + 1; *line; line++) {
-        g_auto(GStrv) part = fields(*line, 6);
-        if (part && !strcmp(part[0], "parent")) {
-            caption(impact, "mono", "/%s    %s → %s bytes", part[1], part[4], part[5]);
-        }
+    const struct cc_edit_review *edit = &reply->edit;
+    caption(impact, "strong", "%" PRIu64 " placements    /    %" PRIu64 " bytes",
+            edit->count, edit->bytes);
+    caption(impact, "sub", "%" PRIu64 " empty files    /    %" PRIu64 " explicit folders",
+            edit->empty, edit->folders);
+    caption(impact, "mono", "Plan    %" PRIu64 " → %" PRIu64 " bytes", edit->before, edit->after);
+    for (size_t i = 0; i < edit->parents; ++i) {
+        g_autofree char *parent = cc_display_path(edit->parent[i].path);
+        caption(impact, "mono", "/%s    %" PRIu64 " → %" PRIu64 " bytes", parent,
+                edit->parent[i].before, edit->parent[i].after);
     }
     g_object_set_data_full(object, "confirm", g_strdup(proposed), g_free);
     g_object_set_data_full(object, "revision", g_strdup(d->snapshot), g_free);

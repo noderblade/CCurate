@@ -10,6 +10,7 @@
 
 static struct desk *desktop;
 static gint64 deadline;
+static gint64 first_paint(GtkWidget *widget);
 
 static void pump(const char *state)
 {
@@ -137,6 +138,8 @@ static void check_decisions(struct desk *d)
     close_tab(NULL, folders);
     source = show(d, files, first[uuid], main_group);
     click(source, "original");
+    first_paint(source->table);
+    g_assert_true(cc_visible_selection(source));
     g_assert_cmpstr(source->selection, ==, "original");
     GtkWidget *decisions = find_widget(source->actions, "Decisions", TRUE);
     g_assert_nonnull(decisions);
@@ -358,6 +361,7 @@ static GtkCheckButton *original_offer(GtkWidget *widget)
 }
 
 #include "origins_ui.h"
+#include "review_paths_ui.h"
 
 static void check_priorities(struct page *plan, struct page *choice)
 {
@@ -590,7 +594,7 @@ static void check_project_notes(struct desk *d)
     }
     g_assert_cmpstr(p->selection, ==, "");
     GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(p->content));
-    const char *text = "One set of originals\nTwo suppliers";
+    const char *text = "One set of originals\t100%\nTwo suppliers · zdjęcia";
     gtk_text_buffer_set_text(buffer, text, -1);
     gtk_text_buffer_set_modified(buffer, TRUE);
     g_assert_true(cc_notes_pending(d));
@@ -598,6 +602,30 @@ static void check_project_notes(struct desk *d)
     settle();
     g_assert_false(cc_notes_pending(d));
     g_assert_cmpstr(p->selection, ==, text);
+    GtkWidget *reload = find_widget(box, "Reload", TRUE);
+    gtk_text_buffer_set_text(buffer, "Uncommitted", -1);
+    gtk_text_buffer_set_modified(buffer, TRUE);
+    g_signal_emit_by_name(reload, "clicked");
+    g_assert_true(gtk_widget_get_sensitive(p->apply));
+    g_signal_emit_by_name(reload, "clicked");
+    /* A status refresh can change revision before the read callback. */
+    char previous = d->source_revision[0];
+    d->source_revision[0] = '!';
+    while (!gtk_widget_get_sensitive(p->content))
+        pump("stale notes reply");
+    d->source_revision[0] = previous;
+    g_assert_true(gtk_text_buffer_get_modified(buffer));
+    g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(p->summary)), "revision changed"));
+    g_signal_emit_by_name(reload, "clicked");
+    g_signal_emit_by_name(reload, "clicked");
+    while (!gtk_widget_get_sensitive(p->apply))
+        pump("reloaded project notes");
+    g_assert_false(gtk_text_buffer_get_modified(buffer));
+    GtkTextIter start, end;
+    gtk_text_buffer_get_bounds(buffer, &start, &end);
+    g_autofree char *value = gtk_text_buffer_get_text(buffer, &start, &end, TRUE);
+    g_assert_cmpstr(value, ==, text);
+    g_assert_null(d->status_reply);
     gtk_popover_popdown(GTK_POPOVER(d->project_menu));
 }
 
@@ -670,6 +698,7 @@ static void check_explorer(struct desk *d)
     g_assert_cmpstr(p->path, ==, "");
     g_assert_true(gtk_widget_has_css_class(open, "selected"));
     await_widget(p, "refresh-test", TRUE);
+    first_paint(p->table);
     click(p, "refresh-test");
     g_assert_true(browser_key(p, GDK_KEY_Return, 0));
     g_assert_cmpstr(p->path, ==, "refresh-test");
@@ -1186,6 +1215,7 @@ static void check_search(struct desk *d)
     GtkWidget *cancel = find_widget(p->review, "Cancel", TRUE);
     g_signal_emit_by_name(cancel, "clicked");
     await_widget(p, "private-000", TRUE);
+    first_paint(p->table);
     GtkWidget *start = gtk_widget_get_first_child(p->table);
     gtk_widget_grab_focus(g_object_get_data(G_OBJECT(start), "name-button"));
     g_assert_true(browser_key(p, GDK_KEY_Home, 0));
@@ -1194,6 +1224,8 @@ static void check_search(struct desk *d)
     g_assert_true(browser_key(p, GDK_KEY_End, 0));
     await_widget(p, "private-100", TRUE);
     g_assert_cmpstr(p->selection, ==, "private-100");
+    while (!cc_visible_selection(p))
+        pump("last visible search result");
     g_assert_true(browser_key(p, GDK_KEY_space, 0));
     g_assert_cmpuint(g_hash_table_size(p->marks), ==, 2);
     g_assert_true(browser_key(p, GDK_KEY_Home, 0));
@@ -1332,7 +1364,17 @@ static void check_advance(struct desk *d, const char *id)
     render(source);
     check_folder_focus(source);
     /* Advance across the first mounted batch, then undo across the boundary. */
+    GtkWidget *last = await_widget(source, "future-049", TRUE);
+    first_paint(source->table);
+    GtkAdjustment *scroll_y =
+        gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(source->scroller));
+    graphene_rect_t area;
+    g_assert_true(gtk_widget_compute_bounds(last, source->content, &area));
+    double position = area.origin.y - 60;
+    gtk_adjustment_set_value(scroll_y, position);
+    first_paint(source->table);
     click(source, "future-049");
+    g_assert_true(cc_visible_selection(source));
     g_assert_nonnull(find_widget(source->content, "1   B", FALSE));
     GtkCheckButton *advance = g_object_get_data(G_OBJECT(source->actions), "advance");
     g_assert_false(gtk_check_button_get_active(advance));
@@ -1348,12 +1390,9 @@ static void check_advance(struct desk *d, const char *id)
     g_assert_cmpstr(source->selection, ==, "future-049");
     g_assert_cmpuint(d->placements, ==, 101);
 
-    GtkAdjustment *scroll_y =
-        gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(source->scroller));
-    while (gtk_adjustment_get_upper(scroll_y) - gtk_adjustment_get_page_size(scroll_y) < 300) {
-        pump("review folder allocation");
-    }
-    gtk_adjustment_set_value(scroll_y, 220);
+    gtk_adjustment_set_value(scroll_y, position);
+    first_paint(source->table);
+    g_assert_true(cc_visible_selection(source));
     gtk_editable_set_text(GTK_EDITABLE(source->entry), "future-049");
     add_selected(source);
     while (d->placements == 101) {
@@ -1375,13 +1414,16 @@ static void check_advance(struct desk *d, const char *id)
     g_assert_cmpstr(source->selection, ==, "future-049");
     g_assert_cmpstr(source->path, ==, "");
     g_assert_cmpstr(source->folder_filter, ==, "future-");
-    while (gtk_adjustment_get_value(scroll_y) != 220) {
+    while (gtk_adjustment_get_value(scroll_y) != position) {
         pump("review scroll after undo");
     }
     g_assert_cmpuint(source->offset, ==, 0);
     g_assert_cmpuint(d->placements, ==, 101);
     g_assert_true(browser_key(source, GDK_KEY_f, GDK_CONTROL_MASK));
     click(source, "future-000");
+    gtk_adjustment_set_value(scroll_y, 0);
+    first_paint(source->table);
+    g_assert_true(cc_visible_selection(source));
     add_selected(source);
     while (d->placements == 101) {
         pump("eligible plan addition");
@@ -1510,6 +1552,7 @@ static void check_pinned_previews(struct desk *d)
      * The follower is deliberately between two pins in restore order. */
     struct page *source = show(d, files, first[uuid], side_group);
     click(source, "private-000");
+    first_paint(source->table);
     g_assert_null(current(d, lower_group));
     preview_selected(source);
     struct page *follower = current(d, lower_group);
@@ -1689,10 +1732,12 @@ static int compare_switch_times(const void *a, const void *b)
 static void measure_file_tabs(struct desk *d, GtkNotebook *book)
 {
     const int first[] = {7, 2, 6, 3, 5, 1, 8, 4, 9};
-    gint64 repeat[100], slowest = 0;
+    guint samples = g_getenv("CC_WORKSPACE_PROFILE") ? 1000 : 100;
+    g_autofree gint64 *repeat = g_new(gint64, samples);
+    gint64 slowest = 0;
     guint32 seed = 0x5ca1e;
     int previous = 0;
-    for (guint i = 0; i < G_N_ELEMENTS(first) + G_N_ELEMENTS(repeat); i++) {
+    for (guint i = 0; i < G_N_ELEMENTS(first) + samples; i++) {
         seed = seed * 1664525u + 1013904223u;
         int target = i < G_N_ELEMENTS(first) ? first[i] : (previous + 1 + (int)(seed % 9)) % 10;
         struct page *p = restored_tab(d, main_group, target);
@@ -1713,10 +1758,39 @@ static void measure_file_tabs(struct desk *d, GtkNotebook *book)
             repeat[i - G_N_ELEMENTS(first)] = elapsed;
         previous = target;
     }
-    qsort(repeat, G_N_ELEMENTS(repeat), sizeof(*repeat), compare_switch_times);
+    qsort(repeat, samples, sizeof(*repeat), compare_switch_times);
     g_print("Files tab to painted rows, 9 first visits max %.1f ms, "
-            "100 repeats p50 %.1f ms, p95 %.1f ms, p99 %.1f ms.\n",
-            slowest / 1000., repeat[49] / 1000., repeat[94] / 1000., repeat[98] / 1000.);
+            "%u repeats p50 %.1f ms, p95 %.1f ms, p99 %.1f ms.\n",
+            slowest / 1000., samples, repeat[samples / 2 - 1] / 1000.,
+            repeat[samples * 95 / 100 - 1] / 1000., repeat[samples * 99 / 100 - 1] / 1000.);
+}
+
+/* Keep the initial index build separate from the cost of changing the
+ * representation of a prepared chart. Both measurements end after paint. */
+static void measure_chart(struct desk *d, GtkNotebook *book)
+{
+    gint64 start = g_get_monotonic_time();
+    gtk_notebook_set_current_page(book, 15);
+    struct page *p = current(d, main_group);
+    g_assert_cmpint(p->type, ==, usage);
+    GtkWidget *canvas;
+    while (!(canvas = g_object_get_data(G_OBJECT(p->content), "usage-canvas")))
+        pump("prepared usage chart");
+    gint64 prepared = first_paint(canvas) - start;
+    GtkWidget *toggle = g_object_get_data(G_OBJECT(p->header), "chart-toggle");
+    g_assert_true(GTK_IS_BUTTON(toggle));
+    gint64 samples[100];
+    for (guint i = 0; i < G_N_ELEMENTS(samples); ++i) {
+        gboolean treemap = p->usage_treemap;
+        start = g_get_monotonic_time();
+        g_signal_emit_by_name(toggle, "clicked");
+        samples[i] = first_paint(canvas) - start;
+        g_assert_true(treemap != p->usage_treemap);
+        g_assert_true(g_object_get_data(G_OBJECT(p->content), "usage-canvas") == canvas);
+    }
+    qsort(samples, G_N_ELEMENTS(samples), sizeof(*samples), compare_switch_times);
+    g_print("Disk Usage prepared %.1f ms, 100 redraws p50 %.1f ms, p95 %.1f ms, p99 %.1f ms.\n",
+            prepared / 1000., samples[49] / 1000., samples[94] / 1000., samples[98] / 1000.);
 }
 
 static void large_workspace(struct desk *d)
@@ -1767,6 +1841,36 @@ static void large_workspace(struct desk *d)
     g_assert_cmpuint(g_hash_table_size(first->omit), ==, 8);
     g_assert_cmpuint(g_hash_table_size(second->omit), ==, 7);
     GtkNotebook *book = GTK_NOTEBOOK(d->books[main_group]);
+    if (g_getenv("CC_WORKSPACE_PROFILE")) {
+        const char *path = g_getenv("CC_WORKSPACE_SCAN");
+        struct page *running = NULL;
+        if (path) {
+            g_autofree char *scan_catalog = g_strconcat(path, ".cci", NULL);
+            request(d, NULL, changed, "scan", d->project, scan_catalog, path, "Concurrent", "", NULL);
+            running = current(d, main_group);
+            g_assert_nonnull(cc_running_scan(running));
+        }
+        g_print("Profile %s, restart to visible groups %.1f ms.\n",
+                path ? "scanning" : "idle", (visible - started) / 1000.);
+        measure_file_tabs(d, book);
+        measure_chart(d, book);
+        if (running) {
+            g_assert_cmpuint(d->busy, ==, 1);
+            g_assert_true(gtk_widget_get_sensitive(running->stop));
+            gint64 start = g_get_monotonic_time();
+            g_signal_emit_by_name(running->stop, "clicked");
+            g_assert_false(gtk_widget_get_sensitive(running->stop));
+            gint64 acknowledged = g_get_monotonic_time();
+            gint64 paint = first_paint(d->window);
+            settle();
+            g_print("Stop accepted %.1f ms, next paint %.1f ms, drained %.1f ms.\n",
+                    (acknowledged - start) / 1000., (paint - start) / 1000.,
+                    (g_get_monotonic_time() - start) / 1000.);
+        }
+        g_assert_cmpuint(d->sources->len, ==, 10);
+        g_assert_true(d->approved);
+        return;
+    }
     if (g_getenv("CC_WORKSPACE_SWITCHES"))
         measure_file_tabs(d, book);
     gtk_notebook_set_current_page(book, 9);
@@ -1805,6 +1909,7 @@ static void large_workspace(struct desk *d)
 #include "scan_meter.h"
 #include "issues_ui.h"
 #include "archive_checks.h"
+#include "archive_lifecycle.h"
 #include "../engine/desktop/order_watch.h"
 
 static void check_floating_group(struct desk *d)
@@ -2026,6 +2131,11 @@ static gboolean exercise(gpointer data)
         gtk_window_destroy(GTK_WINDOW(d->window));
         return G_SOURCE_REMOVE;
     }
+    if (g_getenv("CC_TEST_ARCHIVE_LIFECYCLE")) {
+        check_archive_lifecycle(d);
+        gtk_window_destroy(GTK_WINDOW(d->window));
+        return G_SOURCE_REMOVE;
+    }
     if (g_getenv("CC_TEST_EXCLUSION_REVIEW")) {
         check_exclusion_review(d);
         gtk_window_destroy(GTK_WINDOW(d->window));
@@ -2048,6 +2158,11 @@ static gboolean exercise(gpointer data)
     }
     if (g_getenv("CC_TEST_ORIGINS")) {
         check_origin_pages(d);
+        gtk_window_destroy(GTK_WINDOW(d->window));
+        return G_SOURCE_REMOVE;
+    }
+    if (g_getenv("CC_TEST_REVIEW_PATHS")) {
+        check_review_paths(d);
         gtk_window_destroy(GTK_WINDOW(d->window));
         return G_SOURCE_REMOVE;
     }

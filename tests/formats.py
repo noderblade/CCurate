@@ -182,6 +182,8 @@ with tempfile.TemporaryDirectory() as temp:
     assert metadata('sound')['ARTIST'][1] == 'Alice'
     assert metadata('bad')['Coverage'][0] == 'partial'
     assert 'limit' in metadata('oversize')['Coverage'][1]
+    assert metadata('oversize')['Description'][0] == 'unavailable'
+    assert '65,535' in metadata('oversize')['Coverage'][1]
     assert metadata('long')['Coverage'][0] == 'scope' and 'Description' in metadata('long')
     assert metadata('picture')['Comment'][1] == 'Hello'
     assert metadata('song')['NAME'][1] == 'Hello'
@@ -291,3 +293,92 @@ with tempfile.TemporaryDirectory() as temp:
     os.chdir(temp)
     movie_cases()
     print('Large early and late movie metadata, structural limits and stable reuse passed.')
+
+
+def audio_comments(*fields):
+    return (struct.pack('<I', 4) + b'Test' + struct.pack('<I', len(fields))
+            + b''.join(struct.pack('<I', len(f)) + f for f in fields))
+
+
+def ogg_page(flags, seq, lacing, data, stream=17):
+    # Structural fixture only. No audio packets, playback or checksum validation.
+    assert sum(lacing) == len(data)
+    return (struct.pack('<5sBQIIIB', b'OggS\0', flags, 0, stream, seq, 0, len(lacing))
+            + bytes(lacing) + data)
+
+
+with tempfile.TemporaryDirectory() as temp:
+    os.chdir(temp)
+    source = Path('inputs')
+    source.mkdir()
+    opus = b'OpusHead' + struct.pack('<BBHIhB', 1, 2, 312, 44100, 0, 0)
+    head = ogg_page(2, 0, [len(opus)], opus)
+    comments = b'OpusTags' + audio_comments(b'TITLE=' + b't' * 255, b'ARTIST=A\0B', b'ARTIST=Z')
+    split = head + ogg_page(0, 1, [255], comments[:255])
+    split += ogg_page(2, 0, [6], b'IGNORE', stream=99)
+    tail = comments[255:]
+    vorbis = b'\x01vorbis' + struct.pack('<IBIiiiBB', 0, 1, 48000, 0, 0, 0, 0xb8, 1)
+    tags = b'\x03vorbis' + audio_comments(b'TITLE=Example') + b'\x01'
+    info = bytes(10) + struct.pack('>I', (96000 << 12) | (1 << 9) | (23 << 4)) + bytes(20)
+    flac_tags = audio_comments(b'ALBUM=Collection')
+    bitmap = (b'BM' + struct.pack('<III', 70, 0, 54)
+              + struct.pack('<IiiHHI', 40, 2, -2, 1, 24, 0) + bytes(36))
+    psd = b'8BPS\0\1' + bytes(6) + struct.pack('>HIIHHI', 4, 17, 25, 16, 3, 0)
+    resource = b'8BIM\x04\x24\x03abc' + struct.pack('>I', 5) + b'<X/> \0'
+    image = psd + struct.pack('>I', len(resource)) + resource
+    webp = b'WEBPVP8X' + struct.pack('<I', 10) + b'\x10\0\0\0\x02\0\0\x03\0\0'
+    jfif = b'JFIF\0' + bytes([1, 2, 1]) + struct.pack('>HH', 300, 240) + bytes(2)
+    good = {
+        'opus': split + ogg_page(1, 2, [len(tail)], tail),
+        'vorbis': ogg_page(2, 0, [len(vorbis)], vorbis) + ogg_page(0, 1, [len(tags)], tags),
+        'flac': b'fLaC\0\0\0\x22' + info + b'\x84' + len(flac_tags).to_bytes(3, 'big') + flac_tags,
+        'bitmap': bitmap,
+        'layers': image,
+        'webp': b'RIFF' + struct.pack('<I', len(webp)) + webp,
+        'jfif': b'\xff\xd8' + jpeg_segment(224, jfif) + b'\xff\xd9',
+        'untagged': b'\xff\xd8\xff\xd9',
+    }
+    overflow = b'OpusTags' + struct.pack('<II', 0, 0xffffffff)
+    many = audio_comments(*(f'KEY{i}=ok'.encode() for i in range(300)))
+    bad = {
+        'broken-sequence': split + ogg_page(1, 3, [len(tail)], tail),
+        'missing-continuation': split + ogg_page(0, 2, [len(tail)], tail),
+        'truncated-page': split + ogg_page(1, 2, [len(tail)], tail)[:-1],
+        'tag-length': head + ogg_page(0, 1, [len(overflow)], overflow),
+        'comment-count': b'fLaC\x84' + len(many).to_bytes(3, 'big') + many,
+        'bad-bitmap': bitmap[:27],
+        'missing-padding': image[:-1],
+        'bad-resource': psd + struct.pack('>I', len(resource)) + resource[:10]
+                        + bytes.fromhex('ffffffff') + resource[14:],
+    }
+    for name, payload in {**good, **bad}.items():
+        (source / name).write_bytes(payload)
+    run('init', 'session', 'Structural fields')
+    uid = run('scan', 'session', 'inputs.cci', 'inputs', 'Inputs', '')[0][0]
+    run('incremental', 'session', uid)
+    run('verify', 'inputs.cci')
+    source.rename('offline')
+    pending = run('unverified', 'session', uid, '0', '--details')
+    assert {row[2] for row in pending} == bad.keys(), pending
+    assert not run('unverified', 'session', uid, '0')
+    indexed = {}
+    for name, payload in {**good, **bad}.items():
+        rows = run('locations', 'session', uid, name, '0', '1', '--embedded')
+        assert rows[0][4] == '1' and rows[0][9] == hashlib.sha512(payload).hexdigest()
+        indexed[name] = {r[2]: r[3] for r in rows if r[0] == 'embedded'}
+        if name == 'opus':
+            assert [r[4] for r in rows if r[2] == 'ARTIST'] == ['410042', '5a']
+    assert indexed['opus']['Input sample rate'] == '44100'
+    assert indexed['opus']['TITLE'] == 't' * 255 and indexed['opus']['Channels'] == '2'
+    assert indexed['vorbis']['TITLE'] == 'Example' and indexed['vorbis']['Sample rate'] == '48000'
+    assert indexed['flac']['ALBUM'] == 'Collection' and indexed['flac']['Bits per sample'] == '24'
+    assert indexed['flac']['Sample rate'] == '96000' and indexed['flac']['Channels'] == '2'
+    assert indexed['bitmap']['Height'] == '2' and indexed['bitmap']['Top-down rows'] == '1'
+    assert indexed['layers']['Width'] == '25' and indexed['layers']['XMP'] == '<X/> '
+    assert indexed['webp']['Width'] == '3' and indexed['webp']['Height'] == '4'
+    assert indexed['jfif']['JFIF X density'] == '300'
+    assert indexed['untagged']['Coverage'].startswith('No supported fields')
+    assert '256 fields' in indexed['comment-count']['Coverage']
+    assert len(indexed['comment-count']) == 257
+    assert indexed['truncated-page']['Codec'] == 'Opus'
+    print('Offline Ogg, FLAC, BMP, PSD, WebP and JFIF fields and incomplete metadata passed.')

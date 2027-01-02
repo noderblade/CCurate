@@ -40,6 +40,93 @@ static GtkWidget *selection_action(struct page *p, const char *title)
     return item;
 }
 
+/* Compare GTK's actual viewport to the marked keys. The scrolled window
+ * also contains a horizontal scrollbar and the table retains extra rows. */
+static guint visible_result_count(struct page *p, gboolean check_marks)
+{
+    GtkWidget *viewport = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(p->scroller));
+    guint count = 0;
+    for (GtkWidget *line = gtk_widget_get_first_child(p->table); line;
+         line = gtk_widget_get_next_sibling(line)) {
+        graphene_rect_t area;
+        g_assert_true(gtk_widget_compute_bounds(line, viewport, &area));
+        gboolean visible = area.origin.y + area.size.height > 0 &&
+                           area.origin.y < gtk_widget_get_height(viewport);
+        count += visible;
+        if (check_marks) {
+            GtkCheckButton *check = g_object_get_data(G_OBJECT(line), "mark-check");
+            g_assert_cmpint(gtk_check_button_get_active(check), ==, visible);
+        }
+    }
+    g_assert_cmpuint(count, >, 0);
+    g_assert_cmpuint(count, <, CC_FILE_BATCH);
+    return count;
+}
+
+static void check_visible_only(struct page *p)
+{
+    first_paint(p->table);
+    GtkWidget *first = gtk_widget_get_first_child(p->table);
+    GtkWidget *name = g_object_get_data(G_OBJECT(first), "name-button");
+    g_signal_emit_by_name(name, "clicked");
+    gtk_widget_grab_focus(name);
+    first_paint(p->table);
+    g_assert_true(cc_visible_selection(p));
+    GtkAdjustment *y = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(p->scroller));
+    GtkWidget *viewport = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(p->scroller));
+    graphene_rect_t area;
+    g_assert_true(gtk_widget_compute_bounds(first, viewport, &area));
+    double end = gtk_adjustment_get_value(y) + area.origin.y + area.size.height;
+    gtk_adjustment_set_value(y, end - 1);
+    first_paint(p->table);
+    g_assert_true(cc_visible_selection(p));
+    gtk_adjustment_set_value(y, end);
+    first_paint(p->table);
+    g_assert_true(first == gtk_widget_get_first_child(p->table));
+    g_assert_false(cc_visible_selection(p));
+    g_assert_true(action_key(first, GDK_KEY_Menu, 0));
+    g_assert_false(GTK_IS_POPOVER(gtk_widget_get_last_child(first)));
+    g_assert_true(browser_key(p, GDK_KEY_space, 0));
+    g_assert_true(cc_shortcut_command(p->desk, p, "toggle-mark"));
+    g_assert_true(g_hash_table_contains(p->marks, "future-000"));
+    g_assert_cmpuint(g_hash_table_size(p->marks), ==, 101);
+    guint visible = visible_result_count(p, FALSE);
+    g_assert_cmpuint(cc_hidden_marks(p), ==, 101 - visible);
+    g_assert_true(cc_include_hidden(p));
+    g_autofree char *hidden = g_strdup_printf(
+        "101 marked · %u hidden included · 101 matches    /    Enter an output folder below",
+        101 - visible);
+    g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(p->summary)), ==, hidden);
+    GtkWidget *keep = find_widget(p->review, "Keep visible only", TRUE);
+    g_signal_emit_by_name(keep, "clicked");
+    g_assert_cmpuint(g_hash_table_size(p->marks), ==, visible);
+    g_assert_false(cc_include_hidden(p));
+    g_assert_false(g_hash_table_contains(p->marks, "future-000"));
+    g_assert_true(gtk_widget_get_first_child(p->table) == first);
+    first_paint(p->table);
+    g_assert_cmpuint(visible_result_count(p, TRUE), ==, visible);
+    g_assert_cmpuint(cc_hidden_marks(p), ==, 0);
+    g_assert_true(cc_marks_ready(p));
+    struct desk *d = p->desk;
+    d->active = main_group;
+    cc_statistics_open(p);
+    struct page *stats = current(d, side_group);
+    g_assert_cmpuint(g_hash_table_size(stats->marks), ==, visible);
+    d->active = main_group;
+    gtk_adjustment_set_value(y, end + area.size.height * 2);
+    first_paint(p->table);
+    first_paint(p->table);
+    g_assert_cmpuint(cc_hidden_marks(p), ==, 2);
+    g_assert_cmpuint(stats->hidden_excluded, ==, 2);
+    g_assert_cmpuint(g_hash_table_size(stats->marks), ==, visible - 2);
+    close_tab(NULL, stats);
+    g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(p->summary)), "2 hidden"));
+    g_assert_true(gtk_widget_get_visible(find_widget(p->review, "Include hidden", TRUE)));
+    g_assert_false(cc_marks_ready(p));
+    g_autoptr(GHashTable) retained = cc_visible_marks(p);
+    g_assert_cmpuint(g_hash_table_size(retained), ==, visible - 2);
+}
+
 /* A real 520-row filter, two distant omissions, then a workspace round
  * trip. The recorded scope must not expand to a catalog-sized name list. */
 static void check_large_marks(struct page *source)
@@ -51,6 +138,10 @@ static void check_large_marks(struct page *source)
     select_all_matches(p);
     g_assert_nonnull(cc_whole_marks(p));
     g_assert_cmpuint(cc_whole_count(p), ==, 520);
+    first_paint(p->table);
+    first_paint(p->table);
+    g_autofree char *hidden = g_strdup_printf("%u hidden", 520 - visible_result_count(p, FALSE));
+    g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(p->summary)), hidden));
     for (guint page = 0; page < 2; ++page) {
         p->offset = page ? 500 : 0;
         render(p);
@@ -129,14 +220,32 @@ static void check_hidden_marks(struct desk *d)
     replace(&p->path, "private-");
     render(p);
     await_widget(p, "private-000", TRUE);
+    first_paint(p->table);
+    check_column_reset(p);
+    /* A reply can arrive before Enter applies a new query. It must not
+     * mark the old rows or replace the draft text in that time. */
+    GtkEditable *entry = g_object_get_data(G_OBJECT(p->header), "query");
+    g_signal_emit_by_name(selection_action(p, "Mark all matching results"), "clicked");
+    g_assert_true(p->impact_pending);
+    gtk_editable_set_text(entry, "private-100");
+    while (p->impact_pending)
+        pump("ignored selection for an edited search");
+    g_assert_null(cc_whole_marks(p));
+    g_assert_cmpuint(g_hash_table_size(p->marks), ==, 0);
+    g_assert_true(entry == g_object_get_data(G_OBJECT(p->header), "query"));
+    g_assert_cmpstr(gtk_editable_get_text(entry), ==, "private-100");
+    gtk_editable_set_text(entry, "private-");
     select_all_matches(p);
     g_assert_cmpuint(g_hash_table_size(p->marks), ==, 101);
-    g_assert_cmpuint(cc_hidden_marks(p), ==, 101 - CC_FILE_BATCH);
+    first_paint(p->table);
+    g_assert_cmpuint(cc_hidden_marks(p), ==, 101 - visible_result_count(p, FALSE));
     g_assert_true(cc_include_hidden(p));
-    GtkEditable *entry = g_object_get_data(G_OBJECT(p->header), "query");
+    entry = g_object_get_data(G_OBJECT(p->header), "query");
     gtk_editable_set_text(entry, "private-100");
     g_signal_emit_by_name(entry, "activate");
     await_widget(p, "private-100", TRUE);
+    first_paint(p->table);
+    first_paint(p->table);
     g_assert_cmpuint(cc_hidden_marks(p), ==, 100);
     g_assert_false(cc_include_hidden(p));
     check_marked_preview(p, NULL, NULL);
@@ -165,6 +274,7 @@ static void check_hidden_marks(struct desk *d)
     gtk_editable_set_text(entry, "private-100");
     g_signal_emit_by_name(entry, "activate");
     await_widget(p, "private-100", TRUE);
+    first_paint(p->table);
     GtkWidget *include = find_widget(p->review, "Include hidden", TRUE);
     g_assert_nonnull(include);
     g_assert_true(gtk_widget_get_visible(include));
@@ -184,6 +294,7 @@ static void check_hidden_marks(struct desk *d)
     GtkWidget *keep = find_widget(p->review, "Keep visible only", TRUE);
     g_signal_emit_by_name(keep, "clicked");
     await_widget(p, "private-100", TRUE);
+    first_paint(p->table);
     g_assert_cmpuint(g_hash_table_size(p->marks), ==, 1);
     g_assert_cmpuint(cc_hidden_marks(p), ==, 0);
     g_assert_false(p->impact_valid);
@@ -198,6 +309,7 @@ static void check_hidden_marks(struct desk *d)
     g_assert_true(g_hash_table_contains(p->marks, "future-100"));
     g_assert_false(g_hash_table_contains(p->marks, "alias"));
     check_marked_preview(p, "101 files    /", "Secondary    /    future-000");
+    check_visible_only(p);
     close_tab(NULL, p);
 }
 

@@ -1,3 +1,5 @@
+#include "ccurate/maintenance_reply.h"
+#include "ccurate/queue.h"
 #include "ccurate/plan_check.h"
 #include <inttypes.h>
 #include "row_window.h"
@@ -6,6 +8,7 @@
 #include "replacement.h"
 #include "issues.h"
 #include "exposure.h"
+#include "ccurate/review_reply.h"
 
 static void verify_result(struct desk *d, struct page *p, char **lines, const char *error)
 {
@@ -40,101 +43,142 @@ static void preflight(GtkWidget *button, gpointer data);
 
 static void more_queue(struct page *p, GtkWidget *list, guint64 first);
 
-static void checkpoint_totals(GtkWidget *box, const char *line)
+/* A new checkpoint can have the same counts as its predecessor. Use the
+ * replayed record digest (or checked ledger generation) across page reads. */
+struct queue_stamp {
+    char archive[37], revision[37];
+    uint8_t publication[32];
+    guint64 generation;
+    gboolean local, same;
+};
+
+static gboolean queue_page_current(struct page *p, GtkWidget *box,
+                                   const struct cc_queue_reply *page)
 {
-    g_auto(GStrv) summary = line ? fields(line, 9) : NULL;
-    if (!summary || strcmp(summary[0], "states"))
-        return;
-    const char *categories[] = {"Recorded finished", "Waiting for a source or child files",
-                                "Pending verification", "Uncertain or failed"};
-    for (guint i = 0; i < G_N_ELEMENTS(categories); ++i) {
-        const char *count = summary[2 * i + 1];
-        g_autofree char *size = size_text(summary[2 * i + 2]);
-        GtkWidget *item = row(box, 6);
-        stretch(caption(item, "sub", "%s", categories[i]));
-        caption(item, i && strcmp(count, "0") ? "gold" : "mono", "%s items    /    %s", count, size);
+    struct queue_stamp *saved = g_object_get_data(G_OBJECT(box), "queue-state");
+    if (cc_rows_fetched(p)) {
+        if (saved && saved->local == page->local && saved->same == page->same &&
+            saved->generation == page->generation && !strcmp(saved->archive, page->archive) &&
+            !strcmp(saved->revision, page->revision) &&
+            !memcmp(saved->publication, page->publication, sizeof(saved->publication)))
+            return TRUE;
+        const char *why = "The queue changed. Check its current state again.";
+        cc_rows_problem(cc_rows_fetched(p), why);
+        caption(box, "gold", "%s", why);
+        return FALSE;
     }
+    saved = g_new0(struct queue_stamp, 1);
+    saved->local = page->local;
+    saved->same = page->same;
+    saved->generation = page->generation;
+    memcpy(saved->archive, page->archive, sizeof(saved->archive));
+    memcpy(saved->revision, page->revision, sizeof(saved->revision));
+    memcpy(saved->publication, page->publication, sizeof(saved->publication));
+    g_object_set_data_full(G_OBJECT(box), "queue-state", saved, g_free);
+    return TRUE;
+}
+
+static void queue_totals(GtkWidget *box, const struct cc_queue_reply *page)
+{
+    const char *local[] = {"Recorded finished", "Waiting for a source or child files",
+                           "Pending verification", "Uncertain or failed"};
+    const char *connected[] = {"Planned", "Recorded", "Pending", "Conflicts", "Outside plan"};
+    if (!page->has_states)
+        return;
+    for (guint i = 0; i < (page->local ? G_N_ELEMENTS(local) : G_N_ELEMENTS(connected)); ++i) {
+        const struct cc_queue_total *state = page->states + i;
+        g_autofree char *size = g_format_size_full(state->bytes, G_FORMAT_SIZE_IEC_UNITS);
+        GtkWidget *item = row(box, 6);
+        gboolean attention = i >= (page->local ? 1u : 2u) && state->count;
+        stretch(caption(item, attention ? "gold" : "sub", "%s",
+                        page->local ? local[i] : connected[i]));
+        caption(item, "mono", "%" PRIu64 " items    /    %s", state->count, size);
+    }
+}
+
+static const struct cc_queue_reply *queue_reply(struct page *p, GtkWidget *box, gboolean local,
+                                               const char *error)
+{
+    if (!cc_rows_fetched(p))
+        clear_box(box);
+    const struct cc_queue_reply *page = g_object_get_data(G_OBJECT(p->box), "queue-page");
+    if (error || !page || (local ? !page->local : !page->connected)) {
+        const char *why = error ? error : local ? "No local copy evidence." : "Cannot read the copy queue";
+        if (cc_rows_fetched(p))
+            cc_rows_problem(cc_rows_fetched(p), why);
+        caption(box, "gold", "%s", why);
+        return NULL;
+    }
+    return queue_page_current(p, box, page) ? page : NULL;
 }
 
 static void local_evidence(struct desk *d, struct page *p, char **lines, const char *error)
 {
+    (void)lines;
     GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
-    if (!cc_rows_fetched(p))
-        clear_box(box);
-    g_auto(GStrv) result = !error && lines[0] ? fields(lines[0], 12) : NULL;
-    if (!result || strcmp(result[0], "history")) {
-        caption(box, "gold", "%s", error ? error : "No local copy evidence.");
+    const struct cc_queue_reply *page = queue_reply(p, box, TRUE, error);
+    if (!page)
         return;
-    }
-    guint64 planned = g_ascii_strtoull(result[5], NULL, 10);
-    guint64 count = g_ascii_strtoull(result[7], NULL, 10) + g_ascii_strtoull(result[9], NULL, 10) +
-                    g_ascii_strtoull(result[11], NULL, 10);
+    guint64 planned = page->planned.count;
+    guint64 count = page->copied.count + page->reused.count + page->folders;
     if (!cc_rows_fetched(p)) {
-        g_object_set_data_full(G_OBJECT(box), "queue-state", g_strdup(lines[0]), g_free);
-        g_autoptr(GDateTime) stamp = g_date_time_new_from_unix_local(g_ascii_strtoll(result[2], NULL, 10));
+        g_autoptr(GDateTime) stamp = g_date_time_new_from_unix_local(page->checked_at);
         g_autofree char *when = stamp ? g_date_time_format(stamp, "%Y-%m-%d %H:%M:%S %Z") : NULL;
         caption(box, "small", "LAST LOCAL COPY RECORD    /    %s", when ? when : "Unknown date");
-        caption(box, "mono", "Archive    %s    /    %s", result[1], result[4]);
-        if (strcmp(result[3], "same-revision")) {
+        caption(box, "mono", "Archive    %s    /    %s", page->archive, page->phase);
+        if (!page->same) {
             caption(box, "gold", "These totals belong to an earlier project revision.");
         }
-        guint64 bytes = g_ascii_strtoull(result[6], NULL, 10);
-        guint64 recorded = g_ascii_strtoull(result[8], NULL, 10) + g_ascii_strtoull(result[10], NULL, 10);
+        guint64 bytes = page->planned.bytes;
+        guint64 recorded = page->copied.bytes + page->reused.bytes;
         caption(box, "strong", "%" G_GUINT64_FORMAT " of %" G_GUINT64_FORMAT " placements recorded",
                 count, planned);
-        caption(box, "sub", "%s copied    /    %s reused    /    %s folders", result[7], result[9], result[11]);
+        caption(box, "sub", "%" PRIu64 " copied    /    %" PRIu64 " reused    /    %" PRIu64 " folders",
+                page->copied.count, page->reused.count, page->folders);
         caption(box, "sub", "%" G_GUINT64_FORMAT " unfinished    /    %" G_GUINT64_FORMAT " bytes remaining",
                 planned - count, bytes - recorded);
-        checkpoint_totals(box, lines[1]);
-        cc_checkpoint_phase(box, result[4]);
+        queue_totals(box, page);
+        cc_checkpoint_phase(box, page->phase);
         caption(box, "gold", "Historical evidence only. Reconnect and verify the current migration.");
-        if (count == planned || strcmp(result[3], "same-revision")) {
+        if (count == planned || !page->same) {
             return;
         }
         if (d->approved && p->entry)
             cc_waiting_actions(p, box, NULL);
         caption(box, "small", "UNFINISHED AT LAST CHECKPOINT");
         caption(box, "sub", "Sources listed at approval. Check their current eligibility before copying.");
-    } else if (g_strcmp0(lines[0], g_object_get_data(G_OBJECT(box), "queue-state"))) {
-        cc_rows_problem(cc_rows_fetched(p), "The queue changed. Check its current state again.");
-        caption(box, "gold", "The queue changed. Check its current state again.");
-        return;
     }
     GtkWidget *batch = column(NULL, 10);
-    for (guint i = 1; lines[i]; ++i) {
-        g_auto(GStrv) entry = fields(lines[i], 7);
-        if (!entry || strcmp(entry[0], "unfinished")) {
-            continue;
-        }
-        g_autofree char *size = size_text(entry[2]);
-        g_autofree char *display = cc_display_path(entry[1]);
+    for (size_t i = 0; i < page->length; ++i) {
+        const struct cc_queue_row *entry = page->rows + i;
+        g_autofree char *size = g_format_size_full(entry->bytes, G_FORMAT_SIZE_IEC_UNITS);
+        g_autofree char *display = cc_display_path(entry->dest);
         GtkWidget *record = column(batch, 5);
         GtkWidget *line = row(record, 10);
         stretch(caption(line, "mono", "%s", display));
         caption(line, "sub", "%s", size);
-        caption(record, "gold", "%s", entry[3]);
-        if (*entry[5]) {
-            g_autofree char *path = cc_display_path(entry[6]);
-            char **source = lookup(d, entry[5]);
+        caption(record, "gold", "%s", entry->reason);
+        if (*entry->supplier) {
+            g_autofree char *path = cc_display_path(entry->path);
+            char **source = lookup(d, entry->supplier);
             GtkWidget *donor = row(record, 8);
             stretch(caption(donor, "mono", "Supplier    %s    /    %s    /    %s",
-                            source ? source[label] : "Unavailable", entry[5], path));
+                            source ? source[label] : "Unavailable", entry->supplier, path));
             GtkWidget *review = action(donor, "Review originals", "border",
                                        G_CALLBACK(inspect_originals), p);
-            g_object_set_data_full(G_OBJECT(review), "dest", g_strdup(entry[1]), g_free);
+            g_object_set_data_full(G_OBJECT(review), "dest", g_strdup(entry->dest), g_free);
         }
-        if (*entry[4]) {
-            g_auto(GStrv) ids = g_strsplit(entry[4], ",", -1);
+        if (entry->count) {
             GtkWidget *options = row(record, 8);
-            for (guint j = 0; ids[j]; ++j) {
-                char **source = lookup(d, ids[j]);
+            for (guint j = 0; j < entry->count; ++j) {
+                char **source = lookup(d, entry->eligible[j]);
                 if (!source) {
-                    caption(options, "sub", "%s", ids[j]);
+                    caption(options, "sub", "%s", entry->eligible[j]);
                     continue;
                 }
                 g_autofree char *name = g_strdup_printf("%s    %s    %.8s",
-                    *source[root] ? "Inspect" : "Locate", source[label], ids[j]);
-                GtkWidget *jump = link_view(options, d, scan, ids[j], name, "link");
+                    *source[root] ? "Inspect" : "Locate", source[label], entry->eligible[j]);
+                GtkWidget *jump = link_view(options, d, scan, entry->eligible[j], name, "link");
                 if (*source[note]) {
                     gtk_widget_set_tooltip_text(jump, source[note]);
                 }
@@ -195,55 +239,39 @@ void cc_waiting_actions(struct page *p, GtkWidget *box, const char *source)
 static void queue_result(struct desk *d, struct page *p, char **lines, const char *error)
 {
     GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
-    if (!cc_rows_fetched(p))
-        clear_box(box);
-    g_auto(GStrv) result = !error && lines[0] ? fields(lines[0], 11) : NULL;
-    if (!result || strcmp(result[0], "job")) {
-        caption(box, "gold", "%s", error ? error : "Cannot read the copy queue");
+    (void)lines;
+    const struct cc_queue_reply *page = queue_reply(p, box, FALSE, error);
+    if (!page)
         return;
-    }
-    guint64 total = g_ascii_strtoull(result[5], NULL, 10) + g_ascii_strtoull(result[7], NULL, 10);
+    guint64 total = page->states[2].count + page->states[3].count;
     if (!cc_rows_fetched(p)) {
-        g_object_set_data_full(G_OBJECT(box), "queue-state", g_strdup(lines[0]), g_free);
         caption(box, "small", "COPY QUEUE    /    RECORDED OPERATIONS ONLY");
         caption(box, "sub", "No payload reads. Use Verify migration to confirm physical files.");
-        const char *labels[] = {"Planned", "Recorded", "Pending", "Conflicts", "Outside plan"};
-        for (guint i = 0; i < G_N_ELEMENTS(labels); ++i) {
-            const char *count = result[i * 2 + 1];
-            g_autofree char *bytes = size_text(result[i * 2 + 2]);
-            GtkWidget *line = row(box, 12);
-            stretch(caption(line, i >= 2 && strcmp(count, "0") ? "gold" : "sub", "%s", labels[i]));
-            caption(line, "mono", "%s items    /    %s", count, bytes);
-        }
-        gboolean suppliers = FALSE;
+        queue_totals(box, page);
+        if (page->sources)
+            caption(box, "small", "POTENTIAL SUPPLIERS    /    COUNTS MAY OVERLAP");
         char **next_source = NULL;
         guint64 most = 0;
-        for (guint i = 1; lines[i]; ++i) {
-            g_auto(GStrv) entry = fields(lines[i], 4);
-            if (!entry || strcmp(entry[0], "supplier"))
-                continue;
-            if (!suppliers) {
-                caption(box, "small", "POTENTIAL SUPPLIERS    /    COUNTS MAY OVERLAP");
-                suppliers = TRUE;
-            }
-            char **s = lookup(d, entry[1]);
-            g_autofree char *size = size_text(entry[3]);
+        for (size_t i = 0; i < page->sources; ++i) {
+            const struct cc_queue_supplier *supplier = page->suppliers + i;
+            char **s = lookup(d, supplier->uuid);
+            g_autofree char *size = g_format_size_full(supplier->total.bytes, G_FORMAT_SIZE_IEC_UNITS);
             GtkWidget *line = row(box, 10);
             if (s)
                 stretch(link_view(line, d, scan, s[uuid], s[label], "link"));
             else
-                stretch(caption(line, "mono", "%s", entry[1]));
+                stretch(caption(line, "mono", "%s", supplier->uuid));
             const char *state = binding_conflict(s) ? "Mount conflict"
                                 : s && *s[root]     ? "Bound"
                                                     : "Offline";
-            caption(line, "sub", "%s    /    %s items    /    %s", state, entry[2], size);
-            cc_source_reads(line, p, entry[1], "Affected outputs");
+            caption(line, "sub", "%s    /    %" PRIu64 " items    /    %s", state, supplier->total.count, size);
+            cc_source_reads(line, p, supplier->uuid, "Affected outputs");
             if (s && (!*s[root] || binding_conflict(s))) {
                 link_view(line, d, scan, s[uuid], "Locate", "link");
                 if (*s[note]) {
                     caption(box, "sub", "%s", s[note]);
                 }
-                guint64 available = g_ascii_strtoull(entry[3], NULL, 10);
+                guint64 available = supplier->total.bytes;
                 if (!next_source || available > most) {
                     next_source = s;
                     most = available;
@@ -257,33 +285,22 @@ static void queue_result(struct desk *d, struct page *p, char **lines, const cha
             return;
         cc_waiting_actions(p, box, NULL);
         caption(box, "small", "UNFINISHED");
-    } else if (g_strcmp0(lines[0], g_object_get_data(G_OBJECT(box), "queue-state"))) {
-        cc_rows_problem(cc_rows_fetched(p), "The queue changed. Check its current state again.");
-        caption(box, "gold", "The queue changed. Check its current state again.");
-        return;
     }
     GtkWidget *batch = column(NULL, 10);
-    for (guint i = 1; lines[i]; ++i) {
-        g_auto(GStrv) entry = fields(lines[i], 5);
-        if (!entry || strcmp(entry[0], "pending"))
-            continue;
-        g_autofree char *size = size_text(entry[2]);
+    for (size_t i = 0; i < page->length; ++i) {
+        const struct cc_queue_row *entry = page->rows + i;
+        g_autofree char *size = g_format_size_full(entry->bytes, G_FORMAT_SIZE_IEC_UNITS);
         GtkWidget *record = column(batch, 5);
         GtkWidget *line = row(record, 10);
-        g_autofree char *display = cc_display_path(entry[1]);
-        const char *status = !strcmp(entry[3], "new")      ? "Pending"
-                             : !strcmp(entry[3], "intent") ? "Started, awaiting verification"
-                             : !strcmp(entry[3], "ready")  ? "Staged, verify publication"
-                                                           : "Approval conflict";
+        g_autofree char *display = cc_display_path(entry->dest);
         stretch(caption(line, "mono", "%s", display));
         caption(line, "sub", "%s", size);
-        caption(line, "gold", "%s", status);
-        if (*entry[4]) {
-            g_auto(GStrv) ids = g_strsplit(entry[4], ",", -1);
+        caption(line, "gold", "%s", entry->reason);
+        if (entry->count) {
             g_autoptr(GString) names = g_string_new("Eligible    /    ");
-            for (guint j = 0; ids[j]; ++j) {
-                char **s = lookup(d, ids[j]);
-                g_string_append_printf(names, "%s%s", j ? ", " : "", s ? s[label] : ids[j]);
+            for (size_t j = 0; j < entry->count; ++j) {
+                char **s = lookup(d, entry->eligible[j]);
+                g_string_append_printf(names, "%s%s", j ? ", " : "", s ? s[label] : entry->eligible[j]);
             }
             caption(record, "sub", "%s", names->str);
         }
@@ -446,70 +463,45 @@ static void verify_migration(GtkWidget *button, gpointer data)
     request(d, p, migration_result, "verify-migration", d->project, path, NULL);
 }
 
-static void report(struct desk *d, struct page *p, char **lines, const char *error)
+static void target_report(GtkWidget *box, const struct cc_preflight_review *v)
 {
-    (void)d;
-    GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
-    clear_box(box);
-    if (error) {
-        caption(box, "gold", "%s", error);
-        return;
+    caption(box, "mint", "Target capabilities    /    Read-only inspection completed");
+    caption(box, "sub", "Archive lock    /    Acquired during inspection");
+    if (v->link_limit > 1)
+        caption(box, "sub", "Hard links    /    Reported limit %ld per file", v->link_limit);
+    else
+        caption(box, "sub", "Hard links    /    Limit unknown");
+    caption(box, "sub", "Extended attributes    /    %s",
+            v->no_attrs ? "Unsupported" : v->readable_attrs ? "Read interface available" : "Unknown");
+    caption(box, "sub", "Link creation, attribute writes and synchronization are checked during copying.");
+    if (v->folders)
+        caption(box, "sub", "%zu new plan folders use local ownership and mode 0700.", v->folders);
+    if (v->local_owners)
+        caption(box, "sub", "Local ownership for %zu outputs. Original IDs stay in provenance.",
+                v->local_owners);
+    if (v->log_only)
+        caption(box, "sub", "Platform attributes kept only in provenance for %zu outputs.", v->log_only);
+    caption(box, "strong", "New files    %zu    /    Existing file matches    %zu    /    Staged    %zu",
+            v->files, v->reuse, v->staged);
+    caption(box, "mono", "Explicit directories    %zu    /    Already complete    %zu", v->dirs,
+            v->completed);
+    caption(box, "mono", "Selected attribute bytes    %" PRIu64, v->attrs);
+    caption(box, "mono", "Allocation unit    %" PRIu64 " bytes    /    Rounded payload    %" PRIu64,
+            v->block, v->rounded);
+    caption(box, "mono", "Current ledger    %" PRIu64 " bytes", v->ledger);
+    caption(box, "mono", "Estimated ledger growth    %" PRIu64 " bytes", v->growth);
+    caption(box, "mono", "Payload bytes to write    %" PRIu64, v->payload);
+    caption(box, "strong", "Estimated rounded payload and records    %" PRIu64 " bytes",
+            v->rounded + v->growth);
+    if (v->space_known)
+        caption(box, "mono", "Available bytes    %" PRIu64, v->available);
+    caption(box, "sub", "Allow extra space for metadata. Directory and filesystem costs vary.");
+    for (size_t i = 0; i < v->examples; ++i) {
+        g_autofree char *display = cc_display_path(v->matches[i]);
+        caption(box, "mint", "Existing match    /%s", display);
     }
-    const char *checked_scope = g_object_get_data(G_OBJECT(p->box), "audit-description");
-    caption(box, "mint", "%s", checked_scope ? checked_scope : "Completed");
-    if (checked_scope)
-        caption(box, "sub", "Use Verify migration to check the approved plan for missing outputs.");
-    for (int i = 0; lines[i] && i < 1004; i++) {
-        g_auto(GStrv) entry = fields(lines[i], 1);
-        if (!entry)
-            continue;
-        size_t n = g_strv_length(entry);
-        if (n == 2 && !strcmp(entry[0], "reuse")) {
-            g_autofree char *display = cc_display_path(entry[1]);
-            caption(box, "mint", "Existing match    /%s", display);
-        } else if (n == 6 && !strcmp(entry[0], "example")) {
-            char **s = lookup(d, entry[4]);
-            g_autofree char *bytes = size_text(entry[3]);
-            g_autofree char *name = g_utf8_make_valid(entry[5], -1);
-            caption(box, "mono", "%s    %s    %s    /    %s", entry[1], bytes,
-                    s ? s[label] : entry[4], name);
-        } else if (n == 3 && !strcmp(entry[0], "unverified")) {
-            caption(box, "gold",
-                    "Unverified files    %s on removed sources    /    %s on remaining sources",
-                    entry[1], entry[2]);
-        } else if (n == 4 && !strcmp(entry[0], "archive")) {
-            g_autoptr(GDateTime) stamp = g_date_time_new_from_unix_local(
-                g_ascii_strtoll(entry[2], NULL, 10));
-            g_autofree char *when = stamp ? g_date_time_format(stamp, "%F %T %Z") : NULL;
-            caption(box, "mint", "Archive %s · checked %s · %s pending records excluded",
-                    entry[1], when ? when : "Unknown", entry[3]);
-        } else if (n == 2 && !strcmp(entry[0], "archive")) {
-            caption(box, "sub",
-                    "Archive coverage unknown. Planned files still require verification.");
-        } else if (n == 3 && strcmp(entry[0], "review")) {
-            g_autofree char *bytes = size_text(entry[2]);
-            const char *name = entry[0];
-            if (!strcmp(name, "lost"))
-                name = "No remaining source";
-            if (!strcmp(name, "lost-after-plan"))
-                name = "Still at risk after a successful copy";
-            if (!strcmp(name, "verified-lost")) {
-                name = "No remaining source, bytes verified in archive";
-            }
-            if (!strcmp(name, "lost-after-verified")) {
-                name = "No remaining source or verified archive copy";
-            }
-            if (!strcmp(name, "planned-lost"))
-                name = "At risk and already planned";
-            if (!strcmp(name, "reduced"))
-                name = "Fewer sources remaining";
-            caption(box, "strong", "%s    /    %s files    /    %s", name, entry[1], bytes);
-        } else {
-            g_autofree char *line = g_strjoinv("    /    ", entry);
-            g_autofree char *safe = g_utf8_make_valid(line, -1);
-            caption(box, "mono", "%s", safe);
-        }
-    }
+    if (v->examples < v->reuse)
+        caption(box, "sub", "Showing %zu of %zu existing matches", v->examples, v->reuse);
 }
 
 static void approve_reviewed(GtkWidget *button, gpointer data)
@@ -633,7 +625,8 @@ static void restore_now(GtkWidget *button, gpointer data)
     const char *id = g_object_get_data(G_OBJECT(button), "source");
     const char *to = g_object_get_data(G_OBJECT(button), "to");
     const char *subtree = g_object_get_data(G_OBJECT(button), "subtree");
-    if (strcmp(subtree, restore_path(p)) ||
+    if (!g_object_get_data(G_OBJECT(p->box), "checked-target") ||
+        strcmp(subtree, restore_path(p)) ||
         strcmp(from, gtk_editable_get_text(GTK_EDITABLE(p->entry))) ||
         strcmp(id, gtk_editable_get_text(g_object_get_data(G_OBJECT(p->box), "source"))) ||
         strcmp(to, gtk_editable_get_text(g_object_get_data(G_OBJECT(p->box), "to")))) {
@@ -658,24 +651,27 @@ static void release_restore(GtkWidget *button, gpointer data)
 
 /* Only invalidate a restore check. The same panel can also contain
  * unrelated audit results, and those stay valid when editing these fields. */
+void cc_release_restore(struct page *p, const char *reason)
+{
+    GObject *obj = G_OBJECT(p->box);
+    GtkWidget *report = g_object_get_data(obj, "report");
+    GtkWidget *first = report ? gtk_widget_get_first_child(report) : NULL;
+    g_object_set_data(obj, "checked-target", NULL);
+    if (first && g_object_get_data(G_OBJECT(first), "check-progress")) {
+        ++p->serial;
+        stop_directory(p);
+    } else if (!first || !g_object_get_data(G_OBJECT(first), "restore-review")) {
+        return;
+    }
+    clear_box(report);
+    if (reason)
+        caption(report, "sub", "%s", reason);
+}
+
 static void restore_edited(GtkEditable *entry, gpointer data)
 {
     (void)entry;
-    struct page *p = data;
-    GObject *obj = G_OBJECT(p->box);
-    GtkWidget *report = g_object_get_data(obj, "report");
-    GtkWidget *first = gtk_widget_get_first_child(report);
-    if (!first)
-        return;
-    if (g_object_get_data(G_OBJECT(first), "check-progress")) {
-        ++p->serial;
-        stop_directory(p);
-    } else if (!g_object_get_data(G_OBJECT(first), "restore-review")) {
-        return;
-    }
-    g_object_set_data(obj, "checked-target", NULL);
-    clear_box(report);
-    caption(report, "sub", "Restore selection changed. Check the original paths again.");
+    cc_release_restore(data, "Restore selection changed. Check the original paths again.");
 }
 
 static void restore_ready(struct desk *d, struct page *p, char **lines, const char *error)
@@ -690,49 +686,48 @@ static void restore_ready(struct desk *d, struct page *p, char **lines, const ch
         cc_field_problem(folder, error);
         gtk_widget_grab_focus(folder);
     }
+    (void)lines;
+    const struct cc_maintenance_reply *reply =
+        g_object_get_data(G_OBJECT(p->box), "maintenance-reply");
     guint64 paths = 0;
     gboolean complete = FALSE;
-    for (char **s = lines; s && *s; ++s) {
-        g_auto(GStrv) f = fields(*s, 1);
-        if (!f)
-            continue;
-        if (!strcmp(f[0], "restore-summary") && g_strv_length(f) == 10) {
-            g_autofree char *size = size_text(f[4]);
-            caption(box, "strong", "Restore preview    /    Files %s    /    Empty %s    /    Folders %s",
-                    f[1], f[3], f[2]);
-            caption(box, "mono", "Payload to write    %s    /    %s bytes", size, f[4]);
-            caption(box, error ? "gold" : "sub",
-                    "%s unavailable    /    %s path conflicts    /    %s unsupported metadata",
-                    f[5], f[6], f[7]);
-            if (strcmp(f[8], "0"))
-                caption(box, "gold", "%s paths keep recorded-only attributes or use local ownership.",
-                        f[8]);
-            if (strcmp(f[9], "0"))
-                caption(box, "small", "ISSUES    /    %s EXAMPLES    /    ORIGINAL → ARCHIVE", f[9]);
-            paths = g_ascii_strtoull(f[1], NULL, 10) + g_ascii_strtoull(f[2], NULL, 10);
-            complete = paths > 0;
-        } else if (!strcmp(f[0], "restore-retention") && g_strv_length(f) == 7) {
-            caption(box, "strong", "%s    /    %s files    /    %s folders    /    %s bytes",
-                    !strcmp(f[1], "all") ? "All original names" : "Retained tree", f[2], f[3], f[4]);
-            if (strcmp(f[5], "0")) {
-                caption(box, "gold", "%s rejected names omitted    /    %s bytes", f[5], f[6]);
-                paths += g_ascii_strtoull(f[5], NULL, 10);
-                complete = TRUE;
-            }
-        } else if (!strcmp(f[0], "restore-policy") && g_strv_length(f) == 4) {
-            caption(box, "gold", "%s paths eligible    /    %s skipped    /    Owner: %s",
-                    f[1], f[2], f[3]);
-        } else if (g_str_has_prefix(f[0], "Available bytes    ")) {
-            caption(box, "sub", "%s. Allow extra space for metadata and rounding.", f[0]);
+    if (reply && reply->kind == CC_MAINT_RESTORE) {
+        const struct cc_restore_reply *r = &reply->restore;
+        g_autofree char *size = g_format_size_full(r->bytes, G_FORMAT_SIZE_IEC_UNITS);
+        caption(box, "strong", "Restore preview    /    Files %" PRIu64
+                "    /    Empty %" PRIu64 "    /    Folders %" PRIu64,
+                r->files, r->empty, r->directories);
+        caption(box, "mono", "Payload to write    %s    /    %" PRIu64 " bytes", size, r->bytes);
+        caption(box, error ? "gold" : "sub",
+                "%" PRIu64 " unavailable    /    %" PRIu64 " path conflicts    /    %" PRIu64
+                " unsupported metadata", r->missing, r->conflicts, r->unsupported);
+        if (r->recorded_only)
+            caption(box, "gold", "%" PRIu64 " paths keep recorded-only attributes or use local ownership.",
+                    r->recorded_only);
+        caption(box, "strong", "%s    /    %" PRIu64 " files    /    %" PRIu64
+                " folders    /    %" PRIu64 " bytes", r->all ? "All original names" : "Retained tree",
+                r->files - r->skipped_files, r->directories - (r->skipped - r->skipped_files),
+                r->bytes);
+        if (r->omitted)
+            caption(box, "gold", "%" PRIu64 " rejected names omitted    /    %" PRIu64 " bytes",
+                    r->omitted, r->omitted_bytes);
+        if (r->available_only || r->local_owner)
+            caption(box, "gold", "%" PRIu64 " paths eligible    /    %" PRIu64
+                    " skipped    /    Owner: %s", r->files + r->directories - r->skipped,
+                    r->skipped, r->local_owner ? "local" : "recorded");
+        if (r->space_known)
+            caption(box, "sub", "Available bytes    %" PRIu64
+                    ". Allow extra space for metadata and rounding.", r->available_bytes);
+        if (r->samples)
+            caption(box, "small", "ISSUES    /    %zu EXAMPLES    /    ORIGINAL → ARCHIVE", r->samples);
+        for (size_t i = 0; i < r->samples; ++i) {
+            const struct cc_restore_example *e = r->examples + i;
+            g_autofree char *path = cc_display_path(e->path);
+            g_autofree char *recorded = cc_display_path(e->destination);
+            caption(box, "gold", "%s    /    %s → %s", e->reason, path, recorded);
         }
-    }
-    for (char **s = lines; s && *s; ++s) {
-        g_auto(GStrv) f = fields(*s, 4);
-        if (!f || strcmp(f[0], "restore-issue"))
-            continue;
-        g_autofree char *path = cc_display_path(f[2]);
-        g_autofree char *recorded = cc_display_path(f[3]);
-        caption(box, "gold", "%s    /    %s → %s", f[1], path, recorded);
+        paths = r->files + r->directories + r->omitted;
+        complete = paths && reply->has_links && reply->links == paths;
     }
 #ifdef G_OS_UNIX
     if (complete && !cc_restore_mappings(p, box, paths)) {
@@ -743,6 +738,7 @@ static void restore_ready(struct desk *d, struct page *p, char **lines, const ch
     g_object_set_data(G_OBJECT(p->box), "restore-paths", NULL);
 #endif
     if (error || !complete || !g_object_get_data(G_OBJECT(p->box), "checked-target")) {
+        g_object_set_data(G_OBJECT(p->box), "checked-target", NULL);
         caption(box, "gold", "%s", error ? error : "Check the restore destination again.");
         return;
     }
@@ -767,7 +763,6 @@ static void restore_check(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
     (void)button;
-    g_object_set_data(G_OBJECT(p->box), "audit-description", NULL);
     const char *from = gtk_editable_get_text(GTK_EDITABLE(p->entry));
     const char *id = gtk_editable_get_text(g_object_get_data(G_OBJECT(p->box), "source"));
     const char *to = gtk_editable_get_text(g_object_get_data(G_OBJECT(p->box), "to"));
@@ -799,13 +794,25 @@ static void restore_check(GtkWidget *button, gpointer data)
             NULL);
 }
 
+static void loss_total(GtkWidget *box, const char *name, struct cc_read_total total)
+{
+    g_autofree char *bytes = g_format_size_full(total.bytes, G_FORMAT_SIZE_IEC_UNITS);
+    caption(box, "strong", "%s    /    %" PRIu64 " groups    /    %s", name, total.count, bytes);
+}
+
 static void loss_result(struct desk *d, struct page *p, char **lines, const char *error)
 {
-    report(d, p, lines, error);
-    if (error) {
+    (void)lines;
+    GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
+    clear_box(box);
+    const struct cc_review_reply *reply = g_object_get_data(G_OBJECT(p->box), "review-reply");
+    if (error || !reply || reply->kind != CC_REVIEW_LOSS || strcmp(reply->snapshot, d->snapshot) ||
+        !g_object_get_data(G_OBJECT(p->box), "exposure")) {
+        g_object_set_data(G_OBJECT(p->box), "exposure", NULL);
+        caption(box, "gold", "%s", error ? error : "Repeat the simulation for this project.");
         return;
     }
-    GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
+    const struct cc_loss_review *loss = &reply->loss;
     char **ids = g_object_get_data(G_OBJECT(p->box), "loss-scope");
     g_autoptr(GString) names = g_string_new("Simulated loss    /    ");
     for (guint i = 0; ids && ids[i]; ++i) {
@@ -815,7 +822,26 @@ static void loss_result(struct desk *d, struct page *p, char **lines, const char
     caption(box, "strong", "Population    /    %s",
             (char *)g_object_get_data(G_OBJECT(p->box), "loss-population"));
     caption(box, "strong", "%s", names->str);
-    cc_loss_groups(p, box, lines);
+    loss_total(box, "Distinct nonempty content", loss->total);
+    loss_total(box, "No remaining source", loss->lost);
+    loss_total(box, "Fewer sources remaining", loss->reduced);
+    loss_total(box, "Unaffected", loss->unaffected);
+    loss_total(box, "At risk and already planned", loss->planned);
+    loss_total(box, "Still at risk after a successful copy", loss->outside);
+    caption(box, "gold",
+            "Unverified files    %" PRIu64 " on removed sources    /    %" PRIu64
+            " on remaining sources", loss->removed_pending, loss->remaining_pending);
+    if (*loss->archive) {
+        g_autoptr(GDateTime) stamp = g_date_time_new_from_unix_local(loss->checked);
+        g_autofree char *when = stamp ? g_date_time_format(stamp, "%F %T %Z") : NULL;
+        caption(box, "mint", "Archive %s · checked %s · %" PRIu64 " pending records excluded",
+                loss->archive, when ? when : "Unknown", loss->pending_ops);
+        loss_total(box, "No remaining source, bytes verified in archive", loss->verified);
+        loss_total(box, "No remaining source or verified archive copy", loss->exposed);
+    } else {
+        caption(box, "sub", "Archive coverage unknown. Planned files still require verification.");
+    }
+    cc_loss_groups(p, box, loss);
 }
 
 static void simulate(GtkWidget *button, gpointer data)
@@ -865,6 +891,33 @@ static void simulate(GtkWidget *button, gpointer data)
     submit(d, p, loss_result, (const char **)args->pdata);
 }
 
+static void archive_checked(struct desk *d, struct page *p, char **lines, const char *error)
+{
+    (void)d;
+    (void)lines;
+    GObject *obj = G_OBJECT(p->box);
+    GtkWidget *box = g_object_get_data(obj, "report");
+    clear_box(box);
+    const struct cc_maintenance_reply *reply = g_object_get_data(obj, "maintenance-reply");
+    if (error || !reply || (reply->kind != CC_MAINT_VERIFY && reply->kind != CC_MAINT_AUDIT) ||
+        strcmp(reply->target, gtk_editable_get_text(GTK_EDITABLE(p->entry))) ||
+        (reply->kind == CC_MAINT_AUDIT &&
+         strcmp(reply->scope, gtk_editable_get_text(g_object_get_data(obj, "audit-scope"))))) {
+        caption(box, "gold", "%s", error ? error : "Check the selected archive and scope again.");
+        return;
+    }
+    g_autofree char *target_path = cc_display_path(reply->target);
+    if (reply->kind == CC_MAINT_AUDIT) {
+        g_autofree char *scope = cc_display_path(reply->scope);
+        caption(box, "mint", "Recorded outputs verified    /    %s    /    %s", target_path,
+                *scope ? scope : "All recorded outputs");
+    } else
+        caption(box, "mint", "Archive database verified    /    %s", target_path);
+    caption(box, "mono", "Archive %s    /    %" PRIu64 " records checked", reply->uuid,
+            reply->placements);
+    caption(box, "sub", "Use Verify migration to check the approved plan for missing outputs.");
+}
+
 static void run(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
@@ -879,15 +932,10 @@ static void run(GtkWidget *button, gpointer data)
         const char *scope =
             gtk_editable_get_text(g_object_get_data(G_OBJECT(p->box), "audit-scope"));
         if (*path) {
-            g_autofree char *summary =
-                !strcmp(cmd, "audit")
-                    ? g_strdup_printf("Recorded outputs verified    /    %s    /    %s", path,
-                                      *scope ? scope : "All recorded outputs")
-                    : g_strdup_printf("Archive database verified    /    %s", path);
-            g_object_set_data_full(G_OBJECT(p->box), "audit-description", g_steal_pointer(&summary),
-                                   g_free);
+            cc_release_restore(p, NULL);
             clear_box(g_object_get_data(G_OBJECT(p->box), "report"));
-            request(d, p, report, cmd, path, !strcmp(cmd, "audit") && *scope ? scope : NULL, NULL);
+            request(d, p, archive_checked, cmd, path,
+                    !strcmp(cmd, "audit") && *scope ? scope : NULL, NULL);
         } else
             message(d, "Choose an archive root first.");
     } else if (p->type == output) {
@@ -917,52 +965,64 @@ static void more_placements(struct page *p, GtkWidget *list, guint64 first);
 
 static void plan_rows(struct desk *d, struct page *p, char **lines, const char *error)
 {
+    (void)lines;
     GtkWidget *box = p->content;
-    if (error) {
-        caption(box, "gold", "%s", error);
+    GtkWidget *list = cc_rows_fetched(p);
+    const struct cc_review_reply *reply = g_object_get_data(G_OBJECT(p->box), "review-reply");
+    if (error || !reply || reply->kind != CC_REVIEW_PLACEMENTS ||
+        reply->placements.offset != (list ? cc_rows_requested(list) : 0) ||
+        reply->placements.total != d->placements || reply->placements.approved != d->approved ||
+        strcmp(reply->snapshot, d->snapshot)) {
+        const char *why = error ? error : "The plan changed. Refresh placements.";
+        if (list)
+            cc_rows_problem(list, why);
+        else
+            caption(box, "gold", "%s", why);
         return;
     }
+    const struct cc_placement_page *page = &reply->placements;
     if (!d->approved)
         gtk_widget_set_sensitive(g_object_get_data(G_OBJECT(p->box), "validate"), TRUE);
     GtkWidget *batch = column(NULL, 10);
-    for (char **item = lines; *item; item++) {
-        g_auto(GStrv) entry = fields(*item, 6);
-        if (!entry || strcmp(entry[0], "item"))
-            continue;
-        char **s = lookup(d, entry[3]);
-        g_autofree char *bytes = size_text(entry[2]);
+    for (size_t i = 0; i < page->length; ++i) {
+        const struct cc_placement_row *entry = page->rows + i;
+        g_autofree char *bytes = g_format_size_full(entry->bytes, G_FORMAT_SIZE_IEC_UNITS);
+        g_autofree char *original = cc_display_path(entry->path);
+        g_autofree char *display = cc_display_path(entry->dest);
         GtkWidget *group = column(batch, 5);
         gtk_widget_add_css_class(group, "card");
         GtkWidget *facts = row(group, 10);
-        caption(facts, "small", "%s    ·    %s original paths", bytes, entry[5]);
-        if (entry[6] && !strcmp(entry[6], "new-folder")) {
+        caption(facts, "small", "%s    ·    %" PRIu64 " original paths", bytes, entry->paths);
+        if (entry->state == CC_PLACEMENT_NEW_FOLDER) {
             caption(group, "sub", "New output folder    /    Local owner    ·    Mode 0700");
-        } else if (g_strv_length(entry) >= 11) {
-            const char *state = entry[6];
-            if (!strcmp(state, "alternate"))
-                caption(facts, "mint", "Alternate available    /    %s", entry[10]);
-            else if (!strcmp(state, "selected"))
-                caption(facts, "mint", "Source available    /    %s", entry[10]);
-            else if (!strcmp(state, "offline"))
-                caption(facts, "gold", "Offline    /    Connect %s", entry[10]);
-            else if (!strcmp(state, "review")) {
+        } else if (entry->state == CC_PLACEMENT_DRAFT) {
+            char **s = lookup(d, entry->uuid);
+            caption(group, "sub", "%s    /    %s", s ? s[label] : entry->uuid, original);
+        } else {
+            g_autofree char *owner = cc_display_path(entry->original_label);
+            g_autofree char *supplier = entry->supplier_label ?
+                cc_display_path(entry->supplier_label) : NULL;
+            if (entry->state == CC_PLACEMENT_ALTERNATE)
+                caption(facts, "mint", "Alternate available    /    %s", supplier);
+            else if (entry->state == CC_PLACEMENT_SELECTED)
+                caption(facts, "mint", "Source available    /    %s", supplier);
+            else if (entry->state == CC_PLACEMENT_OFFLINE)
+                caption(facts, "gold", "Offline    /    Connect %s", supplier);
+            else if (entry->state == CC_PLACEMENT_REVIEW) {
                 caption(facts, "gold", "No approved source matches. Review this item.");
-                replacement_menu(group, p, entry[1]);
-            } else if (!strcmp(state, "missing"))
+                replacement_menu(group, p, entry->dest);
+            } else if (entry->state == CC_PLACEMENT_MISSING)
                 caption(facts, "gold", "Locate missing catalog");
             else
                 caption(facts, "sub", "Approved folder");
-            caption(group, "sub", "Approved    /    %s    /    %s    ·    Mode %s", entry[7],
-                    entry[4], entry[8]);
-        } else {
-            caption(group, "sub", "%s    /    %s", s ? s[label] : entry[3], entry[4]);
+            caption(group, "sub", "Approved    /    %s    /    %s    ·    Mode %04o", owner,
+                    original, entry->mode);
         }
         GtkWidget *line = row(group, 6);
-        g_autofree char *display = g_utf8_make_valid(entry[1], -1);
         stretch(caption(line, "mono", "%s", display));
-        output_actions(line, p, entry[1], NULL);
+        output_actions(line, p, entry->dest, NULL);
     }
-    cc_rows_present(p, box, batch, d->placements, more_placements);
+    cc_rows_present(p, box, batch, page->total, more_placements);
 }
 
 static void more_placements(struct page *p, GtkWidget *list, guint64 first)
@@ -1096,9 +1156,14 @@ void cc_issue_actions(struct page *p, GtkWidget *box, const struct cc_issue_row 
 
 static void checked(struct desk *d, struct page *p, char **lines, const char *error)
 {
-    report(d, p, lines, error);
-    if (error) {
-        GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
+    (void)lines;
+    const struct cc_review_reply *r = g_object_get_data(G_OBJECT(p->box), "review-reply");
+    const struct cc_preflight_review *v = r && r->kind == CC_REVIEW_PREFLIGHT ? &r->preflight : NULL;
+    GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
+    clear_box(box);
+    if (error || !v || !g_object_get_data(G_OBJECT(p->box), "checked-target")) {
+        g_object_set_data(G_OBJECT(p->box), "checked-target", NULL);
+        caption(box, "gold", "%s", error ? error : "The destination check is no longer available.");
         cc_issue_list(p, box);
         caption(box, "sub", "No target changes made. Choose an empty root or resolve the issues "
                             "and recheck this target.");
@@ -1106,18 +1171,15 @@ static void checked(struct desk *d, struct page *p, char **lines, const char *er
         caption(choices, "sub", "Another destination");
         choose(choices, p->entry, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
         action(choices, "Recheck target", "border", G_CALLBACK(preflight), p);
-        for (char **line = lines; line && *line; ++line) {
-            g_auto(GStrv) entry = fields(*line, 2);
-            if (entry && !strcmp(entry[0], "conflicts")) {
-                caption(box, "strong", "%s conflicts", entry[1]);
-                link_view(box, d, output, NULL, "Review planned paths", "link");
-                link_view(box, d, archive, NULL, "Inspect existing archive", "link");
-            }
+        if (v && v->conflicts) {
+            caption(box, "strong", "%zu conflicts", v->conflicts);
+            link_view(box, d, output, NULL, "Review planned paths", "link");
+            link_view(box, d, archive, NULL, "Inspect existing archive", "link");
         }
         return;
     }
-    if (!error) {
-        GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
+    target_report(box, v);
+    {
         /* Another tab can select a different default while this review runs.
          * Editing this page's entry invalidates its serial and checked handle. */
         const char *path = gtk_editable_get_text(GTK_EDITABLE(p->entry));

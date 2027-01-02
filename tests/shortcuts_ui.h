@@ -1,3 +1,87 @@
+/* Exercise every entry, including initially unbound commands. A remap
+ * must resolve to the original action and survive a settings round trip.
+ * Use a detached desk so this check cannot launch a command. */
+static void check_binding_table(void)
+{
+    struct desk isolated = {0}, restored = {0};
+    gsize n = 0;
+    const struct cc_shortcut_spec *spec = cc_shortcut_defaults(&n);
+    g_autoptr(GHashTable) ids = g_hash_table_new(g_str_hash, g_str_equal);
+    g_assert_cmpuint(n, <=, CC_BINDING_LIMIT);
+    g_assert_cmpuint(n, >=, 115);
+    for (gsize i = 0; i < n; ++i) {
+        const struct cc_shortcut_spec *item = spec + i;
+        g_assert_true(g_hash_table_add(ids, (gpointer)item->id));
+        g_assert_true(*item->name && *item->group);
+        g_assert_cmpstr(cc_shortcut_label(NULL, item->id), ==, item->label);
+        const char *command = NULL;
+        guint key = item->key;
+        GdkModifierType mods = item->mods;
+        if (key) {
+            g_assert_true(cc_shortcut_resolve(&isolated, &key, &mods, FALSE, &command));
+            g_assert_null(command);
+            g_assert_cmpuint(key, ==, item->key);
+            g_assert_cmpuint(mods, ==, item->mods);
+        }
+        g_autoptr(GKeyFile) custom = g_key_file_new();
+        g_autofree char *line = g_strdup_printf("%s=<Control><Alt>F24;", item->id);
+        g_key_file_set_value(custom, "ui", "shortcuts", line);
+        g_assert_true(cc_shortcuts_load(&isolated, custom));
+        g_autoptr(GKeyFile) saved = g_key_file_new();
+        cc_shortcuts_save(&isolated, saved);
+        g_assert_true(cc_shortcuts_load(&restored, saved));
+        key = GDK_KEY_F24;
+        mods = GDK_CONTROL_MASK | GDK_ALT_MASK;
+        g_assert_true(cc_shortcut_custom(&restored, key, mods));
+        g_assert_true(cc_shortcut_resolve(&restored, &key, &mods, FALSE, &command));
+        g_assert_cmpuint(key, ==, item->key);
+        g_assert_cmpuint(mods, ==, item->mods);
+        g_assert_cmpstr(command, ==, item->key ? NULL : item->id);
+        g_autoptr(GKeyFile) baseline = g_key_file_new();
+        g_assert_true(cc_shortcuts_load(&isolated, baseline));
+    }
+    g_print("Verified %zu shortcut defaults, remaps and saved routes.\n", n);
+}
+
+static void check_command_lists(struct desk *d)
+{
+    g_autoptr(GHashTable) names = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    for (int typed = 0; typed < 2; ++typed) {
+        cc_palette(d, typed);
+        struct page *palette = current(d, d->active);
+        GtkWidget *list = g_object_get_data(G_OBJECT(palette->entry), "list");
+        guint n = 0;
+        for (GtkWidget *w = gtk_widget_get_first_child(list); w; w = gtk_widget_get_next_sibling(w)) {
+            const char *name = g_object_get_data(G_OBJECT(w), "action-name");
+            if (!name)
+                continue;
+            const char *tip = gtk_widget_get_tooltip_text(w);
+            g_assert_true(tip && *tip);
+            if (!typed)
+                g_assert_true(g_hash_table_add(names, g_strdup(name)));
+            else
+                g_assert_true(g_hash_table_contains(names, name));
+            ++n;
+        }
+        g_assert_cmpuint(n, >=, 75);
+        g_assert_cmpuint(n, ==, g_hash_table_size(names));
+        if (typed) {
+            GHashTableIter iter;
+            gpointer key;
+            g_hash_table_iter_init(&iter, names);
+            while (g_hash_table_iter_next(&iter, &key, NULL)) {
+                gtk_editable_set_text(GTK_EDITABLE(palette->entry), key);
+                GtkWidget *item = gtk_widget_get_first_child(list);
+                g_assert_nonnull(item);
+                g_assert_cmpstr(g_object_get_data(G_OBJECT(item), "action-name"), ==, key);
+                g_assert_null(gtk_widget_get_next_sibling(item));
+            }
+        }
+        close_tab(NULL, palette);
+    }
+    g_print("Verified %u F2/F9 entries, descriptions and exact names.\n", g_hash_table_size(names));
+}
+
 /* Exercise the live settings form, real keyboard routing and preview fence.
  * The fixture owns a disposable project and starts with factory shortcuts. */
 static void shortcut_press(struct desk *d, GtkWidget *box, guint key, GdkModifierType modifiers)
@@ -16,6 +100,8 @@ static void shortcut_press(struct desk *d, GtkWidget *box, guint key, GdkModifie
 
 static void check_shortcuts(struct desk *d)
 {
+    check_binding_table();
+    check_command_lists(d);
     g_autoptr(GtkWidget) add = g_object_ref_sink(gtk_button_new_with_label("Add to plan"));
     cc_shortcut_hint(d, add, "Add to plan", "F5", CC_HINT_PREFIX);
     g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(add)), ==, "F5    Add to plan");

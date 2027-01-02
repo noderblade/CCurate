@@ -15,9 +15,11 @@ import time
 
 from retry_stream import retry_stream_case
 from origins import origins_case
+from review_paths import review_paths_case
 from decision_pages import decision_pages
 from remove_source import remove_source_case
 from exclusion_review import exclusion_review_case
+from archive_lifecycle import archive_lifecycle_case
 
 
 def desktop_timeout(default):
@@ -516,6 +518,18 @@ def workspace_case(folder, binaries, scratch):
         print(f'Approved project with layout, {project.stat().st_size} bytes.', flush=True)
     rounds = int(os.environ.get('CC_WORKSPACE_ROUNDS', '1'))
     assert rounds >= 1
+    if os.environ.get('CC_WORKSPACE_PROFILE'):
+        # Keep a real scan active throughout the concurrent run. The temporary
+        # input is sparse. Nothing outside this disposable project is scanned.
+        incoming = folder / 'profile-input'
+        incoming.mkdir()
+        with (incoming / 'sparse').open('xb') as payload:
+            payload.truncate(256 << 30)
+        env.pop('CC_WORKSPACE_SCAN', None)
+        workspace_program((binaries / 'desktop-jobs', project), folder,
+                          desktop_timeout(300), 'Idle', env)
+        env['CC_WORKSPACE_SCAN'] = str(incoming.resolve())
+        rounds = 1
     for index in range(rounds):
         workspace_program((binaries / 'desktop-jobs', project), folder,
                           desktop_timeout(290 if count else 60), f'Restart {index + 1}', env)
@@ -538,12 +552,14 @@ if __name__ == '__main__':
         decision_pages(Path(sys.argv[1]).resolve())
         remove_source_case(Path(sys.argv[1]).resolve())
         exclusion_review_case(Path(sys.argv[1]).resolve())
+        archive_lifecycle_case(Path(sys.argv[1]).resolve())
         subprocess.run((Path(sys.argv[1]).resolve() / 'desktop-jobs', '--scan-meter'),
                        env=dict(os.environ, G_DEBUG='fatal-criticals', GTK_A11Y='none',
                                 GSK_RENDERER='cairo'), check=True, timeout=30)
         with tempfile.TemporaryDirectory(prefix='ccurate-manual-') as tmp:
             manual_scope_case(Path(tmp), Path(sys.argv[1]).resolve())
         origins_case(Path(sys.argv[1]).resolve())
+        review_paths_case(Path(sys.argv[1]).resolve())
         with tempfile.TemporaryDirectory(prefix='ccurate-placements-') as tmp:
             placement_case(Path(tmp), Path(sys.argv[1]).resolve())
         with tempfile.TemporaryDirectory(prefix='ccurate-contributors-') as tmp:

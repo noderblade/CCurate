@@ -3,6 +3,130 @@
  * checked with bounded memory before being returned to the GTK tab. */
 #include "manual_pause.h"
 
+static gboolean valid_marker(const char *token)
+{
+    g_auto(GStrv) fields = g_strsplit(token, ":", 6);
+    guint64 count, ignored;
+    return g_strv_length(fields) == 5 && strlen(fields[0]) == 64 && strlen(fields[4]) == 64 &&
+           strspn(fields[0], "0123456789abcdef") == 64 &&
+           strspn(fields[4], "0123456789abcdef") == 64 &&
+           g_ascii_string_to_unsigned(fields[1], 10, 1, G_MAXINT64, &count, NULL) &&
+           g_ascii_string_to_unsigned(fields[2], 10, 0, G_MAXINT64, &ignored, NULL) &&
+           g_ascii_string_to_unsigned(fields[3], 10, 0, count, &ignored, NULL);
+}
+
+void cc_finding_clear(struct cc_manual_finding *item)
+{
+    g_free(item->wire);
+    g_free(item->path[0]);
+    g_free(item->path[1]);
+    g_free(item->reason);
+    *item = (struct cc_manual_finding){0};
+}
+
+enum cc_finding_result cc_manual_next(FILE *file, struct cc_manual_finding *item)
+{
+    *item = (struct cc_manual_finding){0};
+    g_autoptr(GString) line = g_string_new(NULL);
+    char part[4096];
+    long start = ftell(file);
+    if (start < 0)
+        return CC_FINDING_ERROR;
+    while (fgets(part, sizeof(part), file)) {
+        g_string_append(line, part);
+        if (line->len && line->str[line->len - 1] == '\n')
+            break;
+    }
+    if (ferror(file) || (long)line->len != ftell(file) - start)
+        return CC_FINDING_ERROR;
+    if (!line->len)
+        return CC_FINDING_END;
+    if (line->str[line->len - 1] != '\n')
+        return CC_FINDING_ERROR;
+    g_string_truncate(line, line->len - 1);
+    g_auto(GStrv) entry = g_strsplit(line->str, "\t", 7);
+    if (!entry[0])
+        return CC_FINDING_ERROR;
+    if (!strcmp(entry[0], "checkpoint") || !strcmp(entry[0], "examined") ||
+        !strcmp(entry[0], "incomplete"))
+        return CC_FINDING_END;
+    gboolean pair = !strcmp(entry[0], "candidate");
+    gboolean skipped = !strcmp(entry[0], "skipped");
+    if ((!pair && !skipped && strcmp(entry[0], "review")) ||
+        g_strv_length(entry) != (pair ? 6u : 4u))
+        return CC_FINDING_ERROR;
+    guint reason = pair ? 3 : 2;
+    for (guint i = 0; i < (pair ? 2u : 1u); ++i) {
+        const char *id = entry[reason + 1 + i];
+        item->path[i] = g_uri_unescape_string(entry[i + 1], NULL);
+        if (!cc_valid_path(item->path[i]) || !g_uuid_string_is_valid(id)) {
+            cc_finding_clear(item);
+            return CC_FINDING_ERROR;
+        }
+        g_strlcpy(item->source[i], id, sizeof(item->source[i]));
+    }
+    item->reason = g_uri_unescape_string(entry[reason], NULL);
+    if (!item->reason || !*item->reason) {
+        cc_finding_clear(item);
+        return CC_FINDING_ERROR;
+    }
+    item->pair = pair;
+    item->skipped = skipped;
+    item->wire = g_string_free(g_steal_pointer(&line), FALSE);
+    return CC_FINDING_ROW;
+}
+
+/* The final summary and optional checkpoint fit in 512 bytes, regardless
+ * of the number or size of preceding findings. Start at a full row. */
+gboolean cc_manual_footer(FILE *file, const char *token, struct cc_manual_totals *result)
+{
+    *result = (struct cc_manual_totals){0};
+    if (!file || fseek(file, 0, SEEK_END))
+        return FALSE;
+    long end = ftell(file);
+    if (end <= 0)
+        return FALSE;
+    char tail[514];
+    size_t count = (size_t)MIN(end, 513L);
+    if (fseek(file, end - (long)count, SEEK_SET) || fread(tail, 1, count, file) != count ||
+        memchr(tail, 0, count) || tail[count - 1] != '\n')
+        return FALSE;
+    tail[count - 1] = 0;
+    char *summary = strrchr(tail, '\n');
+    if (!summary && end > (long)count)
+        return FALSE;
+    if (summary)
+        *summary++ = 0;
+    else
+        summary = tail;
+    g_auto(GStrv) fields = g_strsplit(summary, "\t", 7);
+    if (g_strv_length(fields) != 6 ||
+        (strcmp(fields[0], "examined") && strcmp(fields[0], "incomplete")) ||
+        strcmp(fields[2], "findings") || strcmp(fields[4], "skipped") ||
+        !g_ascii_string_to_unsigned(fields[1], 10, 0, G_MAXUINT64, &result->examined, NULL) ||
+        !g_ascii_string_to_unsigned(fields[3], 10, 0, G_MAXUINT64, &result->findings, NULL) ||
+        !g_ascii_string_to_unsigned(fields[5], 10, 0, result->examined, &result->skipped, NULL))
+        return FALSE;
+    result->incomplete = !strcmp(fields[0], "incomplete");
+    if (!result->incomplete || summary == tail)
+        return TRUE;
+    const char *line = strrchr(tail, '\n');
+    if (!line && end > (long)count)
+        return TRUE;
+    line = line ? line + 1 : tail;
+    if (!g_str_has_prefix(line, "checkpoint\t"))
+        return TRUE;
+    g_auto(GStrv) parts = g_strsplit(line, "\t", 4);
+    guint64 position = end - (long)count + (line - tail);
+    if (!token || strlen(token) != 64 || g_strv_length(parts) != 3 ||
+        !g_str_has_prefix(parts[1], token) || !valid_marker(parts[1]) ||
+        strlen(parts[1]) >= sizeof(result->checkpoint) ||
+        !g_ascii_string_to_unsigned(parts[2], 10, 0, position, &result->committed, NULL))
+        return FALSE;
+    g_strlcpy(result->checkpoint, parts[1], sizeof(result->checkpoint));
+    return TRUE;
+}
+
 #ifdef G_OS_UNIX
 #include <fcntl.h>
 #include <glib/gstdio.h>
@@ -97,18 +221,6 @@ void cc_pause_free(gpointer data)
     g_free(saved);
 }
 
-static gboolean valid_marker(const char *token)
-{
-    g_auto(GStrv) fields = g_strsplit(token, ":", 6);
-    guint64 count, ignored;
-    return g_strv_length(fields) == 5 && strlen(fields[0]) == 64 && strlen(fields[4]) == 64 &&
-           strspn(fields[0], "0123456789abcdef") == 64 &&
-           strspn(fields[4], "0123456789abcdef") == 64 &&
-           g_ascii_string_to_unsigned(fields[1], 10, 1, G_MAXINT64, &count, NULL) &&
-           g_ascii_string_to_unsigned(fields[2], 10, 0, G_MAXINT64, &ignored, NULL) &&
-           g_ascii_string_to_unsigned(fields[3], 10, 0, count, &ignored, NULL);
-}
-
 static FILE *read_header(const char *path, struct header *h, const char *snapshot)
 {
     int fd = g_open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0);
@@ -192,36 +304,6 @@ static GChecksum *digest_header(const struct header *h)
     return sum;
 }
 
-/* The helper emits the byte boundary only after the entire item and all
- * its findings have been written. Never carry the partial final item over. */
-static gboolean marker(FILE *file, const char *token, struct header *h, guint64 *committed)
-{
-    if (!file || fseek(file, 0, SEEK_END)) {
-        return FALSE;
-    }
-    long end = ftell(file);
-    if (end <= 0 || fseek(file, MAX(0L, end - 512L), SEEK_SET)) {
-        return FALSE;
-    }
-    char line[513];
-    while (fgets(line, sizeof(line), file)) {
-        if (!g_str_has_prefix(line, "checkpoint\t")) {
-            continue;
-        }
-        long position = ftell(file) - (long)strlen(line);
-        g_strchomp(line);
-        g_auto(GStrv) parts = g_strsplit(line, "\t", 4);
-        if (g_strv_length(parts) != 3 || !g_str_has_prefix(parts[1], token) ||
-            strlen(parts[1]) >= sizeof(h->checkpoint) || !valid_marker(parts[1]) ||
-            !g_ascii_string_to_unsigned(parts[2], 10, 0, position, committed, NULL)) {
-            return FALSE;
-        }
-        g_strlcpy(h->checkpoint, parts[1], sizeof(h->checkpoint));
-        return !fseek(file, 0, SEEK_SET);
-    }
-    return FALSE;
-}
-
 gboolean cc_pause_record(char **args, const char *snapshot, FILE *file, gboolean cancelled,
                          gboolean success)
 {
@@ -241,10 +323,13 @@ gboolean cc_pause_record(char **args, const char *snapshot, FILE *file, gboolean
         }
         return TRUE;
     }
-    guint64 bytes = 0;
-    if (!marker(file, args[4], &h, &bytes)) {
+    struct cc_manual_totals result;
+    if (!cc_manual_footer(file, args[4], &result) || !*result.checkpoint)
         return TRUE;
-    }
+    if (fseek(file, 0, SEEK_SET))
+        return FALSE;
+    g_strlcpy(h.checkpoint, result.checkpoint, sizeof(h.checkpoint));
+    guint64 bytes = result.committed;
     g_strlcpy(h.snapshot, snapshot, sizeof(h.snapshot));
     guint start = !strcmp(args[5], "--resume") ? 7 : 5;
     gsize length = cc_manual_scope_size((const char *const *)args + start,

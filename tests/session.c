@@ -3,6 +3,8 @@
 #define _GNU_SOURCE
 #endif
 #include "ccurate/folders.h"
+#include "ccurate/status.h"
+#include "ccurate/review_reply.h"
 #include "ccurate/links.h"
 #include "ccurate/statistics_page.h"
 #include "ccurate/source_order.h"
@@ -120,6 +122,15 @@ static void test_cache(char *uuid)
     memcpy(alternate, output, 36);
     alternate[36] = 0;
     check_compare(NULL, false);
+    struct cc_review_reply panel = {0};
+    job.review_reply = &panel;
+    check(!run("compare", "project", "--sets", "0", "24", "--panel", "0", "0", "12"));
+    check(!*output && panel.kind == CC_REVIEW_MATRIX && panel.matrix.count == 2);
+    check(panel.matrix.links == 1 && panel.matrix.edges[0].bytes == 14);
+    check(panel.matrix.length == 1 && panel.matrix.sets[0].members[0] == 3);
+    check(panel.matrix.bins[1].groups == 1 && panel.matrix.bins[1].bytes == 14);
+    cc_review_reply_clear(&panel);
+    job.review_reply = NULL;
     for (int cached = 0; cached < 2; ++cached) {
         struct cc_overview reply = {0};
         job.comparisons = cached ? &summaries : NULL;
@@ -127,6 +138,10 @@ static void test_cache(char *uuid)
         check(!run("compare", "project", "--explorer") && !*output);
         check(reply.count == 2 && reply.requested == 2 && reply.groups == 1);
         check(reply.bytes == 14 && reply.outside == 14 && !reply.single);
+        check(reply.source_bins == 1 && reply.by_source[0].copies == 2);
+        check(reply.by_source[0].bytes == 14 && reply.by_source[0].groups == 1);
+        check(reply.path_bins == 1 && reply.by_path[0].copies == 2);
+        check(reply.by_path[0].bytes == 14 && reply.by_path[0].groups == 1);
         for (size_t i = 0; i < reply.count; ++i) {
             check(reply.sources[i].groups == 1 && reply.sources[i].bytes == 14);
             check(!strcmp(reply.sources[i].uuid, i ? alternate : uuid));
@@ -782,6 +797,8 @@ static void test_source_order(void)
     check(!chdir(".."));
 }
 
+#include "maintenance_reply.h"
+
 static void test_shared_exclusion(void)
 {
     char a[37], b[37];
@@ -858,6 +875,7 @@ static void test_shared_exclusion(void)
     cc_statistics_clear(&stats);
     check(!stats.ready && !stats.length && !stats.copies[0].path);
     job.statistics = NULL;
+    test_maintenance_reply(a, ledger.uuid);
     check(!run("archive-file", "out", ledger.uuid, "x") && strstr(output, "/out/x\n"));
     struct cc_location location = {0};
     struct cc_inspection file = {.items = &location, .capacity = 1};
@@ -911,7 +929,9 @@ static void test_inverse_view(void)
     check(!chdir(".."));
 }
 
+#include "placements_reply.h"
 #include "origin_reply.h"
+#include "review_reply.h"
 
 static void test_plan_history(void)
 {
@@ -986,7 +1006,13 @@ static void test_plan_history(void)
 
     /* A foreign catalog exclusion also revokes a draft-only redo. */
     check(!run("init", "other", "Other"));
-    check(!run("attach", "other", "a.cci"));
+    struct cc_status registration = {0};
+    job.status = &registration;
+    check(!run("attach", "other", "a.cci") && !*output);
+    check(!strcmp(registration.registered, id));
+    check(run("attach", "other", "a.cci") < 0 && !*registration.registered);
+    cc_status_clear(&registration);
+    job.status = NULL;
     check(!run("add", "other", id, "y", "y"));
     check(!run("undo", "other"));
     check(!run("exclude", "p", id, "y"));
@@ -1050,6 +1076,12 @@ static void test_project_cache(void)
     cc_active_job = NULL;
     check(!run("layout-save", "p", "changed"));
     check(!run("layout-load", "p") && !strcmp(output, "changed\n"));
+    struct cc_status workspace = {0};
+    job.status = &workspace;
+    check(!run("layout-load", "p") && !*output && !strcmp(workspace.layout, "changed"));
+    check(*workspace.revision && !workspace.notes && !workspace.name);
+    cc_status_clear(&workspace);
+    job.status = NULL;
     check(!run("move", "p", "original", "renamed"));
     check(!run("plan", "p") && strstr(output, "item\trenamed\t"));
     check(cache.loads == 3 && !*previous.layout && previous.approved);
@@ -1400,7 +1432,15 @@ int main(void)
     check_empty("target");
 
     job.expected = approved;
+    struct cc_review_reply checked_target = {0};
+    job.review_reply = &checked_target;
     check(!run("preflight", "project", "target"));
+    check(checked_target.kind == CC_REVIEW_PREFLIGHT && !*output);
+    check(!strcmp(checked_target.snapshot, approved) && checked_target.preflight.files == 1);
+    check(checked_target.preflight.payload == 14 && checked_target.preflight.growth > 0);
+    check(checked_target.preflight.rounded >= 14 && !checked_target.preflight.reuse);
+    cc_review_reply_clear(&checked_target);
+    job.review_reply = NULL;
     check(review.fd >= 0 && !review.uuid[0]);
     check_empty("target");
 
@@ -1438,7 +1478,9 @@ int main(void)
     test_source_order();
     test_shared_exclusion();
     test_inverse_view();
+    test_placements_reply();
     test_origin_reply();
+    test_review_reply();
     test_plan_history();
     test_project_cache();
     if (getenv("CC_BENCH_PLAN"))

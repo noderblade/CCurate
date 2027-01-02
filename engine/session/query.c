@@ -1,6 +1,7 @@
 #include "ccurate/statistics_page.h"
 #include "../project/portable.h"
 #include "ccurate/inspection.h"
+#include "ccurate/review_reply.h"
 #include "ccurate/manual.h"
 #include "directory.h"
 #include "internal.h"
@@ -41,9 +42,10 @@ static struct cc_inspection *inspection(void)
 
 /* Resolve only visible placements. Availability here is advisory. The
  * transfer still opens, hashes and verifies the actual supplier. */
-static int plan_details(struct cc_project *p, const struct cc_selection *a, struct cc_error *err)
+static int plan_details(struct cc_project *p, const struct cc_selection *a,
+                        struct cc_placement_row *row, struct cc_error *err)
 {
-    struct cc_inspection *reply = inspection();
+    struct cc_inspection *reply = row ? NULL : inspection();
     if (reply) {
         reply->approved = p->approved;
         if (a->source == CC_NO_SOURCE)
@@ -57,22 +59,28 @@ static int plan_details(struct cc_project *p, const struct cc_selection *a, stru
             return 0;
     }
     if (a->source == CC_NO_SOURCE) {
-        fputs("\tnew-folder", cc_output());
+        if (row)
+            row->state = CC_PLACEMENT_NEW_FOLDER;
+        else
+            fputs("\tnew-folder", cc_output());
         return 0;
     }
     if (!a->n_facts) {
-        fputs("\tdraft", cc_output());
+        if (row)
+            row->state = CC_PLACEMENT_DRAFT;
+        else
+            fputs("\tdraft", cc_output());
         return 0;
     }
     const struct cc_stamp *original = &p->stamps[a->facts[0].stamp];
-    const char *state = a->kind == CC_DIR ? "directory" : "review";
+    enum cc_placement_state state = a->kind == CC_DIR ? CC_PLACEMENT_DIRECTORY : CC_PLACEMENT_REVIEW;
     const struct cc_source *supplier = NULL;
     for (uint32_t j = 0; a->kind != CC_DIR && j < a->n_facts; ++j) {
         const struct cc_stamp *stamp = &p->stamps[a->facts[j].stamp];
         const struct cc_source *s = &p->sources[stamp->source];
         if (!s->info) {
             if (!supplier)
-                state = "missing";
+                state = CC_PLACEMENT_MISSING;
             continue;
         }
         int eligible = cc_approved_donor(p, a, j, err);
@@ -82,21 +90,35 @@ static int plan_details(struct cc_project *p, const struct cc_selection *a, stru
             continue;
         if (!supplier) {
             supplier = s;
-            state = "offline";
+            state = CC_PLACEMENT_OFFLINE;
         }
         if (s->online) {
             supplier = s;
-            state = j ? "alternate" : "selected";
+            state = j ? CC_PLACEMENT_ALTERNATE : CC_PLACEMENT_SELECTED;
             break;
         }
     }
+    if (row) {
+        row->state = state;
+        row->mode = a->facts[0].mode & 07777;
+        row->modified = a->facts[0].mtime_ns;
+        row->original_label = strdup(original->label);
+        if (!row->original_label || (supplier && !(row->supplier_label = strdup(supplier->info->label))))
+            return cc_fail(err, "Cannot retain placement information");
+        return 0;
+    }
+    static const char *const names[] = {
+        [CC_PLACEMENT_DIRECTORY] = "directory", [CC_PLACEMENT_REVIEW] = "review",
+        [CC_PLACEMENT_MISSING] = "missing",     [CC_PLACEMENT_OFFLINE] = "offline",
+        [CC_PLACEMENT_ALTERNATE] = "alternate", [CC_PLACEMENT_SELECTED] = "selected"
+    };
     if (reply) {
-        reply->supply = state;
+        reply->supply = names[state];
         if (supplier && !(reply->supplier = strdup(supplier->info->label)))
             return cc_fail(err, "Cannot retain supplier information");
         return 0;
     }
-    fprintf(cc_output(), "\t%s\t", state);
+    fprintf(cc_output(), "\t%s\t", names[state]);
     escaped(original->label);
     fprintf(cc_output(), "\t%04o\t%" PRId64 "\t", a->facts[0].mode & 07777, a->facts[0].mtime_ns);
     if (supplier)
@@ -439,8 +461,10 @@ static const char *header_scope(const struct cc_entry *e, const char *reason)
            : !e->verified ? "A stable file read is required."
            : !e->key.size ? "Empty file."
            : !(e->meta_flags & CC_META_EMBEDDED)
-               ? "No embedded field reader for this header."
-               : "Indexed fields from up to 1 MiB of structural data.";
+               ? "No embedded fields indexed for this header or catalog version."
+           : cc_attribute_size(e) + 5 == e->metadata_size
+               ? "No supported fields found in the sampled header (up to 1 MiB)."
+               : "Selected fields from up to 1 MiB of structural data. Other fields may exist.";
 }
 
 static void inspection_fields(struct cc_inspection *reply, const struct cc_entry *e)
@@ -715,7 +739,22 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
     if ((detailed || !strcmp(op, "plan")) && (n == 0 || n == 2)) {
         if (n && (cc_decimal(args[0], &offset) || cc_decimal(args[1], &limit)))
             goto bad;
+        struct cc_review_reply *reply = detailed && cc_active_job ? cc_active_job->review_reply : NULL;
+        if (reply) {
+            if (limit > 500)
+                return cc_fail(err, "A placement page can hold at most 500 entries");
+            reply->kind = CC_REVIEW_PLACEMENTS;
+            memcpy(reply->snapshot, p->snapshot, sizeof(reply->snapshot));
+            struct cc_placement_page *page = &reply->placements;
+            page->total = p->n;
+            page->offset = offset;
+            page->approved = p->approved;
+            if (limit && offset < p->n && !(page->rows = calloc(limit, sizeof(*page->rows))))
+                return cc_fail(err, "Cannot retain placement page");
+        }
         for (uint64_t i = offset; i < p->n && i - offset < limit; i++) {
+            if (cc_cancelled)
+                return cc_fail(err, "Cancelled");
             struct cc_selection *a = p->items + i;
             bool generated = a->source == CC_NO_SOURCE;
             uint64_t paths = generated ? 0 : 1, sources;
@@ -724,13 +763,28 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
             else if (a->kind == CC_FILE && a->key.size &&
                      cc_matches(p, &a->key, NULL, &paths, &sources, err))
                 return -1;
+            if (reply) {
+                struct cc_placement_page *page = &reply->placements;
+                struct cc_placement_row *row = page->rows + page->length++;
+                if (!generated)
+                    memcpy(row->uuid, p->sources[a->source].uuid, sizeof(row->uuid));
+                row->path = strdup(a->path);
+                row->dest = strdup(a->dest);
+                row->bytes = a->key.size;
+                row->paths = paths;
+                if (!row->path || !row->dest)
+                    return cc_fail(err, "Cannot retain placement paths");
+                if (plan_details(p, a, row, err))
+                    return -1;
+                continue;
+            }
             fprintf(cc_output(), "item\t");
             escaped(a->dest);
             fprintf(cc_output(), "\t%" PRIu64 "\t%s\t", a->key.size,
                     generated ? "" : p->sources[a->source].uuid);
             escaped(a->path);
             fprintf(cc_output(), "\t%" PRIu64, paths);
-            if (detailed && plan_details(p, a, err))
+            if (detailed && plan_details(p, a, NULL, err))
                 return -1;
             fputc('\n', cc_output());
         }
@@ -877,7 +931,7 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
                 reply->bound = *p->archive != 0;
                 const struct cc_selection *item = cc_covering_item(p, &e, id);
                 if (item)
-                    rc = plan_details(p, item, err);
+                    rc = plan_details(p, item, NULL, err);
             }
             reply->file = e;
             e = (struct cc_entry){0};
@@ -893,7 +947,7 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
                 fprintf(cc_output(), "\t%s\t", p->sources[item->source].uuid);
                 escaped(item->path);
                 fprintf(cc_output(), "\t%s", p->approved ? "approved" : "draft");
-                rc = plan_details(p, item, err);
+                rc = plan_details(p, item, NULL, err);
                 fputc('\n', cc_output());
             }
         }

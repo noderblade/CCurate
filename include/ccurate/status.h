@@ -27,7 +27,10 @@ struct cc_source_status {
 /* Owned by the caller. No project, file descriptor or catalog reference
  * survives the query. Initialize to zero and clear after the last use. */
 struct cc_status {
-    char *name;
+    /* Notes and layout queries return just the requested field and revision.
+     * Successful source registration returns only its durable identifier. */
+    char *name, *notes, *layout;
+    char registered[37];
     char snapshot[65], revision[37];
     struct cc_source_status *sources;
     size_t count, placements;

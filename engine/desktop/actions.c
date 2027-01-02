@@ -2,6 +2,7 @@
 #include "links.h"
 #include "icons.h"
 #include "marks.h"
+#include "row_window.h"
 #include "shortcuts.h"
 #include "usage.h"
 #include <math.h>
@@ -232,6 +233,8 @@ static const char *reason(const struct command *op, struct page *p)
                    ? NULL
                    : "Focus a file first";
     case marked:
+        if (list && g_hash_table_size(p->marks) && cc_hidden_marks(p) && !cc_include_hidden(p))
+            return "Choose Include hidden or Keep visible only first";
         return list && (g_hash_table_size(p->marks) || (cc_whole_marks(p) && cc_whole_count(p)))
                    ? NULL
                    : "Mark paths in Files or Find first";
@@ -406,8 +409,7 @@ static void run_command(struct desk *d, const struct command *op, struct page *p
     } else if (p && !strcmp(name, "reverse")) {
         cc_reverse_sort(p);
     } else if (p && !strcmp(name, "resetcolumns")) {
-        memset(p->widths, 0, sizeof(p->widths));
-        render(p);
+        cc_reset_columns(p);
     } else if (p && (!strcmp(name, "columns") || !strcmp(name, "autofit"))) {
         cc_columns(p, !strcmp(name, "autofit"));
     } else if (p) {
@@ -573,8 +575,12 @@ static void row_menu(GtkWidget *line, struct page *p, double x, double y)
 {
     if (!gtk_widget_get_mapped(line) || p->desk->closing)
         return;
-    GtkWidget *body = column(NULL, 2);
     gboolean listing_row = p->type == files || p->type == search;
+    if (listing_row && !cc_row_visible(line)) {
+        message(p->desk, "Focus a visible file or folder first");
+        return;
+    }
+    GtkWidget *body = column(NULL, 2);
     if (listing_row) {
         cc_focus_listing_item(p, line);
         g_autofree char *path = cc_display_path(p->selection);
@@ -744,6 +750,11 @@ static void append_command(struct page *p, const char *why, const struct command
     GtkWidget *description = caption(content, why ? "gold" : "sub", "%s", why ? why : tip);
     gtk_label_set_wrap(GTK_LABEL(description), TRUE);
     gtk_label_set_ellipsize(GTK_LABEL(description), PANGO_ELLIPSIZE_NONE);
+    if (op)
+        g_object_set_data(G_OBJECT(item), "action-name", (gpointer)op->name);
+    gtk_widget_set_tooltip_text(item, why ? why : tip);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(item), GTK_ACCESSIBLE_PROPERTY_LABEL, title,
+                                   GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, why ? why : tip, -1);
     gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(item), band);
     gtk_list_box_append(box, item);
 }

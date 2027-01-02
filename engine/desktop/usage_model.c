@@ -1,9 +1,11 @@
 #include "usage_model.h"
+#include "ccurate/maintenance_reply.h"
 #include "ui.h"
 
 typedef struct {
     GObject parent;
     struct cc_usage_index *index;
+    gboolean differences;
     GHashTable *live;
 } UsageModel;
 typedef GObjectClass UsageModelClass;
@@ -16,7 +18,7 @@ struct slot {
 static GType item_type(GListModel *model)
 {
     (void)model;
-    return GTK_TYPE_STRING_OBJECT;
+    return G_TYPE_OBJECT;
 }
 
 static guint item_count(GListModel *model)
@@ -41,11 +43,22 @@ static gpointer get_item(GListModel *model, guint position)
     UsageModel *rows = (UsageModel *)model;
     if (position >= item_count(model))
         return NULL;
-    GtkStringObject *item = g_hash_table_lookup(rows->live, GUINT_TO_POINTER(position));
+    GObject *item = g_hash_table_lookup(rows->live, GUINT_TO_POINTER(position));
     if (item)
         return g_object_ref(item);
-    g_autofree char *line = cc_usage_index_row(rows->index, position);
-    item = gtk_string_object_new(line ? line : "");
+    item = g_object_new(G_TYPE_OBJECT, NULL);
+    g_object_set_data_full(item, "measurement-owner", g_object_ref(model), g_object_unref);
+    if (rows->differences) {
+        struct cc_archive_difference difference;
+        if (cc_archive_difference(rows->index, position, &difference)) {
+            g_object_set_data_full(item, "difference", g_memdup2(&difference, sizeof(difference)),
+                                   g_free);
+        }
+    } else {
+        struct cc_usage_entry entry;
+        if (cc_usage_entry(rows->index, position, &entry))
+            g_object_set_data_full(item, "measurement", g_memdup2(&entry, sizeof(entry)), g_free);
+    }
     struct slot *slot = g_new(struct slot, 1);
     slot->live = g_hash_table_ref(rows->live);
     slot->position = position;
@@ -90,8 +103,21 @@ GListModel *cc_usage_model(struct cc_usage_index *index)
     return G_LIST_MODEL(rows);
 }
 
-GStrv cc_usage_item(GtkListItem *item, size_t minimum)
+GListModel *cc_difference_model(struct cc_usage_index *index)
 {
-    GtkStringObject *row_item = gtk_list_item_get_item(item);
-    return row_item ? fields(gtk_string_object_get_string(row_item), minimum) : NULL;
+    GListModel *model = cc_usage_model(index);
+    ((UsageModel *)model)->differences = TRUE;
+    return model;
+}
+
+const struct cc_archive_difference *cc_difference_item(GtkListItem *item)
+{
+    GObject *record = gtk_list_item_get_item(item);
+    return record ? g_object_get_data(record, "difference") : NULL;
+}
+
+const struct cc_usage_entry *cc_usage_item(GtkListItem *item)
+{
+    GObject *record = gtk_list_item_get_item(item);
+    return record ? g_object_get_data(record, "measurement") : NULL;
 }

@@ -195,10 +195,11 @@ static int lookup_queries(struct cc_source *sources, unsigned count, bool indepe
                           struct cc_error *err)
 {
     for (unsigned by_path = 0; by_path <= 1; ++by_path) {
-        double latency[2][800];
+        double latency[2][4000];
+        unsigned probes_per_kind = getenv("CC_WORKSPACE_PROFILE") ? 5000 : 1000;
         unsigned n[2] = {0, 0};
         uint32_t seed = 0x5ca1e;
-        for (unsigned i = 0; i < 1000; ++i) {
+        for (unsigned i = 0; i < probes_per_kind; ++i) {
             seed = seed * 1664525u + 1013904223u;
             unsigned id = independent ? seed % rows : (unsigned)(((uint64_t)i * 358043) % rows);
             unsigned origin = independent && id >= rows / 2 ? (i / 5) % count : 0;

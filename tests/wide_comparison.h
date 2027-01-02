@@ -205,6 +205,44 @@ static void check_wide_comparison(struct desk *d)
     const char *mode = g_getenv("CC_TEST_WIDE");
     gboolean missing = !strcmp(mode, "missing");
     gboolean absent = !strcmp(mode, "absent");
+    if (!strcmp(mode, "counts")) {
+        g_assert_cmpuint(d->sources->len, ==, 130);
+        struct page *first = NULL;
+        for (int planner = 0; planner < 2; ++planner) {
+            struct page *p = cc_new_tab(d, planner ? capacity : overview, NULL, main_group);
+            if (planner) {
+                char **source = g_ptr_array_index(d->sources, 129);
+                g_hash_table_add(p->omit, g_strdup(source[uuid]));
+            }
+            render(p);
+            GtkWidget *toggle = await_widget(p, "Verified copy counts", TRUE);
+            g_signal_emit_by_name(toggle, "clicked");
+            GtkWidget *list = g_object_get_data(G_OBJECT(toggle), "counts");
+            g_assert_true(gtk_widget_is_visible(list));
+            GListModel *bins = G_LIST_MODEL(gtk_list_view_get_model(GTK_LIST_VIEW(list)));
+            g_assert_cmpuint(g_list_model_get_n_items(bins), ==, 8);
+            for (guint i = 0; i < 2; ++i) {
+                g_autoptr(GtkStringObject) bin = g_list_model_get_item(bins, 3 + 4 * i);
+                const char *entry = gtk_string_object_get_string(bin);
+                g_assert_true(g_str_has_prefix(entry, i ? "Paths" : "Sources"));
+                g_assert_cmpuint(g_ascii_strtoull(entry + 7, NULL, 10), ==,
+                                 70 + 3 * i - planner);
+            }
+            click(p, "Open pair matrix");
+            struct page *matrix = current(d, main_group);
+            g_assert_cmpint(matrix->type, ==, compare);
+            g_assert_cmpuint(g_hash_table_size(matrix->omit), ==, planner);
+            await_widget(matrix, "Pair matrix", FALSE);
+            await_widget(matrix, planner ? "Exactly 69   ·   1" : "Exactly 70   ·   1", TRUE);
+            if (!planner)
+                first = matrix;
+            else {
+                g_assert_true(first != matrix);
+                g_assert_cmpuint(g_hash_table_size(first->omit), ==, 0);
+            }
+        }
+        return;
+    }
     g_assert_cmpuint(d->sources->len, ==, 70);
     if (!strcmp(mode, "save-context")) {
         set_graph_context(d, 0);
