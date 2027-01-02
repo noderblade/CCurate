@@ -13,6 +13,8 @@ import sys
 import tempfile
 import time
 
+from retry_stream import retry_stream_case
+
 
 def desktop_timeout(default):
     value = int(os.environ.get('CC_DESKTOP_TIMEOUT', '255'))
@@ -514,6 +516,7 @@ if __name__ == '__main__':
             large_folder_case(Path(tmp), Path(sys.argv[1]).resolve())
         sys.exit(0)
     if '--workspace-only' not in sys.argv:
+        retry_stream_case(Path(sys.argv[1]).resolve())
         subprocess.run((Path(sys.argv[1]).resolve() / 'desktop-jobs', '--scan-meter'),
                        env=dict(os.environ, G_DEBUG='fatal-criticals', GTK_A11Y='none',
                                 GSK_RENDERER='cairo'), check=True, timeout=30)

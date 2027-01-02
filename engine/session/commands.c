@@ -1,4 +1,6 @@
+#include "ccurate/statistics_page.h"
 #include "ccurate/inspection.h"
+#include "ccurate/pending.h"
 #include "ccurate/folders.h"
 #include "ccurate/binding.h"
 #include "internal.h"
@@ -499,7 +501,7 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
         free(root);
         return rc;
     }
-    if ((is("archive-manage") && n >= 3) || (is("archive-folder") && (n == 2 || n == 3))) {
+    if ((is("archive-manage") && n >= 2) || (is("archive-folder") && (n == 2 || n == 3))) {
         char *target = realpath(v[0], NULL);
         int rc = check_root(p, file, target, err);
         for (size_t i = 0; !rc && i < p->count; ++i) {
@@ -966,14 +968,18 @@ int cc_run(struct cc_job *job, int argc, char **argv, struct cc_error *err)
     if (!job || cc_active_job)
         return cc_fail(err, "Invalid nested job");
     cc_listing_clear(job->listing);
+    cc_statistics_clear(job->statistics);
     cc_inspection_clear(job->inspection);
+    cc_pending_clear(job->pending_list);
     cc_folder_page_clear(job->folders);
     cc_active_job = job;
     cc_stop_token = job->cancel;
     int rc = dispatch(argc, argv, err);
     if (rc) {
         cc_listing_clear(job->listing);
+        cc_statistics_clear(job->statistics);
         cc_inspection_clear(job->inspection);
+        cc_pending_clear(job->pending_list);
         cc_folder_page_clear(job->folders);
     }
     for (size_t i = 0; i < locks.len; ++i)

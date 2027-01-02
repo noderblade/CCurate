@@ -20,30 +20,31 @@ enum { DIGEST = 32 };
 
 size_t cc_manual_scope_size(const char *const *args, size_t count)
 {
-    if (count < 2 || count > CC_MANUAL_SCOPE_FIELDS)
+    if (count < 2 || count > G_MAXINT - 8)
         return 0;
     size_t bytes = 0;
     for (size_t i = 0; i < count; ++i) {
         size_t length = strlen(args[i]) + 1;
-        if (length > CC_MANUAL_SCOPE_BYTES - bytes)
+        if (length > G_MAXSSIZE - sizeof(struct cc_manual_scope_header) - bytes)
             return 0;
         bytes += length;
     }
     return bytes;
 }
 
-/* Never give the helper a pathname to reopen. Linux can keep the bounded
- * input in memory. Other POSIX hosts use the same anonymous file policy
- * as the existing findings stream. The launcher owns the returned fd. */
-int cc_manual_scope_stream(const char *const *args, struct cc_error *err)
+/* Never give the helper a pathname to reopen. Keep small inputs in
+ * memory on Linux. Use an anonymous temporary file for larger selections
+ * so the transport need not reserve RAM for the entire selection. The
+ * launcher owns the returned fd. */
+int cc_manual_scope_stream(const char *const *args, const atomic_int *cancel, struct cc_error *err)
 {
     size_t count = g_strv_length((char **)args);
     size_t bytes = cc_manual_scope_size(args, count);
     if (!bytes)
-        return cc_fail(err, "Scope exceeds 16 MiB or the field limit. Review a smaller selection");
+        return cc_fail(err, "Invalid or unrepresentable analysis selection");
     FILE *stream = NULL;
 #if defined(__linux__) && defined(MFD_CLOEXEC)
-    int memory = memfd_create("ccurate-analysis", MFD_CLOEXEC);
+    int memory = bytes <= 16 * 1024 * 1024 ? memfd_create("ccurate-analysis", MFD_CLOEXEC) : -1;
     if (memory >= 0) {
         if (!fchmod(memory, 0600))
             stream = fdopen(memory, "w+b");
@@ -56,10 +57,14 @@ int cc_manual_scope_stream(const char *const *args, struct cc_error *err)
     if (!stream)
         return cc_fail(err, "Cannot create private analysis input");
     struct cc_manual_scope_header h = {.magic = CC_MANUAL_SCOPE_MAGIC,
-                                        .fields_le = GUINT32_TO_LE((guint32)count),
-                                        .bytes_le = GUINT32_TO_LE((guint32)bytes)};
+                                        .fields_le = GUINT64_TO_LE(count),
+                                        .bytes_le = GUINT64_TO_LE(bytes)};
     gboolean ok = fwrite(&h, 1, sizeof(h), stream) == sizeof(h);
     for (size_t i = 0; ok && i < count; ++i) {
+        if (cancel && !(i % 1024) && atomic_load(cancel)) {
+            fclose(stream);
+            return cc_fail(err, "Scope preparation cancelled");
+        }
         size_t length = strlen(args[i]) + 1;
         ok = fwrite(args[i], 1, length, stream) == length;
     }
@@ -87,6 +92,7 @@ void cc_pause_free(gpointer data)
         fclose(saved->prefix);
     }
     g_ptr_array_unref(saved->pairs);
+    cc_scratch_clear(&saved->scope);
     g_free(saved->checkpoint);
     g_free(saved);
 }
@@ -179,11 +185,10 @@ static gboolean copy_findings(FILE *in, FILE *out, guint64 size, GChecksum *sum,
     return TRUE;
 }
 
-static GChecksum *digest_scope(const struct header *h, const guint8 *scope, gsize length)
+static GChecksum *digest_header(const struct header *h)
 {
     GChecksum *sum = g_checksum_new(G_CHECKSUM_SHA256);
     g_checksum_update(sum, (const guchar *)h, sizeof(*h));
-    g_checksum_update(sum, scope, length);
     return sum;
 }
 
@@ -242,15 +247,11 @@ gboolean cc_pause_record(char **args, const char *snapshot, FILE *file, gboolean
     }
     g_strlcpy(h.snapshot, snapshot, sizeof(h.snapshot));
     guint start = !strcmp(args[5], "--resume") ? 7 : 5;
-    g_autoptr(GByteArray) scope = g_byte_array_new();
-    for (guint i = start; args[i]; ++i) {
-        gsize len = strlen(args[i]) + 1;
-        if (i - start >= CC_MANUAL_SCOPE_FIELDS || len > CC_MANUAL_SCOPE_BYTES - scope->len) {
-            return FALSE;
-        }
-        g_byte_array_append(scope, (const guint8 *)args[i], len);
-    }
-    guint64 sizes[] = {GUINT64_TO_LE(scope->len), GUINT64_TO_LE(bytes)};
+    gsize length = cc_manual_scope_size((const char *const *)args + start,
+                                        g_strv_length(args) - start);
+    if (!length)
+        return FALSE;
+    guint64 sizes[] = {GUINT64_TO_LE(length), GUINT64_TO_LE(bytes)};
     memcpy(h.lengths, sizes, sizeof(sizes));
     g_autofree char *dir = g_path_get_dirname(path);
     g_autofree char *stage = g_strconcat(path, ".XXXXXX", NULL);
@@ -267,14 +268,20 @@ gboolean cc_pause_record(char **args, const char *snapshot, FILE *file, gboolean
         g_unlink(stage);
         return FALSE;
     }
-    g_autoptr(GChecksum) sum = digest_scope(&h, scope->data, scope->len);
-    gboolean ok = fwrite(&h, sizeof(h), 1, out) == 1 &&
-                  fwrite(scope->data, 1, scope->len, out) == scope->len &&
-                  copy_findings(file, out, bytes, sum, NULL);
+    /* The worker already owns all arguments. Stream them directly to the
+     * sealed checkpoint instead of duplicating a potentially huge scope. */
+    g_autoptr(GChecksum) sum = digest_header(&h);
+    gboolean ok = fwrite(&h, sizeof(h), 1, out) == 1;
+    for (guint i = start; ok && args[i]; ++i) {
+        gsize len = strlen(args[i]) + 1;
+        ok = fwrite(args[i], 1, len, out) == len;
+        g_checksum_update(sum, (const guchar *)args[i], len);
+    }
+    ok = ok && copy_findings(file, out, bytes, sum, NULL);
     guint8 digest[DIGEST];
-    gsize length = sizeof(digest);
-    g_checksum_get_digest(sum, digest, &length);
-    ok = ok && fwrite(digest, 1, length, out) == length && !fflush(out) && !fsync(fd);
+    gsize digest_size = sizeof(digest);
+    g_checksum_get_digest(sum, digest, &digest_size);
+    ok = ok && fwrite(digest, 1, digest_size, out) == digest_size && !fflush(out) && !fsync(fd);
     if (fclose(out) || !ok || g_rename(stage, path)) {
         g_unlink(stage);
         return FALSE;
@@ -297,21 +304,39 @@ struct cc_paused_review *cc_pause_open(const char *path, const char *snapshot, G
     guint64 sizes[2];
     memcpy(sizes, h.lengths, sizeof(sizes));
     guint64 length = GUINT64_FROM_LE(sizes[0]), size = GUINT64_FROM_LE(sizes[1]);
-    if (length < 2 || length > CC_MANUAL_SCOPE_BYTES || size > G_MAXLONG) {
+    struct stat st;
+    if (length < 2 || length > G_MAXSSIZE || size > G_MAXLONG || fstat(fileno(in), &st) ||
+        st.st_size < (off_t)(sizeof(h) + DIGEST) ||
+        length + size != (guint64)st.st_size - sizeof(h) - DIGEST) {
         fclose(in);
         return NULL;
     }
-    g_autofree guint8 *args = g_malloc(length);
-    if (fread(args, 1, length, in) != length || args[length - 1]) {
-        fclose(in);
-        return NULL;
-    }
+    g_autoptr(GChecksum) sum = digest_header(&h);
+    /* Validate the digest before interpreting field boundaries. All fields
+     * borrow immutable bytes from one scratch buffer, including empty paths.
+     * A missing terminator cannot trigger a giant string allocation. */
     struct cc_paused_review *saved = g_new0(struct cc_paused_review, 1);
-    saved->pairs = g_ptr_array_new_with_free_func(g_free);
+    saved->pairs = g_ptr_array_new();
+    char *raw = cc_scratch_grow(&saved->scope, length, 1);
+    if (!raw) {
+        fclose(in);
+        cc_pause_free(saved);
+        return NULL;
+    }
+    for (gsize done = 0; done < length;) {
+        gsize len = MIN(length - done, 65536);
+        if ((cancel && g_cancellable_is_cancelled(cancel)) ||
+            fread(raw + done, 1, len, in) != len) {
+            fclose(in);
+            cc_pause_free(saved);
+            return NULL;
+        }
+        g_checksum_update(sum, (const guchar *)raw + done, len);
+        done += len;
+    }
     saved->checkpoint = g_strdup(h.checkpoint);
     saved->prefix = tmpfile();
     saved->committed = (long)size;
-    g_autoptr(GChecksum) sum = digest_scope(&h, args, length);
     guint8 expected[DIGEST], actual[DIGEST];
     gsize n = sizeof(actual);
     gboolean ok = saved->prefix && copy_findings(in, saved->prefix, size, sum, cancel) &&
@@ -319,31 +344,29 @@ struct cc_paused_review *cc_pause_open(const char *path, const char *snapshot, G
                   fgetc(in) == EOF && !ferror(in);
     fclose(in);
     g_checksum_get_digest(sum, actual, &n);
-    if (!ok || memcmp(actual, expected, n)) {
+    if (!ok || memcmp(actual, expected, n) || raw[length - 1]) {
         cc_pause_free(saved);
         return NULL;
     }
-    for (gsize i = 0; i < length;) {
-        if (saved->pairs->len >= CC_MANUAL_SCOPE_FIELDS) {
+    for (gsize at = 0; at < length; at += strlen(raw + at) + 1) {
+        if (saved->pairs->len >= G_MAXINT - 8 ||
+            (cancel && !(saved->pairs->len % 4096) && g_cancellable_is_cancelled(cancel))) {
             cc_pause_free(saved);
             return NULL;
         }
-        const char *text = (const char *)args + i;
-        g_ptr_array_add(saved->pairs, g_strdup(text));
-        i += strlen(text) + 1;
+        g_ptr_array_add(saved->pairs, raw + at);
     }
-    GPtrArray *pairs = saved->pairs;
-    for (guint i = 0; i < pairs->len; i += 2) {
-        const char *arg = g_ptr_array_index(pairs, i);
-        if (i + 1 >= pairs->len) {
+    for (guint i = 0; i < saved->pairs->len; i += 2) {
+        const char *arg = g_ptr_array_index(saved->pairs, i);
+        if (i + 1 >= saved->pairs->len) {
             cc_pause_free(saved);
             return NULL;
         }
         if (!strcmp(arg, "--matches")) {
             guint64 count;
-            if (i + 2 >= pairs->len ||
-                !g_ascii_string_to_unsigned(g_ptr_array_index(pairs, i + 1), 10, 1,
-                                            pairs->len - i - 2, &count, NULL)) {
+            if (i + 2 >= saved->pairs->len ||
+                !g_ascii_string_to_unsigned(g_ptr_array_index(saved->pairs, i + 1), 10, 1,
+                                            saved->pairs->len - i - 2, &count, NULL)) {
                 cc_pause_free(saved);
                 return NULL;
             }

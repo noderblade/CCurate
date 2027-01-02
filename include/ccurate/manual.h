@@ -4,11 +4,10 @@
 
 /* Private POSIX helper input. Only the reviewed argument vector follows
  * this header, in token order with one terminating NUL per raw field. */
-enum { CC_MANUAL_SCOPE_BYTES = 16 * 1024 * 1024, CC_MANUAL_SCOPE_FIELDS = 1024 * 1024 };
-#define CC_MANUAL_SCOPE_MAGIC "CCMS0001"
+#define CC_MANUAL_SCOPE_MAGIC "CCMS0002"
 struct cc_manual_scope_header {
     char magic[8];
-    uint32_t fields_le, bytes_le;
+    uint64_t fields_le, bytes_le;
 };
 
 /* Local progress only. The optional helper pipe is nonblocking and one

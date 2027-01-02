@@ -1,13 +1,19 @@
 #include "ui.h"
 
-/* Watch the trailing marker, including inside nested viewports. Defer the
- * check until GTK has laid out new rows. Detaching a list cancels the
- * observation automatically, even if a different tab reuses its scroller. */
+/* Only the portable reader uses a growing GtkListView model. Observe
+ * the final bound row directly. Unbinding it cancels pending work. */
+struct tail {
+    cc_tail_action next;
+    gpointer data;
+    guint attempts;
+    gboolean observed;
+};
 static gboolean near_end(gpointer data)
 {
     GtkWidget *marker = data;
+    struct tail *watch = g_object_get_data(G_OBJECT(marker), "tail");
     if (!gtk_widget_get_mapped(marker) || !gtk_widget_get_root(marker)) {
-        g_object_set_data(G_OBJECT(marker), "checking", NULL);
+        watch->attempts = 0;
         return G_SOURCE_REMOVE;
     }
     if (gtk_widget_get_height(marker) <= 0)
@@ -32,31 +38,26 @@ static gboolean near_end(gpointer data)
             area.origin.y + area.size.height < top - 140) {
             /* A nested viewport can apply the new translation a frame
              * after signalling the adjustment. Check again after layout. */
-            int left = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(marker), "checking")) - 1;
-            g_object_set_data(G_OBJECT(marker), "checking", GINT_TO_POINTER(left));
-            return left > 0;
+            return --watch->attempts > 0;
         }
     }
-    g_object_set_data(G_OBJECT(marker), "checking", NULL);
-    GtkWidget *owner = gtk_widget_get_parent(marker);
-    if (owner && gtk_widget_is_sensitive(marker)) {
-        g_object_ref(marker);
-        gtk_widget_set_sensitive(marker, FALSE);
-        g_signal_emit_by_name(marker, "clicked");
-        if (gtk_widget_get_parent(marker) == owner)
-            gtk_box_remove(GTK_BOX(owner), marker);
-        g_object_unref(marker);
+    watch->attempts = 0;
+    if (checked && gtk_widget_is_sensitive(marker)) {
+        cc_tail_action next = watch->next;
+        watch->next = NULL;
+        next(marker, watch->data);
     }
     return G_SOURCE_REMOVE;
 }
 
 static void schedule_check(GtkWidget *marker)
 {
-    if (!gtk_widget_get_mapped(marker))
+    struct tail *watch = g_object_get_data(G_OBJECT(marker), "tail");
+    if (!watch->next || !gtk_widget_get_mapped(marker))
         return;
-    if (!g_object_get_data(G_OBJECT(marker), "checking"))
+    if (!watch->attempts)
         g_timeout_add_full(G_PRIORITY_DEFAULT, 24, near_end, g_object_ref(marker), g_object_unref);
-    g_object_set_data(G_OBJECT(marker), "checking", GINT_TO_POINTER(3));
+    watch->attempts = 3;
 }
 
 static void sensitivity_changed(GtkWidget *marker, GtkStateFlags previous, gpointer data)
@@ -70,8 +71,9 @@ static void sensitivity_changed(GtkWidget *marker, GtkStateFlags previous, gpoin
 static void observe(GtkWidget *marker, gpointer unused)
 {
     (void)unused;
-    if (!g_object_get_data(G_OBJECT(marker), "watching")) {
-        g_object_set_data(G_OBJECT(marker), "watching", GINT_TO_POINTER(1));
+    struct tail *watch = g_object_get_data(G_OBJECT(marker), "tail");
+    if (!watch->observed) {
+        watch->observed = TRUE;
         for (GtkWidget *w = gtk_widget_get_parent(marker); w; w = gtk_widget_get_parent(w)) {
             if (!GTK_IS_SCROLLED_WINDOW(w))
                 continue;
@@ -86,14 +88,14 @@ static void observe(GtkWidget *marker, gpointer unused)
     schedule_check(marker);
 }
 
-void cc_scroll_more(GtkWidget *box, GCallback next, gpointer data)
+void cc_watch_tail(GtkWidget *marker, cc_tail_action next, gpointer data)
 {
-    GtkWidget *marker = gtk_button_new_with_label("Loading…");
-    gtk_widget_add_css_class(marker, "small");
-    gtk_widget_set_can_target(marker, FALSE);
-    gtk_widget_set_focusable(marker, FALSE);
-    g_signal_connect(marker, "clicked", next, data);
+    struct tail *watch = g_new0(struct tail, 1);
+    watch->next = next;
+    watch->data = data;
+    g_object_set_data_full(G_OBJECT(marker), "tail", watch, g_free);
     g_signal_connect(marker, "state-flags-changed", G_CALLBACK(sensitivity_changed), NULL);
     g_signal_connect(marker, "map", G_CALLBACK(observe), NULL);
-    gtk_box_append(GTK_BOX(box), marker);
+    if (gtk_widget_get_mapped(marker))
+        observe(marker, NULL);
 }

@@ -1,5 +1,6 @@
 /* Scope statistics. Count requested paths independently of content. Only a
  * successful full-key join can make a group shared or covered by the plan. */
+#include "ccurate/statistics_page.h"
 #include "ccurate/statistics.h"
 #include "../compare/members.h"
 #include "directory.h"
@@ -34,6 +35,23 @@ enum bucket {
     N_BUCKETS
 };
 
+_Static_assert((int)N_BUCKETS <= CC_STATS_METRICS, "Insufficient statistics page capacity");
+
+void cc_statistics_clear(struct cc_statistics_page *page)
+{
+    if (!page)
+        return;
+    cc_inspection_clear(&page->inspection);
+    for (size_t i = 0; i < page->length; ++i) {
+        free(page->items[i].path);
+        free(page->copies[i].path);
+        free(page->copies[i].supplier_label);
+        free(page->copies[i].supplier_path);
+    }
+    free(page->observed);
+    *page = (struct cc_statistics_page){0};
+}
+
 static const char *const buckets[N_BUCKETS] = {
     "summary",    "logical",  "distinct", "repeats", "shared",    "exclusive",
     "elsewhere",  "planned",  "outside",  "pending", "empty",     "folders",
@@ -46,6 +64,7 @@ struct amount {
 struct coverage {
     struct cc_project *p;
     struct cc_error *err;
+    struct cc_statistics_page *page;
     struct amount totals[N_BUCKETS];
     cc_match_fn visit;
     void *context;
@@ -77,9 +96,21 @@ static int item(struct coverage *c, size_t id, const char *path, uint64_t size, 
         struct cc_entry e = {.kind = CC_FILE, .row = row};
         return c->visit(uuid, &e, 0, 0, c->context);
     }
-    fprintf(cc_output(), "item\t%s\t", uuid);
-    escaped(path);
-    fprintf(cc_output(), "\t%" PRIu64 "\n", size);
+    if (c->page) {
+        if (c->page->length >= CC_STATS_ROWS)
+            return cc_fail(c->err, "Too many contributing paths for this result");
+        struct cc_stat_item *item = &c->page->items[c->page->length++];
+        if (*uuid)
+            memcpy(item->uuid, uuid, sizeof(item->uuid));
+        item->path = strdup(path);
+        if (!item->path)
+            return cc_fail(c->err, "Cannot retain statistics path");
+        item->bytes = size;
+    } else {
+        fprintf(cc_output(), "item\t%s\t", uuid);
+        escaped(path);
+        fprintf(cc_output(), "\t%" PRIu64 "\n", size);
+    }
     ++c->returned;
     return 0;
 }
@@ -87,7 +118,7 @@ static int item(struct coverage *c, size_t id, const char *path, uint64_t size, 
 static int account(struct coverage *c, enum bucket key, size_t id, const char *path, uint64_t size,
                    uint64_t row)
 {
-    if (c->list == key && c->totals[key].count >= c->offset && c->returned < 100 &&
+    if (c->list == key && c->totals[key].count >= c->offset && c->returned < CC_STATS_ROWS &&
         item(c, id, path, size, row))
         return -1;
     return add(c, key, 1, size);
@@ -388,11 +419,17 @@ static int selected(struct coverage *c, int n, char **args, bool file)
             break;
         }
         if (file && !c->visit) {
-            rc = e.kind == CC_FILE && c->list == SUMMARY
-                     ? cc_locations(c->p, t->id, &e, c->offset, 100, true, "natural", c->err)
-                     : print_row(c->p, t->id, &e, c->err);
-            if (!rc && e.kind == CC_FILE && c->list == SUMMARY) {
-                cc_statistics_availability(c->p->sources + t->id, &e);
+            if (e.kind == CC_FILE && c->list == SUMMARY) {
+                if (c->page) {
+                    c->page->inspection.items = c->page->locations;
+                    c->page->inspection.capacity = CC_STATS_ROWS;
+                }
+                rc = cc_locations(c->p, t->id, &e, c->offset, CC_STATS_ROWS, true, "natural",
+                                  c->err);
+                if (!rc)
+                    cc_statistics_availability(c->p->sources + t->id, &e);
+            } else if (!c->page) {
+                rc = print_row(c->p, t->id, &e, c->err);
             }
         }
         if (!rc) {
@@ -400,6 +437,10 @@ static int selected(struct coverage *c, int n, char **args, bool file)
         }
         if (!rc && e.kind == CC_DIR) {
             rc = directory(c, t->id, e.path, "");
+        }
+        if (!rc && file && c->page && e.kind == CC_FILE && c->list == SUMMARY) {
+            c->page->inspection.file = e;
+            e = (struct cc_entry){0};
         }
         cc_entry_clear(&e);
     }
@@ -411,10 +452,10 @@ static int selected(struct coverage *c, int n, char **args, bool file)
  * Resolve only the page actually requested by the person inspecting a count. */
 static int group_page(struct coverage *c, const struct cc_key *key, uint64_t start, uint64_t end)
 {
-    if (!end || start >= end || c->returned >= 100) {
+    if (!end || start >= end || c->returned >= CC_STATS_ROWS) {
         return 0;
     }
-    for (size_t id = 0; id < c->p->count && end && c->returned < 100; ++id) {
+    for (size_t id = 0; id < c->p->count && end && c->returned < CC_STATS_ROWS; ++id) {
         if (!c->scope[id] || !c->p->sources[id].catalog) {
             continue;
         }
@@ -432,7 +473,8 @@ static int group_page(struct coverage *c, const struct cc_key *key, uint64_t sta
             end -= g.count;
             continue;
         }
-        for (uint64_t nth = start; nth < g.count && nth < end && c->returned < 100; ++nth) {
+        for (uint64_t nth = start; nth < g.count && nth < end && c->returned < CC_STATS_ROWS;
+             ++nth) {
             uint64_t index;
             struct cc_entry e = {0};
             if (cc_occurrence(s->catalog, &g, nth, &index, c->err) ||
@@ -467,7 +509,7 @@ static int joined(void *ctx, size_t id, const struct cc_group *g, uint64_t paths
         return -1;
     }
     uint64_t count = c->totals[c->list].count - start;
-    if (count && start + count > c->offset && c->returned < 100) {
+    if (count && start + count > c->offset && c->returned < CC_STATS_ROWS) {
         uint64_t first = c->list == REPEATS;
         return group_page(c, &e.key, first + (start < c->offset ? c->offset - start : 0),
                           first + count);
@@ -486,7 +528,8 @@ static int one_group(void *ctx, size_t id, const struct cc_group *g, uint64_t pa
     if (cc_cancelled) {
         return cc_fail(err, "Statistics cancelled");
     }
-    if (c->list != SUMMARY && c->returned < 100 && c->totals[c->list].count >= c->offset) {
+    if (c->list != SUMMARY && c->returned < CC_STATS_ROWS &&
+        c->totals[c->list].count >= c->offset) {
         struct cc_catalog *catalog = c->p->sources[id].catalog;
         uint64_t row;
         if (cc_occurrence(catalog, g, 0, &row, err) || cc_row(catalog, row, &e, err) ||
@@ -557,12 +600,12 @@ static int aggregate(struct coverage *c, int n, char **args)
         return 0;
     }
     uint64_t offset = c->offset;
-    for (size_t i = 0; i < c->p->count && c->returned < 100; ++i) {
+    for (size_t i = 0; i < c->p->count && c->returned < CC_STATS_ROWS; ++i) {
         struct cc_source *s = c->p->sources + i;
         if (!c->scope[i] || !s->info) {
             continue;
         }
-        for (uint64_t j = 0; j < s->info->rows && c->returned < 100; ++j) {
+        for (uint64_t j = 0; j < s->info->rows && c->returned < CC_STATS_ROWS; ++j) {
             struct cc_entry e = {0};
             if (cc_cancelled || cc_row_meta(s->catalog, j, &e, c->err)) {
                 return cc_fail(c->err, "Cannot finish statistics paths");
@@ -608,19 +651,36 @@ static int plan(struct coverage *c, const char *path)
     return 0;
 }
 
-static void evidence(const struct coverage *c)
+static int evidence(const struct coverage *c)
 {
+    if (c->page && c->p->count) {
+        c->page->observed = calloc(c->p->count, sizeof(*c->page->observed));
+        if (!c->page->observed)
+            return cc_fail(c->err, "Cannot retain observed sources");
+    }
     for (size_t i = 0; i < c->p->count; ++i) {
         const struct cc_source *s = c->p->sources + i;
         const struct cc_info *m = s->info;
+        const char *state = !m                   ? "missing"
+                            : s->volume_conflict ? "conflict"
+                            : s->online          ? "mounted"
+                                                 : "offline";
+        if (c->page) {
+            struct cc_observed_source *row = &c->page->observed[c->page->n_sources++];
+            memcpy(row->uuid, s->uuid, sizeof(row->uuid));
+            row->inside = c->scope[i];
+            row->missing = !m;
+            row->state = state;
+            row->scanned = m ? m->scanned : 0;
+            row->unverified = m ? m->unverified : 0;
+            row->exclusions = m ? m->n_exclude : 0;
+            continue;
+        }
         fprintf(cc_output(), "observed\t%s\t%d\t%s\t%" PRId64 "\t%" PRIu64 "\t%zu\n", s->uuid,
-                c->scope[i],
-                !m                   ? "missing"
-                : s->volume_conflict ? "conflict"
-                : s->online          ? "mounted"
-                                     : "offline",
-                m ? m->scanned : 0, m ? m->unverified : 0, m ? m->n_exclude : 0);
+                c->scope[i], state, m ? m->scanned : 0, m ? m->unverified : 0,
+                m ? m->n_exclude : 0);
     }
+    return 0;
 }
 
 /* A source contributes one independent location per shared content key. Keep
@@ -711,7 +771,7 @@ static int contribution_member(void *ctx, const struct cc_key *key, size_t index
                 return cc_fail(err, "Contribution cancelled");
             struct cc_entry e = {0};
             bool wanted = c->list == (i ? REPEATS : DISTINCT) || (!i && c->list == EXCLUSIVE);
-            if (wanted && c->returned < 100 && c->totals[c->list].count >= c->offset) {
+            if (wanted && c->returned < CC_STATS_ROWS && c->totals[c->list].count >= c->offset) {
                 uint64_t row;
                 if (cc_occurrence(catalog, &g, i, &row, err) || cc_row_meta(catalog, row, &e, err))
                     return -1;
@@ -921,6 +981,8 @@ static int collect(struct cc_project *p, const char *metric, uint64_t offset, in
 {
     struct coverage c = {
         .p = p, .err = err, .stale = p->missing, .offset = offset, .visit = visit, .context = ctx};
+    if (!visit && cc_active_job)
+        c.page = cc_active_job->statistics;
     while (c.list < N_BUCKETS && strcmp(buckets[c.list], metric))
         ++c.list;
     if (c.list == N_BUCKETS)
@@ -948,7 +1010,7 @@ static int collect(struct cc_project *p, const char *metric, uint64_t offset, in
         bool output = !strcmp(args[0], "plan") || c.virtual_chart;
         bool source_delta = !strcmp(args[0], "contribution");
         if (!output) {
-            evidence(&c);
+            rc = evidence(&c);
         }
         for (int i = LOGICAL; i < N_BUCKETS; ++i) {
             if ((i == FOLDERS && !strcmp(args[0], "chart")) || (!source_delta && i >= SECOND) ||
@@ -958,11 +1020,28 @@ static int collect(struct cc_project *p, const char *metric, uint64_t offset, in
                 (output && i != LOGICAL && i != DISTINCT && i != EMPTY && i != FOLDERS)) {
                 continue;
             }
+            if (c.page) {
+                struct cc_stat_metric *metric_row = &c.page->metrics[c.page->n_metrics++];
+                metric_row->key = buckets[i];
+                metric_row->count = c.totals[i].count;
+                metric_row->bytes = c.totals[i].bytes;
+                continue;
+            }
             fprintf(cc_output(), "metric\t%s\t%" PRIu64 "\t%" PRIu64 "\n", buckets[i],
                     c.totals[i].count, c.totals[i].bytes);
         }
-        fprintf(cc_output(), "complete\t%s\t%" PRIu64 "\t%" PRIu64 "\n",
-                c.stale ? "partial" : "available", c.returned, c.totals[c.list].count);
+        if (c.page) {
+            struct cc_inspection *file = &c.page->inspection;
+            c.page->total = file->file.kind == CC_FILE
+                                ? (file->file.verified ? file->paths : 1)
+                                : c.totals[c.list].count;
+            c.page->offset = offset;
+            c.page->partial = c.stale;
+            c.page->ready = !rc;
+        } else {
+            fprintf(cc_output(), "complete\t%s\t%" PRIu64 "\t%" PRIu64 "\n",
+                    c.stale ? "partial" : "available", c.returned, c.totals[c.list].count);
+        }
     }
     for (size_t i = 0; i < p->count; ++i) {
         free(c.maps[i].marked);

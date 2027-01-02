@@ -1,3 +1,4 @@
+#include "row_window.h"
 #include "confirmation.h"
 #include "context.h"
 
@@ -12,9 +13,8 @@ static void use_candidate(GtkWidget *button, gpointer data)
                            g_object_get_data(G_OBJECT(button), "to"));
 }
 
-static void inventory_page(GtkWidget *button, gpointer data)
+static void inventory_page(struct page *p, GtkWidget *list, guint64 first)
 {
-    struct page *p = data;
     GObject *obj = G_OBJECT(p->box);
     FILE *in = g_object_get_data(obj, "inventory");
     GtkWidget *box = g_object_get_data(obj, "inventory-details");
@@ -23,21 +23,23 @@ static void inventory_page(GtkWidget *button, gpointer data)
     size_t size = 0;
     if (!in || !at || !box)
         return;
-    if (fseeko(in, *at, SEEK_SET))
+    g_autoptr(GtkWidget) rows = g_object_ref_sink(column(NULL, 6));
+    if (!cc_rows_seek(list ? list : rows, in, first, 100, *at))
         goto fail;
-    if (!button)
+    if (!list)
         caption(box, "small", "FINDINGS");
-    GtkWidget *rows = column(box, 6);
-    for (guint i = 0; i < 100; ++i) {
+    guint n = 0;
+    for (; n < 100; ++n) {
         if (getline(&line, &size, in) < 0) {
             if (feof(in))
-                return;
+                break;
             goto fail;
         }
         g_auto(GStrv) f = fields(g_strchomp(line), 5);
         if (!f || strcmp(f[0], "finding"))
             goto fail;
-        GtkWidget *item = row(rows, 10);
+        GtkWidget *record = column(rows, 4);
+        GtkWidget *item = row(record, 10);
         cc_row_context(item, p);
         caption(item, "gold", "%s", f[1]);
         g_autofree char *shown = cc_display_path(f[2]);
@@ -47,7 +49,7 @@ static void inventory_page(GtkWidget *button, gpointer data)
         caption(item, "mono", "%s", bytes);
         if (*f[3]) {
             g_autofree char *recorded = cc_display_path(f[3]);
-            caption(rows, "sub", "Matching recorded destination    /    %s", recorded);
+            caption(record, "sub", "Matching recorded destination    /    %s", recorded);
             if (p->desk->project && *p->desk->project && !strcmp(f[1], "candidate") &&
                 g_utf8_validate(f[2], -1, NULL) && !strpbrk(f[2], "\r\n\t")) {
                 GtkWidget *choose_move = action(item, "Review mapping", "link",
@@ -57,16 +59,14 @@ static void inventory_page(GtkWidget *button, gpointer data)
             }
         }
     }
-    off_t next = ftello(in);
-    if (next < 0)
-        goto fail;
-    if (fgetc(in) != EOF) {
-        *at = next;
-        cc_scroll_more(box, G_CALLBACK(inventory_page), p);
-    } else if (ferror(in))
+    int next = fgetc(in);
+    if ((next != EOF && ungetc(next, in) == EOF) || ferror(in) ||
+        !cc_rows_record(p, box, list, rows, in, first, n, next != EOF, inventory_page))
         goto fail;
     return;
 fail:
+    if (list)
+        cc_rows_problem(list, "The local inspection results are incomplete.");
     caption(box, "gold", "The local inspection results are incomplete. Repeat the inspection.");
 }
 
@@ -100,7 +100,7 @@ static void inspected(struct desk *d, struct page *p, char **lines, const char *
     /* Store the result widget on the current report, not on a previous tab. */
     GtkWidget *details = column(box, 5);
     g_object_set_data(obj, "inventory-details", details);
-    inventory_page(NULL, p);
+    inventory_page(p, NULL, 0);
 }
 
 static void inspect(GtkWidget *button, gpointer data)

@@ -1,3 +1,4 @@
+#include "ccurate/base.h"
 #include "context.h"
 #include "issues.h"
 #include "row_window.h"
@@ -320,96 +321,124 @@ void output_actions(GtkWidget *parent, struct page *p, const char *path, const c
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);
 }
 
-static guint output_lines(struct desk *d, struct page *p, GtkWidget *rows, char **lines,
-                          const char *focus)
+/* Keep the columns stable when a folder and a file are neighbors,
+ * including when the file has no original payload to inspect. */
+static void output_headings(struct page *p)
 {
-    guint length = 0;
-    for (guint i = 1; lines[i]; ++i) {
-        g_auto(GStrv) entry = fields(lines[i], 7);
-        if (!entry || strcmp(entry[0], "child"))
-            continue;
-        ++length;
+    const char *names[] = {"NAME", "SOURCE / ITEMS", "SIZE", "ORIGINS", "ACTIONS"};
+    GPtrArray *sizes = g_ptr_array_new_with_free_func(g_object_unref);
+    g_object_set_data_full(G_OBJECT(p->content), "output-columns", sizes,
+                           (GDestroyNotify)g_ptr_array_unref);
+    GtkWidget *head = row(NULL, 8);
+    gtk_widget_add_css_class(head, "column-head");
+    for (guint i = 0; i < G_N_ELEMENTS(names); ++i) {
+        GtkSizeGroup *group = gtk_size_group_new(GTK_SIZE_GROUP_HORIZONTAL);
+        g_ptr_array_add(sizes, group);
+        GtkWidget *title = caption(head, "small", "%s", names[i]);
+        gtk_label_set_ellipsize(GTK_LABEL(title), PANGO_ELLIPSIZE_NONE);
+        gtk_widget_set_hexpand(title, i == 0);
+        gtk_size_group_add_widget(group, title);
+    }
+    cc_column_strip(p->scroller, head, 14);
+}
+
+static void output_lines(struct desk *d, struct page *p, GtkWidget *rows,
+                         const struct cc_listing *page, const char *focus)
+{
+    for (size_t i = 0; i < page->length; ++i) {
+        const struct cc_listing_item *entry = &page->items[i];
+        g_autofree char *count = g_strdup_printf("%" G_GUINT64_FORMAT, entry->paths);
         GtkWidget *line = row(rows, 8);
-        gboolean folder = !strcmp(entry[1], "dir");
-        g_autofree char *leaf = g_path_get_basename(entry[2]);
+        gboolean folder = entry->kind == CC_DIR;
+        g_autofree char *leaf = g_path_get_basename(entry->path);
         g_autofree char *display = cc_display_path(leaf);
         g_autofree char *title = g_strconcat(folder ? "›   " : "", display, NULL);
         GtkWidget *open =
             stretch(action(line, title, folder ? "gold" : "mono",
                            folder ? G_CALLBACK(enter_folder) : G_CALLBACK(cc_preview_original), p));
-        cc_file_button_icon(open, entry[2], folder);
+        cc_file_button_icon(open, entry->path, folder);
         g_object_set_data(G_OBJECT(open), "open-output",
                           folder ? "Open folder" : "Preview original");
-        g_object_set_data_full(G_OBJECT(open), "path", g_strdup(entry[2]), g_free);
+        g_object_set_data_full(G_OBJECT(open), "path", g_strdup(entry->path), g_free);
         if (folder)
-            caption(line, "sub", "%s items", entry[4]);
+            caption(line, "sub", "%s items", count);
         else {
-            char **s = lookup(d, entry[5]);
-            g_object_set_data_full(G_OBJECT(open), "source-path", g_strdup(entry[6]), g_free);
-            g_object_set_data_full(G_OBJECT(open), "source-id", g_strdup(entry[5]), g_free);
+            char **s = lookup(d, entry->uuid);
+            g_object_set_data_full(G_OBJECT(open), "source-path", g_strdup(entry->original_path), g_free);
+            g_object_set_data_full(G_OBJECT(open), "source-id", g_strdup(entry->uuid), g_free);
             GtkWidget *name =
                 caption(line, s && *s[root] ? "mint" : "sub", "%s", s ? s[label] : "Unavailable");
             gtk_label_set_max_width_chars(GTK_LABEL(name), 18);
             g_autofree char *details =
-                g_strdup_printf("Output    %s\nPreview original    %s    /    %s", entry[2],
-                                s ? s[label] : entry[5], entry[6]);
+                g_strdup_printf("Output    %s\nPreview original    %s    /    %s", entry->path,
+                                s ? s[label] : entry->uuid, entry->original_path);
             g_autofree char *safe = g_utf8_make_valid(details, -1);
             gtk_widget_set_tooltip_text(open, safe);
         }
-        g_autofree char *size = size_text(entry[3]);
+        g_autofree char *size = g_format_size_full(entry->key.size, G_FORMAT_SIZE_IEC_UNITS);
         caption(line, "mono", "%s", size);
-        if (!folder && strcmp(entry[3], "0")) {
+        if (!folder && entry->key.size) {
             GtkWidget *btn = action(line, "Originals", "link", G_CALLBACK(inspect_originals), p);
-            g_object_set_data_full(G_OBJECT(btn), "dest", g_strdup(entry[2]), g_free);
+            g_object_set_data_full(G_OBJECT(btn), "dest", g_strdup(entry->path), g_free);
+        } else {
+            caption(line, "sub", "%s", "");
         }
-        output_actions(line, p, entry[2], entry[4]);
-        if (!g_strcmp0(entry[2], focus)) {
+        output_actions(line, p, entry->path, count);
+        GPtrArray *sizes = g_object_get_data(G_OBJECT(p->content), "output-columns");
+        GtkWidget *cell = gtk_widget_get_first_child(line);
+        for (guint j = 0; j < sizes->len && cell; ++j) {
+            gtk_size_group_add_widget(sizes->pdata[j], cell);
+            cell = gtk_widget_get_next_sibling(cell);
+        }
+        if (!g_strcmp0(entry->path, focus)) {
             gtk_widget_add_css_class(open, "primary");
             gtk_widget_grab_focus(open);
         }
     }
-    return length;
 }
 
 static void more_outputs(struct desk *d, struct page *p, char **lines, const char *error)
 {
-    g_auto(GStrv) head = !error && lines[0] ? fields(lines[0], 2) : NULL;
-    char **args = g_object_get_data(G_OBJECT(p->box), "listing-request");
-    if (!head || strcmp(head[0], "folder") || !args) {
+    (void)lines;
+    const struct cc_listing *page = g_object_get_data(G_OBJECT(p->box), "listing-page");
+    guint64 *total = g_object_get_data(G_OBJECT(p->box), "result-count");
+    if (error || !page || !page->ready || !total || *total != page->total) {
         cc_rows_error(p, error);
         return;
     }
-    guint64 offset = g_ascii_strtoull(head[2] ? head[2] : args[4], NULL, 10);
     GtkWidget *rows = column(NULL, 2);
-    guint length = output_lines(d, p, rows, lines, NULL);
-    cc_rows_merge(p, rows, offset, length);
+    output_lines(d, p, rows, page, NULL);
+    cc_rows_merge(p, rows, page->offset, page->length);
 }
 
 static void tree_rows(struct desk *d, struct page *p, char **lines, const char *error)
 {
+    (void)lines;
     GtkWidget *box = p->content;
     g_autofree char *focus = g_object_steal_data(G_OBJECT(p->box), "reveal-placement");
-    g_auto(GStrv) head = !error && lines[0] ? fields(lines[0], 2) : NULL;
-    if (!head || strcmp(head[0], "folder")) {
+    const struct cc_listing *page = g_object_get_data(G_OBJECT(p->box), "listing-page");
+    if (error || !page || !page->ready) {
         caption(box, "gold", "%s", error ? error : "Virtual folder unavailable");
         return;
     }
     if (!d->approved)
         gtk_widget_set_sensitive(g_object_get_data(G_OBJECT(p->box), "validate"), TRUE);
-    guint64 total = g_ascii_strtoull(head[1], NULL, 10);
-    if (head[2]) {
-        p->offset = g_ascii_strtoull(head[2], NULL, 10);
-    }
+    guint64 total = page->total;
+    p->offset = page->offset;
     if (p->offset && p->offset >= total) {
-        p->offset = total ? (total - 1) / 100 * 100 : 0;
+        p->offset = total ? (total - 1) / CC_FILE_BATCH * CC_FILE_BATCH : 0;
         render(p);
         return;
     }
+    guint64 *count = g_new(guint64, 1);
+    *count = total;
+    g_object_set_data_full(G_OBJECT(p->box), "result-count", count, g_free);
+    output_headings(p);
     caption(box, "small", "%" G_GUINT64_FORMAT " ENTRIES", total);
     GtkWidget *rows = column(NULL, 2);
     gtk_widget_add_css_class(rows, "file-tree");
-    guint length = output_lines(d, p, rows, lines, focus);
-    cc_rows_start(p, rows, total, length, more_outputs);
+    output_lines(d, p, rows, page, focus);
+    cc_rows_start(p, rows, total, page->length, more_outputs);
     if (focus)
         for (GtkWidget *line = gtk_widget_get_first_child(rows); line;
              line = gtk_widget_get_next_sibling(line)) {
@@ -433,6 +462,6 @@ void output_tree(struct page *p)
     action(line, "Pin here", "link", G_CALLBACK(pin_here), p);
     g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
     const char *focus = g_object_get_data(G_OBJECT(p->box), "reveal-placement");
-    request(p->desk, p, tree_rows, "plan-tree", p->desk->project, p->path, offset, "100", focus,
-            NULL);
+    request(p->desk, p, tree_rows, "plan-tree", p->desk->project, p->path, offset,
+            G_STRINGIFY(CC_FILE_BATCH), focus, NULL);
 }

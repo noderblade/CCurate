@@ -5,6 +5,7 @@
 struct cc_unsecured;
 struct cc_exception;
 struct cc_exceptions {
+    struct cc_scratch storage;
     struct cc_exception *rows;
     size_t count, remaining;
 };

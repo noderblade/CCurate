@@ -161,6 +161,9 @@ struct cc_directory_mask {
  * A failed request releases partial rows. No catalog handles are retained. */
 struct cc_listing_item {
     char *path;
+    /* Virtual output returns the destination in path, placement count in
+     * paths and aggregate bytes in key.size. Synthetic folders lack an origin. */
+    char *original_path;
     char uuid[37];
     struct cc_key key;
     uint64_t paths, sources;
@@ -249,8 +252,10 @@ struct cc_job {
     struct cc_usage_index *usage_index; /* initialize to NULL, caller frees after use */
     struct cc_overview *overview; /* Explorer and capacity, without CLI rows */
     struct cc_folder_page *folders; /* optional folder ranking or difference page */
+    struct cc_statistics_page *statistics; /* optional metric, location or evidence page */
+    struct cc_pending_list *pending_list; /* optional catalog issues, ordered by row */
     struct cc_inspection *inspection; /* optional catalog detail, checked path or live bytes */
-    struct cc_listing *listing; /* optional output for directory and ordered views */
+    struct cc_listing *listing; /* optional directory, ordered or virtual output rows */
     struct cc_coverage_page *coverage; /* optional output for scoped coverage */
     struct cc_status *status; /* optional caller-owned status response */
     struct cc_binding_report *binding_report; /* optional root review */

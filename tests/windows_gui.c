@@ -42,6 +42,45 @@ static void reader_click(struct catalog_view *v, const char *text)
     wait_reader(v);
 }
 
+static GtkWidget *reader_window(GtkWidget *box)
+{
+    if (g_object_get_data(G_OBJECT(box), "rows"))
+        return box;
+    for (GtkWidget *child = gtk_widget_get_first_child(box); child;
+         child = gtk_widget_get_next_sibling(child)) {
+        GtkWidget *list = reader_window(child);
+        if (list)
+            return list;
+    }
+    return NULL;
+}
+
+static void scroll_batch(struct catalog_view *v, GtkWidget *list)
+{
+    GtkWidget *frame = gtk_widget_get_ancestor(list, GTK_TYPE_SCROLLED_WINDOW);
+    GtkWidget *viewport = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(frame));
+    GtkWidget *content = gtk_viewport_get_child(GTK_VIEWPORT(viewport));
+    GtkAdjustment *vertical = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(frame));
+    gint64 end = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+    guint64 first, stop, next;
+    cc_rows_span(list, &first, &stop);
+    do {
+        g_assert_true(g_get_monotonic_time() < end);
+        graphene_rect_t area;
+        if (gtk_widget_get_height(gtk_widget_get_last_child(list)) &&
+            gtk_widget_compute_bounds(list, content, &area)) {
+            double top = area.origin.y + area.size.height - gtk_adjustment_get_page_size(vertical) / 2;
+            gtk_adjustment_set_value(vertical, top);
+        }
+        if (!g_main_context_iteration(NULL, FALSE))
+            g_usleep(2000);
+        cc_rows_span(list, &first, &next);
+    } while (next == stop);
+    wait_reader(v);
+    g_assert_cmpuint(next, >, stop);
+    g_assert_cmpuint(next - first, <=, 300);
+}
+
 static void reader_scroll(struct catalog_view *v, GtkWidget *box)
 {
     g_assert_null(find_control(box, "Next", TRUE));
@@ -49,20 +88,60 @@ static void reader_scroll(struct catalog_view *v, GtkWidget *box)
     g_assert_null(find_control(box, "Next matches", TRUE));
     g_assert_null(find_control(box, "Previous matches", TRUE));
     g_assert_null(find_control(box, "Recheck next", TRUE));
-    GtkWidget *trailing = find_control(box, "Loading…", TRUE);
-    g_assert_nonnull(trailing);
-    g_autoptr(GtkWidget) marker = g_object_ref(trailing);
-    GtkWidget *frame = gtk_widget_get_ancestor(marker, GTK_TYPE_SCROLLED_WINDOW);
-    GtkAdjustment *vertical = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(frame));
-    gint64 end = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
-    while (gtk_widget_get_parent(marker)) {
-        g_assert_true(g_get_monotonic_time() < end);
-        gtk_adjustment_set_value(vertical, gtk_adjustment_get_upper(vertical));
-        if (!g_main_context_iteration(NULL, FALSE))
-            g_usleep(2000);
-    }
-    wait_reader(v);
+    GtkWidget *list = reader_window(box);
+    g_assert_nonnull(list);
+    scroll_batch(v, list);
 }
+
+#ifndef G_OS_WIN32
+/* Drive the Windows scope model with the native protocol on a POSIX host.
+ * Feed each batch before dispatching events so no physical reader runs. */
+static void check_scope_window(struct catalog_view *v)
+{
+    char *scope[] = {"file\toffline.ccp\tvisible", "file\toffline.cci\tvisible",
+                     "folder\tphotos\tvisible", NULL};
+    show_scope(v, NULL, scope);
+    GListModel *tree = G_LIST_MODEL(gtk_list_view_get_model(GTK_LIST_VIEW(v->tree)));
+    g_autoptr(GtkTreeListRow) folder = g_list_model_get_item(tree, 2);
+    for (guint start = 0; start < 733; start += 128) {
+        g_autoptr(GPtrArray) rows = g_ptr_array_new_with_free_func(g_free);
+        for (guint i = start; i < MIN(733, start + 128); ++i)
+            g_ptr_array_add(rows, g_strdup_printf("file\tentry-%u\tvisible", i));
+        if (start + 128 < 733)
+            g_ptr_array_add(rows, g_strdup_printf("next\t%u", start + 128));
+        g_ptr_array_add(rows, NULL);
+        show_scope(v, folder, (char **)rows->pdata);
+    }
+    g_assert_cmpuint(g_list_model_get_n_items(tree), ==, 736);
+    GtkCheckButton *omit = g_hash_table_lookup(v->checks, "photos/entry-0");
+    g_assert_nonnull(omit);
+    gtk_check_button_set_active(omit, FALSE);
+    g_assert_true(gtk_check_button_get_inconsistent(g_hash_table_lookup(v->checks, "photos")));
+    GtkAdjustment *vertical = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(v->tree_scroll));
+    for (guint i = 0; i < 2; ++i) {
+        const char *path = i ? "photos/entry-0" : "photos/entry-732";
+        gint64 deadline = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+        while (!g_hash_table_contains(v->checks, path)) {
+            g_assert_true(g_get_monotonic_time() < deadline);
+            gtk_adjustment_set_value(vertical, i ? 0 : gtk_adjustment_get_upper(vertical));
+            if (!g_main_context_iteration(NULL, FALSE))
+                g_usleep(2000);
+        }
+        g_assert_cmpuint(g_hash_table_size(v->checks), <, 500);
+        g_assert_true(g_hash_table_contains(v->rules, "photos/entry-0"));
+    }
+    GtkWidget *toggle = g_hash_table_lookup(v->checks, "photos");
+    g_signal_emit_by_name(g_object_get_data(G_OBJECT(toggle), "expand"), "clicked");
+    g_assert_cmpuint(g_list_model_get_n_items(tree), ==, 3);
+    toggle = g_hash_table_lookup(v->checks, "photos");
+    g_signal_emit_by_name(g_object_get_data(G_OBJECT(toggle), "expand"), "clicked");
+    omit = g_hash_table_lookup(v->checks, "photos/entry-0");
+    g_assert_nonnull(omit);
+    g_assert_false(gtk_check_button_get_active(omit));
+    gtk_check_button_set_active(omit, TRUE);
+    g_assert_cmpuint(g_hash_table_size(v->rules), ==, 0);
+}
+#endif
 
 static void open_reader_folder(struct catalog_view *v, const char *name)
 {
@@ -501,7 +580,7 @@ int main(int argc, char **argv)
      * is displayed decoded and kept byte-exact for the reader. */
     v->can_refresh = v->can_reuse = TRUE;
     char *issues[] = {"page\t1\t0", "issue\talbum/50%25\t5\tLocked\t\t", NULL};
-    issue_page(v, issues, 1);
+    issue_page(v, NULL, v->table, issues, 1);
     reader_click(v, "Retry this file");
     g_assert_cmpstr(v->retry_path, ==, "album/50%25");
     g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(v->review)), "album/50%"));
@@ -795,12 +874,7 @@ int main(int argc, char **argv)
 #ifdef G_OS_WIN32
     reader_click(v, "Browse scope");
 #else
-    /* The POSIX reader is read-only. Drive the same Windows selection
-     * callbacks with a bounded direct-child response. */
-    v->branch = v->tree;
-    g_object_set_data(G_OBJECT(v->branch), "trigger", find_control(v->body, "Browse scope", TRUE));
-    char *scope[] = {"file\toffline.ccp\tvisible", "file\toffline.cci\tvisible", NULL};
-    show_scope(v, scope);
+    check_scope_window(v);
 #endif
     GtkCheckButton *omit = g_hash_table_lookup(v->checks, "offline.ccp");
     g_assert_nonnull(omit);

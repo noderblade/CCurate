@@ -247,13 +247,25 @@ int cc_retain_begin(struct cc_builder *b, struct cc_catalog *old, struct cc_erro
     return 0;
 }
 
+/* Private to the builder. Both directory row IDs and digest ordinals are
+ * strictly below CC_LIMIT. Publication always resolves this placeholder. */
+#define CC_GROUP_PENDING CC_LIMIT
+
 int cc_retain_row(struct cc_builder *b, const struct cc_entry *e, uint32_t parent,
                   struct cc_error *err)
 {
-    if (e->row != b->info.rows && e->verified && e->key.size)
+    if (!b->sort.retained || e->row >= b->sort.retained->info.rows)
+        return cc_fail(err, "Invalid retained catalog row");
+    uint32_t row = (uint32_t)b->info.rows;
+    bool indexed = e->kind == CC_FILE && e->verified && e->key.size;
+    if (e->row != row && indexed)
         b->same_body = false;
-    b->sort.positions[e->row] = (uint32_t)b->info.rows;
-    return push_row(b, e, parent, e->path, false, err);
+    b->sort.positions[e->row] = row;
+    if (push_row(b, e, parent, e->path, false, err))
+        return -1;
+    if (indexed)
+        b->refs[row].id = CC_GROUP_PENDING;
+    return 0;
 }
 
 int cc_write_section(struct cc_builder *b, FILE *file, unsigned type, struct cc_error *err)
@@ -350,10 +362,10 @@ static int repeat_inventory(struct cc_builder *b, struct cc_catalog *old, struct
 
 #endif
 
-static int copy_sections(struct cc_builder *b, struct cc_catalog *old, struct cc_error *err)
+static int copy_sections(struct cc_builder *b, struct cc_catalog *old, unsigned first,
+                         unsigned last, struct cc_error *err)
 {
-    b->disk.root_count = old->disk.root_count;
-    for (unsigned t = CC_DATA; t < CC_SECTIONS; ++t) {
+    for (unsigned t = first; t <= last; ++t) {
         unsigned slots = cc_slots(t);
         uint64_t count = old->disk.section[t].count;
         b->disk.section[t].count = count;
@@ -385,6 +397,44 @@ static int copy_sections(struct cc_builder *b, struct cc_catalog *old, struct cc
     return 0;
 }
 
+/* Even when directory metadata or empty entries changed, digest pages
+ * remain valid if every occurrence retained its old index. The checked
+ * catalog is immutable. New directories must keep their own child ranges. */
+static int write_indexes(struct cc_builder *b, struct cc_error *err)
+{
+    struct cc_catalog *old = b->sort.retained;
+    struct cc_info *m = &b->info;
+    uint64_t indexed = m->files - m->unverified - m->empty;
+    if (!old || !indexed || b->sort.total ||
+        indexed != old->info.files - old->info.unverified - old->info.empty)
+        return cc_sort_build(b, err);
+    uint64_t unchanged = 0;
+    for (uint32_t i = 0; i < m->rows; ++i) {
+        if (cc_cancelled)
+            return cc_fail(err, "Catalog build cancelled");
+        if (b->refs[i].id != CC_GROUP_PENDING)
+            continue;
+        if (i >= old->info.rows || b->sort.positions[i] != i)
+            return cc_sort_build(b, err);
+        ++unchanged;
+    }
+    if (unchanged != indexed)
+        return cc_sort_build(b, err);
+    for (uint32_t i = 0; i < m->rows; ++i) {
+        if (cc_cancelled)
+            return cc_fail(err, "Catalog build cancelled");
+        if (b->refs[i].id == CC_GROUP_PENDING && cc_group_ref(old, i, &b->refs[i].id, err))
+            return -1;
+    }
+    if (copy_sections(b, old, CC_DIGEST, CC_POST, err))
+        return -1;
+    m->groups = old->info.groups;
+    m->unique_bytes = old->info.unique_bytes;
+    cc_progress("Retained checked digest, fence and posting pages for %llu files\n",
+                (unsigned long long)indexed);
+    return 0;
+}
+
 int cc_catalog_finish(struct cc_builder *b, uint8_t *h, struct cc_catalog *copy, struct cc_error *err)
 {
     struct cc_info *m = &b->info;
@@ -399,10 +449,11 @@ int cc_catalog_finish(struct cc_builder *b, uint8_t *h, struct cc_catalog *copy,
     }
     b->disk.section[CC_REF].count = m->rows;
     if (copy) {
-        if (copy_sections(b, copy, err)) {
+        b->disk.root_count = copy->disk.root_count;
+        if (copy_sections(b, copy, CC_DATA, CC_REF, err)) {
             return -1;
         }
-    } else if (cc_write_section(b, b->desc, CC_DATA, err) || cc_sort_build(b, err) ||
+    } else if (cc_write_section(b, b->desc, CC_DATA, err) || write_indexes(b, err) ||
                cc_write_section(b, NULL, CC_REF, err)) {
         return -1;
     }

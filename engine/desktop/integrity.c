@@ -1,3 +1,4 @@
+#include "row_window.h"
 #include "ui.h"
 
 static void schedule_command(GtkWidget *button, gpointer data);
@@ -118,13 +119,13 @@ static void check_pager(GtkWidget *box, struct page *p, char **run)
         caption(pager, "sub", "No matching items.");
 }
 
-static void more_checks(GtkWidget *button, gpointer data);
+static void more_checks(struct page *p, GtkWidget *list, guint64 first);
 
 static void checks(struct desk *d, struct page *p, char **lines, const char *error)
 {
     (void)d;
     GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "checks");
-    if (!p->offset)
+    if (!cc_rows_fetched(p))
         clear_box(box);
     const char *problem = g_object_get_data(G_OBJECT(p->box), "check-error");
     if (problem)
@@ -136,7 +137,7 @@ static void checks(struct desk *d, struct page *p, char **lines, const char *err
     if (!h || strcmp(h[0], "schedule") || !run || strcmp(run[0], "run"))
         return;
     g_autofree char *identity = g_strconcat(lines[0], "\n", lines[1], NULL);
-    if (!p->offset) {
+    if (!cc_rows_fetched(p)) {
         g_object_set_data_full(G_OBJECT(box), "schedule-state", g_strdup(identity), g_free);
         g_autofree char *scope = cc_display_path(h[3]);
         caption(box, "mono", "Archive %s    /    %s    /    every %s days", h[1],
@@ -167,24 +168,23 @@ static void checks(struct desk *d, struct page *p, char **lines, const char *err
             caption(box, "gold", "For an unavailable archive, locate it or defer until it returns.");
         check_pager(box, p, run);
     } else if (g_strcmp0(identity, g_object_get_data(G_OBJECT(box), "schedule-state"))) {
-        caption(box, "gold", "The schedule changed. Open Offline status again.");
+        cc_rows_problem(cc_rows_fetched(p), "The schedule changed. Open Offline status again.");
         return;
     }
+    GtkWidget *batch = column(NULL, 10);
     for (guint i = 2; lines[i] && i < 102; ++i) {
         g_auto(GStrv) f = fields(lines[i], 10);
         if (f && !strcmp(f[0], "check"))
-            check_item(box, p, f);
+            check_item(column(batch, 5), p, f);
     }
-    if (p->offset + 100 < g_ascii_strtoull(run[9], NULL, 10))
-        cc_scroll_more(box, G_CALLBACK(more_checks), p);
+    cc_file_scroll(p->scroller);
+    cc_rows_present(p, box, batch, g_ascii_strtoull(run[9], NULL, 10), more_checks);
 }
 
-static void more_checks(GtkWidget *button, gpointer data)
+static void more_checks(struct page *p, GtkWidget *list, guint64 first)
 {
-    (void)button;
-    struct page *p = data;
-    p->offset += 100;
-    g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
+    (void)list;
+    g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, first);
     request(p->desk, p, checks, "audit-status", p->path, start, "100", check_filter(p), NULL);
 }
 

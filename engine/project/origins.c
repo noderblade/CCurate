@@ -49,9 +49,9 @@ int cc_capture(struct cc_project *p, struct cc_selection *a, struct cc_placement
         return cc_fail(err, "Invalid number of approved origins");
     if (item->origins[0].entry.meta_flags & CC_META_PARTIAL)
         return cc_fail(err, "Missing extended metadata for the chosen origin: %s", a->path);
-    a->facts = calloc(item->count, sizeof(*a->facts));
+    a->facts = cc_fact_rows(p, (uint32_t)item->count);
     if (!a->facts)
-        return cc_fail(err, "Cannot retain approved origins");
+        return cc_fail(err, "Cannot retain approved origins. Check memory and temporary space");
     a->n_facts = item->count;
     for (size_t i = 0; i < item->count; i++) {
         if (cc_cancelled)

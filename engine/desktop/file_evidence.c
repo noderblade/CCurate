@@ -25,21 +25,31 @@ static void edited_target(GtkWidget *entry, gpointer data)
         reset_proof(entry, p);
 }
 
-static void placement_rows(GtkWidget *proof, char **lines)
+const struct cc_statistics_page *cc_statistics_reply(struct page *p)
 {
-    for (char **s = lines; *s; ++s) {
-        g_auto(GStrv) item = fields(*s, 9);
-        if (!item || strcmp(item[0], "placement"))
-            continue;
+    const struct cc_statistics_page *page = g_object_get_data(G_OBJECT(p->box), "statistics-page");
+    return page && page->ready ? page : NULL;
+}
+
+gboolean cc_same_ledger(const struct cc_stat_ledger *a, const struct cc_stat_ledger *b)
+{
+    return *a->uuid && !strcmp(a->uuid, b->uuid) && a->connected == b->connected &&
+           a->count == b->count && !memcmp(a->digest, b->digest, sizeof(a->digest));
+}
+
+static void placement_rows(GtkWidget *proof, const struct cc_statistics_page *page)
+{
+    for (size_t i = 0; i < page->length; ++i) {
+        const struct cc_recorded_copy *item = &page->copies[i];
         GtkWidget *entry = column(proof, 4);
-        g_autofree char *path = cc_display_path(item[2]);
-        caption(entry, "strong", "Archive output    /%s    /    %s", path, item[1]);
-        if (*item[6]) {
-            g_autofree char *donor = cc_display_path(item[8]);
-            g_autofree char *name = cc_display_path(item[7]);
+        g_autofree char *path = cc_display_path(item->path);
+        caption(entry, "strong", "Archive output    /%s    /    %s", path, item->state);
+        if (*item->supplier) {
+            g_autofree char *donor = cc_display_path(item->supplier_path);
+            g_autofree char *name = cc_display_path(item->supplier_label);
             caption(entry, "sub", "Actual byte supplier    %s    /    %s    (%s)", name, donor,
-                    item[6]);
-        } else if (!strcmp(item[1], "recorded")) {
+                    item->supplier);
+        } else if (!strcmp(item->state, "recorded")) {
             caption(entry, "sub", "Reused an existing verified output.");
         } else {
             caption(entry, "sub", "No byte supplier recorded.");
@@ -50,15 +60,15 @@ static void placement_rows(GtkWidget *proof, char **lines)
 /* Empty markers may have many output paths. More placements must belong to
  * the original archive and match the original totals, even after scrolling. */
 struct placement_stream {
-    char *summary, *target;
+    struct cc_stat_ledger summary;
+    char *target;
     GtkWidget *list;
-    void (*display)(GtkWidget *, char **);
+    cc_placement_rows display;
 };
 
 static void release_placements(gpointer data)
 {
     struct placement_stream *stream = data;
-    g_free(stream->summary);
     g_free(stream->target);
     g_free(stream);
 }
@@ -73,21 +83,18 @@ static void append_placements(struct desk *d, struct page *p, char **lines, cons
     if (!stream)
         return;
     g_object_set_data(G_OBJECT(proof), "running", NULL);
-    guint returned = 0;
-    gboolean same = FALSE;
-    for (char **line = lines; !error && line && *line; ++line) {
-        same |= !strcmp(*line, stream->summary);
-        returned += g_str_has_prefix(*line, "placement\t");
-    }
-    if (!same) {
+    (void)lines;
+    const struct cc_statistics_page *page = cc_statistics_reply(p);
+    if (error || !page || !cc_same_ledger(&stream->summary, &page->ledger) ||
+        page->offset != cc_rows_requested(stream->list)) {
         const char *why = error ? error : "Archive changed. Read the history again.";
         cc_rows_problem(stream->list, why);
         caption(proof, "gold", "%s", why);
         return;
     }
     GtkWidget *batch = column(NULL, 4);
-    stream->display(batch, lines);
-    cc_rows_update(stream->list, batch, cc_rows_requested(stream->list), returned);
+    stream->display(batch, page);
+    cc_rows_update(stream->list, batch, page->offset, page->length);
 }
 
 static void more_placements(struct page *p, GtkWidget *list, guint64 first)
@@ -109,29 +116,23 @@ static void more_placements(struct page *p, GtkWidget *list, guint64 first)
             offset, bound ? "--bound" : NULL, NULL);
 }
 
-void cc_file_placements(struct page *p, GtkWidget *proof, char **lines,
-                        void (*display)(GtkWidget *, char **))
+void cc_file_placements(struct page *p, GtkWidget *proof, const struct cc_statistics_page *page,
+                        cc_placement_rows display)
 {
     g_object_set_data(G_OBJECT(proof), "placement-stream", NULL);
-    for (char **line = lines; *line; ++line) {
-        if (!g_str_has_prefix(*line, "ledger\t"))
-            continue;
-        g_auto(GStrv) ledger = fields(*line, 9);
-        guint64 count = ledger ? g_ascii_strtoull(ledger[3], NULL, 10) : 0;
-        if (count <= 100)
-            break;
-        gpointer value = g_object_get_data(G_OBJECT(proof), "target");
-        struct placement_stream *stream = g_new0(struct placement_stream, 1);
-        stream->target = g_strdup(p->type == statistics ? value : gtk_editable_get_text(value));
-        stream->summary = g_strdup(*line);
-        stream->display = display;
-        stream->list = column(NULL, 4);
-        display(stream->list, lines);
-        g_object_set_data_full(G_OBJECT(proof), "placement-stream", stream, release_placements);
-        cc_rows_aux(p, proof, stream->list, count, 0, 100, more_placements);
+    if (page->total <= page->length) {
+        display(proof, page);
         return;
     }
-    display(proof, lines);
+    gpointer value = g_object_get_data(G_OBJECT(proof), "target");
+    struct placement_stream *stream = g_new0(struct placement_stream, 1);
+    stream->target = g_strdup(p->type == statistics ? value : gtk_editable_get_text(value));
+    stream->summary = page->ledger;
+    stream->display = display;
+    stream->list = column(NULL, 4);
+    display(stream->list, page);
+    g_object_set_data_full(G_OBJECT(proof), "placement-stream", stream, release_placements);
+    cc_rows_aux(p, proof, stream->list, page->total, 0, page->length, more_placements);
 }
 
 static void checked_copy(struct desk *d, struct page *p, char **lines, const char *error)
@@ -142,32 +143,29 @@ static void checked_copy(struct desk *d, struct page *p, char **lines, const cha
         return;
     g_object_set_data(G_OBJECT(p->header), "directory-progress", NULL);
     clear_box(proof);
-    g_auto(GStrv) ledger = NULL;
-    for (char **s = lines; !error && s && *s; ++s) {
-        if (g_str_has_prefix(*s, "ledger\t")) {
-            ledger = fields(*s, 9);
-            break;
-        }
-    }
-    if (!ledger) {
+    (void)lines;
+    const struct cc_statistics_page *page = cc_statistics_reply(p);
+    if (error || !page || !*page->ledger.uuid) {
         caption(proof, "gold", "%s", error ? error : "Archive evidence unavailable.");
         return;
     }
-    caption(proof, "mono", "Archive    %s    /    %s", ledger[1], ledger[2]);
-    if (!strcmp(ledger[3], "0")) {
+    const struct cc_stat_ledger *ledger = &page->ledger;
+    caption(proof, "mono", "Archive    %s    /    %s", ledger->uuid,
+            ledger->connected ? "connected" : "detached");
+    if (!ledger->count) {
         caption(proof, "gold", "No recorded copy of this content.");
         return;
     }
-    if (!strcmp(ledger[8], "0")) {
+    if (!ledger->verified) {
         caption(proof, "gold", "Recorded history only. Archive copy unchecked.");
     } else {
         g_autoptr(GDateTime) stamp =
-            g_date_time_new_from_unix_local(g_ascii_strtoll(ledger[8], NULL, 10));
+            g_date_time_new_from_unix_local(ledger->verified);
         g_autofree char *when = stamp ? g_date_time_format(stamp, "%Y-%m-%d %H:%M:%S %Z") : NULL;
         caption(proof, "mint", "Verified archive copy    /    %s", when ? when : "Unknown date");
         caption(proof, "sub", "SHA-512, byte count and recorded metadata matched at this check.");
     }
-    cc_file_placements(p, proof, lines, placement_rows);
+    cc_file_placements(p, proof, page, placement_rows);
 }
 
 static void read_proof(GtkWidget *button, gpointer data)

@@ -149,7 +149,19 @@ batches of 256 per run. Memory also includes 8 bytes per row during build,
 the current directory listing, queued directories and up to one group of
 row IDs. Full verification uses 4 bytes per row and 8 bytes per group.
 The staging file and scratch need independent space from the old publication.
-A refresh rewrites all rows. There is no incremental on-disk overlay.
+There is no incremental on-disk overlay. An unchanged folder can keep
+the current publication. A repeated full traversal with an identical
+verified body can reuse that body with an updated header.
+
+Changed publications can retain the digest, fence and posting page bodies
+when every verified nonempty file retains its exact row number, the total
+number of such files is unchanged and no fresh digest enters the sort.
+The writer verifies the prior catalog first, resolves each file's reverse
+link from that catalog, then writes checked pages with the new generation
+tag. It still emits fresh frame descriptors, directory child ranges and
+root counts. Any shifted, added, reread or lost digest occurrence invokes
+the sorted merge. Both paths verify the complete candidate before replacement.
+
 Incremental scan may reuse a prior digest for an unchanged path, length,
 modification and change time. Full refresh reads all accessible regular
 files, and a changed mount binding forces this mode. A missing or unrelated

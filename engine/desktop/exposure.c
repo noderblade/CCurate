@@ -1,3 +1,4 @@
+#include "row_window.h"
 #include "ui.h"
 
 #ifdef G_OS_UNIX
@@ -11,9 +12,7 @@ struct loss_report {
     GtkWidget *box, *panel, *status, *destination;
     char *header, *path;
     GStrv roots;
-    off_t next;
     guint64 shown;
-    GtkWidget *title;
     char *snapshot;
     guint64 count;
 };
@@ -86,18 +85,20 @@ static void inspect_group(GtkWidget *button, gpointer data)
     preview_selected(p);
 }
 
-static void show_groups(GtkWidget *button, gpointer data)
+static void show_groups(struct page *p, GtkWidget *list, guint64 first);
+
+static void read_groups(struct loss_report *r, GtkWidget *list, guint64 first)
 {
-    struct loss_report *r = data;
+    struct page *p = r->page;
     g_autofree char *line = NULL;
     size_t size = 0;
-    if (r->path || r->shown >= r->count)
-        return;
-    if (fseeko(r->stream, r->next, SEEK_SET))
+    g_autoptr(GtkWidget) batch = g_object_ref_sink(column(NULL, 4));
+    if (!list)
+        g_object_set_data(G_OBJECT(batch), "report-data", r);
+    if (!cc_rows_seek(list ? list : batch, r->stream, first, 100, 0))
         goto fail;
-    if (!button)
-        r->title = caption(r->box, "small", "%s", "");
-    for (guint i = 0; i < 100 && r->shown < r->count; ++i, ++r->shown) {
+    guint n = MIN(100, r->count - first);
+    for (guint i = 0; i < n; ++i) {
         if (getline(&line, &size, r->stream) < 0) {
             goto fail;
         }
@@ -106,7 +107,8 @@ static void show_groups(GtkWidget *button, gpointer data)
             goto fail;
         }
         char **s = lookup(r->page->desk, entry[4]);
-        GtkWidget *item = row(r->box, 8);
+        GtkWidget *record = column(batch, 4);
+        GtkWidget *item = row(record, 8);
         g_autofree char *path = cc_display_path(entry[5]);
         GtkWidget *open = stretch(action(item, path, "link", G_CALLBACK(inspect_group), r));
         g_object_set_data_full(G_OBJECT(open), "uuid", g_strdup(entry[4]), g_free);
@@ -122,25 +124,26 @@ static void show_groups(GtkWidget *button, gpointer data)
         const char *archive_state = !strcmp(entry[7], "verified")    ? "Archive verified at check"
                                     : !strcmp(entry[7], "uncovered") ? "No verified archive copy"
                                                                      : "Archive unknown";
-        caption(r->box, "sub", "%s    /    %s    /    %s", risk, plan, archive_state);
+        caption(record, "sub", "%s    /    %s    /    %s", risk, plan, archive_state);
     }
-    {
-        g_autofree char *text = g_strdup_printf("AFFECTED GROUPS    /    %" G_GUINT64_FORMAT
-                                                " of %" G_GUINT64_FORMAT, r->shown, r->count);
-        gtk_label_set_text(GTK_LABEL(r->title), text);
-        gtk_widget_set_tooltip_text(r->title, text);
-    }
-    if (r->shown < r->count) {
-        r->next = ftello(r->stream);
-        if (r->next < 0)
-            goto fail;
-        cc_scroll_more(r->box, G_CALLBACK(show_groups), r);
-    } else {
+    gboolean done = r->shown == r->count;
+    r->shown = MAX(r->shown, first + n);
+    if (!cc_rows_record(p, r->box, list, batch, r->stream, first, n, first + n < r->count,
+                        show_groups))
+        goto fail;
+    if (!done && r->shown == r->count)
         caption(r->box, "sub", "All affected groups loaded.");
-    }
     return;
 fail:
+    if (list)
+        cc_rows_problem(list, "The local report is incomplete.");
     caption(r->box, "gold", "The local report is incomplete. Repeat the simulation.");
+}
+
+static void show_groups(struct page *p, GtkWidget *list, guint64 first)
+{
+    (void)p;
+    read_groups(g_object_get_data(G_OBJECT(list), "report-data"), list, first);
 }
 #endif
 
@@ -194,8 +197,11 @@ void cc_loss_groups(struct page *p, GtkWidget *box, char **lines)
     r->stream = stream;
     r->snapshot = g_strdup(p->desk->snapshot);
     r->count = count;
-    if (count)
-        show_groups(NULL, r);
+    if (count) {
+        cc_file_scroll(p->scroller);
+        caption(r->box, "small", "AFFECTED GROUPS    /    %" G_GUINT64_FORMAT, count);
+        read_groups(r, NULL, 0);
+    }
 #else
     (void)p;
     (void)box;

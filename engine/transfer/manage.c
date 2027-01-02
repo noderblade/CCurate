@@ -1,5 +1,6 @@
 #include "ccurate/project.h"
 #include "internal.h"
+#include "move_note.h"
 
 #include <stdio.h>
 #include <sys/file.h>
@@ -39,7 +40,7 @@ static int check_review(const struct cc_book *book, struct management_review *r,
 }
 
 static int verify_move(struct cc_book *book, const char *from, const char *to, size_t *matches,
-                       struct cc_error *err)
+                       const struct cc_move_note *note, struct cc_error *err)
 {
     struct stat status;
     int old = cc_open_input(book->root, from);
@@ -79,12 +80,13 @@ static int verify_move(struct cc_book *book, const char *from, const char *to, s
         const struct cc_entry *entry = &op->item.origins->entry;
         content |= entry->kind == CC_FILE && entry->key.size;
         ++*matches;
-        if (cc_cancelled || cc_verify_path(book->root, op->item.dest, entry, true, err)) {
+        if (cc_cancelled || cc_move_verify(book->root, op->item.dest, entry,
+                                           !strcmp(to, op->item.dest) ? note : NULL, err)) {
             rc = cc_fail(err, "Cannot verify the moved payload and metadata at %s", op->item.dest);
         }
     }
-    if (!rc && !content) {
-        rc = cc_fail(err, "A move requires verified nonempty content");
+    if (!rc && !content && !note) {
+        rc = cc_fail(err, "An external move requires verified nonempty content");
     }
     if (!rc) {
         rc = cc_check_unique(list, book->count, err);
@@ -106,7 +108,7 @@ static int remap(struct cc_book *book, struct management_review *review, bool ac
     int rc = selected < 0 ? cc_fail(err, "Cannot identify the moved archive item")
                           : check_review(book, review, selected, parent.fd, parent.fd, err);
     if (!rc)
-        rc = verify_move(book, review->from, to, matches, err);
+        rc = verify_move(book, review->from, to, matches, NULL, err);
     int checked = !rc ? cc_open_input(book->root, to) : -1;
     if (!rc && (checked < 0 || !cc_same_object(selected, checked) ||
                 !cc_under_parent(book->root, to, parent.fd)))
@@ -121,8 +123,8 @@ static int remap(struct cc_book *book, struct management_review *review, bool ac
     return rc;
 }
 
-/* Move within one controlled archive. If publication is interrupted, the
- * previous ledger still names FROM. A later review-move reconciles TO. */
+/* Empty items have no distinguishing content. Tie a temporary marker to
+ * the selected handle before moving, and retain it until ledger commit. */
 static int relocate(struct cc_book *book, struct management_review *review, bool confirm,
                     size_t *matches, struct cc_error *err)
 {
@@ -134,6 +136,7 @@ static int relocate(struct cc_book *book, struct management_review *review, bool
     int fd = -1, rc = -1;
     struct stat before, after;
     bool payload = false;
+    struct cc_move_note receipt = {0};
     if (cc_walk_parent(book->root, from, false, &src) ||
         cc_walk_parent(book->root, to, false, &dst) ||
         (fd = cc_open_read(src.fd, src.leaf)) < 0 || fstat(fd, &before) ||
@@ -166,19 +169,47 @@ static int relocate(struct cc_book *book, struct management_review *review, bool
         payload |= entry->kind == CC_FILE && entry->key.size;
         ++*matches;
     }
-    if (!payload) {
-        cc_fail(err, "A move requires verified nonempty content");
+    if (!*matches) {
+        cc_fail(err, "Choose a recorded file or folder");
+        goto done;
+    }
+    if (!payload && faccessat(src.fd, src.leaf, W_OK, 0)) {
+        cc_fail(err, "An empty move needs a writable item for the recovery marker");
         goto done;
     }
     if (!confirm) {
         rc = 0;
         goto done;
     }
+    if (!payload) {
+        if (cc_cancelled || cc_book_check(book, err) ||
+            fstatat(src.fd, src.leaf, &after, AT_SYMLINK_NOFOLLOW) ||
+            !cc_unchanged(&before, &after)) {
+            cc_fail(err, "Selected item changed before the empty move");
+            goto done;
+        }
+        if (cc_move_begin(book, fd, from, to, &receipt, err))
+            goto done;
+        /* Creating the marker intentionally changes ctime. */
+        if (fstat(fd, &before) || cc_move_marked(fd, &receipt) != 1) {
+            cc_fail(err, "Cannot verify marker. Review interrupted move");
+            goto done;
+        }
+    }
     if (cc_cancelled || cc_book_check(book, err) ||
         !cc_under_parent(book->root, from, src.fd) || !cc_under_parent(book->root, to, dst.fd) ||
         fstatat(src.fd, src.leaf, &after, AT_SYMLINK_NOFOLLOW) ||
         !cc_unchanged(&before, &after) || cc_move_new(src.fd, src.leaf, dst.fd, dst.leaf)) {
-        cc_fail(err, "Path changed or exclusive rename unavailable. Inspect the archive again");
+        /* A filesystem error need not mean the rename never happened.
+         * Preserve the witness unless the selected object is still here. */
+        int original = payload ? -1 : cc_open_input(book->root, from);
+        bool retained = original >= 0 && cc_same_object(fd, original);
+        if (original >= 0)
+            close(original);
+        if (!payload && !retained)
+            cc_fail(err, "Rename status uncertain. Choose Review interrupted move in Manage files");
+        else if (payload || !cc_move_finish(book, fd, &receipt, true, err))
+            cc_fail(err, "Path changed or exclusive rename unavailable. Inspect the archive again");
         goto done;
     }
     int moved = cc_open_read(dst.fd, dst.leaf);
@@ -189,13 +220,17 @@ static int relocate(struct cc_book *book, struct management_review *review, bool
     size_t checked = 0;
     if (!same || cc_sync(src.fd) || cc_sync(dst.fd) ||
         cc_parent_time(book, src.fd, from, err) || cc_parent_time(book, dst.fd, to, err) ||
-        verify_move(book, from, to, &checked, err) || checked != *matches ||
+        (!payload && cc_move_marked(fd, &receipt) != 1) ||
+        verify_move(book, from, to, &checked, payload ? NULL : &receipt, err) || checked != *matches ||
+        (S_ISDIR(before.st_mode) && cc_managed_tree(book, fd, to, err)) ||
         cc_publish_event(book, err)) {
-        cc_fail(err, "Physical path changed. Inspect both paths and review the moved item");
+        cc_fail(err, payload ? "Physical path changed. Inspect both paths and review the moved item"
+                             : "Keep both paths. Choose Review interrupted move in Manage files");
         goto done;
     }
-    rc = 0;
+    rc = payload ? 0 : cc_move_finish(book, fd, &receipt, true, err);
 done:
+    free(receipt.data);
     if (fd >= 0) {
         close(fd);
     }
@@ -205,6 +240,99 @@ done:
     if (dst.fd >= 0) {
         close(dst.fd);
     }
+    return rc;
+}
+
+static bool absent_item(const struct cc_parent *parent)
+{
+    struct stat s;
+    return fstatat(parent->fd, parent->leaf, &s, AT_SYMLINK_NOFOLLOW) && errno == ENOENT;
+}
+
+/* A crash can precede rename, interrupt the ledger update, or leave
+ * cleanup after a committed mapping. Never repeat the physical rename.
+ * Only the middle state needs an ownership witness to claim the new path. */
+static int finish_move(struct cc_book *book, const struct cc_project *project,
+                       const char *expected, bool links, struct cc_error *err)
+{
+    struct cc_move_note note = {0};
+    if (cc_move_read(book, &note, err))
+        return -1;
+    struct cc_parent src = {.fd = -1}, dst = {.fd = -1};
+    int fd = -1, rc = -1;
+    if (cc_walk_parent(book->root, note.from, false, &src) ||
+        cc_walk_parent(book->root, note.to, false, &dst))
+        goto ambiguous;
+    bool moved = absent_item(&src);
+    if (moved == absent_item(&dst) || (!moved && note.committed))
+        goto ambiguous;
+    const char *path = moved ? note.to : note.from;
+    struct stat before, after;
+    fd = cc_open_input(book->root, path);
+    if (fd < 0 || fstat(fd, &before) ||
+        (!S_ISDIR(before.st_mode) && (!S_ISREG(before.st_mode) || before.st_nlink != 1)))
+        goto ambiguous;
+    int marked = cc_move_marked(fd, &note);
+    bool publish = moved && !note.committed;
+    if (marked < 0 || (!marked && publish))
+        goto ambiguous;
+    const char *phase = publish ? "mapping" : moved ? "cleanup" : "cancel";
+    char operation[112];
+    snprintf(operation, sizeof(operation), "%s-%s-%d", phase, note.marker, marked);
+    struct management_review review = {.project = project, .from = note.from, .to = note.to,
+                                       .operation = operation, .expected = expected};
+    if (check_review(book, &review, fd, src.fd, dst.fd, err))
+        goto done;
+    size_t matches = 0;
+    if (publish && verify_move(book, note.from, note.to, &matches, &note, err))
+        goto done;
+    size_t count = 0;
+    for (size_t i = 0; i < book->count; i++) {
+        const struct cc_operation *op = book->ops + i;
+        if (!cc_under(path, op->item.dest))
+            continue;
+        const struct cc_entry *record = &op->item.origins->entry;
+        if (op->state != CC_COMPLETE || (record->kind == CC_FILE && record->key.size) ||
+            (!publish && cc_move_verify(book->root, op->item.dest, record,
+                                       marked && !strcmp(path, op->item.dest) ? &note : NULL, err)))
+            goto ambiguous;
+        ++count;
+    }
+    if (!count || (publish && count != matches) ||
+        (S_ISDIR(before.st_mode) && cc_managed_tree(book, fd, path, err)) ||
+        cc_cancelled || cc_book_check(book, err) ||
+        !cc_under_parent(book->root, note.from, src.fd) ||
+        !cc_under_parent(book->root, note.to, dst.fd) ||
+        !absent_item(moved ? &src : &dst) ||
+        fstatat(moved ? dst.fd : src.fd, moved ? dst.leaf : src.leaf, &after, AT_SYMLINK_NOFOLLOW) ||
+        !cc_unchanged(&before, &after))
+        goto ambiguous;
+    if (!expected) {
+        fprintf(cc_output(), "review\t%s\t%zu\t%s\n", review.token, count, book->uuid);
+        cc_relocation_paths(phase, note.from, note.to);
+        rc = links ? cc_affected_links(book, path, err) : 0;
+        goto done;
+    }
+    if (publish && (cc_sync(src.fd) || cc_sync(dst.fd) ||
+                    cc_parent_time(book, src.fd, note.from, err) ||
+                    cc_parent_time(book, dst.fd, note.to, err) || cc_publish_event(book, err)))
+        goto done;
+    if (cc_sync(book->control) || cc_move_finish(book, fd, &note, marked != 0, err))
+        goto done;
+    fprintf(cc_output(), "completed\t%zu\n", count);
+    rc = 0;
+    goto done;
+ambiguous:
+    cc_fail(err, "Cannot establish ownership of the interrupted move. Keep both paths and "
+                 "the archive control directory intact for inspection");
+done:
+    if (fd >= 0)
+        close(fd);
+    if (src.fd >= 0)
+        close(src.fd);
+    if (dst.fd >= 0)
+        close(dst.fd);
+    free(note.data);
     return rc;
 }
 
@@ -429,16 +557,28 @@ int cc_manage_archive(struct cc_project *p, const char *target, int n, char **ar
     bool drop = n == 3 && !strcmp(args[0], "remove");
     bool check_recovery = n == 2 && !strcmp(args[0], "review-recover");
     bool recover = (n == 2 || n == 3) && !strcmp(args[0], "recover");
+    bool check_move = n == 1 && !strcmp(args[0], "review-interrupted-move");
+    bool finish = n == 2 && !strcmp(args[0], "finish-move");
     bool pair = move || accept || transfer || check_transfer;
-    if ((!pair && !remove_file && !drop && !recover && !check_recovery) ||
-        !cc_safe_dest(args[1]) || (pair && !cc_safe_dest(args[2]))) {
+    if (!check_move && !finish &&
+        ((!pair && !remove_file && !drop && !recover && !check_recovery) ||
+         !cc_safe_dest(args[1]) || (pair && !cc_safe_dest(args[2])))) {
         return cc_fail(err, "Select a valid archive management action and relative paths");
     }
     struct cc_book book;
-    int rc = cc_book_open(&book, target, accept || drop || recover || transfer, err);
+    int rc = cc_book_open(&book, target, accept || drop || recover || transfer || finish, err);
     if (rc || !*p->archive || book.db < 0 || strcmp(p->archive, book.uuid)) {
         cc_book_close(&book);
         return cc_fail(err, "Open the project’s bound archive and close any other writer");
+    }
+    if (check_move || finish) {
+        rc = finish_move(&book, p, finish ? args[1] : NULL, links, err);
+        cc_book_close(&book);
+        return rc;
+    }
+    if (cc_move_outstanding(book.control)) {
+        cc_book_close(&book);
+        return cc_fail(err, "Choose Review interrupted move before editing this archive");
     }
     const char *from = args[1], *to = pair ? args[2] : "";
     bool detached = false;

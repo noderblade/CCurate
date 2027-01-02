@@ -176,6 +176,16 @@ static void field(FILE *out, const char *path)
     }
 }
 
+void cc_relocation_paths(const char *phase, const char *from, const char *to)
+{
+    FILE *out = cc_output();
+    fprintf(out, "relocation\t%s\t", phase);
+    field(out, from);
+    fputc('\t', out);
+    field(out, to);
+    fputc('\n', out);
+}
+
 /* Disallow moving a directory containing anything other than recorded
  * placements and their structural parents. Never follow a symlink. */
 static int managed(void *context, int fd, const char *path, const struct stat *st,

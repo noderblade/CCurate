@@ -1,3 +1,4 @@
+#include "ccurate/statistics_page.h"
 #include "../project/portable.h"
 #include "ccurate/inspection.h"
 #include "ccurate/manual.h"
@@ -33,6 +34,8 @@ void cc_inspection_clear(struct cc_inspection *reply)
 
 static struct cc_inspection *inspection(void)
 {
+    if (cc_active_job && cc_active_job->statistics && cc_active_job->statistics->inspection.items)
+        return &cc_active_job->statistics->inspection;
     return cc_active_job ? cc_active_job->inspection : NULL;
 }
 
@@ -107,6 +110,7 @@ void cc_listing_clear(struct cc_listing *list)
         return;
     for (size_t i = 0; i < list->length; ++i) {
         free(list->items[i].path);
+        free(list->items[i].original_path);
         list->items[i] = (struct cc_listing_item){0};
     }
     *list = (struct cc_listing){.items = list->items, .capacity = list->capacity};

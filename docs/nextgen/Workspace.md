@@ -28,7 +28,7 @@ Choose **File** or **CCurate** in the top bar. Both focus the same File tab, kee
 
 ## Review activity
 
-The **Attention** menu in the status bar lists missing or changed catalogs, conflicting mounts, scopes awaiting a scan, unverified files and incomplete metadata. The last two figures count separate issues that can affect the same path. Open a row to inspect paths and reasons in **Scan**. With the source connected, you can retry an eligible file individually or check up to 64 files and choose **Retry selected**. The checks stay in place as you scroll. **Jobs** also links to the affected source, including when a removed exclusion requires a new scan.
+The **Attention** menu in the status bar lists missing or changed catalogs, conflicting mounts, scopes awaiting a scan, unverified files and incomplete metadata. The last two figures count separate issues that can affect the same path. Open a row to inspect paths and reasons in **Scan**. With the source connected, you can retry an eligible file individually or check eligible files across the list and choose **Retry selected**. The checks stay in place as you scroll. **Jobs** also links to the affected source, including when a removed exclusion requires a new scan.
 
 Press **Ctrl+L** to open Activity. Scrolling down pauses the visible records. Filtering or refreshing Jobs preserves that snapshot while new messages continue to reach the log. Press **Ctrl+Shift+End** to follow the latest messages. If the private log becomes unavailable, a warning appears even while paused. Check the indicated directory and disk space, then reopen the project to resume saving new messages. Messages recorded only in memory will be lost on close.
 
@@ -75,6 +75,8 @@ The chart button beside a source shows or hides its statistics. Choose **⋮**, 
 Use **Project** to save notes with the project or switch directly to a different project. The switch saves your current layout first. A remembered destination only fills in the path. Review it again before copying.
 
 ## Scroll results and mark files
+
+Column headings stay above the scrolling rows in Files, Find, Virtual output and Disk Usage. Move horizontally to reveal more fields. The headings follow the fields. At the top or bottom, further scrolling in that direction leaves the rows in place. The source inventory and comparison tables have their own scrolling areas.
 
 In **Files**, **Find** and the **virtual output tree**, scroll with the wheel, touchpad or scrollbar. More rows load automatically. In Find, the applied search and sort order cover the full result set. Scrolling keeps the same query, scope and marks.
 

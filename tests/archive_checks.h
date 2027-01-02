@@ -80,6 +80,9 @@ static void check_waiting_controls(struct page *queue)
     g_assert_null(find_widget(queue->content, "Start or resume copy", TRUE));
     click(queue, "Work on available files");
     await_widget(queue, "Write the approved plan", FALSE);
+    g_assert_nonnull(find_widget(queue->content, "Target capabilities", FALSE));
+    g_assert_nonnull(find_widget(queue->content, "Hard links", FALSE));
+    g_assert_nonnull(find_widget(queue->content, "Extended attributes", FALSE));
     click(queue, "Release target");
     g_assert_null(g_object_get_data(G_OBJECT(queue->box), "checked-target"));
     g_assert_false(queue->desk->busy);
@@ -338,22 +341,27 @@ static void check_removal_choices(GtkWidget *guard)
  * surrounding archive tab without activating a confirmation button. */
 static void scroll_mappings(GtkWidget *box)
 {
-    GtkWidget *marker;
-    while ((marker = find_widget(box, "Loading…", TRUE))) {
-        if (gtk_widget_get_mapped(marker) && gtk_widget_get_height(marker)) {
-            GtkWidget *inner = gtk_widget_get_ancestor(marker, GTK_TYPE_SCROLLED_WINDOW);
-            GtkWidget *outer = gtk_widget_get_ancestor(inner, GTK_TYPE_SCROLLED_WINDOW);
-            g_assert_nonnull(outer);
-            GtkAdjustment *surround = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(outer));
-            GtkWidget *viewport = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(outer));
-            graphene_rect_t area;
-            if (gtk_widget_compute_bounds(inner, gtk_viewport_get_child(GTK_VIEWPORT(viewport)), &area))
-                gtk_adjustment_set_value(surround, area.origin.y - 60.);
-            GtkAdjustment *y = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(inner));
-            gtk_adjustment_set_value(y, gtk_adjustment_get_upper(y));
-        }
+    GtkWidget *title = find_widget(box, "AFFECTED ORIGINALS", FALSE);
+    if (!title)
+        title = find_widget(box, "RESTORE PATHS", FALSE);
+    g_assert_nonnull(title);
+    GtkWidget *body = gtk_widget_get_parent(title);
+    GtkWidget *inner = gtk_widget_get_ancestor(body, GTK_TYPE_SCROLLED_WINDOW);
+    GtkWidget *outer = gtk_widget_get_ancestor(inner, GTK_TYPE_SCROLLED_WINDOW);
+    g_assert_nonnull(outer);
+    GtkAdjustment *surround = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(outer));
+    GtkAdjustment *y = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(inner));
+    GtkWidget *viewport = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(outer));
+    while (!g_object_get_data(G_OBJECT(body), "mapping-end")) {
+        graphene_rect_t area;
+        if (gtk_widget_compute_bounds(inner, gtk_viewport_get_child(GTK_VIEWPORT(viewport)), &area))
+            gtk_adjustment_set_value(surround, area.origin.y - 60.);
+        gtk_adjustment_set_value(y, gtk_adjustment_get_upper(y));
         pump("scrolling archive mappings");
     }
+    GtkWidget *rows = g_object_get_data(G_OBJECT(body), "mapping-rows");
+    g_autoptr(GListModel) items = gtk_widget_observe_children(rows);
+    g_assert_cmpuint(g_list_model_get_n_items(items), <=, 150);
 }
 
 static void check_mapping_pages(struct page *physical)
@@ -363,6 +371,13 @@ static void check_mapping_pages(struct page *physical)
     GtkWidget *action_button = g_object_get_data(obj, "relocate-action");
     GtkExpander *panel = g_object_get_data(obj, "manage");
     gtk_expander_set_expanded(panel, TRUE);
+    /* A recovery request reads the bound archive, never the editable paths. */
+    gtk_editable_set_text(g_object_get_data(obj, "recorded"), "");
+    gtk_editable_set_text(g_object_get_data(obj, "actual"), "");
+    click(physical, "Review interrupted move");
+    settle();
+    g_assert_nonnull(find_widget(guard, "No interrupted empty move", FALSE));
+    g_assert_null(g_object_get_data(obj, "maintenance-action"));
     gtk_editable_set_text(g_object_get_data(obj, "actual"), "new-folder");
     gtk_editable_set_text(g_object_get_data(obj, "recorded"), "missing-item");
     g_signal_emit_by_name(action_button, "clicked");

@@ -66,12 +66,7 @@ static GtkWidget *scroll_to_widget(struct page *p, const char *text, gboolean bu
     GtkWidget *match;
     GtkAdjustment *y = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(p->scroller));
     while (!(match = find_widget(p->content, text, button))) {
-        GtkWidget *more = find_widget(p->content, "Loading…", TRUE);
-        graphene_rect_t area;
-        double target = gtk_adjustment_get_upper(y);
-        if (more && gtk_widget_get_height(more) && gtk_widget_compute_bounds(more, p->content, &area))
-            target = MAX(0., area.origin.y - 60.);
-        gtk_adjustment_set_value(y, target);
+        gtk_adjustment_set_value(y, gtk_adjustment_get_upper(y));
         pump(text);
     }
     return match;
@@ -349,6 +344,19 @@ static void check_choices(struct page *plan)
     await_widget(plan, "shared", TRUE);
 }
 
+static GtkCheckButton *original_offer(GtkWidget *widget)
+{
+    if (GTK_IS_CHECK_BUTTON(widget) && g_object_get_data(G_OBJECT(widget), "proposal"))
+        return GTK_CHECK_BUTTON(widget);
+    for (GtkWidget *child = gtk_widget_get_first_child(widget); child;
+         child = gtk_widget_get_next_sibling(child)) {
+        GtkCheckButton *offer = original_offer(child);
+        if (offer)
+            return offer;
+    }
+    return NULL;
+}
+
 static void check_priorities(struct page *plan, struct page *choice)
 {
     char **second = g_ptr_array_index(plan->desk->sources, 1);
@@ -359,11 +367,13 @@ static void check_priorities(struct page *plan, struct page *choice)
         g_assert_nonnull(review);
         g_signal_emit_by_name(review, "clicked");
         GtkWidget *apply = scroll_to_widget(choice, "Use checked originals", TRUE);
-        GPtrArray *choices = g_object_get_data(G_OBJECT(apply), "choices");
-        g_assert_cmpuint(choices->len, ==, 1);
-        GtkCheckButton *item = g_ptr_array_index(choices, 0);
+        GHashTable *choices = g_object_get_data(G_OBJECT(apply), "choices");
+        g_assert_cmpuint(g_hash_table_size(choices), ==, 0);
+        GtkCheckButton *item = original_offer(choice->content);
+        g_assert_nonnull(item);
         g_assert_false(gtk_check_button_get_active(item));
         gtk_check_button_set_active(item, TRUE);
+        g_assert_cmpuint(g_hash_table_size(choices), ==, 1);
         if (!attempt) {
             click(choice, "Cancel");
         } else {
@@ -1188,11 +1198,11 @@ static void check_search(struct desk *d)
     await_widget(p, "private-000", TRUE);
     g_signal_emit_by_name(find_widget(p->review, "Clear", TRUE), "clicked");
     await_widget(p, "private-000", TRUE);
-    click(p, "NAME");
+    g_signal_emit_by_name(find_widget(p->headings, "NAME", TRUE), "clicked");
     await_widget(p, "private-000", TRUE);
     g_assert_null(find_widget(p->content, "private-100", TRUE));
     g_assert_cmpstr(p->selection, ==, "private-000");
-    click(p, "NAME");
+    g_signal_emit_by_name(find_widget(p->headings, "NAME", TRUE), "clicked");
     GtkWidget *retained = await_widget(p, "private-000", TRUE);
     g_assert_cmpuint(p->offset, ==, 100);
     g_assert_cmpstr(p->selection, ==, "private-000");
@@ -1319,7 +1329,8 @@ static void check_advance(struct desk *d, const char *id)
     replace(&source->folder_filter, "future-");
     render(source);
     check_folder_focus(source);
-    click(source, "future-099");
+    /* Advance across the first mounted batch, then undo across the boundary. */
+    click(source, "future-049");
     g_assert_nonnull(find_widget(source->content, "1   B", FALSE));
     GtkCheckButton *advance = g_object_get_data(G_OBJECT(source->actions), "advance");
     g_assert_false(gtk_check_button_get_active(advance));
@@ -1332,7 +1343,7 @@ static void check_advance(struct desk *d, const char *id)
     gtk_editable_set_text(GTK_EDITABLE(source->entry), "Sorted/result-000");
     add_selected(source);
     g_signal_emit_by_name(review_button(source, "Cancel"), "clicked");
-    g_assert_cmpstr(source->selection, ==, "future-099");
+    g_assert_cmpstr(source->selection, ==, "future-049");
     g_assert_cmpuint(d->placements, ==, 101);
 
     GtkAdjustment *scroll_y =
@@ -1341,16 +1352,16 @@ static void check_advance(struct desk *d, const char *id)
         pump("review folder allocation");
     }
     gtk_adjustment_set_value(scroll_y, 220);
-    gtk_editable_set_text(GTK_EDITABLE(source->entry), "future-099");
+    gtk_editable_set_text(GTK_EDITABLE(source->entry), "future-049");
     add_selected(source);
     while (d->placements == 101) {
         pump("single item plan addition");
     }
-    await_widget(source, "future-100", TRUE);
+    await_widget(source, "future-050", TRUE);
     g_assert_cmpuint(d->placements, ==, 102);
-    g_assert_cmpuint(source->offset, ==, 100);
-    g_assert_cmpstr(source->selection, ==, "future-100");
-    g_assert_cmpstr(d->selected, ==, "future-100");
+    g_assert_cmpuint(source->offset, ==, CC_FILE_BATCH);
+    g_assert_cmpstr(source->selection, ==, "future-050");
+    g_assert_cmpstr(d->selected, ==, "future-050");
     replace(&source->path, "refresh-test");
     replace(&source->folder_filter, "");
     source->offset = 0;
@@ -1358,8 +1369,8 @@ static void check_advance(struct desk *d, const char *id)
     await_widget(source, "arrival", TRUE);
     request(d, NULL, changed, "undo", d->project, NULL);
     settle();
-    await_widget(source, "future-099", TRUE);
-    g_assert_cmpstr(source->selection, ==, "future-099");
+    await_widget(source, "future-049", TRUE);
+    g_assert_cmpstr(source->selection, ==, "future-049");
     g_assert_cmpstr(source->path, ==, "");
     g_assert_cmpstr(source->folder_filter, ==, "future-");
     while (gtk_adjustment_get_value(scroll_y) != 220) {
@@ -1665,6 +1676,47 @@ static void check_restored_hints(struct desk *d)
 
 static void check_large_marks(struct page *p);
 
+static int compare_switch_times(const void *a, const void *b)
+{
+    gint64 left = *(const gint64 *)a, right = *(const gint64 *)b;
+    return (left > right) - (left < right);
+}
+
+/* Include tab activation, resolving any deferred query and painting real rows.
+ * Keep the first use of a folder separate from repeat visits. */
+static void measure_file_tabs(struct desk *d, GtkNotebook *book)
+{
+    const int first[] = {7, 2, 6, 3, 5, 1, 8, 4, 9};
+    gint64 repeat[100], slowest = 0;
+    guint32 seed = 0x5ca1e;
+    int previous = 0;
+    for (guint i = 0; i < G_N_ELEMENTS(first) + G_N_ELEMENTS(repeat); i++) {
+        seed = seed * 1664525u + 1013904223u;
+        int target = i < G_N_ELEMENTS(first) ? first[i] : (previous + 1 + (int)(seed % 9)) % 10;
+        struct page *p = restored_tab(d, main_group, target);
+        gint64 start = g_get_monotonic_time();
+        gtk_notebook_set_current_page(book, target);
+        g_assert_true(current(d, main_group) == p);
+        while (!p->table || p->directory_request)
+            pump("active source rows");
+        gint64 ready = g_get_monotonic_time();
+        gint64 elapsed = first_paint(p->table) - start;
+        if (i < G_N_ELEMENTS(first))
+            g_print("Source %d first visit, rows %.1f ms, painted %.1f ms.\n", target,
+                    (ready - start) / 1000., elapsed / 1000.);
+        g_assert_nonnull(gtk_widget_get_first_child(p->table));
+        if (i < G_N_ELEMENTS(first))
+            slowest = MAX(slowest, elapsed);
+        else
+            repeat[i - G_N_ELEMENTS(first)] = elapsed;
+        previous = target;
+    }
+    qsort(repeat, G_N_ELEMENTS(repeat), sizeof(*repeat), compare_switch_times);
+    g_print("Files tab to painted rows, 9 first visits max %.1f ms, "
+            "100 repeats p50 %.1f ms, p95 %.1f ms, p99 %.1f ms.\n",
+            slowest / 1000., repeat[49] / 1000., repeat[94] / 1000., repeat[98] / 1000.);
+}
+
 static void large_workspace(struct desk *d)
 {
     g_assert_cmpuint(d->sources->len, ==, 10);
@@ -1713,6 +1765,8 @@ static void large_workspace(struct desk *d)
     g_assert_cmpuint(g_hash_table_size(first->omit), ==, 8);
     g_assert_cmpuint(g_hash_table_size(second->omit), ==, 7);
     GtkNotebook *book = GTK_NOTEBOOK(d->books[main_group]);
+    if (g_getenv("CC_WORKSPACE_SWITCHES"))
+        measure_file_tabs(d, book);
     gtk_notebook_set_current_page(book, 9);
     while (!current(d, main_group)->table) {
         pump("deferred folder");
@@ -1824,6 +1878,7 @@ static void check_utility_undo(struct desk *d)
 #include "font_scroll.h"
 #include "toolbar_ui.h"
 #include "appearance_ui.h"
+#include "auxiliary_rows.h"
 #include "shortcuts_ui.h"
 #include "folder_scroll.h"
 #include "inspector_scroll.h"
@@ -1948,12 +2003,18 @@ static gboolean exercise(gpointer data)
         check_custom_appearance(d);
         check_shortcuts(d);
         check_utility_undo(d);
+        test_auxiliary_rows(d);
         gtk_window_destroy(GTK_WINDOW(d->window));
         return G_SOURCE_REMOVE;
     }
     if (g_getenv("CC_TEST_DOCKS")) {
         check_floating_group(d);
         g_print("Detached, restored and redocked the output group after rendering each window.\n");
+        gtk_window_destroy(GTK_WINDOW(d->window));
+        return G_SOURCE_REMOVE;
+    }
+    if (g_getenv("CC_TEST_RETRY_STREAM")) {
+        check_retry_stream(d);
         gtk_window_destroy(GTK_WINDOW(d->window));
         return G_SOURCE_REMOVE;
     }

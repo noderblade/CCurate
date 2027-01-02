@@ -231,6 +231,7 @@ static int borrow_image(const char *file, struct cc_project_image *image, struct
     p->destination_order = (struct cc_scratch){0};
     p->key_table = (struct cc_scratch){0};
     p->decision_rows = (struct cc_scratch){0};
+    p->fact_blocks = NULL;
     p->location = realpath(file, NULL);
     p->sources = sources;
     p->image = image;

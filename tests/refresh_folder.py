@@ -3,9 +3,10 @@ from collections import Counter
 import hashlib
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 
-from system import first_copy, rows, run, scan
+from system import binary, first_copy, rows, run, scan
 
 
 def check_inventory(source, files, directories):
@@ -37,6 +38,51 @@ def reject(source, folder, verb='incremental'):
     before = [Path(f).read_bytes() for f in ('p', 'A.ccs')]
     run(verb, 'p', source, folder, expected=1)
     assert before == [Path(f).read_bytes() for f in ('p', 'A.ccs')], (folder, verb)
+
+
+with tempfile.TemporaryDirectory() as work:
+    os.chdir(work)
+    # Singleton, pair and longer postings span multiple digest pages.
+    # All indexed files precede the added metadata-only rows.
+    files = {f'item-{i:03d}': str(i).encode() for i in range(120)}
+    files.update({'pair': b'1', 'third': b'2', 'second': b'2', 'folder/old': b''})
+    dirs = {'folder', 'sibling'}
+    for path in dirs:
+        Path('A', path).mkdir(parents=True)
+    for name, data in files.items():
+        Path('A', name).write_bytes(data)
+    run('init', 'p', 'Metadata refresh')
+    source = scan('p', 'A')
+
+    def refresh(reuse):
+        before = Path('A.ccs').read_bytes()
+        cp = subprocess.run([binary, 'incremental', 'p', source], capture_output=True,
+                            timeout=60, check=True)
+        assert (b'Retained checked digest' in cp.stderr) == reuse, cp.stderr
+        after = Path('A.ccs').read_bytes()
+        assert before[101:138] != after[101:138]
+        check_inventory(source, files, dirs)
+
+    # Both root count and child spans must be rewritten despite page reuse.
+    for name in ('zz-empty', 'folder/new', 'sibling/empty'):
+        Path('A', name).touch()
+        files[name] = b''
+    refresh(True)
+    Path('A/folder').chmod(Path('A/folder').stat().st_mode ^ 0o040)
+    refresh(True)
+    # Insertion shifts every digest occurrence without changing any bytes.
+    Path('A/first').touch()
+    files['first'] = b''
+    refresh(False)
+    # The number of indexed files alone cannot prove their checksums match.
+    files['second'] = b'9'
+    Path('A/second').write_bytes(files['second'])
+    refresh(False)
+    # Losing one member of a pair preserves the number of unique digests.
+    files['pair'] = b''
+    Path('A/pair').write_bytes(b'')
+    refresh(False)
+    print('Retained digest pages with new hierarchy and safe shifted, edited and lost rows passed')
 
 
 with tempfile.TemporaryDirectory() as work:

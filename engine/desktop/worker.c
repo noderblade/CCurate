@@ -1,4 +1,6 @@
+#include "ccurate/statistics_page.h"
 #include "ccurate/inspection.h"
+#include "ccurate/pending.h"
 #include "ccurate/project.h"
 #include "ccurate/folders.h"
 #include "ccurate/coverage.h"
@@ -37,7 +39,7 @@ struct operation {
 #ifdef G_OS_UNIX
     struct aggregate_cache *aggregate;
     struct cc_usage_index *usage_index;
-    int manual_fd;
+    int manual_fd, review_fd;
     struct cc_manual_progress item;
 #endif
     atomic_int cancelled;
@@ -51,8 +53,10 @@ struct operation {
     char snapshot[65];
     struct cc_review *target;
     struct cc_directory_cache *directory;
-    gboolean checked_order, continuation;
+    gboolean checked_order, continuation, row_fetch;
     struct cc_inspection *inspection;
+    struct cc_statistics_page *statistics;
+    struct cc_pending_list *pending_list;
     struct cc_listing listing;
     struct cc_folder_page folders;
     struct cc_status status_reply;
@@ -518,6 +522,13 @@ static gboolean progress_tick(gpointer data)
     return G_SOURCE_CONTINUE;
 }
 
+#ifdef G_OS_UNIX
+static void release_scope(gpointer data)
+{
+    close(GPOINTER_TO_INT(data));
+}
+#endif
+
 static void release_inventory(gpointer data)
 {
     fclose(data);
@@ -562,6 +573,7 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
     struct desk *d = op->desk;
     g_autoptr(GObject) widget = g_weak_ref_get(&op->page);
     struct page *p = widget ? g_object_get_data(widget, "page") : NULL;
+    g_autoptr(GtkWidget) rows = g_weak_ref_get(&op->rows);
     if (!p && widget && !strcmp(op->args[1], "check-folder")) {
         p = g_object_get_data(widget, "folder-query");
     } else if (!p && widget && (!strcmp(op->args[1], "source-order") ||
@@ -712,11 +724,15 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
         }
         /* Only the current request may present its borrowed page. The view
          * retains the cells it needs and no worker or catalog pointers. */
+        if (current && p && op->statistics && !op->error)
+            g_object_set_data(widget, "statistics-page", op->statistics);
+        if (current && p && op->pending_list && !op->error)
+            g_object_set_data(widget, "pending-list", op->pending_list);
         if (current && p && op->folders.ready && !op->error)
             g_object_set_data(widget, "folder-page", &op->folders);
         if (current && p && op->listing.items && !op->error)
             g_object_set_data(widget, "listing-page", &op->listing);
-        if (current && p && (op->listing.items || !strcmp(op->args[1], "plan-tree")))
+        if (current && p && op->listing.items)
             g_object_set_data(widget, "listing-request", op->args);
         if (current && p && op->coverage && !op->error) {
             g_object_set_data(widget, "coverage-page", op->coverage);
@@ -738,6 +754,11 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
         if (*op->binding_reply.token)
             d->binding_reply = &op->binding_reply;
 #ifdef G_OS_UNIX
+        if (current && p && op->review_fd > 0 && !op->error) {
+            g_object_set_data_full(widget, "manual-scope-fd", GINT_TO_POINTER(op->review_fd),
+                                   release_scope);
+            op->review_fd = 0;
+        }
         if (current && p && op->usage_index && !op->error)
             g_object_set_data_full(G_OBJECT(p->content), "usage-index",
                                    g_steal_pointer(&op->usage_index),
@@ -745,16 +766,27 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
 #endif
         if (op->tag)
             scan_finished(op, lines);
-        else
+        else if (!op->row_fetch)
             op->done(d, current ? p : NULL, lines, op->error);
+        else if (current && p && rows && gtk_widget_get_root(rows)) {
+            g_object_set_data(widget, "row-response", rows);
+            op->done(d, p, lines, op->error);
+            g_object_set_data(widget, "row-response", NULL);
+            if (op->error)
+                cc_rows_problem(rows, op->error);
+        }
         d->verified_revision = NULL;
         d->overview_reply = NULL;
         d->status_reply = NULL;
         d->inspection_reply = NULL;
         d->binding_reply = NULL;
+        if (current && p && op->statistics)
+            g_object_set_data(widget, "statistics-page", NULL);
+        if (current && p && op->pending_list)
+            g_object_set_data(widget, "pending-list", NULL);
         if (current && p && op->folders.ready)
             g_object_set_data(widget, "folder-page", NULL);
-        if (current && p && (op->listing.items || !strcmp(op->args[1], "plan-tree"))) {
+        if (current && p && op->listing.items) {
             g_object_set_data(widget, "listing-page", NULL);
             g_object_set_data(widget, "listing-request", NULL);
         }
@@ -767,6 +799,10 @@ cleanup:
     release_aggregate(op->aggregate);
     cc_coverage_clear(op->coverage);
     cc_status_clear(&op->status_reply);
+    cc_statistics_clear(op->statistics);
+    g_free(op->statistics);
+    cc_pending_clear(op->pending_list);
+    g_free(op->pending_list);
     cc_folder_page_clear(&op->folders);
     g_free(op->folders.rows);
     if (op->inspection) {
@@ -784,7 +820,6 @@ cleanup:
     g_clear_pointer(&op->source_rows, g_array_unref);
     g_clear_pointer(&op->mask, g_bytes_unref);
     release_review(op->target);
-    g_autoptr(GtkWidget) rows = g_weak_ref_get(&op->rows);
     if (rows)
         cc_rows_finished(rows);
     g_weak_ref_clear(&op->rows);
@@ -792,6 +827,8 @@ cleanup:
 #ifdef G_OS_UNIX
     if (op->manual_fd >= 0)
         close(op->manual_fd);
+    if (op->review_fd > 0)
+        close(op->review_fd);
 #endif
     g_clear_object(&op->helper);
     g_mutex_clear(&op->mutex);
@@ -977,6 +1014,11 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
             if (op->tag || !strcmp(op->args[1], "refresh") ||
                 !strcmp(op->args[1], "refresh-confirmed") || !strcmp(op->args[1], "incremental"))
                 job.scan_progress = record_scan;
+            if (!strcmp(op->args[1], "unverified"))
+                job.pending_list = op->pending_list = g_new0(struct cc_pending_list, 1);
+            if (!strcmp(op->args[1], "scope") && op->args[2] &&
+                !g_strcmp0(op->args[3], "--statistics"))
+                job.statistics = op->statistics = g_new0(struct cc_statistics_page, 1);
             if (!strcmp(op->args[1], "status"))
                 job.status = &op->status_reply;
             if (!strcmp(op->args[1], "check-binding"))
@@ -990,7 +1032,7 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                 op->folders.capacity = CC_VISIBLE_ROWS;
                 op->folders.rows = g_new0(struct cc_folder_row, CC_VISIBLE_ROWS);
                 job.folders = &op->folders;
-            } else if (op->directory) {
+            } else if (op->directory || !strcmp(op->args[1], "plan-tree")) {
                 op->listing.capacity = CC_VISIBLE_ROWS;
                 op->listing.items = g_new0(struct cc_listing_item, CC_VISIBLE_ROWS);
                 job.listing = &op->listing;
@@ -1020,6 +1062,16 @@ static void process_job(GTask *task, gpointer object, gpointer data, GCancellabl
                                !strcmp(op->args[1], "usage-groups"))) ||
                               (op->origin == archive && !strcmp(op->args[1], "compare-archive"));
             int rc = cc_run(&job, g_strv_length(op->args), op->args, &err);
+            /* Persist the reviewed fields on this worker. Run can then
+             * hand the prepared descriptor to the media helper without
+             * serializing millions of paths on the GTK event thread. */
+            if (!rc && op->origin == analysis && !strcmp(op->args[1], "scope") &&
+                !g_strcmp0(op->args[3], "--analysis")) {
+                op->review_fd = cc_manual_scope_stream((const char *const *)(op->args + 5),
+                                                       &op->cancelled, &err);
+                if (op->review_fd < 0)
+                    rc = -1;
+            }
             op->usage_index = job.usage_index;
             if (op->issues && (fflush(op->issues) || ferror(op->issues))) {
                 g_clear_pointer(&op->issues, release_inventory);
@@ -1191,11 +1243,11 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(flags);
 #ifdef G_OS_UNIX
         g_subprocess_launcher_take_stdout_fd(launcher, stream_fd);
-        struct cc_error scope_error = {0};
-        int scope_fd = cc_manual_scope_stream(argv + first, &scope_error);
-        if (scope_fd < 0) {
+        int scope_fd = p ? GPOINTER_TO_INT(g_object_steal_data(G_OBJECT(p->box),
+                                                               "manual-scope-fd")) : 0;
+        if (scope_fd <= 0) {
             fclose(findings);
-            done(d, p, NULL, scope_error.message);
+            done(d, p, NULL, "Review the analysis selection again");
             return;
         }
         g_subprocess_launcher_take_stdin_fd(launcher, scope_fd);
@@ -1334,9 +1386,11 @@ static void launch(struct desk *d, struct page *p, response_fn done, const char 
         op->mask = g_bytes_ref(mask);
     op->hint = hint != NULL;
     g_weak_ref_init(&op->page, hint ? hint : p ? p->box : NULL);
-    g_weak_ref_init(&op->rows, p && p->header
-                                   ? g_object_get_data(G_OBJECT(p->header), "fetching-rows")
-                                   : NULL);
+    GtkWidget *fetching = p && p->header
+                              ? g_object_get_data(G_OBJECT(p->header), "fetching-rows")
+                              : NULL;
+    op->row_fetch = fetching != NULL;
+    g_weak_ref_init(&op->rows, fetching);
     if (p && p->box)
         g_object_set_data(G_OBJECT(p->box), "pending-read", op);
     g_mutex_init(&op->mutex);

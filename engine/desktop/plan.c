@@ -1,3 +1,4 @@
+#include "row_window.h"
 #include "confirmation.h"
 #include "order_watch.h"
 #include "replacement.h"
@@ -32,11 +33,10 @@ static void verify_project(GtkWidget *button, gpointer data)
     request(p->desk, p, verify_result, "verify", p->desk->project, NULL);
 }
 
-enum { job_page = 100 };
 
 static void preflight(GtkWidget *button, gpointer data);
 
-static void more_queue(GtkWidget *button, gpointer data);
+static void more_queue(struct page *p, GtkWidget *list, guint64 first);
 
 static void checkpoint_totals(GtkWidget *box, const char *line)
 {
@@ -57,7 +57,7 @@ static void checkpoint_totals(GtkWidget *box, const char *line)
 static void local_evidence(struct desk *d, struct page *p, char **lines, const char *error)
 {
     GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
-    if (!p->offset)
+    if (!cc_rows_fetched(p))
         clear_box(box);
     g_auto(GStrv) result = !error && lines[0] ? fields(lines[0], 12) : NULL;
     if (!result || strcmp(result[0], "history")) {
@@ -67,7 +67,7 @@ static void local_evidence(struct desk *d, struct page *p, char **lines, const c
     guint64 planned = g_ascii_strtoull(result[5], NULL, 10);
     guint64 count = g_ascii_strtoull(result[7], NULL, 10) + g_ascii_strtoull(result[9], NULL, 10) +
                     g_ascii_strtoull(result[11], NULL, 10);
-    if (!p->offset) {
+    if (!cc_rows_fetched(p)) {
         g_object_set_data_full(G_OBJECT(box), "queue-state", g_strdup(lines[0]), g_free);
         g_autoptr(GDateTime) stamp = g_date_time_new_from_unix_local(g_ascii_strtoll(result[2], NULL, 10));
         g_autofree char *when = stamp ? g_date_time_format(stamp, "%Y-%m-%d %H:%M:%S %Z") : NULL;
@@ -94,9 +94,11 @@ static void local_evidence(struct desk *d, struct page *p, char **lines, const c
         caption(box, "small", "UNFINISHED AT LAST CHECKPOINT");
         caption(box, "sub", "Sources listed at approval. Check their current eligibility before copying.");
     } else if (g_strcmp0(lines[0], g_object_get_data(G_OBJECT(box), "queue-state"))) {
+        cc_rows_problem(cc_rows_fetched(p), "The queue changed. Check its current state again.");
         caption(box, "gold", "The queue changed. Check its current state again.");
         return;
     }
+    GtkWidget *batch = column(NULL, 10);
     for (guint i = 1; lines[i]; ++i) {
         g_auto(GStrv) entry = fields(lines[i], 7);
         if (!entry || strcmp(entry[0], "unfinished")) {
@@ -104,14 +106,15 @@ static void local_evidence(struct desk *d, struct page *p, char **lines, const c
         }
         g_autofree char *size = size_text(entry[2]);
         g_autofree char *display = cc_display_path(entry[1]);
-        GtkWidget *line = row(box, 10);
+        GtkWidget *record = column(batch, 5);
+        GtkWidget *line = row(record, 10);
         stretch(caption(line, "mono", "%s", display));
         caption(line, "sub", "%s", size);
-        caption(box, "gold", "%s", entry[3]);
+        caption(record, "gold", "%s", entry[3]);
         if (*entry[5]) {
             g_autofree char *path = cc_display_path(entry[6]);
             char **source = lookup(d, entry[5]);
-            GtkWidget *donor = row(box, 8);
+            GtkWidget *donor = row(record, 8);
             stretch(caption(donor, "mono", "Supplier    %s    /    %s    /    %s",
                             source ? source[label] : "Unavailable", entry[5], path));
             GtkWidget *review = action(donor, "Review originals", "border",
@@ -120,7 +123,7 @@ static void local_evidence(struct desk *d, struct page *p, char **lines, const c
         }
         if (*entry[4]) {
             g_auto(GStrv) ids = g_strsplit(entry[4], ",", -1);
-            GtkWidget *options = row(box, 8);
+            GtkWidget *options = row(record, 8);
             for (guint j = 0; ids[j]; ++j) {
                 char **source = lookup(d, ids[j]);
                 if (!source) {
@@ -136,8 +139,8 @@ static void local_evidence(struct desk *d, struct page *p, char **lines, const c
             }
         }
     }
-    if (p->offset + job_page < planned - count)
-        cc_scroll_more(box, G_CALLBACK(more_queue), p);
+    cc_file_scroll(p->scroller);
+    cc_rows_present(p, box, batch, planned - count, more_queue);
 }
 
 static void read_local(GtkWidget *button, gpointer data)
@@ -190,7 +193,7 @@ void cc_waiting_actions(struct page *p, GtkWidget *box, const char *source)
 static void queue_result(struct desk *d, struct page *p, char **lines, const char *error)
 {
     GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
-    if (!p->offset)
+    if (!cc_rows_fetched(p))
         clear_box(box);
     g_auto(GStrv) result = !error && lines[0] ? fields(lines[0], 11) : NULL;
     if (!result || strcmp(result[0], "job")) {
@@ -198,7 +201,7 @@ static void queue_result(struct desk *d, struct page *p, char **lines, const cha
         return;
     }
     guint64 total = g_ascii_strtoull(result[5], NULL, 10) + g_ascii_strtoull(result[7], NULL, 10);
-    if (!p->offset) {
+    if (!cc_rows_fetched(p)) {
         g_object_set_data_full(G_OBJECT(box), "queue-state", g_strdup(lines[0]), g_free);
         caption(box, "small", "COPY QUEUE    /    RECORDED OPERATIONS ONLY");
         caption(box, "sub", "No payload reads. Use Verify migration to confirm physical files.");
@@ -253,15 +256,18 @@ static void queue_result(struct desk *d, struct page *p, char **lines, const cha
         cc_waiting_actions(p, box, NULL);
         caption(box, "small", "UNFINISHED");
     } else if (g_strcmp0(lines[0], g_object_get_data(G_OBJECT(box), "queue-state"))) {
+        cc_rows_problem(cc_rows_fetched(p), "The queue changed. Check its current state again.");
         caption(box, "gold", "The queue changed. Check its current state again.");
         return;
     }
+    GtkWidget *batch = column(NULL, 10);
     for (guint i = 1; lines[i]; ++i) {
         g_auto(GStrv) entry = fields(lines[i], 5);
         if (!entry || strcmp(entry[0], "pending"))
             continue;
         g_autofree char *size = size_text(entry[2]);
-        GtkWidget *line = row(box, 10);
+        GtkWidget *record = column(batch, 5);
+        GtkWidget *line = row(record, 10);
         g_autofree char *display = cc_display_path(entry[1]);
         const char *status = !strcmp(entry[3], "new")      ? "Pending"
                              : !strcmp(entry[3], "intent") ? "Started, awaiting verification"
@@ -277,11 +283,11 @@ static void queue_result(struct desk *d, struct page *p, char **lines, const cha
                 char **s = lookup(d, ids[j]);
                 g_string_append_printf(names, "%s%s", j ? ", " : "", s ? s[label] : ids[j]);
             }
-            caption(box, "sub", "%s", names->str);
+            caption(record, "sub", "%s", names->str);
         }
     }
-    if (p->offset + job_page < total)
-        cc_scroll_more(box, G_CALLBACK(more_queue), p);
+    cc_file_scroll(p->scroller);
+    cc_rows_present(p, box, batch, total, more_queue);
 }
 
 static void check_queue(GtkWidget *button, gpointer data)
@@ -304,18 +310,16 @@ static void check_queue(GtkWidget *button, gpointer data)
     request(d, p, queue_result, "job-status", d->project, path, start, "100", NULL);
 }
 
-static void more_queue(GtkWidget *button, gpointer data)
+static void more_queue(struct page *p, GtkWidget *list, guint64 first)
 {
-    struct page *p = data;
     struct desk *d = p->desk;
     const char *path = g_object_get_data(G_OBJECT(p->box), "queue-root");
     if (d->busy || d->loading ||
         (path && strcmp(path, gtk_editable_get_text(GTK_EDITABLE(p->entry))))) {
-        caption(gtk_widget_get_parent(button), "gold", "Check the queue again after the change.");
+        cc_rows_problem(list, "Check the queue again after the change.");
         return;
     }
-    p->offset += job_page;
-    g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
+    g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, first);
     if (path)
         request(d, p, queue_result, "job-status", d->project, path, start, "100", NULL);
     else
@@ -865,7 +869,7 @@ static GtkWidget *command(GtkWidget *box, struct page *p, const char *name, cons
     return button;
 }
 
-static void more_placements(GtkWidget *button, gpointer data);
+static void more_placements(struct page *p, GtkWidget *list, guint64 first);
 
 static void plan_rows(struct desk *d, struct page *p, char **lines, const char *error)
 {
@@ -876,13 +880,14 @@ static void plan_rows(struct desk *d, struct page *p, char **lines, const char *
     }
     if (!d->approved)
         gtk_widget_set_sensitive(g_object_get_data(G_OBJECT(p->box), "validate"), TRUE);
+    GtkWidget *batch = column(NULL, 10);
     for (char **item = lines; *item; item++) {
         g_auto(GStrv) entry = fields(*item, 6);
         if (!entry || strcmp(entry[0], "item"))
             continue;
         char **s = lookup(d, entry[3]);
         g_autofree char *bytes = size_text(entry[2]);
-        GtkWidget *group = column(box, 5);
+        GtkWidget *group = column(batch, 5);
         gtk_widget_add_css_class(group, "card");
         GtkWidget *facts = row(group, 10);
         caption(facts, "small", "%s    ·    %s original paths", bytes, entry[5]);
@@ -913,16 +918,13 @@ static void plan_rows(struct desk *d, struct page *p, char **lines, const char *
         stretch(caption(line, "mono", "%s", display));
         output_actions(line, p, entry[1], NULL);
     }
-    if (p->offset + 100 < d->placements)
-        cc_scroll_more(box, G_CALLBACK(more_placements), p);
+    cc_rows_present(p, box, batch, d->placements, more_placements);
 }
 
-static void more_placements(GtkWidget *button, gpointer data)
+static void more_placements(struct page *p, GtkWidget *list, guint64 first)
 {
-    (void)button;
-    struct page *p = data;
-    p->offset += 100;
-    g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
+    (void)list;
+    g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, first);
     request(p->desk, p, plan_rows, "plan-details", p->desk->project, start, "100", NULL);
 }
 

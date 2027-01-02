@@ -1,4 +1,5 @@
 #include "ccurate/base.h"
+#include "ccurate/input.h"
 #include <errno.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
@@ -50,7 +51,8 @@ static const char *const help[] = {
     "ccurate exclusion-impact PROJECT UUID RELATIVE_PATH [--projects PROJECT ...]\n",
     "ccurate include PROJECT UUID RELATIVE_PATH\n",
     "ccurate unverified PROJECT UUID ROW_OFFSET [--details]\n",
-    "ccurate retry PROJECT UUID RELATIVE_PATH [RELATIVE_PATH ...] (up to 64)\n",
+    "ccurate retry PROJECT UUID RELATIVE_PATH [RELATIVE_PATH ...]\n"
+    "  ccurate retry --stdin0 PROJECT UUID reads NUL-terminated relative paths from stdin.\n",
     "ccurate check-folder PROJECT UUID [FOLDER]\n",
     "ccurate refresh|incremental PROJECT UUID [FOLDER]\n"
     "  Omit FOLDER for the whole root. Refresh hashes the selected files again.\n",
@@ -64,12 +66,15 @@ static const char *const help[] = {
     "ccurate scope PROJECT --statistics ledger UUID PATH TARGET [OFFSET] [--bound]\n",
     "ccurate scope PROJECT --statistics audit-file UUID PATH TARGET [--bound]\n",
     "ccurate scope PROJECT --statistics archive TARGET OFFSET\n",
+    "ccurate scope PROJECT --analysis similarity|quality --stdin0\n"
+    "  Review NUL-terminated option and selection fields from stdin.\n",
     "ccurate scope PROJECT --analysis similarity|quality [--kind image|video|pdf] [--checks LIST | --samples 1|3|5|9] UUID PATH "
     "[UUID PATH ...]\n",
     "ccurate quality|similarity PROJECT [--review TOKEN [--resume CHECKPOINT]] "
     "[--kind image|video|pdf] [--checks LIST | --samples 1|3|5|9] UUID PATH [UUID PATH ...]\n"
     "  Replace UUID PATH with --matches ARG_COUNT SCOPE to use an applied selection.\n"
-    "  quality checks: dates,fields,embedded,type (comma-separated subset, default all)\n",
+    "  quality checks: dates,fields,embedded,type (comma-separated subset, default all)\n"
+    "  After --review TOKEN [--resume CHECKPOINT], use --stdin0 to read the reviewed fields.\n",
     "ccurate hex PROJECT UUID RELATIVE_PATH BYTE_OFFSET\n",
     "ccurate locations PROJECT UUID RELATIVE_PATH [OFFSET LIMIT [--details|--embedded|--inspect] [ORDER]]\n"
     "  locations ORDER    natural, name, source, mtime. Prefix - on the last three for descending.\n",
@@ -128,6 +133,8 @@ static const char *const help[] = {
     "  SCOPE as for usage --tree. Use an empty bucket for all matches.\n",
     "ccurate archive-manage PROJECT TARGET review-relocate FROM TO [--links]\n",
     "ccurate archive-manage PROJECT TARGET relocate FROM TO TOKEN\n",
+    "ccurate archive-manage PROJECT TARGET review-interrupted-move [--links]\n",
+    "ccurate archive-manage PROJECT TARGET finish-move TOKEN\n",
     "ccurate archive-manage PROJECT TARGET review-move FROM TO [--links]\n",
     "ccurate archive-manage PROJECT TARGET accept-move FROM TO TOKEN\n",
     "ccurate archive-manage PROJECT TARGET review-remove PATH [--links]\n",
@@ -318,6 +325,22 @@ static int dispatch(int argc, char **argv, struct cc_error *err)
         return cc_fail(err, "Cannot launch media helper");
     }
     struct cc_job job = {.output = stdout, .review_token = ""};
+    bool retry_input = argc == 5 && !strcmp(argv[1], "retry") && !strcmp(argv[2], "--stdin0");
+    bool scope_input = argc == 6 && !strcmp(argv[1], "scope") &&
+                       !strcmp(argv[3], "--analysis") && !strcmp(argv[5], "--stdin0");
+    if (retry_input || scope_input) {
+        struct cc_input input = {0};
+        int prefix = argc - 1;
+        int n = cc_input_read(&input, stdin, prefix, err);
+        int rc = -1;
+        if (n > 0) {
+            for (int i = 0; i < prefix; ++i)
+                input.fields[i] = argv[i + (retry_input && i >= 2)];
+            rc = cc_run(&job, prefix + n, input.fields, err);
+        }
+        cc_input_clear(&input);
+        return rc;
+    }
     if (argc >= 5 && (!strcmp(argv[1], "preflight") || !strcmp(argv[1], "execute")) &&
         !strcmp(argv[2], "--portable-names")) {
         job.portable_names = true;

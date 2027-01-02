@@ -1,3 +1,4 @@
+#include "row_window.h"
 #include "ccurate/folders.h"
 #include "ui.h"
 #include <inttypes.h>
@@ -21,7 +22,7 @@ static void back_to_rank(GtkWidget *button, gpointer data)
     render(p);
 }
 
-static void read_folders(GtkWidget *button, gpointer data);
+static void read_folders(struct page *p, GtkWidget *list, guint64 first);
 
 static char *display_folder(const char *path)
 {
@@ -32,7 +33,7 @@ static void rankings(struct desk *d, struct page *p, char **lines, const char *e
 {
     (void)lines;
     GtkWidget *box = p->content;
-    if (!p->offset)
+    if (!cc_rows_fetched(p))
         clear_box(box);
     const struct cc_folder_page *page = g_object_get_data(G_OBJECT(p->box), "folder-page");
     if (error || !page || page->detail) {
@@ -41,41 +42,40 @@ static void rankings(struct desk *d, struct page *p, char **lines, const char *e
     }
     uint64_t bytes = page->left.bytes;
     g_autofree char *size = g_format_size_full(bytes, G_FORMAT_SIZE_IEC_UNITS);
-    if (!p->offset) {
+    if (!cc_rows_fetched(p)) {
         caption(box, "strong",
                 "Distinct content    ·    %" PRIu64 " files    /    %s    ·    %" PRIu64 " unknown",
                 page->left.groups, size, page->unknown);
         caption(box, "sub", "Each row covers part of the reference. Overlapping rows cannot be added.");
         caption(box, "sub", "%zu results", page->total);
     }
+    GtkWidget *batch = column(NULL, 10);
     for (size_t i = 0; i < page->length; i++) {
         const struct cc_folder_row *item = page->rows + i;
         char **s = lookup(d, item->candidate.uuid);
-        if (!s)
-            continue;
         uint64_t covered = item->candidate.shared.bytes;
         g_autofree char *shared = g_format_size_full(covered, G_FORMAT_SIZE_IEC_UNITS);
         g_autofree char *total =
             g_format_size_full(item->candidate.all.bytes, G_FORMAT_SIZE_IEC_UNITS);
         g_autofree char *path = display_folder(item->path[0]);
-        GtkWidget *line = row(box, 10);
-        stretch(caption(line, "strong", "%s    /    %s", s[label], path));
+        GtkWidget *record = column(batch, 5);
+        GtkWidget *line = row(record, 10);
+        stretch(caption(line, "strong", "%s    /    %s", s ? s[label] : item->candidate.uuid, path));
         if (bytes)
             caption(line, "mint", "%.2f%%", 100.0 * covered / bytes);
         GtkWidget *button = action(line, "Compare", "border", G_CALLBACK(compare_pair), p);
         g_object_set_data_full(G_OBJECT(button), "other", g_strdup(item->candidate.uuid), g_free);
         g_object_set_data_full(G_OBJECT(button), "path", g_strdup(item->path[0]), g_free);
-        GtkWidget *bar = put(box, gtk_progress_bar_new(), NULL);
+        GtkWidget *bar = put(record, gtk_progress_bar_new(), NULL);
         gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(bar), bytes ? (double)covered / bytes : 0);
-        caption(box, "sub",
+        caption(record, "sub",
                 "Shared %" PRIu64 " of %" PRIu64
                 " files    /    %s of %s    ·    Candidate total %" PRIu64 " files    /    "
                 "%s    ·    %" PRIu64 " unknown",
                 item->candidate.shared.groups, page->left.groups, shared, size,
                 item->candidate.all.groups, total, item->candidate.unknown);
     }
-    if (page->length && p->offset + page->length < page->total)
-        cc_scroll_more(box, G_CALLBACK(read_folders), p);
+    cc_rows_present(p, box, batch, page->total, read_folders);
 }
 
 static char *timestamp(int64_t ns)
@@ -92,7 +92,7 @@ static void differences(struct desk *d, struct page *p, char **lines, const char
     (void)d;
     (void)lines;
     GtkWidget *box = p->content;
-    if (!p->offset)
+    if (!cc_rows_fetched(p))
         clear_box(box);
     const struct cc_folder_page *page = g_object_get_data(G_OBJECT(p->box), "folder-page");
     if (error || !page || !page->detail) {
@@ -102,7 +102,7 @@ static void differences(struct desk *d, struct page *p, char **lines, const char
     g_autofree char *a = g_format_size_full(page->left.bytes, G_FORMAT_SIZE_IEC_UNITS);
     g_autofree char *b = g_format_size_full(page->right.bytes, G_FORMAT_SIZE_IEC_UNITS);
     g_autofree char *shared = g_format_size_full(page->shared.bytes, G_FORMAT_SIZE_IEC_UNITS);
-    if (!p->offset) {
+    if (!cc_rows_fetched(p)) {
         caption(box, "strong",
                 "Shared %" PRIu64 " files    /    %s    ·    Reference %" PRIu64
                 "    /    %s    ·    Candidate %" PRIu64 "    /  "
@@ -114,11 +114,13 @@ static void differences(struct desk *d, struct page *p, char **lines, const char
                 page->matched, page->left_count, page->right_count, page->unknown);
         caption(box, "sub", "%zu results", page->total);
     }
+    GtkWidget *batch = column(NULL, 10);
     for (size_t i = 0; i < page->length; ++i) {
         const struct cc_folder_row *item = page->rows + i;
         enum cc_difference state = item->pair.state;
         gboolean matching = state == CC_FOLDER_SAME || state == CC_FOLDER_RENAMED;
-        GtkWidget *line = row(box, 8);
+        GtkWidget *record = column(batch, 5);
+        GtkWidget *line = row(record, 8);
         caption(line, matching ? "mint" : "gold", "%s", cc_difference_name(state));
         g_autofree char *left = cc_display_path(item->path[0]);
         g_autofree char *right = cc_display_path(item->path[1]);
@@ -131,19 +133,17 @@ static void differences(struct desk *d, struct page *p, char **lines, const char
             g_autofree char *size =
                 g_format_size_full(item->pair.bytes[j], G_FORMAT_SIZE_IEC_UNITS);
             g_autofree char *stamp = timestamp(item->pair.modified[j]);
-            caption(box, "sub", "%s    /    %s    /    %s", j ? "Candidate" : "Reference", size,
+            caption(record, "sub", "%s    /    %s    /    %s", j ? "Candidate" : "Reference", size,
                     stamp);
         }
     }
-    if (page->length && p->offset + page->length < page->total)
-        cc_scroll_more(box, G_CALLBACK(read_folders), p);
+    cc_rows_present(p, box, batch, page->total, read_folders);
 }
 
-static void read_folders(GtkWidget *button, gpointer data)
+static void read_folders(struct page *p, GtkWidget *list, guint64 first)
 {
-    struct page *p = data;
-    p->offset = button ? p->offset + 100 : 0;
-    g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
+    (void)list;
+    g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, first);
     struct desk *d = p->desk;
     if (p->selection_id && *p->selection_id)
         request(d, p, differences, "folder-diff", d->project, p->id, p->path, p->selection_id,
@@ -173,7 +173,7 @@ void folder_comparison(struct page *p)
     } else {
         caption(p->content, "sub", "Ranking folders by shared content…");
     }
-    read_folders(NULL, p);
+    read_folders(p, NULL, 0);
 }
 
 void rank_folder(GtkWidget *button, gpointer data)

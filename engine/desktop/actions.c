@@ -51,6 +51,8 @@ static const struct command actions[] = {
      "Inspect current matches", selected, view_count},
     {"hex", "utilities-terminal-symbolic", "Hex view", "Ctrl+X",
      "Show live bytes of the selected file", selected, view_count},
+    {"copy-path", "edit-copy-symbolic", "Copy displayed path", "",
+     "Copy the focused relative path, including any byte escapes", selected, view_count},
     {"tree", "folder-new-symbolic", "Review eligible tree", "Ctrl+F5",
      "Check eligible descendants before adding to the plan", plannable, view_count},
     {"selection", "view-list-symbolic", "Selection menu", "",
@@ -65,12 +67,16 @@ static const struct command actions[] = {
      "Mark all rows matching the applied filter", listing, view_count},
     {"clear-marks", "edit-clear-symbolic", "Clear marks", "", "Clear this tab's complete selection",
      has_marks, view_count},
+    {"toggle-review", "object-select-symbolic", "Toggle reviewed", "Ctrl+P",
+     "Toggle the review flag for the focused path only", selected, view_count},
+    {"decisions", "cc-decisions", "Inspect decisions", "",
+     "Inspect labels, collections and decisions for the focused path", selected, view_count},
     {"review", "object-select-symbolic", "Mark reviewed", "",
      "Review all marks, including paths outside the view", marked, view_count},
     {"unreview", "edit-clear-symbolic", "Mark unreviewed", "", "Review changes to this tab's marks",
      marked, view_count},
     {"reject", "changes-prevent-symbolic", "Reject in project", "F8",
-     "Remove eligibility in this project only", selected, view_count},
+     "Reject the focused path or subtree in this project only", selected, view_count},
     {"restore", "edit-undo-symbolic", "Restore eligibility", "Shift+F8", "Undo project rejection",
      selected, view_count},
     {"exclude", "list-remove-all-symbolic", "Exclude from catalog", "",
@@ -216,8 +222,11 @@ static const char *reason(const struct command *op, struct page *p)
                    ? NULL
                    : "Select or mark files and folders first";
     case selected:
+        if (list && cc_visible_selection(p) && cc_listing_folder(p) &&
+            (!strcmp(op->name, "open") || !strcmp(op->name, "hex")))
+            return "Focus a regular file first";
         if (list)
-            return cc_visible_selection(p) ? NULL : "Focus a visible file first";
+            return cc_visible_selection(p) ? NULL : "Focus a visible file or folder first";
         return p && (p->type == preview || p->type == file_details) && p->selection && *p->selection
                    ? NULL
                    : "Focus a file first";
@@ -367,8 +376,16 @@ static void run_command(struct desk *d, const struct command *op, struct page *p
         add_selected(p);
     } else if (p && (!strcmp(name, "review") || !strcmp(name, "unreview"))) {
         cc_review_selection(p, !strcmp(name, "review"));
+    } else if (p && !strcmp(name, "toggle-review")) {
+        review_action(p, "review", "toggle");
     } else if (p && (!strcmp(name, "reject") || !strcmp(name, "restore"))) {
+        review_action(p, "reject", !strcmp(name, "reject") ? "on" : "off");
+    } else if (p && !strcmp(name, "decisions")) {
         inspect_decisions(NULL, p);
+    } else if (p && !strcmp(name, "copy-path")) {
+        g_autofree char *path = cc_display_path(p->selection);
+        gdk_clipboard_set_text(gtk_widget_get_clipboard(p->box), path);
+        message(d, "Copied the displayed relative path.");
     } else if (p && !strcmp(name, "filter")) {
         browser_key(p, GDK_KEY_f, GDK_CONTROL_MASK);
     } else if (p && !strcmp(name, "name")) {
@@ -399,6 +416,10 @@ gboolean cc_shortcut_command(struct desk *d, struct page *origin, const char *co
 {
     if ((!d->project || !*d->project) && strcmp(command, "shortcuts"))
         return FALSE;
+    /* The original shortcut ID "mark-page" means invert visible rows.
+     * The F9 command with this spelling has always meant mark visible rows. */
+    if (!strcmp(command, "mark-visible"))
+        command = "mark-page";
     for (guint i = 0; i < G_N_ELEMENTS(actions); ++i) {
         const struct command *op = actions + i;
         if (strcmp(op->name, command))
@@ -420,7 +441,7 @@ static const char *binding(struct desk *d, const struct command *op)
     if (*op->shortcut)
         return cc_shortcut_label(d, op->shortcut);
     if (!strcmp(op->name, "mark-page"))
-        return "";
+        return cc_shortcut_label(d, "mark-visible");
     const char *shortcut = cc_shortcut_label(d, op->name);
     return strcmp(shortcut, op->name) ? shortcut : "";
 }
@@ -504,6 +525,47 @@ static void release_popup(GtkWidget *popup, gpointer data)
     gtk_widget_unparent(popup);
 }
 
+/* The surrounding scrolled window also handles arrows. Give them to the
+ * menu first so the focus follows the visible choice at every text scale. */
+static gboolean row_menu_key(GtkEventControllerKey *keys, guint key, guint code,
+                             GdkModifierType state, gpointer unused)
+{
+    (void)code;
+    (void)unused;
+    if (state & gtk_accelerator_get_default_mod_mask())
+        return FALSE;
+    GtkWidget *popup = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(keys));
+    if (key == GDK_KEY_Escape) {
+        GtkWidget *line = gtk_widget_get_parent(popup);
+        GtkWidget *origin = g_object_get_data(G_OBJECT(line), "name-button");
+        if (!origin)
+            origin = g_object_get_data(G_OBJECT(line), "output-edit");
+        g_autoptr(GtkWidget) focus = g_object_ref(origin ? origin : line);
+        gtk_popover_popdown(GTK_POPOVER(popup));
+        if (gtk_widget_get_mapped(focus))
+            gtk_widget_grab_focus(focus);
+        return TRUE;
+    }
+    if (key != GDK_KEY_Up && key != GDK_KEY_Down && key != GDK_KEY_Home && key != GDK_KEY_End)
+        return FALSE;
+    GtkWidget *body = cc_menu_get_content(popup);
+    GtkWidget *focus = gtk_root_get_focus(gtk_widget_get_root(popup));
+    gboolean reverse = key == GDK_KEY_Up || key == GDK_KEY_End;
+    GtkWidget *first = NULL;
+    gboolean next = key == GDK_KEY_Home || key == GDK_KEY_End;
+    for (GtkWidget *w = reverse ? gtk_widget_get_last_child(body) : gtk_widget_get_first_child(body);
+         w; w = reverse ? gtk_widget_get_prev_sibling(w) : gtk_widget_get_next_sibling(w)) {
+        if (!GTK_IS_BUTTON(w) || !gtk_widget_is_sensitive(w) || !gtk_widget_get_visible(w))
+            continue;
+        if (!first)
+            first = w;
+        if (next)
+            return gtk_widget_grab_focus(w);
+        next = w == focus;
+    }
+    return first && gtk_widget_grab_focus(first);
+}
+
 static void row_menu(GtkWidget *line, struct page *p, double x, double y)
 {
     if (!gtk_widget_get_mapped(line) || p->desk->closing)
@@ -516,17 +578,16 @@ static void row_menu(GtkWidget *line, struct page *p, double x, double y)
         GtkWidget *title = caption(body, "strong", "%s", path);
         gtk_label_set_max_width_chars(GTK_LABEL(title), 36);
         gtk_widget_set_tooltip_text(title, path);
-        append_items(body, p, cc_listing_folder(p) ? "enter details" : "preview details hex open");
+        append_items(body, p, cc_listing_folder(p) ? "enter details copy-path"
+                                                     : "preview details hex open copy-path");
         put(body, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
         append_items(body, p, "toggle-mark selection add tree");
         if (cc_whole_marks(p) || g_hash_table_size(p->marks))
-            append_items(body, p, "review unreview");
-        if (cc_whole_marks(p) || g_hash_table_size(p->marks))
-            append_items(body, p, "clear-marks");
+            append_items(body, p, "review unreview clear-marks");
         else
             append_items(body, p, "mark-all");
         put(body, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), NULL);
-        append_items(body, p, "usage stats reject restore");
+        append_items(body, p, "usage stats decisions toggle-review reject restore");
         if (p->type == files)
             append_items(body, p, "history");
     } else {
@@ -555,6 +616,10 @@ static void row_menu(GtkWidget *line, struct page *p, double x, double y)
     gtk_popover_set_pointing_to(GTK_POPOVER(popup), &anchor);
     gtk_popover_set_has_arrow(GTK_POPOVER(popup), FALSE);
     cc_menu_content(popup, body);
+    GtkEventController *keys = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(row_menu_key), NULL);
+    gtk_widget_add_controller(popup, keys);
     g_signal_connect(popup, "closed", G_CALLBACK(release_popup), NULL);
     gtk_popover_popup(GTK_POPOVER(popup));
 }
@@ -617,9 +682,9 @@ static void run_action(GtkListBox *box, GtkListBoxRow *line, gpointer data)
         return;
     }
     if (id) {
-        if (lookup(d, id)) {
-            show(d, files, id, main_group);
-        }
+        char **source = lookup(d, id);
+        if (source)
+            show(d, !g_strcmp0(source[field_count], "missing") ? scan : files, id, main_group);
         return;
     }
     if (!op) {
@@ -724,11 +789,14 @@ static void filter(GtkEditable *entry, gpointer data)
         }
         for (guint i = 0; !typed && i < p->desk->sources->len; i++) {
             char **src = g_ptr_array_index(p->desk->sources, i);
-            g_autofree char *line =
-                g_strdup_printf("Files    /    %s    /    %.8s", src[label], src[uuid]);
+            gboolean missing = !g_strcmp0(src[field_count], "missing");
+            g_autofree char *line = g_strdup_printf("%s    /    %s    /    %.8s",
+                                                    missing ? "Locate catalog" : "Files",
+                                                    src[label], src[uuid]);
             g_autofree char *lower = g_utf8_casefold(line, -1);
             if (strstr(lower, query)) {
-                append_command(p, NULL, NULL, src[uuid], line, "Open the saved catalog");
+                append_command(p, NULL, NULL, src[uuid], line,
+                               missing ? "Locate the missing source catalog" : "Open the saved catalog");
             }
         }
         for (guint i = 0; i < G_N_ELEMENTS(actions); ++i) {

@@ -37,6 +37,48 @@ static void check_scrollbar_values(const struct desk *d, guint file_width, guint
     g_assert_cmpint(d->ui_scroll_always, ==, ui_always);
 }
 
+/* A selector such as .top also matches the toolkit's top edge.
+ * Snapshot real pixels, since checking for an undershoot rule alone
+ * would miss another selector painting a rectangle over the first row. */
+static void solid_list(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data)
+{
+    (void)area;
+    (void)w;
+    (void)h;
+    (void)data;
+    cairo_set_source_rgb(cr, 0.1, 0.8, 0.4);
+    cairo_paint(cr);
+}
+
+static void check_edge_pixels(GtkWidget *frame)
+{
+    GtkAdjustment *y = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(frame));
+    g_autoptr(GdkPaintable) view = gtk_widget_paintable_new(frame);
+    double positions[] = {200., -50., gtk_adjustment_get_upper(y) + 10., 0.};
+    for (guint i = 0; i < G_N_ELEMENTS(positions); ++i) {
+        gtk_adjustment_set_value(y, positions[i]);
+        first_paint(frame);
+        int height = (int)gtk_adjustment_get_page_size(y);
+        int width = gtk_widget_get_width(frame);
+        g_assert_cmpint(height, >, 80);
+        GtkSnapshot *snapshot = gtk_snapshot_new();
+        gdk_paintable_snapshot(view, GDK_SNAPSHOT(snapshot), width, gtk_widget_get_height(frame));
+        g_autoptr(GskRenderNode) node = gtk_snapshot_free_to_node(snapshot);
+        g_assert_nonnull(node);
+        cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, height);
+        cairo_t *cr = cairo_create(surface);
+        cairo_translate(cr, -width / 2, 0);
+        gsk_render_node_draw(node, cr);
+        cairo_destroy(cr);
+        cairo_surface_flush(surface);
+        const guint32 *pixels = (const guint32 *)cairo_image_surface_get_data(surface);
+        g_assert_cmpuint((pixels[height / 2] >> 8) & 255, >, 190);
+        for (int j = 1; j < height - 1; ++j)
+            g_assert_cmphex(pixels[j], ==, pixels[height / 2]);
+        cairo_surface_destroy(surface);
+    }
+}
+
 static void check_scrollbar_appearance(struct desk *d)
 {
     check_scrollbar_values(d, 16, 12, FALSE, FALSE);
@@ -45,6 +87,7 @@ static void check_scrollbar_appearance(struct desk *d)
     GtkWidget *list = stretch(put(probe, cc_file_scroll(cc_scrolled_window_new()), NULL));
     GtkWidget *panel = stretch(put(probe, cc_scrolled_window_new(), NULL));
     GtkWidget *a = gtk_drawing_area_new(), *b = gtk_drawing_area_new();
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(a), solid_list, NULL, NULL);
     gtk_widget_set_size_request(a, 4096, 4096);
     gtk_widget_set_size_request(b, 4096, 4096);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(list), a);
@@ -55,6 +98,7 @@ static void check_scrollbar_appearance(struct desk *d)
     check_scroll_frame(list, 16, FALSE, TRUE);
     check_scroll_frame(panel, 12, FALSE, TRUE);
 
+    check_edge_pixels(list);
     cc_open_appearance(d, "file-scroll-width");
     GObject *form = G_OBJECT(current(d, d->active)->box);
     GtkSpinButton *file_width = g_object_get_data(form, "file-scroll-width");

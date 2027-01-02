@@ -8,6 +8,19 @@ static void scroll_edge(struct page *p, gboolean end, const char *leaf)
         pump(leaf);
         g_assert_true(gtk_widget_get_first_child(p->content) == original);
     } while (p->directory_request || !find_widget(p->content, leaf, TRUE));
+    if (p->type != files && p->type != search && p->type != output)
+        return;
+    GtkWidget *strip = g_object_get_data(G_OBJECT(p->scroller), "column-strip");
+    g_assert_nonnull(strip);
+    first_paint(p->scroller);
+    g_assert_true(gtk_widget_get_mapped(strip));
+    g_assert_true(gtk_widget_get_next_sibling(strip) == p->scroller);
+    g_assert_cmpint(gtk_widget_get_height(strip), >, 0);
+    GtkAdjustment *x = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(p->scroller));
+    GtkAdjustment *h = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(strip));
+    gtk_adjustment_set_value(x, end ? gtk_adjustment_get_upper(x) : 0);
+    first_paint(p->scroller);
+    g_assert_cmpfloat_with_epsilon(gtk_adjustment_get_value(h), gtk_adjustment_get_value(x), 1.);
     g_assert_null(find_widget(p->content, "Previous", TRUE));
     g_assert_null(find_widget(p->content, "Next", TRUE));
 }
@@ -110,7 +123,7 @@ static void check_large_folder(struct desk *d, guint rows, guint percent)
         pump("large folder extent");
     GtkWidget *first = gtk_widget_get_first_child(stable);
     gtk_check_button_set_active(g_object_get_data(G_OBJECT(first), "mark-check"), TRUE);
-    guint boundary = rows / (2 * CC_VISIBLE_ROWS) * CC_VISIBLE_ROWS;
+    guint boundary = rows / (2 * CC_FILE_BATCH) * CC_FILE_BATCH;
     const double points[] = {1., .5, .008, (double)boundary / (rows - 1), .008, 1., 0.};
     for (guint i = 0; i < G_N_ELEMENTS(points); ++i) {
         guint index = (guint)round(points[i] * (rows - 1));
@@ -134,7 +147,7 @@ static void check_large_folder(struct desk *d, guint rows, guint percent)
         for (GtkWidget *row_widget = gtk_widget_get_first_child(stable); row_widget;
              row_widget = gtk_widget_get_next_sibling(row_widget))
             ++count;
-        g_assert_cmpuint(count, <=, 3 * CC_VISIBLE_ROWS);
+        g_assert_cmpuint(count, <=, 3 * CC_FILE_BATCH);
         GtkWidget *target = find_widget(stable, path, TRUE);
         g_assert_nonnull(target);
         graphene_rect_t area;

@@ -1,3 +1,4 @@
+#include "row_window.h"
 #include "chart_style.h"
 #include "compare_chart.h"
 #include "statistics.h"
@@ -683,7 +684,7 @@ static void request_comparison(struct page *p, GPtrArray *args, response_fn done
     submit(p->desk, p, done, (const char **)args->pdata);
 }
 
-static void more_sets(GtkWidget *button, gpointer data);
+static void set_range(struct page *p, GtkWidget *list, guint64 first);
 
 void cc_append_combinations(struct page *p, char **lines)
 {
@@ -693,22 +694,21 @@ void cc_append_combinations(struct page *p, char **lines)
         if (!plot)
             continue;
         guint64 total = 0;
-        guint added = 0;
+        GtkWidget *batch = column(NULL, 8);
         for (char **item = lines; item && *item; ++item) {
             g_auto(GStrv) entry = fields(*item, 2);
             if (!entry)
                 continue;
             if (!strcmp(entry[0], "combinations")) {
                 total = g_ascii_strtoull(entry[1], NULL, 10);
-                if (!p->offset)
+                if (!p->offset && !cc_rows_fetched(p))
                     caption(box, "sub", "%s combinations", entry[1]);
             } else if (!strcmp(entry[0], "combination") && entry[2] && entry[3]) {
-                combination_row(box, plot, entry);
-                ++added;
+                combination_row(batch, plot, entry);
             }
         }
-        if (added && p->offset + added < total)
-            cc_scroll_more(box, G_CALLBACK(more_sets), p);
+        g_object_set_data(G_OBJECT(batch), "combination-owner", plot);
+        cc_rows_present(p, box, batch, total, set_range);
         return;
     }
 }
@@ -721,13 +721,12 @@ static void sets_ready(struct desk *d, struct page *p, char **lines, const char 
         cc_append_combinations(p, lines);
 }
 
-static void more_sets(GtkWidget *button, gpointer data)
+static void set_range(struct page *p, GtkWidget *list, guint64 first)
 {
-    struct page *p = data;
-    GtkWidget *box = gtk_widget_get_parent(button);
-    struct plot *plot = g_object_get_data(G_OBJECT(box), "combination-plot");
-    p->offset += combination_page;
+    struct plot *plot = g_object_get_data(G_OBJECT(list), "combination-owner");
+    p->offset = first;
     if (plot->actions) {
+        g_object_set_data(G_OBJECT(p->box), "row-response", list);
         plot->actions->refresh(plot->actions->owner);
         return;
     }
@@ -906,7 +905,7 @@ static void pair_details(GtkWidget *pairs, struct plot *plot, guint a, guint b, 
 
 struct matrix_view {
     struct plot *plot;
-    GtkWidget *pairs, *frame, *axes[2];
+    GtkWidget *pairs, *frame, *titles, *axes[2];
     guint unit[2];
     gboolean partial, restoring;
     guint tick;
@@ -974,6 +973,28 @@ static gboolean update_matrix(GtkWidget *fixed, GdkFrameClock *clock, gpointer u
     }
     m->restoring = FALSE;
     m->tick = 0;
+    /* Mirror just the visible source names in the fixed header. */
+    for (GtkWidget *w = gtk_widget_get_first_child(m->titles), *next; w; w = next) {
+        next = gtk_widget_get_next_sibling(w);
+        guint b = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(w), "source-index"));
+        if (b < first[1] || b >= end[1])
+            gtk_fixed_remove(GTK_FIXED(m->titles), w);
+    }
+    for (guint b = first[1]; b < end[1]; ++b) {
+        GtkWidget *w = gtk_widget_get_first_child(m->titles);
+        while (w && GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(w), "source-index")) != b)
+            w = gtk_widget_get_next_sibling(w);
+        if (w)
+            continue;
+        char **s = lookup(plot->desk, plot->ids->pdata[b]);
+        GtkWidget *name = caption(NULL, "strong", "%s    %s", (char *)plot->labels->pdata[b],
+                                  s ? s[label] : "");
+        gtk_label_set_max_width_chars(GTK_LABEL(name), 1);
+        gtk_widget_set_size_request(name, m->unit[1] - 4, -1);
+        gtk_widget_set_tooltip_text(name, s ? s[label] : "");
+        g_object_set_data(G_OBJECT(name), "source-index", GUINT_TO_POINTER(b));
+        gtk_fixed_put(GTK_FIXED(m->titles), name, b * m->unit[1], 0);
+    }
     guint width = end[1] - first[1];
     g_autofree gboolean *present = g_new0(gboolean, width * (end[0] - first[0]));
     for (GtkWidget *w = gtk_widget_get_first_child(fixed), *next; w; w = next) {
@@ -1024,6 +1045,9 @@ static void matrix_scroll(GtkWidget *matrix, struct plot *plot, GtkWidget *pairs
     m->unit[1] = ceil(170 * scale);
     guint n = plot->ids->len;
     gtk_widget_set_size_request(fixed, n * m->unit[1], n * m->unit[0]);
+    m->titles = gtk_fixed_new();
+    gtk_widget_set_size_request(m->titles, n * m->unit[1], ceil(26 * scale));
+    cc_column_strip(frame, m->titles, 0);
     gtk_widget_set_size_request(frame, 280, 330);
     GtkAdjustment *axes[] = {gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(frame)),
                              gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(frame))};
@@ -1153,12 +1177,7 @@ void cc_compare_rows(struct desk *d, struct page *p, char **lines)
         }
     }
     matrix_controls(p, matrix, plot, top, left);
-    if (!wide) {
-        GtkWidget *frame = put(matrix, cc_scrolled_window_new(), NULL);
-        gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(frame), GTK_POLICY_AUTOMATIC,
-                                       GTK_POLICY_NEVER);
-        gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(frame), grid);
-    }
+    GtkWidget *matrix_frame = wide ? NULL : scroll(matrix, grid);
     GtkWidget *counts = row(box, 10);
     GtkWidget *buckets = card(counts, "Copies by source count");
     GtkWidget *paths = card(counts, "Copies by path count");
@@ -1271,6 +1290,8 @@ void cc_compare_rows(struct desk *d, struct page *p, char **lines)
     }
     if (wide)
         matrix_scroll(matrix, plot, column(pairs, 6), partial);
+    else if (available)
+        cc_grid_strip(matrix_frame, grid, available + 1);
     if (!partial) {
         g_object_set_data(G_OBJECT(sets), "combination-plot", plot);
         cc_append_combinations(p, lines);
@@ -1850,7 +1871,8 @@ static void inventory(struct desk *d, GtkWidget *parent, const struct cc_overvie
         options, "sub", "%s",
         partial ? "Available verified content. Exclusive totals are unknown."
                 : "Distinct, shared and only here use verified content across the project."));
-    GtkWidget *grid = put(box, gtk_grid_new(), NULL);
+    GtkWidget *grid = gtk_grid_new();
+    GtkWidget *inventory_frame = scroll(box, grid);
     g_signal_connect(units, "toggled", G_CALLBACK(inventory_units), grid);
     g_autoptr(GPtrArray) ids = g_ptr_array_new_with_free_func(g_free);
     struct plot scope = {.desk = d, .ids = ids};
@@ -1914,6 +1936,7 @@ static void inventory(struct desk *d, GtkWidget *parent, const struct cc_overvie
             gtk_grid_attach(GTK_GRID(grid), cells[j], j, i + 1, 1, 1);
         }
     }
+    cc_grid_strip(inventory_frame, grid, G_N_ELEMENTS(head));
     caption(box, "sub",
             "Project totals count shared content once. Catalog size is the index file.");
     if (partial)

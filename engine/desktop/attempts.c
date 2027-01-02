@@ -1,3 +1,4 @@
+#include "row_window.h"
 #include "attempts.h"
 #include <glib/gstdio.h>
 #ifdef G_OS_UNIX
@@ -304,9 +305,15 @@ static gint newest(gconstpointer a, gconstpointer b)
     return strcmp(*(const char *const *)b, *(const char *const *)a);
 }
 
-static void earlier_attempts(GtkWidget *button, gpointer data)
+static void earlier_attempts(struct page *p, GtkWidget *list, guint64 first)
 {
-    cc_attempt_list(data, gtk_widget_get_parent(button));
+    GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "attempt-list");
+    if (!box || list != g_object_get_data(G_OBJECT(box), "attempt-rows")) {
+        cc_rows_problem(list, "Open Activity again to load project history.");
+        return;
+    }
+    g_object_set_data(G_OBJECT(box), "offset", GUINT_TO_POINTER((guint)first));
+    cc_attempt_list(p, box);
 }
 
 const char *cc_attempt_file(const struct cc_attempt *attempt)
@@ -397,7 +404,8 @@ static void display_notices(GObject *source, GAsyncResult *result, gpointer data
     GtkWidget *box = GTK_WIDGET(container);
     guint count = MIN(history->total - offset, CC_ATTEMPT_PAGE_SIZE);
     GtkWidget *title = g_object_get_data(container, "title");
-    if (!offset) {
+    GtkWidget *list = g_object_get_data(container, "attempt-rows");
+    if (!list) {
         title = caption(box, "small", "%s", "");
         g_object_set_data(container, "title", title);
         g_object_set_data_full(container, "notices", g_ptr_array_ref(history->items),
@@ -406,25 +414,31 @@ static void display_notices(GObject *source, GAsyncResult *result, gpointer data
                "Local notices can include earlier failures since resolved. "
                "The current project and live verification determine what remains.");
     }
-    g_autofree char *text = g_strdup_printf("PAST ATTEMPTS    /    1–%u of %u", offset + count,
-                                            history->total);
-    gtk_label_set_text(GTK_LABEL(title), text);
-    gtk_widget_set_tooltip_text(title, text);
+    GtkWidget *batch = column(NULL, 4);
     g_autoptr(GHashTable) active = cc_active_attempts(p->desk);
     for (guint i = 0; i < count; ++i) {
-        if (g_hash_table_contains(active, history->files[i])) {
-            continue;
-        }
-        if (history->records[i]) {
-            historical(p, box, history->files[i], history->records[i]);
-        } else {
-            notice(box, "gold", "An earlier job notice could not be read.");
-        }
+        GtkWidget *item = column(batch, 4);
+        if (g_hash_table_contains(active, history->files[i]))
+            notice(item, "sub", "Current job. See active operations.");
+        else if (history->records[i])
+            historical(p, item, history->files[i], history->records[i]);
+        if (!gtk_widget_get_first_child(item))
+            notice(item, "gold", "An earlier job notice could not be read.");
     }
-    if (offset + count < history->total) {
-        g_object_set_data(container, "offset", GUINT_TO_POINTER(offset + count));
-        cc_scroll_more(box, G_CALLBACK(earlier_attempts), p);
+    if (list) {
+        cc_rows_update(list, batch, offset, count);
+    } else {
+        list = batch;
+        g_object_set_data(container, "attempt-rows", list);
+        cc_rows_aux(p, box, list, history->total, 0, count, earlier_attempts);
     }
+    guint64 first, end;
+    cc_rows_span(list, &first, &end);
+    g_autofree char *text = g_strdup_printf("PAST ATTEMPTS    /    %" G_GUINT64_FORMAT
+                                            "–%" G_GUINT64_FORMAT " of %u",
+                                            first + 1, end, history->total);
+    gtk_label_set_text(GTK_LABEL(title), text);
+    gtk_widget_set_tooltip_text(title, text);
 }
 
 void cc_attempt_list(struct page *p, GtkWidget *box)

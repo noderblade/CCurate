@@ -36,7 +36,7 @@ int cc_read_exceptions(struct cc_project *p, struct cc_exceptions *list, int n, 
     if (prefix <= 0)
         return prefix;
     list->count = list->remaining = (size_t)prefix - 2;
-    list->rows = calloc(list->count, sizeof(*list->rows));
+    list->rows = cc_scratch_table(&list->storage, list->count, sizeof(*list->rows));
     if (!list->rows)
         return cc_fail(err, "Cannot allocate selection exceptions");
     for (int i = 2; i < prefix; ++i) {
@@ -75,7 +75,8 @@ bool cc_exception_hit(struct cc_exceptions *list, size_t id, uint64_t row)
 
 int cc_complete_exceptions(struct cc_exceptions *list, int rc, struct cc_error *err)
 {
-    free(list->rows);
+    cc_scratch_clear(&list->storage);
+    list->rows = NULL;
     if (!rc && list->remaining)
         return cc_fail(err, "An excluded path is repeated or outside the current selection");
     return rc;

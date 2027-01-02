@@ -270,13 +270,41 @@ void cc_decision_clear(struct cc_decision *d)
     *d = (struct cc_decision){0};
 }
 
+/* An approval can move between a placement and an inverse. Never grow
+ * a live block in place: remapping would invalidate those pointers.
+ * A very large alias group gets one contiguous span of its own. */
+struct cc_fact *cc_fact_rows(struct cc_project *p, uint32_t count)
+{
+    enum { initial_rows = 64, max_rows = 1u << 19 };
+    if (!count || p->image)
+        return NULL;
+    struct cc_fact_block *head = p->fact_blocks;
+    size_t capacity = head ? head->rows.bytes / sizeof(struct cc_fact) : 0;
+    if (!head || count > capacity - head->used) {
+        size_t rows = initial_rows;
+        if (head)
+            rows = capacity < max_rows / 4 ? 4 * capacity : max_rows;
+        if (count > rows)
+            rows = count;
+        struct cc_fact_block *block = calloc(1, sizeof(*block));
+        if (!block || !cc_scratch_table(&block->rows, rows, sizeof(struct cc_fact))) {
+            free(block);
+            return NULL;
+        }
+        block->next = head;
+        p->fact_blocks = head = block;
+    }
+    struct cc_fact *facts = (struct cc_fact *)head->rows.data + head->used;
+    head->used += count;
+    return facts;
+}
+
 void cc_drop_facts(struct cc_selection *a)
 {
     for (uint32_t i = 0; i < a->n_facts; i++) {
         free(a->facts[i].alias);
         free(a->facts[i].metadata);
     }
-    free(a->facts);
     a->facts = NULL;
     a->n_facts = 0;
 }
@@ -340,5 +368,11 @@ void cc_project_release(struct cc_project *p)
     cc_scratch_clear(&p->placements);
     cc_scratch_clear(&p->destination_order);
     cc_scratch_clear(&p->key_table);
+    while (p->fact_blocks) {
+        struct cc_fact_block *block = p->fact_blocks;
+        p->fact_blocks = block->next;
+        cc_scratch_clear(&block->rows);
+        free(block);
+    }
     *p = (struct cc_project){0};
 }

@@ -433,7 +433,11 @@ int cc_find(struct cc_catalog *c, const struct cc_key *key, struct cc_group *out
     uint64_t pages = c->disk.section[CC_FENCE].count;
     uint64_t lo = 0, hi = pages;
     memset(out, 0, sizeof(*out));
-    if (!c->fences && ++c->digest_probes >= 64 && cc_load_fences(c, err))
+    /* Avoid rechecking the upper fence pages for each visible file.
+     * Keep single lookups lazy. Delay tables larger than 4 MiB until
+     * the caller has actually issued a sustained series of queries. */
+    unsigned promote = pages <= (4u * 1024 * 1024) / 8 ? 8 : 64;
+    if (!c->fences && ++c->digest_probes >= promote && cc_load_fences(c, err))
         return -1;
     while (lo < hi) {
         uint64_t mid = (lo + hi) / 2;

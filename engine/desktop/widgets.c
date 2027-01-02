@@ -230,6 +230,15 @@ static void scrollbar_preferences(const struct desk *d)
     }
 }
 
+GtkWidget *cc_panel_scroll(GtkWidget *frame)
+{
+    gtk_widget_remove_css_class(frame, "file-scroll");
+    if (gtk_widget_get_mapped(frame)) {
+        scroll_policy(frame, NULL);
+    }
+    return frame;
+}
+
 GtkWidget *cc_file_scroll(GtkWidget *frame)
 {
     gtk_widget_add_css_class(frame, "file-scroll");
@@ -644,7 +653,7 @@ void theme(struct desk *d)
         ".cc .mint {color:@mint;} .cc .gold, .cc button.gold {color:@gold;}"
         ".cc .accent {color:@rose;} .cc .pad {padding:14px;}"
         ".cc .card {background:@surf;border:1px solid @frame;padding:16px;}"
-        ".cc .top {background:@tab;padding:5px 8px;border-bottom:1px solid @frame;}"
+        ".cc .cc-toolbar {background:@tab;padding:5px 8px;border-bottom:1px solid @frame;}"
         ".cc .side {background:@panel;padding:10px;border-right:1px solid @frame;}"
         ".cc .band {background:@surf;padding:6px 10px;border-bottom:1px solid @frame;}"
         ".cc spinbutton, .cc entry, .cc button.border, .cc dropdown > button,"
@@ -665,8 +674,10 @@ void theme(struct desk *d)
         ".cc .status {background:@panel;border-top:1px solid @frame;}"
         /* GTK paints these nodes on smooth input even with kinetic gestures
          * off. Also cover native scroll frames inside composite controls. */
-        "scrolledwindow > overshoot,scrolledwindow > undershoot {"
-        "background:none;box-shadow:none;border:0;outline:none;}"
+        /* .top is also a GTK edge class. Never style it as a toolbar. */
+        "scrolledwindow > overshoot,scrolledwindow > undershoot,"
+        "window.cc scrolledwindow > overshoot.top,window.cc scrolledwindow > undershoot.top {"
+        "background:none;box-shadow:none;border:0;outline:none;padding:0;}"
         ".cc scrollbar,.cc scrollbar trough {background:@tab;border:0;}"
         ".cc scrollbar slider {background:@sub;border:0;border-radius:0;}"
         ".cc scrollbar slider:hover,.cc scrollbar slider:active {background:@blue;}"
@@ -685,7 +696,7 @@ void theme(struct desk *d)
     const char *settings =
         "window.cc.solid-csd {border:1px solid @frame;box-shadow:none;}"
         "window.cc .work-header {padding:0;background:@tab;border-bottom:1px solid @frame;}"
-        "window.cc .work-header .top {border-bottom:0;}"
+        "window.cc .work-header .cc-toolbar {border-bottom:0;}"
         "window.cc .work-header .window-name {font-size:13px;font-weight:600;"
         "color:@sub;padding:4px 10px;}"
         "window.cc .work-header .window-name:hover {color:@fg;}"
@@ -706,13 +717,13 @@ void theme(struct desk *d)
         "min-height:28px;padding:1px 6px;border-bottom:1px solid @line;}"
         "window.cc headerbar .title, window.cc .titlebar .title {font-size:13px;font-weight:600;}"
         "window.cc windowcontrols button {padding:2px 5px;min-width:20px;min-height:20px;}"
-        ".cc .top button {padding:4px 7px;}"
-        ".cc .top .app-name {font-weight:bold;color:@fg;}"
+        ".cc .cc-toolbar button {padding:4px 7px;}"
+        ".cc .cc-toolbar .app-name {font-weight:bold;color:@fg;}"
         ".cc .app-name .action-icon {color:@rose;}"
         ".cc .action-icon,.cc .command-icon {color:@blue;}"
         ".cc button:disabled .action-icon,.cc button:disabled .command-icon {color:@sub;}"
         ".cc button.primary .action-icon {color:white;}"
-        ".cc .top separator {margin:4px 5px;background:@frame;}"
+        ".cc .cc-toolbar separator {margin:4px 5px;background:@frame;}"
         ".cc .side separator {margin:6px 0;background:@frame;}"
         ".cc .side button {padding:4px 6px;}"
         ".cc .rail {background:@tab;padding:7px 4px;}"
@@ -721,7 +732,7 @@ void theme(struct desk *d)
         ".cc button.navigate,.cc .band button:not(.primary),.cc .welcome button.navigate "
         "{background:@panel;border:1px solid @frame;color:@fg;}"
         ".cc .band button:not(.primary):disabled {color:@sub;background:@tab;}"
-        ".cc button.navigate:hover,.cc .top button:hover,.cc .band button:not(.primary):not(:disabled):hover,"
+        ".cc button.navigate:hover,.cc .cc-toolbar button:hover,.cc .band button:not(.primary):not(:disabled):hover,"
         ".cc .rail button:hover,.cc .side button:hover,.cc button.border:hover "
         "{background:@hover;color:@fg;border-color:@blue;}"
         ".cc notebook tab:checked {background:@surf;}"
@@ -731,7 +742,7 @@ void theme(struct desk *d)
         ".cc notebook tab button.tab-action:hover {background:@panel;color:@fg;border-color:@edge;}"
         ".cc notebook tab button.tab-action:disabled {color:@sub;opacity:0.65;}"
         ".cc .shortcut {background:@tab;color:@sub;border:1px solid @frame;padding:2px 6px;}"
-        ".cc .column-head {background:@panel;border:1px solid @frame;}"
+        ".cc .column-strip {background:@panel;border-bottom:1px solid @frame;} "
         ".cc separator.column-grip {background:linear-gradient(to right,transparent 35%,"
         "@edge 35%,@edge 65%,transparent 65%);}"
         ".cc separator.column-grip:hover,.cc separator.column-grip:active {background:@blue;}"

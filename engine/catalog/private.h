@@ -52,6 +52,7 @@ struct cc_catalog {
     uint8_t *fences, *names;
     unsigned name_probes, digest_probes;
     uint8_t *frame;
+    struct ZSTD_DCtx_s *decoder;
     uint32_t frame_index, frame_size;
     char *parent;
     uint32_t parent_id;

@@ -1,3 +1,4 @@
+#include "row_window.h"
 #include "coverage.h"
 #include "folder_picker.h"
 #include "ccurate/coverage.h"
@@ -54,28 +55,25 @@ static void cancel(GtkWidget *button, gpointer data)
 
 static void calculate(GtkWidget *button, gpointer data);
 
-static void set_request(GtkWidget *button, enum cc_coverage_bucket category, guint64 offset)
+static void set_request(GtkWidget *button, enum cc_coverage_bucket category)
 {
     g_object_set_data(G_OBJECT(button), "category", GINT_TO_POINTER(category + 1));
-    g_object_set_data_full(G_OBJECT(button), "offset",
-                           g_strdup_printf("%" G_GUINT64_FORMAT, offset), g_free);
 }
+
+static void coverage_range(struct page *p, GtkWidget *list, guint64 first);
 
 static void page_items(struct page *p, const struct cc_coverage_page *page)
 {
     struct controls *c = controls(p);
     guint64 count = page->totals[page->filter].count;
-    if (!page->offset)
+    if (!cc_rows_fetched(p))
         c->heading = caption(c->results, "strong", "%s", "");
-    g_autofree char *title = g_strdup_printf(
-        "%s   ·   %u–%" G_GUINT64_FORMAT " of %" G_GUINT64_FORMAT, titles[page->filter],
-        !!page->length, (guint64)(page->offset + page->length), count);
-    gtk_label_set_text(GTK_LABEL(c->heading), title);
-    gtk_widget_set_tooltip_text(c->heading, title);
+    GtkWidget *batch = column(NULL, 8);
+    g_object_set_data(G_OBJECT(batch), "category", GINT_TO_POINTER(page->filter + 1));
     for (size_t i = 0; i < page->length; ++i) {
         const struct cc_coverage_item *item = &page->rows[i];
         char **s = lookup(p->desk, item->uuid);
-        GtkWidget *line = row(c->results, 8);
+        GtkWidget *line = row(batch, 8);
         caption(line, "sub", "%s", s ? s[label] : item->uuid);
         g_autofree char *display = cc_display_path(item->path);
         if (page->filter == CC_COV_EXCLUDED || !*item->path) {
@@ -88,10 +86,16 @@ static void page_items(struct page *p, const struct cc_coverage_page *page)
             caption(line, "mono", "%s", size);
         }
     }
-    if (page->length && page->offset + page->length < count) {
-        cc_scroll_more(c->results, G_CALLBACK(calculate), p);
-        set_request(gtk_widget_get_last_child(c->results), page->filter, page->offset + page->length);
-    }
+    cc_file_scroll(p->scroller);
+    GtkWidget *list = cc_rows_fetched(p);
+    cc_rows_present(p, c->results, batch, count, coverage_range);
+    guint64 first, end;
+    cc_rows_span(list ? list : batch, &first, &end);
+    g_autofree char *title = g_strdup_printf(
+        "%s   ·   %" G_GUINT64_FORMAT "–%" G_GUINT64_FORMAT " of %" G_GUINT64_FORMAT,
+        titles[page->filter], first + !!end, end, count);
+    gtk_label_set_text(GTK_LABEL(c->heading), title);
+    gtk_widget_set_tooltip_text(c->heading, title);
 }
 
 static void results(struct desk *d, struct page *p, char **lines, const char *error)
@@ -108,7 +112,7 @@ static void results(struct desk *d, struct page *p, char **lines, const char *er
         caption(box, "gold", "%s", error ? error : "Coverage unavailable");
         return;
     }
-    if (page->offset) {
+    if (cc_rows_fetched(p)) {
         page_items(p, page);
         return;
     }
@@ -141,7 +145,7 @@ static void results(struct desk *d, struct page *p, char **lines, const char *er
         const struct cc_coverage_total *t = &page->totals[b];
         GtkWidget *line = row(box, 10);
         if (t->count)
-            set_request(action(line, titles[b], "link", G_CALLBACK(calculate), p), b, 0);
+            set_request(action(line, titles[b], "link", G_CALLBACK(calculate), p), b);
         else
             caption(line, "sub", "%s", titles[b]);
         stretch(gtk_widget_get_first_child(line));
@@ -157,15 +161,13 @@ static void results(struct desk *d, struct page *p, char **lines, const char *er
         page_items(p, page);
 }
 
-static void calculate(GtkWidget *button, gpointer data)
+static void calculate_query(struct page *p, int category, GtkWidget *list, guint64 first)
 {
-    struct page *p = data;
     struct controls *c = controls(p);
     guint source = gtk_drop_down_get_selected(GTK_DROP_DOWN(c->scope));
     const char *folder = gtk_editable_get_text(GTK_EDITABLE(c->folder));
     gboolean live = gtk_check_button_get_active(GTK_CHECK_BUTTON(c->check));
     const char *target = gtk_editable_get_text(GTK_EDITABLE(c->target));
-    int category = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "category"));
     const char *args[13] = {p->desk->cli, "coverage", p->desk->project};
     int n = 3;
     if (source && source != GTK_INVALID_LIST_POSITION) {
@@ -186,7 +188,7 @@ static void calculate(GtkWidget *button, gpointer data)
         args[n++] = "--archive";
         args[n++] = target;
     }
-    g_autofree char *offset = g_strdup(g_object_get_data(G_OBJECT(button), "offset"));
+    g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, first);
     if (category) {
         args[n++] = "--list";
         args[n++] = cc_coverage_name(category - 1);
@@ -194,7 +196,7 @@ static void calculate(GtkWidget *button, gpointer data)
     } else {
         g_object_set_data(G_OBJECT(p->box), "coverage-evidence", NULL);
     }
-    if (!offset || !strcmp(offset, "0")) {
+    if (!list) {
         clear_box(c->results);
         GtkWidget *bar = row(c->results, 8);
         GtkWidget *progress = stretch(caption(bar, "sub", "Calculating coverage…"));
@@ -203,6 +205,18 @@ static void calculate(GtkWidget *button, gpointer data)
     }
     args[n] = NULL;
     submit(p->desk, p, results, args);
+}
+
+static void coverage_range(struct page *p, GtkWidget *list, guint64 first)
+{
+    int category = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(list), "category"));
+    calculate_query(p, category, list, first);
+}
+
+static void calculate(GtkWidget *button, gpointer data)
+{
+    int category = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "category"));
+    calculate_query(data, category, NULL, 0);
 }
 
 static void select_scope(GObject *selection, GParamSpec *property, gpointer data)

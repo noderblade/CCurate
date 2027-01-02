@@ -131,7 +131,7 @@ static void check_hidden_marks(struct desk *d)
     await_widget(p, "private-000", TRUE);
     select_all_matches(p);
     g_assert_cmpuint(g_hash_table_size(p->marks), ==, 101);
-    g_assert_cmpuint(cc_hidden_marks(p), ==, 1);
+    g_assert_cmpuint(cc_hidden_marks(p), ==, 101 - CC_FILE_BATCH);
     g_assert_true(cc_include_hidden(p));
     GtkEditable *entry = g_object_get_data(G_OBJECT(p->header), "query");
     gtk_editable_set_text(entry, "private-100");

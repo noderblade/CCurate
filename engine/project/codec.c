@@ -178,7 +178,8 @@ static int registry(struct stream *s, struct cc_project *p)
 
 /* Each approval reuses the planned key, kind and first path. Every
  * additional occurrence stores one small reference and its own alias. */
-static int approval(struct stream *s, struct cc_project *p, struct cc_selection *a, bool required)
+static int approval(struct stream *s, struct cc_project *p, struct cc_selection *a, bool required,
+                    struct cc_scratch *transient)
 {
     uint32_t count = a->n_facts;
     if (a->source == CC_NO_SOURCE) {
@@ -188,7 +189,8 @@ static int approval(struct stream *s, struct cc_project *p, struct cc_selection 
         (count > 1 && (a->kind != CC_FILE || !a->key.size)))
         return -1;
     if (!s->writing && count) {
-        a->facts = calloc(count, sizeof(*a->facts));
+        a->facts = transient ? cc_scratch_table(transient, count, sizeof(*a->facts))
+                             : cc_fact_rows(p, count);
         if (!a->facts)
             return -1;
         a->n_facts = count;
@@ -230,7 +232,8 @@ static int approval(struct stream *s, struct cc_project *p, struct cc_selection 
     return 0;
 }
 
-static int selection(struct stream *s, struct cc_selection *a, struct cc_project *p, bool required)
+static int selection(struct stream *s, struct cc_selection *a, struct cc_project *p, bool required,
+                     struct cc_scratch *transient)
 {
     uint64_t id = a->source, k = a->kind;
     if (number(s, &id, 4) || (id != CC_NO_SOURCE && id >= p->count) ||
@@ -249,7 +252,7 @@ static int selection(struct stream *s, struct cc_selection *a, struct cc_project
     }
     a->source = id;
     a->kind = k;
-    return approval(s, p, a, required);
+    return approval(s, p, a, required, transient);
 }
 
 /* Encode each stack from its next action outwards. This allows complete
@@ -312,6 +315,7 @@ static int edit(struct stream *s, struct cc_project *p, struct cc_delta *d, uint
          * same fields as a writer, keeping only one removed row alive. */
         for (size_t i = 0; i < n; i++) {
             struct cc_selection temp = {0};
+            struct cc_scratch transient = {0};
             struct cc_selection *a = s->view ? &temp : d->saved + i;
             int rc;
             if (origin) {
@@ -320,10 +324,11 @@ static int edit(struct stream *s, struct cc_project *p, struct cc_delta *d, uint
                      !cc_valid_path(a->path);
                 a->source = id;
             } else {
-                rc = selection(s, a, p, false);
+                rc = selection(s, a, p, false, s->view ? &transient : NULL);
             }
             if (s->view) {
                 cc_drop_facts(&temp);
+                cc_scratch_clear(&transient);
                 free(temp.path);
                 free(temp.dest);
             }
@@ -431,7 +436,7 @@ static int payload(struct stream *s, struct cc_project *p)
     if (decisions(s, p) || registry(s, p))
         return -1;
     for (size_t i = 0; i < n; i++)
-        if (selection(s, p->items + i, p, approved))
+        if (selection(s, p->items + i, p, approved, NULL))
             return -1;
     return history(s, p);
 }

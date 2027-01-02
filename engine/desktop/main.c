@@ -1156,6 +1156,10 @@ void render(struct page *p)
         g_object_set_data(G_OBJECT(p->content), "usage-canvas", NULL);
         g_object_set_data(G_OBJECT(p->content), "usage-index", NULL);
     }
+    cc_column_strip(p->scroller, NULL, 0);
+    if (p->type == jobs || p->type == curation || p->type == integrity ||
+        p->type == scan || p->type == analysis)
+        cc_panel_scroll(p->scroller);
     p->stop = p->job_label = p->activity_text = p->log_filter = NULL;
     clear_box(p->content);
     clear_box(p->header);
@@ -4447,7 +4451,7 @@ static void activate(GtkApplication *app, gpointer data)
 #endif
     GtkWidget *top = command_strip(d->body, 3);
     GtkWidget *strip = gtk_widget_get_last_child(d->body);
-    gtk_widget_add_css_class(top, "top");
+    gtk_widget_add_css_class(top, "cc-toolbar");
     GtkWidget *brand = action(top, "CCurate", "app-name", G_CALLBACK(home_clicked), d);
     cc_button_icon(brand, "drive-harddisk-symbolic");
     cc_control_name(brand, "CCurate    File and projects");

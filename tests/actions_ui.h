@@ -15,6 +15,18 @@ static struct page *choose_command(struct desk *d, gboolean typed, const char *q
     return picker;
 }
 
+static gboolean action_key(GtkWidget *widget, guint key, GdkModifierType state)
+{
+    g_autoptr(GListModel) controllers = gtk_widget_observe_controllers(widget);
+    gboolean handled = FALSE;
+    for (guint i = 0; !handled && i < g_list_model_get_n_items(controllers); ++i) {
+        g_autoptr(GObject) controller = g_list_model_get_item(controllers, i);
+        if (GTK_IS_EVENT_CONTROLLER_KEY(controller))
+            g_signal_emit_by_name(controller, "key-pressed", key, 0, state, &handled);
+    }
+    return handled;
+}
+
 /* Use the row's controller and activate real menu entries. Keep the
  * default application closed even when a file is already selected. */
 static void check_row_context(struct desk *d, const char *id)
@@ -29,17 +41,31 @@ static void check_row_context(struct desk *d, const char *id)
         g_assert_true(gtk_widget_grab_focus(button));
         while (!gtk_widget_get_mapped(line))
             pump("visible menu origin");
-        g_autoptr(GListModel) controllers = gtk_widget_observe_controllers(line);
-        gboolean handled = FALSE;
-        for (guint i = 0; !handled && i < g_list_model_get_n_items(controllers); ++i) {
-            g_autoptr(GObject) controller = g_list_model_get_item(controllers, i);
-            if (GTK_IS_EVENT_CONTROLLER_KEY(controller))
-                g_signal_emit_by_name(controller, "key-pressed",
-                                      repeat ? GDK_KEY_Menu : GDK_KEY_F10, 0,
-                                      repeat ? 0 : GDK_SHIFT_MASK, &handled);
-        }
-        g_assert_true(handled);
+        g_assert_true(action_key(line, repeat ? GDK_KEY_Menu : GDK_KEY_F10,
+                                 repeat ? 0 : GDK_SHIFT_MASK));
         GtkWidget *popup = gtk_widget_get_last_child(line);
+        g_assert_true(GTK_IS_POPOVER(popup));
+        g_assert_nonnull(find_widget(popup, "Copy displayed path", TRUE));
+        g_assert_nonnull(find_widget(popup, "Inspect decisions", TRUE));
+        g_assert_nonnull(find_widget(popup, "Toggle reviewed    Ctrl+P", TRUE));
+        g_assert_nonnull(find_widget(popup, "Reject in project    F8", TRUE));
+        g_assert_nonnull(find_widget(popup, "Restore eligibility    Shift+F8", TRUE));
+        GtkRoot *window = gtk_widget_get_root(line);
+        g_assert_true(action_key(popup, GDK_KEY_Home, 0));
+        GtkWidget *first = gtk_root_get_focus(window);
+        g_assert_true(GTK_IS_BUTTON(first));
+        g_assert_true(action_key(popup, GDK_KEY_End, 0));
+        GtkWidget *last = gtk_root_get_focus(window);
+        g_assert_true(last != first);
+        g_assert_true(action_key(popup, GDK_KEY_Down, 0));
+        g_assert_true(gtk_root_get_focus(window) == first);
+        g_assert_true(action_key(popup, GDK_KEY_Up, 0));
+        g_assert_true(gtk_root_get_focus(window) == last);
+        g_assert_true(action_key(popup, GDK_KEY_Escape, 0));
+        g_assert_true(gtk_root_get_focus(window) == button);
+        g_assert_cmpuint(g_hash_table_size(p->marks), ==, repeat);
+        g_assert_true(action_key(line, GDK_KEY_Menu, 0));
+        popup = gtk_widget_get_last_child(line);
         g_assert_true(GTK_IS_POPOVER(popup));
         GtkWidget *toggle = find_widget(popup, "Toggle mark", TRUE);
         g_assert_nonnull(toggle);

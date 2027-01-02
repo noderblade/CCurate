@@ -138,7 +138,7 @@ static int check_names(int fd, const char *path, const char *cursor, struct cc_e
 
 /* Return 1 when no parent exists. Never follow a symlink component. */
 static int walk_parent(int root, const char *rel, bool create, struct cc_parent *parent,
-                       gid_t *group, struct cc_error *names)
+                       gid_t *group, struct cc_error *names, bool keep_ancestor)
 {
     parent->fd = -1;
     if (!cc_valid_path(rel)) {
@@ -174,6 +174,11 @@ static int walk_parent(int root, const char *rel, bool create, struct cc_parent 
             close(fd);
             return -1;
         }
+        if (next < 0 && !create && saved == ENOENT && keep_ancestor) {
+            parent->fd = fd;
+            parent->leaf = NULL;
+            return 1;
+        }
         close(fd);
         if (next < 0) {
             errno = saved;
@@ -193,13 +198,19 @@ static int walk_parent(int root, const char *rel, bool create, struct cc_parent 
 
 int cc_walk_parent(int root, const char *rel, bool create, struct cc_parent *parent)
 {
-    return walk_parent(root, rel, create, parent, NULL, NULL);
+    return walk_parent(root, rel, create, parent, NULL, NULL, false);
 }
 
 int cc_restore_parent(int root, const char *rel, struct cc_parent *parent, gid_t *group,
                       struct cc_error *names)
 {
-    return walk_parent(root, rel, false, parent, group, names);
+    return walk_parent(root, rel, false, parent, group, names, false);
+}
+
+int cc_target_parent(int root, const char *rel, struct cc_parent *parent, gid_t *group,
+                     struct cc_error *names)
+{
+    return walk_parent(root, rel, false, parent, group, names, true);
 }
 
 int cc_open_read(int parent, const char *name)
@@ -333,6 +344,17 @@ bool cc_log_only(const struct cc_entry *e)
             return true;
         n -= 8 + name + size;
         p += 8 + name + size;
+    }
+    return false;
+}
+
+bool cc_applied_attributes(const struct cc_entry *e)
+{
+    size_t at = 0;
+    struct cc_field field;
+    while (cc_next_attribute(e, &at, &field)) {
+        if (!recorded_only(field.name, field.name_size))
+            return true;
     }
     return false;
 }

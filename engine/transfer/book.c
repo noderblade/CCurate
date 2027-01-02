@@ -455,6 +455,7 @@ int cc_publish_event(struct cc_book *book, struct cc_error *err)
     }
     stage.end = out.offset;
     ++stage.sequence;
+    memcpy(stage.previous_digest, book->digest, CHECK);
     memcpy(stage.digest, out.chain, CHECK);
     if (save_root(&stage, stage.sequence & 1) || cc_sync(stage.db) || cc_cancelled ||
         cc_book_check(book, err)) {
@@ -530,6 +531,7 @@ static int commit(struct cc_book *book, unsigned kind, size_t id, struct cc_erro
     }
     book->sequence++;
     book->end = b.offset;
+    memcpy(book->previous_digest, book->digest, CHECK);
     memcpy(book->digest, b.chain, CHECK);
     bool failed = save_root(book, book->sequence & 1) || cc_sync(book->db);
 #ifndef _WIN32

@@ -4,6 +4,8 @@
 
 **Implementation map.** The [wire format](../../../engine/catalog/FORMAT.md) describes what readers open today. The current [builder](../../../engine/catalog/build.c) groups up to 128 consecutive rows per independent frame. The digest index stores up to 56 records per 4 KiB page. A changed publication uses a verified sibling file. Incremental refresh can reuse identical compressed frame runs, retain an unchanged folder publication or clone an identical body for a new scan timestamp. [Refresh and resume](../Refresh.md) describes the guards. The narrower encodings, range vectors, mutable overlay and threshold policy below are design proposals. Compare estimates with the [measured implementation](../CatalogMeasurements.md).
 
+Changes to directory metadata and empty entries can preserve the entire digest index. After verifying the old catalog the builder checks that every verified nonempty file kept its row number and that no occurrence was removed, added or rehashed. It copies the digest, fence and posting page contents with fresh page checksums. The new hierarchy supplies the root count, frame descriptors and child references. If a single indexed file shifts, the writer switches to the normal merge. Both paths verify the complete result before publication.
+
 ## Invariants before encoding
 
 - Assign one application UUID per root and suggest that UUID as the catalog filename. In a source file it is implicit in every row. Project and archive registries store a UUID once, with short local indexes in records. A short index never leaves its owning registry. Duplicated UUIDs require reconciliation of publication tokens before use.

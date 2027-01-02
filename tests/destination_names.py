@@ -157,6 +157,52 @@ enum cc_target_policy __wrap_cc_restricted_names(int fd) {
         system.binary = original
 
 
+def target_capabilities():
+    """Negative evidence blocks before any stage, directory or ledger is created."""
+    path = Path('A/item')
+    path.write_text('payload')
+    os.setxattr(path, 'user.archive-test', b'preserve this')
+    uid = scan('p', 'A')
+    run('add', 'p', uid, 'item', 'missing/parent/item')
+    run('approve', 'p')
+    approved = Path('p').read_bytes()
+    normal = run('preflight', 'p', 'out')
+    assert 'Read-only inspection' in normal and 'Reported limit' in normal
+    assert 'Extended attributes    /    Read interface available' in normal
+    limits = wrapped_tool('no-links', 'fpathconf', b"""
+#include <unistd.h>
+long __real_fpathconf(int, int);
+long __wrap_fpathconf(int fd, int key) {
+    return key == _PC_LINK_MAX ? 1 : __real_fpathconf(fd, key);
+}
+""")
+    attrs = wrapped_tool('no-attributes', 'fgetxattr', b"""
+#include <errno.h>
+#include <string.h>
+#include <unistd.h>
+ssize_t __real_fgetxattr(int, const char *, void *, size_t);
+ssize_t __wrap_fgetxattr(int fd, const char *name, void *data, size_t size) {
+    if (!strcmp(name, "user.ccurate.preflight")) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    return __real_fgetxattr(fd, name, data, size);
+}
+""")
+    original = system.binary
+    try:
+        for tool, reason in [(limits, 'Hard links    /    Unsupported'),
+                             (attrs, 'lacks required extended attributes')]:
+            system.binary = tool
+            result = run('preflight', 'p', 'out', expected=1)
+            assert reason in result and 'review\t' not in result, result
+            first_copy('p', 'out', expected=1)
+            assert not list(Path('out').iterdir())
+            assert Path('p').read_bytes() == approved
+    finally:
+        system.binary = original
+
+
 def smaller_target():
     # The source and target can have different limits.
     tool = wrapped_tool('small', 'fpathconf', b"""
@@ -193,7 +239,7 @@ long __wrap_fpathconf(int fd, int key) {
 
 
 if __name__ == '__main__':
-    for test in (boundary, portable_names, nested_target, smaller_target):
+    for test in (boundary, portable_names, nested_target, target_capabilities, smaller_target):
         if test != boundary and not sys.platform.startswith('linux'):
             continue
         with tempfile.TemporaryDirectory() as work:

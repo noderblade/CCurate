@@ -11,8 +11,6 @@
 #include "ui.h"
 #include <math.h>
 
-#define visible_count CC_VISIBLE_ROWS
-
 static GtkWidget *icon_action(GtkWidget *box, const char *icon, const char *style, GCallback fn,
                               struct page *p)
 {
@@ -1770,7 +1768,7 @@ void cc_review_synced(struct desk *d)
     }
     /* A plan edit alone cannot remove a row from Unsecured only. */
     ++index;
-    p->offset = index - index % visible_count;
+    p->offset = index - index % CC_FILE_BATCH;
     g_object_set_data(G_OBJECT(p->header), "advance-target",
                       GUINT_TO_POINTER((guint)(index - p->offset) + 1));
 }
@@ -2212,7 +2210,7 @@ gboolean browser_key(struct page *p, guint key, GdkModifierType state)
     if (target >= p->offset && target - p->offset < G_MAXINT && file_row(p, target - p->offset)) {
         focus_result(p, target - p->offset);
     } else {
-        p->offset = target - target % visible_count;
+        p->offset = target - target % CC_FILE_BATCH;
         replace(&p->selection, NULL);
         g_object_set_data(G_OBJECT(p->header), "keyboard-scroll", GINT_TO_POINTER(1));
         render(p);
@@ -2515,6 +2513,7 @@ static void more_files(struct desk *d, struct page *p, char **lines, const char 
 static void listing(struct desk *d, struct page *p, char **lines, const char *error)
 {
     g_object_set_data(G_OBJECT(p->header), "directory-progress", NULL);
+    cc_column_strip(p->scroller, NULL, 0);
     p->table = p->headings = NULL;
     g_object_set_data(G_OBJECT(p->header), "rows-window", NULL);
     clear_box(p->content);
@@ -2548,7 +2547,7 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
         caption(p->content, "gold",
                 "Partial coverage. Counts include only the available catalogs.");
     result_scope(p, matches == 0);
-    p->headings = row(p->content, 8);
+    p->headings = row(NULL, 8);
     gtk_widget_add_css_class(p->headings, "column-head");
     heading(p, 0, "NAME", 160);
     if (p->type == search)
@@ -2566,6 +2565,7 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
         heading(p, 6, "STATUS", 116);
         heading(p, 7, "MODE", 74);
     }
+    cc_column_strip(p->scroller, p->headings, 14);
     guint n = page->length;
     /* Build the bounded page off the widget tree. Rooting every cell during
      * insertion triggers style, focus and size work for incomplete rows. */
@@ -3186,7 +3186,7 @@ static void locations(struct desk *d, struct page *p, char **lines, const char *
     g_object_set_data_full(G_OBJECT(list), "paths", paths_count, g_free);
     guint count = location_rows(d, p, list, info);
     guint64 total = info->paths;
-    if (count != MIN(visible_count, MAX(total, 1))) {
+    if (count != MIN(CC_VISIBLE_ROWS, MAX(total, 1))) {
         g_object_unref(g_object_ref_sink(list));
         g_object_set_data(G_OBJECT(p->header), "location-rows", NULL);
         caption(paths, "gold", "Locations changed. Refresh the view.");
@@ -3280,6 +3280,7 @@ void browse(struct page *p)
 {
     struct desk *d = p->desk;
     GtkWidget *bar = p->header;
+    char *batch = G_STRINGIFY(CC_FILE_BATCH);
     g_object_set_data(G_OBJECT(p->review), "all-files", NULL);
     g_object_set_data(G_OBJECT(p->review), "confirm-results", NULL);
     if (p->type == search || p->type == files)
@@ -3386,7 +3387,7 @@ void browse(struct page *p)
             action(bar, "Unsecured only  ×", "gold", G_CALLBACK(toggle_pending), p);
         }
         request(d, p, listing, "directory", d->project, p->id, p->path, order, folder_filter(p),
-                offset, "100", eligible ? "--unsecured" : NULL,
+                offset, batch, eligible ? "--unsecured" : NULL,
                 g_object_get_data(G_OBJECT(p->box), "unsecured-target"), NULL);
     } else if (*p->id && g_str_has_prefix(p->path, "@groups:")) {
         g_auto(GStrv) parts = g_strsplit(p->path, ":", -1);
@@ -3406,7 +3407,7 @@ void browse(struct page *p)
         g_ptr_array_add(args, parts[1]);
         g_ptr_array_add(args, parts[2]);
         g_ptr_array_add(args, offset);
-        g_ptr_array_add(args, "100");
+        g_ptr_array_add(args, batch);
         g_ptr_array_add(args, "--order");
         g_ptr_array_add(args, sort);
         for (guint i = 3; parts[i]; i++) {
@@ -3442,9 +3443,9 @@ void browse(struct page *p)
                 b ? b[label] : "One source, outside plan");
         report_menu(p, bar);
         if (b)
-            request(d, p, listing, "pair", d->project, p->id, p->path, sort, offset, "100", NULL);
+            request(d, p, listing, "pair", d->project, p->id, p->path, sort, offset, batch, NULL);
         else if (!*p->path)
-            request(d, p, listing, "single", d->project, p->id, sort, offset, "100", NULL);
+            request(d, p, listing, "single", d->project, p->id, sort, offset, batch, NULL);
         else {
             caption(p->content, "gold", "Comparison source unavailable");
             return;
@@ -3459,7 +3460,7 @@ void browse(struct page *p)
         report_menu(p, bar);
         if (*p->path) {
             g_autoptr(GString) expression = search_expression(p->path);
-            request(d, p, listing, "search", d->project, expression->str, sort, offset, "100",
+            request(d, p, listing, "search", d->project, expression->str, sort, offset, batch,
                     NULL);
         } else if (d->unavailable) {
             /* The ordinary project-wide command refuses an incomplete
@@ -3467,7 +3468,7 @@ void browse(struct page *p)
              * and keep the expected denominator in view. */
             g_autoptr(GPtrArray) args = g_ptr_array_new();
             char *prefix[] = {d->cli, "groups", d->project, "min-sources", "1",
-                              offset, "100",    "--order",  sort};
+                              offset, batch, "--order", sort};
             for (guint i = 0; i < G_N_ELEMENTS(prefix); ++i)
                 g_ptr_array_add(args, prefix[i]);
             guint available = 0;
@@ -3488,7 +3489,7 @@ void browse(struct page *p)
             submit(d, p, listing, (const char **)args->pdata);
         } else {
             caption(bar, "sub", "Distinct verified files");
-            request(d, p, listing, "content", d->project, sort, offset, "100", NULL);
+            request(d, p, listing, "content", d->project, sort, offset, batch, NULL);
         }
     }
     if (p->type == search) {

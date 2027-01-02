@@ -1,3 +1,4 @@
+#include "row_window.h"
 #include "confirmation.h"
 
 /* A review owns only its two choices. Do not steal navigation keys from the
@@ -154,7 +155,7 @@ static void incomplete_links(struct page *p)
 struct mapping_pages {
     struct page *owner;
     FILE *restore;
-    guint64 count, shown;
+    guint64 count;
     GtkWidget *body;
 };
 
@@ -166,16 +167,20 @@ static void free_pages(gpointer data)
     g_free(pages);
 }
 
-static void more_mappings(GtkWidget *button, gpointer data);
+static void more_mappings(struct page *p, GtkWidget *list, guint64 first);
 
-static gboolean show_mappings(struct mapping_pages *pages)
+static gboolean show_mappings(struct mapping_pages *pages, GtkWidget *list, guint64 start)
 {
-    enum { batch = 25 };
+    enum { batch = 50 };
     FILE *stream = pages->restore ? pages->restore
                                   : g_object_get_data(G_OBJECT(pages->owner->box), "management-links");
-    guint64 start = pages->shown;
     guint64 end = MIN(start + batch, pages->count);
-    if (!stream || start >= end || (!start && fseeko(stream, 0, SEEK_SET)))
+    g_autoptr(GtkWidget) rows = g_object_ref_sink(column(NULL, 4));
+    if (!list) {
+        g_object_set_data(G_OBJECT(rows), "mapping-data", pages);
+        g_object_set_data(G_OBJECT(pages->body), "mapping-rows", rows);
+    }
+    if (start >= end || !cc_rows_seek(list ? list : rows, stream, start, batch, 0))
         return FALSE;
     g_autoptr(GString) text = g_string_new(NULL);
     g_autofree char *line = NULL;
@@ -191,6 +196,7 @@ static gboolean show_mappings(struct mapping_pages *pages)
             return FALSE;
         g_autofree char *path = cc_display_path(entry[2]);
         g_autofree char *target = cc_display_path(entry[3]);
+        g_string_truncate(text, 0);
         if (pages->restore) {
             gint64 ns = g_ascii_strtoll(entry[8], NULL, 10);
             gint64 seconds = ns / 1000000000 - (ns % 1000000000 < 0);
@@ -205,26 +211,27 @@ static gboolean show_mappings(struct mapping_pages *pages)
         } else {
             g_string_append_printf(text, "%s    %s → %s\n", entry[1], path, target);
         }
+        GtkWidget *value = caption(rows, "mono", "%s", text->str);
+        gtk_label_set_selectable(GTK_LABEL(value), TRUE);
+        gtk_label_set_ellipsize(GTK_LABEL(value), PANGO_ELLIPSIZE_NONE);
+        gtk_label_set_wrap(GTK_LABEL(value), TRUE);
+        gtk_label_set_wrap_mode(GTK_LABEL(value), PANGO_WRAP_WORD_CHAR);
+        gtk_label_set_max_width_chars(GTK_LABEL(value), 65);
     }
-    if (ferror(stream))
+    if (ferror(stream) ||
+        !cc_rows_record(pages->owner, pages->body, list, rows, stream, start,
+                        end - start, end < pages->count, more_mappings))
         return FALSE;
-    GtkWidget *label_widget = caption(pages->body, "mono", "%s", text->str);
-    gtk_label_set_selectable(GTK_LABEL(label_widget), TRUE);
-    gtk_label_set_ellipsize(GTK_LABEL(label_widget), PANGO_ELLIPSIZE_NONE);
-    gtk_label_set_wrap(GTK_LABEL(label_widget), TRUE);
-    gtk_label_set_wrap_mode(GTK_LABEL(label_widget), PANGO_WRAP_WORD_CHAR);
-    gtk_label_set_max_width_chars(GTK_LABEL(label_widget), 65);
-    pages->shown = end;
-    if (end < pages->count)
-        cc_scroll_more(pages->body, G_CALLBACK(more_mappings), pages);
+    g_object_set_data(G_OBJECT(pages->body), "mapping-end",
+                      GINT_TO_POINTER(end == pages->count));
     return TRUE;
 }
 
-static void more_mappings(GtkWidget *button, gpointer data)
+static void more_mappings(struct page *p, GtkWidget *list, guint64 first)
 {
-    (void)button;
-    struct mapping_pages *pages = data;
-    if (show_mappings(pages))
+    (void)p;
+    struct mapping_pages *pages = g_object_get_data(G_OBJECT(list), "mapping-data");
+    if (show_mappings(pages, list, first))
         return;
     if (pages->restore) {
         GObject *obj = G_OBJECT(pages->owner->box);
@@ -249,13 +256,14 @@ static gboolean mapping_pages_new(struct page *p, GtkWidget *panel, GtkWidget *b
     caption(body, "small", "%s    /    %" G_GUINT64_FORMAT,
             restore ? "RESTORE PATHS    /    ARCHIVE → ORIGINAL"
                     : "AFFECTED ORIGINALS    /    SOURCE AND ARCHIVE PATH", count);
-    return show_mappings(pages);
+    return show_mappings(pages, NULL, 0);
 }
 
 static gboolean mapping_list(struct page *p, GtkWidget *panel, GtkWidget *body, char **lines)
 {
     const char *total = lines[1];
-    if (total && g_str_has_prefix(total, "recovery\t"))
+    if (total && (g_str_has_prefix(total, "recovery\t") ||
+                  g_str_has_prefix(total, "relocation\t")))
         total = lines[2];
     guint64 count;
     if (!total || !g_str_has_prefix(total, "links\t") ||
@@ -263,6 +271,13 @@ static gboolean mapping_list(struct page *p, GtkWidget *panel, GtkWidget *body, 
         return FALSE;
     if (!count) {
         g_object_set_data(G_OBJECT(p->box), "management-links", NULL);
+        char **args = g_object_get_data(G_OBJECT(p->box), "maintenance");
+        /* An archive-created folder has no source aliases. Require the
+         * explicit zero count from the review, never a missing stream. */
+        if (args && (!strcmp(args[4], "relocate") || !strcmp(args[4], "finish-move"))) {
+            caption(body, "sub", "No original source names are attached to this folder.");
+            return TRUE;
+        }
         return !strcmp(lines[1], "recovery\tuntracked");
     }
     return mapping_pages_new(p, panel, body, count, NULL);
@@ -276,7 +291,7 @@ gboolean cc_restore_mappings(struct page *p, GtkWidget *box, guint64 count)
     GtkWidget *expander = put(box, gtk_expander_new("Review restore paths and metadata"), NULL);
     GtkWidget *panel = column(NULL, 6);
     gtk_expander_set_child(GTK_EXPANDER(expander), panel);
-    GtkWidget *frame = put(panel, cc_scrolled_window_new(), NULL);
+    GtkWidget *frame = put(panel, cc_file_scroll(cc_scrolled_window_new()), NULL);
     gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(frame), 120);
     gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(frame), 230);
     gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(frame), TRUE);
@@ -306,24 +321,46 @@ static void reviewed(struct desk *d, struct page *p, char **lines, const char *e
     gboolean removal = !folder && !strcmp(pending_args[4], "remove");
     gboolean recovery = !folder && !strcmp(pending_args[4], "recover");
     gboolean move = !folder && !strcmp(pending_args[4], "relocate");
+    gboolean interrupted = !folder && !strcmp(pending_args[4], "finish-move");
+    g_auto(GStrv) receipt = interrupted && lines[1] ? fields(lines[1], 4) : NULL;
+    if (interrupted && (!receipt || strcmp(receipt[0], "relocation") ||
+                        (strcmp(receipt[1], "cancel") && strcmp(receipt[1], "mapping") &&
+                         strcmp(receipt[1], "cleanup")))) {
+        incomplete_links(p);
+        return;
+    }
     gsize n = g_strv_length(pending_args);
     char **args = g_renew(char *, g_object_steal_data(obj, "maintenance"), n + 2);
     args[n] = g_strdup(result[1]);
     args[n + 1] = NULL;
     g_object_set_data_full(obj, "maintenance", args, (GDestroyNotify)g_strfreev);
     GtkWidget *panel = column(review, 8);
-    GtkWidget *frame = put(panel, cc_scrolled_window_new(), NULL);
+    GtkWidget *frame = put(panel, cc_file_scroll(cc_scrolled_window_new()), NULL);
     gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(frame), 92);
     gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(frame), 240);
     gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(frame), TRUE);
     GtkWidget *body = column(NULL, 6);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(frame), body);
-    g_autofree char *from = cc_display_path(folder ? args[4] : args[5]);
+    g_autofree char *from = cc_display_path(interrupted ? receipt[2] : folder ? args[4] : args[5]);
     caption(body, "strong", "%s    /    %s", args[3], result[3]);
     const char *confirm;
     if (folder) {
         caption(body, "gold", "Create or finish this physical archive folder?    %s", from);
         confirm = "Create physical folder";
+    } else if (interrupted) {
+        g_autofree char *to = cc_display_path(receipt[3]);
+        caption(body, "strong", "%s mappings    %s → %s", result[2], from, to);
+        if (!strcmp(receipt[1], "mapping")) {
+            caption(body, "gold", "The item moved. Update the archive mappings at the new path?");
+            confirm = "Finish mapping update";
+        } else if (!strcmp(receipt[1], "cancel")) {
+            caption(body, "gold", "The item stayed at its original path. Clear the unfinished move?");
+            confirm = "Keep original path";
+        } else {
+            caption(body, "gold", "The move was recorded. Clear the remaining recovery markers?");
+            confirm = "Finish cleanup";
+        }
+        caption(body, "sub", "No files will be moved or overwritten during recovery.");
     } else if (removal) {
         caption(body, "gold", "Permanently remove this physical file?    %s", from);
         caption(body, "sub", "A live original matched. Both copies will be checked again.");
@@ -385,6 +422,7 @@ static void request_edit(GtkWidget *button, gpointer data)
     const char *op = g_object_get_data(G_OBJECT(button), "verb");
     gboolean folder = !strcmp(op, "archive-folder");
     gboolean relocate = !strcmp(op, "review-relocate");
+    gboolean interrupted = !strcmp(op, "review-interrupted-move");
     gboolean moving = relocate || !strcmp(op, "review-move");
     if (d->busy || d->loading) {
         message(d, "Wait for the current archive operation.");
@@ -392,20 +430,23 @@ static void request_edit(GtkWidget *button, gpointer data)
     }
     reset_review(NULL, p);
     GtkWidget *review = g_object_get_data(obj, "maintenance-review");
-    if (!g_path_is_absolute(root_path) || (!folder && !*from) || ((folder || moving) && !*to)) {
+    if (!g_path_is_absolute(root_path) || (!folder && !interrupted && !*from) ||
+        ((folder || moving) && !*to)) {
         caption(review, "gold", "Choose the archive root and enter the required relative paths.");
         return;
     }
-    const char *effect = relocate ? "relocate" : moving ? "accept-move" :
+    const char *effect = interrupted ? "finish-move" : relocate ? "relocate" : moving ? "accept-move" :
                          !strcmp(op, "review-recover") ? "recover" : "remove";
     const char *pending_args[] = {d->cli, folder ? "archive-folder" : "archive-manage", d->project,
-                                  root_path, folder ? to : effect, folder ? NULL : from,
+                                  root_path, folder ? to : effect, folder || interrupted ? NULL : from,
                                   moving ? to : NULL, NULL};
     g_object_set_data_full(obj, "maintenance", g_strdupv((char **)pending_args),
                            (GDestroyNotify)g_strfreev);
     caption(review, "sub", "Checking recorded paths and live content…");
     if (folder) {
         request(d, p, reviewed, "archive-folder", d->project, root_path, to, NULL);
+    } else if (interrupted) {
+        request(d, p, reviewed, "archive-manage", d->project, root_path, op, "--links", NULL);
     } else {
         request(d, p, reviewed, "archive-manage", d->project, root_path, op, from,
                 moving ? to : "--links", moving ? "--links" : NULL, NULL);
@@ -451,6 +492,11 @@ void cc_archive_management(GtkWidget *parent, struct page *p)
     GtkWidget *recover = action(form, "Review staged recovery without overwrite", "border",
                                 G_CALLBACK(request_edit), p);
     g_object_set_data(G_OBJECT(recover), "verb", "review-recover");
+    GtkWidget *interrupted = action(form, "Review interrupted move", "border",
+                                    G_CALLBACK(request_edit), p);
+    g_object_set_data(G_OBJECT(interrupted), "verb", "review-interrupted-move");
+    gtk_widget_set_tooltip_text(interrupted, "Read the recovery markers for an empty file or "
+                                             "folder. No paths need to be entered.");
     g_object_set_data(obj, "maintenance-review", column(form, 6));
     g_signal_connect(from, "changed", G_CALLBACK(reset_review), p);
     g_signal_connect(to, "changed", G_CALLBACK(reset_review), p);

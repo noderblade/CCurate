@@ -1,10 +1,20 @@
 #include "ccurate/embedded.h"
+#include "ccurate/pending.h"
 #include "ccurate/links.h"
 #include "ccurate/binding.h"
 #include "internal.h"
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
+
+void cc_pending_clear(struct cc_pending_list *list)
+{
+    if (!list)
+        return;
+    for (unsigned i = 0; i < list->count; ++i)
+        free(list->rows[i].path);
+    *list = (struct cc_pending_list){0};
+}
 
 /* The catalog itself is the durable retry list. A scan, correction or
  * exclusion replaces that list and its evidence in the same publication.
@@ -16,12 +26,19 @@ int cc_pending_rows(const struct cc_source *s, uint64_t start, bool details,
         return cc_fail(err, "The inventory changed. Reopen Scan");
     }
     uint64_t total = details ? s->info->issues : s->info->unverified;
+    struct cc_pending_list *reply = cc_active_job ? cc_active_job->pending_list : NULL;
+    if (reply) {
+        reply->total = total;
+        memcpy(reply->token, s->info->token, sizeof(reply->token));
+    }
     if (!total) {
         return 0;
     }
     uint64_t i = start;
     unsigned count = 0;
-    while (i < s->info->rows && i - start < 65536 && count < 64) {
+    /* A desktop batch is indexed by issue number. Skip gaps until a full
+     * batch is ready, retaining the catalog row cursor for the next one. */
+    while (i < s->info->rows && (reply || i - start < 65536) && count < CC_PENDING_BATCH) {
         if (cc_cancelled) {
             return cc_fail(err, "Unverified file lookup cancelled");
         }
@@ -31,22 +48,38 @@ int cc_pending_rows(const struct cc_source *s, uint64_t start, bool details,
         }
         bool pending = e.kind == CC_FILE && !e.verified;
         if (pending || (details && (e.meta_flags & CC_META_INCOMPLETE))) {
-            fprintf(cc_output(), "%s\t%" PRIu64 "\t", pending ? "pending" : "metadata", e.key.size);
-            escaped(e.path);
-            if (details) {
-                const char *attrs = cc_attribute_problem(&e), *tags = cc_header_problem(&e);
-                fprintf(cc_output(), "\t%s\t%s%s%s", cc_read_problem(&e), attrs,
-                        *attrs && *tags ? " " : "", tags);
+            const char *attrs = cc_attribute_problem(&e), *tags = cc_header_problem(&e);
+            if (reply) {
+                reply->rows[reply->count++] = (struct cc_pending_row){
+                    .path = e.path, .size = e.key.size, .reason = cc_read_problem(&e),
+                    .attributes = attrs, .header = tags, .file = e.kind == CC_FILE,
+                    .unverified = pending};
+                e.path = NULL;
+            } else {
+                fprintf(cc_output(), "%s\t%" PRIu64 "\t", pending ? "pending" : "metadata",
+                        e.key.size);
+                escaped(e.path);
+                if (details)
+                    fprintf(cc_output(), "\t%s\t%s%s%s", cc_read_problem(&e), attrs,
+                            *attrs && *tags ? " " : "", tags);
+                fputc('\n', cc_output());
             }
-            fputc('\n', cc_output());
             ++count;
         }
         cc_entry_clear(&e);
     }
     if (i < s->info->rows && count < total) {
-        fprintf(cc_output(), "next\t%" PRIu64 "\n", i);
+        if (reply)
+            reply->next = i;
+        else
+            fprintf(cc_output(), "next\t%" PRIu64 "\n", i);
     }
     return 0;
+}
+
+static int compare_paths(const void *left, const void *right)
+{
+    return strcmp(*(const char *const *)left, *(const char *const *)right);
 }
 
 int cc_retry_pending(const struct cc_source *s, const char *const *paths, size_t count,
@@ -55,31 +88,44 @@ int cc_retry_pending(const struct cc_source *s, const char *const *paths, size_t
     if (!s->online || s->volume_conflict || strcmp(s->token, s->info->token)) {
         return cc_fail(err, "Reconnect the same source and refresh any changed catalog first");
     }
-    if (!count || count > 64) {
-        return cc_fail(err, "Choose between 1 and 64 unresolved files");
-    }
+    if (!count)
+        return cc_fail(err, "Choose at least one unresolved file");
+    /* Sorting a pointer index preserves the submitted order and makes
+     * duplicate detection O(n log n) for large explicit selections. */
+    struct cc_scratch table = {0};
+    const char **sorted = cc_scratch_grow(&table, count, sizeof(*sorted));
+    if (!sorted)
+        return cc_fail(err, "Cannot reserve space for the retry selection");
+    int rc = -1;
+    memcpy(sorted, paths, count * sizeof(*sorted));
+    qsort(sorted, count, sizeof(*sorted), compare_paths);
     for (size_t i = 0; i < count; ++i) {
-        if (cc_cancelled || !cc_valid_path(paths[i])) {
-            return cc_fail(err, "Retry cancelled or invalid path");
+        if (cc_cancelled || !cc_valid_path(sorted[i])) {
+            cc_fail(err, "Retry cancelled or invalid path");
+            goto done;
+        }
+        if (i && !strcmp(sorted[i - 1], sorted[i])) {
+            cc_fail(err, "The same path was selected twice");
+            goto done;
         }
         struct cc_entry e = {0};
-        int found = cc_lookup(s->catalog, paths[i], &e, err);
+        int found = cc_lookup(s->catalog, sorted[i], &e, err);
         bool pending = !found && e.kind == CC_FILE &&
                        (!e.verified || (e.meta_flags & CC_META_INCOMPLETE));
         cc_entry_clear(&e);
         if (!pending) {
-            return found < 0 ? -1 : cc_fail(err, "Choose only files with unresolved content or metadata");
-        }
-        for (size_t j = 0; j < i; ++j) {
-            if (!strcmp(paths[i], paths[j])) {
-                return cc_fail(err, "The same path was selected twice");
-            }
+            if (found >= 0)
+                cc_fail(err, "Choose only files with unresolved content or metadata");
+            goto done;
         }
     }
     cc_progress("Retrying %zu unresolved files\n", count);
     struct cc_root_hint expected = {.birth_ns = s->root_birth_ns};
     memcpy(expected.volume, s->volume, sizeof(expected.volume));
-    return cc_retry_open(s->file, s->catalog, s->binding, paths, count, &expected, err);
+    rc = cc_retry_open(s->file, s->catalog, s->binding, sorted, count, &expected, err);
+done:
+    cc_scratch_clear(&table);
+    return rc;
 }
 
 static bool affected(const struct cc_project *p, const struct cc_selection *item, size_t id,

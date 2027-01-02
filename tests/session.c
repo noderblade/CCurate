@@ -3,8 +3,10 @@
 #define _GNU_SOURCE
 #endif
 #include "ccurate/folders.h"
+#include "ccurate/statistics_page.h"
 #include "ccurate/project.h"
 #include "../engine/compare/sets.h"
+#include "../engine/project/approval.h"
 #include "ccurate/scratch.h"
 #include <dirent.h>
 #include <fcntl.h>
@@ -310,6 +312,32 @@ static void check_visible_sources(char *a, char *b)
     job.context = NULL;
 }
 
+static void check_statistics_page(char *source, char *other)
+{
+    struct cc_statistics_page page = {0};
+    job.statistics = &page;
+    check(!run("scope", "p", "--statistics", "summary", "0", "project"));
+    check(!*output && page.ready && page.n_sources == 2 && page.n_metrics > 1 && !page.partial);
+    check(!strcmp(page.metrics[0].key, "logical") && page.metrics[0].count == 5 &&
+          page.metrics[0].bytes == 11);
+    check(!run("scope", "p", "--statistics", "logical", "1", "source", source));
+    check(!*output && page.ready && page.total == 3 && page.length == 2 && page.offset == 1);
+    check(!strcmp(page.items[0].uuid, source) && !strcmp(page.items[0].path, "files/b") &&
+          page.items[0].bytes == 2);
+    check(!run("scope", "p", "--statistics", "summary", "1", "entry", source, "files/a"));
+    check(!*output && page.ready && page.total == 2 && page.availability && page.observed_at);
+    check(page.inspection.file.key.size == 3 && page.inspection.file.verified &&
+          page.inspection.length == 1 && !strcmp(page.locations[0].path, "donor") &&
+          !strcmp(page.locations[0].uuid, other));
+    check(!run("scope", "p", "--statistics", "verify", source, "files/a"));
+    check(!*output && page.ready && page.verified_at && !strcmp(page.inspection.owner, source) &&
+          !strcmp(page.inspection.live_path, "files/a") && !page.n_sources);
+    check(run("scope", "p", "--statistics", "summary", "0", "entry", source, "missing") < 0);
+    check(!page.ready && !page.observed && !page.inspection.live_path && !page.length);
+    cc_statistics_clear(&page);
+    job.statistics = NULL;
+}
+
 static void check_listing_page(char *source)
 {
     struct cc_listing_item rows[3];
@@ -425,6 +453,7 @@ static void test_directory_cache(void)
     check_visible_sources(a, b);
     check_folder_rows(a, b);
     check_listing_page(a);
+    check_statistics_page(a, b);
 
     check_directory(&cache, a, "files", "name", "", "0", false);
     check_directory(&cache, a, "files", "-name", "", "0", true);
@@ -666,6 +695,22 @@ static void test_shared_exclusion(void)
     check(p.n_stamps == 1 && p.items[0].n_facts == 1 && p.items[1].n_facts == 1);
     cc_project_close(&p);
     check(!run("execute", "p", "out"));
+    struct cc_statistics_page stats = {0};
+    job.statistics = &stats;
+    check(!run("scope", "p", "--statistics", "archive", "out", "1"));
+    check(!*output && stats.ready && stats.length == 1 && stats.offset == 1 && stats.total == 2);
+    check(stats.ledger.connected && stats.ledger.bytes == 6 && !stats.ledger.verified);
+    struct cc_stat_ledger ledger = stats.ledger;
+    check(!run("scope", "p", "--statistics", "ledger", a, "x", "out"));
+    check(!*output && stats.length == 1 && stats.total == 1 && !stats.ledger.verified &&
+          !memcmp(stats.ledger.digest, ledger.digest, sizeof(ledger.digest)));
+    check(!strcmp(stats.copies[0].path, "x") && !strcmp(stats.copies[0].supplier, a) &&
+          !strcmp(stats.copies[0].supplier_path, "x") && stats.copies[0].bytes == 3);
+    check(!run("scope", "p", "--statistics", "audit-file", a, "x", "out"));
+    check(!*output && stats.ready && stats.ledger.verified && stats.ledger.count == 1);
+    cc_statistics_clear(&stats);
+    check(!stats.ready && !stats.length && !stats.copies[0].path);
+    job.statistics = NULL;
     check(!run("export", "out"));
     check(!strstr(output, "hide/") && !strstr(output, "hide2/"));
     check(!chdir(".."));
@@ -693,10 +738,14 @@ static void test_inverse_view(void)
     struct cc_delta *restore = &p.history.edits[1];
     struct cc_selection *saved = restore->saved;
     check(saved && saved->n_facts == 2 && restore->saved_rows.data == saved);
+    struct cc_fact *facts = saved->facts;
+    check(p.fact_blocks && facts == p.fact_blocks->rows.data);
     check(!cc_plan_swap(&p, false, &error));
     check(p.items == saved && p.placements.data == saved && !restore->saved_rows.data);
+    check(p.items->facts == facts && !strcmp(facts[1].alias, "undo-only-alias"));
     check(!cc_plan_swap(&p, true, &error));
     check(!p.items && !p.placements.data && restore->saved_rows.data == saved);
+    check(restore->saved->facts == facts);
     cc_project_close(&p);
     check(!chdir(".."));
 }
@@ -713,6 +762,21 @@ static void test_plan_history(void)
     scan(id, "a.cci", "a");
     check(!run("add", "p", id, "x", "group/x", "y", "other/y", "z", "group/z",
                "w", "other/w"));
+    struct cc_listing_item row;
+    struct cc_listing page = {.capacity = 1, .items = &row};
+    job.listing = &page;
+    check(!run("plan-tree", "p", "", "0", "1"));
+    check(!*output && page.ready && page.total == 2 && page.length == 1 && !page.offset);
+    check(row.kind == CC_DIR && !strcmp(row.path, "group") && !row.original_path && !*row.uuid &&
+          row.paths == 2 && row.key.size == 4);
+    check(!run("plan-tree", "p", "group", "0", "1", "group/z"));
+    check(!*output && page.ready && page.total == 2 && page.length == 1 && page.offset == 1);
+    check(row.kind == CC_FILE && !strcmp(row.path, "group/z") && !strcmp(row.uuid, id) &&
+          !strcmp(row.original_path, "z") && row.paths == 1 && row.key.size == 3);
+    check(run("plan-tree", "p", "group", "0", "2") < 0);
+    check(!page.ready && !page.length && !row.path && !row.original_path);
+    cc_listing_clear(&page);
+    job.listing = NULL;
     check(!run("approve", "p"));
     check(!run("plan", "p"));
     char *original = strdup(output);
@@ -1058,6 +1122,32 @@ static void check_scratch(void)
     check(!store.file && !store.data && !store.bytes);
 }
 
+static void check_fact_blocks(void)
+{
+    struct cc_project p = {0};
+    struct cc_fact *first = cc_fact_rows(&p, 2);
+    check(first && !first[1].metadata && !first->meta_flags);
+    first->uid = 123;
+    for (unsigned i = 0; i < 100000; ++i) {
+        struct cc_fact *row = cc_fact_rows(&p, 1);
+        check(row && !row->uid && !row->metadata);
+        row->uid = i;
+    }
+    struct cc_fact_block *block = p.fact_blocks;
+    check(block && block->next && block->used);
+#ifdef __linux__
+    check(block->rows.file);
+#endif
+    /* A large alias group cannot straddle two independently mapped areas. */
+    uint32_t count = (uint32_t)(block->rows.bytes / sizeof(*first)) + 1;
+    struct cc_fact *group = cc_fact_rows(&p, count);
+    check(group && !group[count - 1].uid && p.fact_blocks != block);
+    group[count - 1].uid = 456;
+    check(first->uid == 123 && ((struct cc_fact *)block->rows.data)[block->used - 1].uid == 99999);
+    cc_project_close(&p);
+    check(!p.fact_blocks);
+}
+
 int main(void)
 {
     char temp[] = "/tmp/ccurate-session-XXXXXX";
@@ -1068,6 +1158,7 @@ int main(void)
     check(state_home && !setenv("XDG_STATE_HOME", state_home, 1));
     free(state_home);
     check_scratch();
+    check_fact_blocks();
     test_job_history();
     test_wide_sets();
     test_simultaneous_scans();

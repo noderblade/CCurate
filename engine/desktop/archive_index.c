@@ -1,3 +1,4 @@
+#include "row_window.h"
 #include "ccurate/inspection.h"
 #include "confirmation.h"
 #include "context.h"
@@ -115,15 +116,33 @@ static const char *check_label(const char *state)
     return "Changed during check";
 }
 
+/* A checked range owns its verification controls and result together.
+ * Locate only attached blocks. Re-reading an evicted range is always a
+ * metadata query, never an implicit verification of archived payloads. */
+static GtkWidget *find_block(GtkWidget *parent, const char *offset)
+{
+    for (GtkWidget *w = gtk_widget_get_first_child(parent); w; w = gtk_widget_get_next_sibling(w)) {
+        const char *start = g_object_get_data(G_OBJECT(w), "name-start");
+        if (start) {
+            if (!strcmp(start, offset))
+                return w;
+        } else if (GTK_IS_BOX(w)) {
+            GtkWidget *match = find_block(w, offset);
+            if (match)
+                return match;
+        }
+    }
+    return NULL;
+}
+
 static GtkWidget *name_block(struct page *p, const char *offset)
 {
     GtkWidget *list = g_object_get_data(G_OBJECT(p->box), "archive-list");
-    for (GtkWidget *w = gtk_widget_get_first_child(list); w; w = gtk_widget_get_next_sibling(w)) {
-        if (!g_strcmp0(offset, g_object_get_data(G_OBJECT(w), "name-start")))
-            return w;
+    GtkWidget *block = find_block(list, offset);
+    if (!block) {
+        block = column(list, 6);
+        g_object_set_data_full(G_OBJECT(block), "name-start", g_strdup(offset), g_free);
     }
-    GtkWidget *block = column(list, 6);
-    g_object_set_data_full(G_OBJECT(block), "name-start", g_strdup(offset), g_free);
     return block;
 }
 
@@ -153,21 +172,19 @@ static void open_archive(GtkWidget *button, gpointer data)
 static void read_folder(struct page *p, const char *source, const char *path, const char *offset,
                         const char *identity);
 
-static void more_names(GtkWidget *button, gpointer data)
+static void names_ready(struct desk *d, struct page *p, char **lines, const char *error);
+
+static void more_names(struct page *p, GtkWidget *list, guint64 first)
 {
-    struct page *p = data;
     char **scope = g_object_get_data(G_OBJECT(p->box), "archive-scope");
-    if (!scope)
-        return;
-    GtkWidget *block = gtk_widget_get_parent(button);
-    const char *start = g_object_get_data(G_OBJECT(block), "name-start");
-    g_autofree char *next = g_strdup_printf("%" G_GUINT64_FORMAT, g_ascii_strtoull(start, NULL, 10) + 100);
-    if (p->desk->busy || p->directory_request) {
-        link_folder(block, "Retry after the archive operation", p, scope[1], scope[2],
-                    g_ascii_strtoull(next, NULL, 10));
+    if (!scope || strcmp(scope[0], gtk_editable_get_text(GTK_EDITABLE(p->entry)))) {
+        cc_rows_problem(list, "The archive changed. Browse the original names again.");
         return;
     }
-    read_folder(p, scope[1], scope[2], next, NULL);
+    g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, first * 100);
+    replace(&scope[3], offset);
+    request(p->desk, p, names_ready, "archive-names", scope[0], scope[1], scope[2], offset,
+            "100", NULL);
 }
 
 static void names_ready(struct desk *d, struct page *p, char **lines, const char *error)
@@ -178,19 +195,25 @@ static void names_ready(struct desk *d, struct page *p, char **lines, const char
     if (!scope) {
         return;
     }
+    GtkWidget *root_list = g_object_get_data(obj, "archive-list");
+    GtkWidget *mounted = cc_rows_fetched(p);
     GtkWidget *list = name_block(p, scope[3]);
+    gboolean fresh = gtk_widget_get_parent(list) == root_list;
     clear_box(list);
     gboolean complete = FALSE, mappings = FALSE, folders = FALSE;
     for (size_t i = 0; lines && lines[i]; ++i) {
         complete |= g_str_has_prefix(lines[i], "page\t");
     }
     if (!complete) {
+        if (mounted)
+            cc_rows_problem(mounted, error);
         caption(list, "gold", "%s", error ? error : "Read the original names again.");
         action(list, "Open archive", "border", G_CALLBACK(open_archive), p);
         return;
     }
     GtkWidget *nav = row(list, 6);
     GtkWidget *summary = column(list, 4);
+    guint64 total = 0;
     guint64 offset = g_ascii_strtoull(scope[3], NULL, 10);
     if (!offset && *scope[1]) {
         link_folder(nav, "Sources", p, "", "", 0);
@@ -207,20 +230,20 @@ static void names_ready(struct desk *d, struct page *p, char **lines, const char
             continue;
         }
         if (!strcmp(entry[0], "page")) {
-            guint64 total = g_ascii_strtoull(entry[1], NULL, 10);
+            total = g_ascii_strtoull(entry[1], NULL, 10);
             if (!offset) {
                 caption(nav, "sub", "%s entries", entry[1]);
+                caption(summary, "mono", "Archive    %s", entry[2]);
+            }
+            if (!mounted && fresh && !offset) {
                 g_object_set_data_full(obj, "archive-uuid", g_strdup(entry[2]), g_free);
                 g_object_set_data_full(obj, "archive-count", g_strdup(entry[1]), g_free);
-                caption(summary, "mono", "Archive    %s", entry[2]);
             } else if (g_strcmp0(entry[2], g_object_get_data(obj, "archive-uuid")) ||
                        g_strcmp0(entry[1], g_object_get_data(obj, "archive-count"))) {
-                clear_box(list);
-                caption(list, "gold", "The archive changed. Browse the original names again.");
+                clear_box(root_list);
+                caption(root_list, "gold", "The archive changed. Browse the original names again.");
                 return;
             }
-            if (total > offset + 100 && !gtk_widget_get_next_sibling(list))
-                cc_scroll_more(list, G_CALLBACK(more_names), p);
             if (!total && *scope[1] && !*scope[2]) {
                 caption(summary, "gold", "No original names are recorded here for this source.");
                 action(summary, "Open another archive", "border", G_CALLBACK(open_archive), p);
@@ -303,6 +326,14 @@ static void names_ready(struct desk *d, struct page *p, char **lines, const char
             g_object_set_data_full(G_OBJECT(pick), "source", g_strdup(entry[2]), g_free);
             g_object_set_data_full(G_OBJECT(pick), "original", path, g_free);
         }
+    }
+    if (fresh && total > 100) {
+        GtkWidget *batch = column(NULL, 6);
+        g_object_ref(list);
+        gtk_box_remove(GTK_BOX(root_list), list);
+        gtk_box_append(GTK_BOX(batch), list);
+        g_object_unref(list);
+        cc_rows_present(p, root_list, batch, 1 + (total - 1) / 100, more_names);
     }
 }
 

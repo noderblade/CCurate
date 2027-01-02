@@ -37,6 +37,27 @@ static size_t read_child(const struct cc_project *p, size_t i, size_t prefix, st
     return i;
 }
 
+static int retain_child(struct cc_listing *list, const struct cc_project *p, const struct child *c,
+                        struct cc_error *err)
+{
+    if (!list->items || list->length >= list->capacity)
+        return cc_fail(err, "The requested result exceeds the supplied page");
+    struct cc_listing_item *item = list->items + list->length++;
+    *item = (struct cc_listing_item){.path = strndup(c->path, c->length),
+                                     .paths = c->placements,
+                                     .kind = c->directory ? CC_DIR : CC_FILE,
+                                     .planned = true};
+    if (c->original) {
+        item->original_path = strdup(c->original->path);
+        memcpy(item->uuid, p->sources[c->original->source].uuid, sizeof(item->uuid));
+        item->key = c->original->key;
+    }
+    item->key.size = c->bytes;
+    if (!item->path || (c->original && !item->original_path))
+        return cc_fail(err, "Cannot retain virtual output paths");
+    return 0;
+}
+
 int cc_plan_tree(const struct cc_project *p, const char *dir, uint64_t offset, uint64_t limit,
                  const char *focus, struct cc_error *err)
 {
@@ -81,6 +102,12 @@ int cc_plan_tree(const struct cc_project *p, const char *dir, uint64_t offset, u
             return cc_fail(err, "The selected placement is unavailable");
         }
         offset = (position + (file ? folders : 0)) / limit * limit;
+    }
+    struct cc_listing *list = cc_active_job ? cc_active_job->listing : NULL;
+    if (list) {
+        list->matches = list->total = children;
+        list->offset = offset;
+    } else if (focus) {
         fprintf(cc_output(), "folder\t%zu\t%" PRIu64 "\n", children, offset);
     } else {
         fprintf(cc_output(), "folder\t%zu\n", children);
@@ -102,6 +129,12 @@ int cc_plan_tree(const struct cc_project *p, const char *dir, uint64_t offset, u
                 offset--;
                 continue;
             }
+            limit--;
+            if (list) {
+                if (retain_child(list, p, &c, err))
+                    return -1;
+                continue;
+            }
             char *path = strndup(c.path, c.length);
             if (!path)
                 return cc_fail(err, "Cannot allocate virtual folder name");
@@ -113,9 +146,10 @@ int cc_plan_tree(const struct cc_project *p, const char *dir, uint64_t offset, u
             if (c.original)
                 escaped(c.original->path);
             fputc('\n', cc_output());
-            limit--;
         }
     }
+    if (list)
+        list->ready = true;
     return cc_cancelled ? cc_fail(err, "Virtual folder query cancelled") : 0;
 }
 

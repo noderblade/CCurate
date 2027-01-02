@@ -1,3 +1,4 @@
+#include "row_window.h"
 #include "marks.h"
 #include "coverage.h"
 
@@ -152,7 +153,7 @@ static void member_clicked(GtkWidget *button, gpointer data)
               g_object_get_data(G_OBJECT(button), "path"));
 }
 
-static void page_members(GtkWidget *button, gpointer data);
+static void page_members(struct page *p, GtkWidget *list, guint64 offset);
 
 static void members_result(struct desk *d, struct page *p, char **lines, const char *error)
 {
@@ -160,17 +161,17 @@ static void members_result(struct desk *d, struct page *p, char **lines, const c
         caption(p->content, "gold", "%s", error);
         return;
     }
+    GtkWidget *list = cc_rows_fetched(p);
+    GtkWidget *batch = column(NULL, 10);
     guint n = 0;
     for (char **it = lines; it && *it; ++it) {
         g_auto(GStrv) v = fields(*it, 4);
         if (!v || strcmp(v[0], "match"))
             continue;
-        if (++n > 100) {
-            cc_scroll_more(p->content, G_CALLBACK(page_members), p);
+        if (++n > 100)
             break;
-        }
         char **source = lookup(d, v[1]);
-        GtkWidget *line = row(p->content, 10);
+        GtkWidget *line = row(batch, 10);
         caption(line, "sub", "%s", source ? source[label] : v[1]);
         GtkWidget *view = stretch(action(line, v[2], "link", G_CALLBACK(member_clicked), p));
         g_object_set_data_full(G_OBJECT(view), "uuid", g_strdup(v[1]), g_free);
@@ -178,20 +179,23 @@ static void members_result(struct desk *d, struct page *p, char **lines, const c
         g_autofree char *size = size_text(v[3]);
         caption(line, "mono", "%s", size);
     }
-    if (!n)
-        caption(p->content, "sub", "No current members.");
+    if (list) {
+        cc_rows_extend(list, batch, cc_rows_requested(list), MIN(100, n), n > 100);
+    } else {
+        cc_rows_stream(p, p->content, batch, MIN(100, n), n > 100, page_members);
+        if (!n)
+            caption(p->content, "sub", "No current members.");
+    }
 }
 
-static void page_members(GtkWidget *button, gpointer data)
+static void page_members(struct page *p, GtkWidget *list, guint64 offset)
 {
-    struct page *p = data;
-    p->offset = button ? p->offset + 100 : 0;
     g_auto(GStrv) scope = g_strsplit(p->path, ":", 2);
     if (!scope[0] || !scope[1])
         return;
-    if (!button)
+    if (!list)
         caption(p->header, "strong", "%s    /    %s", scope[0], scope[1]);
-    g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
+    g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, offset);
     request(p->desk, p, members_result, "members", p->desk->project, scope[0], scope[1],
             start, "101", NULL);
 }
@@ -253,13 +257,17 @@ void decisions_page(struct page *p)
     struct desk *d = p->desk;
     g_object_set_data(G_OBJECT(p->box), "coverage-evidence", NULL);
     g_object_set_data(G_OBJECT(p->header), "coverage-controls", NULL);
+    if (!*p->id && *p->path)
+        cc_file_scroll(p->scroller);
+    else
+        cc_panel_scroll(p->scroller);
     if (*p->id) {
         action(p->header, "Project decisions", "border", G_CALLBACK(all_labels), d);
         if (*p->path)
             request(d, p, item_result, "decisions", d->project, p->id, p->path, NULL);
     } else if (*p->path) {
         action(p->header, "All labels", "border", G_CALLBACK(all_labels), d);
-        page_members(NULL, p);
+        page_members(p, NULL, 0);
     } else {
         caption(p->header, "strong", "Project decisions");
         request(d, p, labels_result, "labels", d->project, NULL);

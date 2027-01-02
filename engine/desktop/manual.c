@@ -1,5 +1,6 @@
 #include "manual_pause.h"
 #include "marks.h"
+#include "row_window.h"
 #include "ui.h"
 #include <glib/gstdio.h>
 #ifdef G_OS_UNIX
@@ -24,17 +25,23 @@ struct manual {
     gboolean restored;
     GCancellable *reading;
     GPtrArray *pairs;
+    struct cc_scratch paused_scope;
     char *tool, *token, *snapshot;
     char *state_path, *checkpoint;
     long committed;
     GKeyFile *dismissed;
-    long next;
 };
+
+static void clear_pairs(struct manual *m)
+{
+    g_clear_pointer(&m->pairs, g_ptr_array_unref);
+    cc_scratch_clear(&m->paused_scope);
+}
 
 static void release(gpointer data)
 {
     struct manual *m = data;
-    g_clear_pointer(&m->pairs, g_ptr_array_unref);
+    clear_pairs(m);
     if (m->reading) {
         g_cancellable_cancel(m->reading);
         g_clear_object(&m->reading);
@@ -102,18 +109,18 @@ static void toggle_dismiss(GtkWidget *button, gpointer data)
     }
 }
 
-static void present(struct manual *m, const char *line)
+static gboolean present(struct manual *m, GtkWidget *batch, const char *line)
 {
     g_auto(GStrv) entry = fields(line, 4);
     if (!entry) {
-        return;
+        return FALSE;
     }
     gboolean pair = !strcmp(entry[0], "candidate");
     gboolean skipped = !strcmp(entry[0], "skipped");
     if ((!pair && !skipped && strcmp(entry[0], "review")) || (pair && (!entry[4] || !entry[5]))) {
-        return;
+        return FALSE;
     }
-    GtkWidget *line_box = row(m->results, 10);
+    GtkWidget *line_box = row(batch, 10);
     GtkWidget *body = stretch(column(line_box, 2));
     link_file(m, body, entry[pair ? 4 : 3], entry[1]);
     if (pair) {
@@ -128,7 +135,7 @@ static void present(struct manual *m, const char *line)
     for (guint i = 0; i <= (guint)pair; ++i) {
         char **s = lookup(m->p->desk, entry[pair ? 4 + i : 3]);
         if (!s || g_strv_length(s) <= publication_token) {
-            return;
+            return FALSE;
         }
         g_checksum_update(sum, (const guchar *)s[publication_token], -1);
     }
@@ -142,47 +149,76 @@ static void present(struct manual *m, const char *line)
     if (was) {
         gtk_widget_set_opacity(body, .45);
     }
+    return TRUE;
 }
 
-static void more_findings(GtkWidget *button, gpointer data)
+/* One bookmark per batch lets the inspector seek both ways through the
+ * completed findings without retaining the widgets or re-running a tool. */
+enum { finding_batch = 24 };
+
+static void read_findings(struct page *p, GtkWidget *list, guint64 offset)
 {
-    (void)button;
-    struct manual *m = data;
-    FILE *file = g_object_get_data(G_OBJECT(m->p->box), "inventory");
-    long pos = m->next;
-    if (g_strcmp0(m->snapshot, m->p->desk->snapshot) || !file || pos < 0 ||
-        fseek(file, pos, SEEK_SET)) {
-        caption(m->results, "gold", "Review unavailable. Inspect the current scope to run again.");
-        return;
+    struct manual *m = panel(p);
+    FILE *file = g_object_get_data(G_OBJECT(p->box), "inventory");
+    GtkWidget *batch = column(NULL, 6);
+    GArray *bookmarks;
+    if (list) {
+        bookmarks = g_object_get_data(G_OBJECT(list), "bookmarks");
+    } else {
+        long first = 0;
+        bookmarks = g_array_new(FALSE, FALSE, sizeof(long));
+        g_array_append_val(bookmarks, first);
+        g_object_set_data_full(G_OBJECT(batch), "bookmarks", bookmarks,
+                               (GDestroyNotify)g_array_unref);
     }
+    guint64 index = offset / finding_batch;
+    gboolean ok = !g_strcmp0(m->snapshot, p->desk->snapshot) && file &&
+                  !(offset % finding_batch) && index < bookmarks->len &&
+                  !fseek(file, g_array_index(bookmarks, long, index), SEEK_SET);
     gchar part[4096];
     g_autoptr(GString) line = g_string_new(NULL);
-    for (unsigned i = 0; i <= 24; ++i) {
-        m->next = ftell(file);
+    guint count = 0;
+    gboolean more = FALSE;
+    while (ok) {
+        long pos = ftell(file);
         g_string_truncate(line, 0);
         while (fgets(part, sizeof(part), file)) {
             g_string_append(line, part);
-            if (line->len && line->str[line->len - 1] == '\n') {
+            if (line->len && line->str[line->len - 1] == '\n')
                 break;
-            }
         }
         if (!line->len || line->str[line->len - 1] != '\n') {
-            if (ferror(file) || line->len) {
-                caption(m->results, "gold", "Incomplete result stream");
-            }
+            ok = !ferror(file) && !line->len;
+            break;
+        }
+        if (g_str_has_prefix(line->str, "checkpoint\t") ||
+            g_str_has_prefix(line->str, "examined\t") ||
+            g_str_has_prefix(line->str, "incomplete\t"))
+            break;
+        if (count == finding_batch) {
+            ok = pos >= 0;
+            more = TRUE;
+            if (index + 1 == bookmarks->len)
+                g_array_append_val(bookmarks, pos);
             break;
         }
         g_string_truncate(line, line->len - 1);
-        if (g_str_has_prefix(line->str, "checkpoint\t") ||
-            g_str_has_prefix(line->str, "examined\t") ||
-            g_str_has_prefix(line->str, "incomplete\t")) {
-            break;
-        }
-        if (i == 24) {
-            cc_scroll_more(m->results, G_CALLBACK(more_findings), m);
-        } else {
-            present(m, line->str);
-        }
+        ok = present(m, batch, line->str);
+        ++count;
+    }
+    if (!ok) {
+        const char *why = "Incomplete results or changed scope. Review the current selection.";
+        g_object_unref(g_object_ref_sink(batch));
+        if (list)
+            cc_rows_problem(list, why);
+        else
+            caption(m->results, "gold", "%s", why);
+    } else if (list) {
+        cc_rows_extend(list, batch, offset, count, more);
+    } else {
+        if (count)
+            cc_file_scroll(p->scroller);
+        cc_rows_stream(p, m->results, batch, count, more, read_findings);
     }
 }
 
@@ -213,97 +249,115 @@ static void load_prefix(GTask *task, gpointer object, gpointer data, GCancellabl
     g_task_return_pointer(task, saved, cc_pause_free);
 }
 
-/* One saved selection may contain thousands of exclusions. Keep navigation
- * local to that selection and borrow the review's unchanged argument vector. */
-struct saved_fields {
-    GtkWidget *box;
-    char **args;
-    guint count;
-    gboolean excluded;
-    guint shown;
+/* The scope is immutable during review. Flatten selections and exclusions
+ * into one scrollable list. A run of adjacent paths needs just one range. */
+enum saved_kind { saved_paths, saved_query, saved_exclusions };
+struct saved_range {
+    guint first, count, field;
+    enum saved_kind kind;
 };
 
-static void field_page(GtkWidget *button, gpointer data)
+static guint saved_batch(struct manual *m, GtkWidget *batch, GArray *ranges, guint64 first)
 {
-    struct saved_fields *f = data;
-    guint first = f->shown;
-    guint end = MIN(first + 24, f->count);
-    if (!button && (f->excluded || f->count > 24))
-        caption(f->box, "sub", "%s    %u", f->excluded ? "Excluded paths" : "Query fields", f->count);
-    g_autoptr(GString) description = g_string_new("Marked matches");
-    for (guint i = first; i < end; ++i) {
-        const char *raw = f->args[i];
-        g_autofree char *prefix = strlen(raw) > 4096 ? g_strndup(raw, 4096) : NULL;
-        g_autofree char *value = cc_display_path(prefix ? prefix : raw);
-        if (f->excluded)
-            caption(f->box, "sub", "%s%s", value, prefix ? "…" : "");
+    struct page *p = m->p;
+    const struct saved_range *r = (const struct saved_range *)ranges->data;
+    guint low = 0, high = ranges->len;
+    while (low + 1 < high) {
+        guint mid = low + (high - low) / 2;
+        if (r[mid].first <= first)
+            low = mid;
         else
-            g_string_append_printf(description, "    %s%s", value, prefix ? "…" : "");
+            high = mid;
     }
-    if (!f->excluded)
-        caption(f->box, "sub", "%s", description->str);
-    f->shown = end;
-    if (end < f->count)
-        cc_scroll_more(f->box, G_CALLBACK(field_page), f);
-}
-
-static void show_fields(GtkWidget *parent, char **args, guint count, gboolean excluded)
-{
-    struct saved_fields *f = g_new(struct saved_fields, 1);
-    *f = (struct saved_fields){column(parent, 3), args, count, excluded, 0};
-    g_object_set_data_full(G_OBJECT(f->box), "fields", f, g_free);
-    field_page(NULL, f);
-}
-
-static void show_saved_scope(GtkWidget *button, gpointer data)
-{
-    struct manual *m = data;
-    GObject *obj = G_OBJECT(m->results);
-    guint first = button ? GPOINTER_TO_UINT(g_object_get_data(obj, "scopes-shown")) : 0;
-    GArray *offsets = g_object_get_data(obj, "scope-offsets");
-    if (!button) {
-        clear_box(m->results);
-        guint start = !strcmp(g_ptr_array_index(m->pairs, 0), "--kind") ? 2 : 0;
-        const char *filter = start ? g_ptr_array_index(m->pairs, 1) : "all";
-        if (setting(m->pairs, "--checks") || setting(m->pairs, "--samples"))
-            start += 2;
-        offsets = g_array_new(FALSE, FALSE, sizeof(guint));
-        g_object_set_data_full(obj, "scope-offsets", offsets, (GDestroyNotify)g_array_unref);
-        for (guint i = start; i + 1 < m->pairs->len; i += 2) {
-            g_array_append_val(offsets, i);
-            if (!strcmp(g_ptr_array_index(m->pairs, i), "--matches"))
-                i += (guint)g_ascii_strtoull(g_ptr_array_index(m->pairs, i + 1), NULL, 10);
-        }
-        caption(m->results, "strong", "Paused scope    %u selections    /    type filter    %s",
-                offsets->len, filter);
-    }
-    guint total = offsets->len;
-    for (guint i = first; i < MIN(first + 24, total); ++i) {
-        guint at = g_array_index(offsets, guint, i);
-        const char *id = g_ptr_array_index(m->pairs, at);
-        if (!strcmp(id, "--matches")) {
-            guint n = (guint)g_ascii_strtoull(g_ptr_array_index(m->pairs, at + 1), NULL, 10);
-            char **args = (char **)m->pairs->pdata + at + 2;
-            guint64 omitted;
-            if (n >= 4 && !strcmp(args[0], "--except") &&
-                g_ascii_string_to_unsigned(args[1], 10, 1, n - 3, &omitted, NULL)) {
-                guint prefix = (guint)omitted + 2;
-                show_fields(m->results, args + prefix, n - prefix, FALSE);
-                show_fields(m->results, args + 2, (guint)omitted, TRUE);
-            } else {
-                show_fields(m->results, args, n, FALSE);
+    guint count = 0;
+    while (low < ranges->len && count < 32) {
+        const struct saved_range *span = &r[low];
+        guint at = first + count - span->first;
+        guint index = span->field + at * (span->kind == saved_paths ? 2 : 1);
+        char *raw = g_ptr_array_index(m->pairs, index);
+        if (span->kind == saved_paths) {
+            char **s = lookup(p->desk, raw);
+            g_autofree char *path = cc_display_path(g_ptr_array_index(m->pairs, index + 1));
+            caption(batch, "sub", "%s    /    %s", s ? s[label] : "Unavailable",
+                    *path ? path : "Entire source");
+        } else {
+            GtkWidget *box = column(batch, 3);
+            if (!at) {
+                if (span->kind == saved_exclusions)
+                    caption(box, "sub", "Excluded paths    %u", span->count);
+                else
+                    caption(box, "sub", "Marked matches");
             }
+            g_autofree char *prefix = strlen(raw) > 4096 ? g_strndup(raw, 4096) : NULL;
+            g_autofree char *value = cc_display_path(prefix ? prefix : raw);
+            caption(box, "sub", "%s%s", value, prefix ? "…" : "");
+        }
+        ++count;
+        if (at + 1 == span->count)
+            ++low;
+    }
+    return count;
+}
+
+static void saved_rows(struct page *p, GtkWidget *list, guint64 first)
+{
+    GArray *ranges = g_object_get_data(G_OBJECT(list), "scope-ranges");
+    GtkWidget *batch = column(NULL, 3);
+    guint count = saved_batch(panel(p), batch, ranges, first);
+    cc_rows_update(list, batch, first, count);
+}
+
+static void show_saved_scope(struct manual *m)
+{
+    clear_box(m->results);
+    cc_panel_scroll(m->p->scroller);
+    guint start = !strcmp(g_ptr_array_index(m->pairs, 0), "--kind") ? 2 : 0;
+    const char *filter = start ? g_ptr_array_index(m->pairs, 1) : "all";
+    if (setting(m->pairs, "--checks") || setting(m->pairs, "--samples"))
+        start += 2;
+    g_autoptr(GArray) ranges = g_array_new(FALSE, FALSE, sizeof(struct saved_range));
+    guint rows = 0, selections = 0;
+    for (guint i = start; i + 1 < m->pairs->len; i += 2) {
+        ++selections;
+        if (strcmp(g_ptr_array_index(m->pairs, i), "--matches")) {
+            struct saved_range *last = ranges->len ?
+                &g_array_index(ranges, struct saved_range, ranges->len - 1) : NULL;
+            if (last && last->kind == saved_paths) {
+                ++last->count;
+            } else {
+                struct saved_range span = {rows, 1, i, saved_paths};
+                g_array_append_val(ranges, span);
+            }
+            ++rows;
             continue;
         }
-        char **s = lookup(m->p->desk, id);
-        g_autofree char *path = cc_display_path(g_ptr_array_index(m->pairs, at + 1));
-        caption(m->results, "sub", "%s    /    %s", s ? s[label] : "Unavailable",
-                *path ? path : "Entire source");
+        guint n = (guint)g_ascii_strtoull(g_ptr_array_index(m->pairs, i + 1), NULL, 10);
+        char **args = (char **)m->pairs->pdata + i + 2;
+        guint64 omitted = 0;
+        guint prefix = 0;
+        if (n >= 4 && !strcmp(args[0], "--except") &&
+            g_ascii_string_to_unsigned(args[1], 10, 1, n - 3, &omitted, NULL))
+            prefix = (guint)omitted + 2;
+        struct saved_range query = {rows, n - prefix, i + 2 + prefix, saved_query};
+        g_array_append_val(ranges, query);
+        rows += query.count;
+        if (prefix) {
+            struct saved_range excluded = {rows, (guint)omitted, i + 4, saved_exclusions};
+            g_array_append_val(ranges, excluded);
+            rows += excluded.count;
+        }
+        i += n;
     }
-    if (first + 24 < total) {
-        g_object_set_data(obj, "scopes-shown", GUINT_TO_POINTER(first + 24));
-        cc_scroll_more(m->results, G_CALLBACK(show_saved_scope), m);
-    }
+    caption(m->results, "strong", "Paused scope    %u selections    /    type filter    %s",
+            selections, filter);
+    if (!ranges->len)
+        return;
+    cc_file_scroll(m->p->scroller);
+    GtkWidget *list = column(NULL, 3);
+    guint count = saved_batch(m, list, ranges, 0);
+    g_object_set_data_full(G_OBJECT(list), "scope-ranges", g_steal_pointer(&ranges),
+                           (GDestroyNotify)g_array_unref);
+    cc_rows_aux(m->p, m->results, list, rows, 0, count, saved_rows);
 }
 
 static void close_prefix(gpointer data)
@@ -336,8 +390,10 @@ static void prefix_loaded(GObject *object, GAsyncResult *result, gpointer data)
                 "Paused review changed or is incomplete. Start a fresh review.");
         return;
     }
-    g_clear_pointer(&m->pairs, g_ptr_array_unref);
+    clear_pairs(m);
     m->pairs = g_ptr_array_ref(saved->pairs);
+    m->paused_scope = saved->scope;
+    saved->scope = (struct cc_scratch){0};
     replace(&m->tool, req->tool);
     replace(&m->checkpoint, saved->checkpoint);
     m->committed = saved->committed;
@@ -345,7 +401,7 @@ static void prefix_loaded(GObject *object, GAsyncResult *result, gpointer data)
     cc_pause_free(saved);
     m->restored = TRUE;
     cc_manual_busy(p, FALSE);
-    show_saved_scope(NULL, m);
+    show_saved_scope(m);
     review_scope(m);
 }
 
@@ -360,11 +416,14 @@ static void unfreeze(GtkWidget *button, gpointer data)
         g_clear_object(&m->reading);
     }
     m->restored = FALSE;
+    clear_pairs(m);
     g_clear_pointer(&m->checkpoint, g_free);
     g_clear_pointer(&m->token, g_free);
     g_object_set_data(G_OBJECT(m->p->box), "inventory", NULL);
+    g_object_set_data(G_OBJECT(m->p->box), "manual-scope-fd", NULL);
     clear_box(m->summary);
     clear_box(m->results);
+    cc_panel_scroll(m->p->scroller);
     cc_manual_busy(m->p, m->p->desk->busy != 0);
 }
 
@@ -389,6 +448,7 @@ static void read_paused(GtkWidget *button, gpointer data)
     req->serial = ++p->serial;
     clear_box(m->summary);
     clear_box(m->results);
+    cc_panel_scroll(m->p->scroller);
     caption(m->summary, "sub", "Checking the saved review. No analysis has started.");
     m->reading = g_cancellable_new();
     cc_manual_busy(p, FALSE);
@@ -489,8 +549,8 @@ static void finished(struct desk *d, struct page *p, char **lines, const char *e
         }
     }
     clear_box(m->results);
-    m->next = 0;
-    more_findings(NULL, m);
+    cc_panel_scroll(m->p->scroller);
+    read_findings(p, NULL, 0);
 }
 
 /* Search keys carry a 36-byte UUID followed by a colon. Never split the
@@ -652,6 +712,7 @@ static void launch(GtkWidget *button, gpointer data)
     g_ptr_array_add(args, NULL);
     clear_box(m->summary);
     clear_box(m->results);
+    cc_panel_scroll(m->p->scroller);
     caption(m->summary, "sub", "Running the reviewed scope. Stop analysis cancels this run.");
     g_object_set_data(G_OBJECT(m->p->box), "inventory", NULL);
     submit(d, m->p, finished, (const char **)args->pdata);
@@ -723,11 +784,12 @@ static void review(GtkWidget *button, gpointer data)
         message(d, "Wait for the current scan or project operation. Nothing was queued.");
         return;
     }
-    g_clear_pointer(&m->pairs, g_ptr_array_unref);
+    clear_pairs(m);
     replace(&m->tool, g_object_get_data(G_OBJECT(button), "tool"));
     m->pairs = selection(m);
     clear_box(m->summary);
     clear_box(m->results);
+    cc_panel_scroll(m->p->scroller);
     guint options = (m->pairs->len && !strcmp(g_ptr_array_index(m->pairs, 0), "--kind")) ? 2 : 0;
     if (setting(m->pairs, "--checks") || setting(m->pairs, "--samples"))
         options += 2;
@@ -747,9 +809,9 @@ static void review_scope(struct manual *m)
     replace(&m->snapshot, d->snapshot);
     g_clear_pointer(&m->token, g_free);
 #ifdef G_OS_UNIX
-    if (!cc_manual_scope_size((const char *const *)m->pairs->pdata, m->pairs->len)) {
-        caption(m->summary, "gold",
-                "Scope exceeds 16 MiB or the field limit. Review a smaller selection.");
+    g_object_set_data(G_OBJECT(m->p->box), "manual-scope-fd", NULL);
+    if (m->pairs->len > G_MAXINT - 8) {
+        caption(m->summary, "gold", "The selected scope exceeds the system argument range.");
         return;
     }
 #endif
@@ -866,6 +928,7 @@ static void toggle_marks(GtkWidget *button, gpointer data)
 
 void cc_manual_review(struct page *p, GtkWidget *box)
 {
+    cc_panel_scroll(p->scroller);
     struct manual *m = g_new0(struct manual, 1);
     g_object_set_data_full(G_OBJECT(p->box), "manual", m, release);
     g_object_set_data(G_OBJECT(p->box), "inventory", NULL);

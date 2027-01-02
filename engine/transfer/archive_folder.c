@@ -1,5 +1,6 @@
 #include "ccurate/project.h"
 #include "internal.h"
+#include "move_note.h"
 #include <sys/statvfs.h>
 
 /* A folder review is meaningful only on the same live root and parent.
@@ -104,6 +105,8 @@ int cc_archive_folder(const struct cc_project *p, const char *target, char *path
     size_t id = SIZE_MAX;
     char reviewed[65];
     int rc = cc_book_open(&book, target, token != NULL, err);
+    if (!rc && cc_move_outstanding(book.control))
+        rc = cc_fail(err, "Review interrupted move before creating an archive folder");
     if (!rc && (book.db < 0 || strcmp(p->archive, book.uuid))) {
         rc = cc_fail(err, "Reconnect the bound archive before creating a folder");
     }

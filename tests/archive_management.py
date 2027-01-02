@@ -272,6 +272,39 @@ with tempfile.TemporaryDirectory() as work:
 
 with tempfile.TemporaryDirectory() as work:
     os.chdir(work)
+    Path('drive/empty/leaf').mkdir(parents=True)
+    Path('drive/empty/zero').touch()
+    Path('archive').mkdir()
+    run('init', 'project', 'Empty physical moves')
+    uid = scan('project', 'drive')
+    run('add', 'project', uid, 'empty', 'first')
+    run('approve', 'project')
+    first_copy('project', 'archive')
+    manage('review-interrupted-move', expected=1)
+    for old, new, count in [('first/zero', 'first/%new', 1),
+                            ('first/leaf', 'first/new leaf', 1),
+                            ('first', 'second', 3)]:
+        token, number, _ = review('relocate', old, new)
+        assert number == count
+        manage('relocate', old, new, 'stale', expected=1)
+        source, target = Path('archive', old), Path('archive', new)
+        assert source.exists() and not target.exists()
+        attrs = os.listxattr(source) if hasattr(os, 'listxattr') else []
+        manage('relocate', old, new, token)
+        assert target.exists() and not source.exists()
+        if hasattr(os, 'listxattr'):
+            assert os.listxattr(target) == attrs
+            assert 'user.ccurate.relocation' not in os.listxattr('archive/.ccurate')
+        run('audit', 'archive')
+    Path('archive/second').rename('archive/external')
+    manage('review-move', 'second', 'external', expected=1)
+    Path('archive/external').rename('archive/second')
+    run('audit', 'archive')
+    print('Empty files, folders and empty-only trees move only under managed review')
+
+
+with tempfile.TemporaryDirectory() as work:
+    os.chdir(work)
     Path('drive/empty').mkdir(parents=True)
     Path('archive').mkdir()
     run('init', 'p', 'Repeated original folder')

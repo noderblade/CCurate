@@ -7,6 +7,7 @@
 #include "toolbar.h"
 
 #define CC_VISIBLE_ROWS 100
+#define CC_FILE_BATCH 50
 
 enum pane { main_group, side_group, lower_group, base_groups, max_groups = 64 };
 enum split_edge { split_left, split_right, split_above, split_below };
@@ -254,7 +255,8 @@ GtkWidget *row(GtkWidget *parent, int spacing);
 GtkWidget *column(GtkWidget *parent, int spacing);
 GtkWidget *put(GtkWidget *parent, GtkWidget *widget, const char *style);
 GtkWidget *caption(GtkWidget *parent, const char *style, const char *fmt, ...) G_GNUC_PRINTF(3, 4);
-void cc_scroll_more(GtkWidget *box, GCallback next, gpointer data);
+typedef void (*cc_tail_action)(GtkWidget *row, gpointer data);
+void cc_watch_tail(GtkWidget *row, cc_tail_action next, gpointer data);
 GtkWidget *action(GtkWidget *parent, const char *title, const char *style, GCallback fn,
                   gpointer context);
 void cc_initial_tooltip(GtkWidget *widget, const char *text);
@@ -265,6 +267,9 @@ void cc_field_problem(GtkWidget *entry, const char *hint);
 GtkWidget *stretch(GtkWidget *widget);
 GtkWidget *cc_scrolled_window_new(void);
 GtkWidget *cc_file_scroll(GtkWidget *frame);
+GtkWidget *cc_panel_scroll(GtkWidget *frame);
+void cc_grid_strip(GtkWidget *frame, GtkWidget *grid, guint columns);
+void cc_column_strip(GtkWidget *frame, GtkWidget *heading, int inset);
 GtkWidget *scroll(GtkWidget *parent, GtkWidget *content);
 void cc_menu_content(GtkWidget *popover, GtkWidget *content);
 GtkWidget *cc_menu_get_content(GtkWidget *popover);

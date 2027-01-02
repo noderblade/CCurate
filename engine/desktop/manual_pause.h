@@ -5,9 +5,10 @@
 
 #ifdef G_OS_UNIX
 size_t cc_manual_scope_size(const char *const *args, size_t count);
-int cc_manual_scope_stream(const char *const *args, struct cc_error *err);
+int cc_manual_scope_stream(const char *const *args, const atomic_int *cancel, struct cc_error *err);
 void cc_manual_inspect(struct page *p, const struct cc_manual_progress *item);
 struct cc_paused_review {
+    struct cc_scratch scope; /* pairs contains pointers into this immutable copy */
     GPtrArray *pairs;
     char *checkpoint;
     FILE *prefix;

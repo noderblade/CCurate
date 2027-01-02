@@ -47,19 +47,24 @@ int cc_page_write(FILE *fp, uint8_t *data, unsigned type, uint64_t index, const 
     return 0;
 }
 
-static int checked_page(int fd, uint8_t *data, unsigned type, uint64_t index, uint64_t pos,
-                        const uint8_t *tag, struct cc_error *err)
+static int validate_page(const uint8_t *data, unsigned type, uint64_t index, uint64_t pos,
+                         const uint8_t *tag, struct cc_error *err)
 {
     uint8_t check[32];
-    if (cc_read_at(fd, data, CC_PAGE, pos, err)) {
-        return -1;
-    }
     if (memcmp(data + 32, "CCC2", 4) || cc_get32(data + 36) != type ||
         cc_get64(data + 40) != index || (tag && memcmp(data + 48, tag, 16)) ||
         cc_sha256(data + 32, CC_PAGE - 32, check) || memcmp(data, check, 32)) {
         return cc_fail(err, "Bad catalog page, section %u at %llu", type, (unsigned long long)pos);
     }
     return 0;
+}
+
+static int checked_page(int fd, uint8_t *data, unsigned type, uint64_t index, uint64_t pos,
+                        const uint8_t *tag, struct cc_error *err)
+{
+    if (cc_read_at(fd, data, CC_PAGE, pos, err))
+        return -1;
+    return validate_page(data, type, index, pos, tag, err);
 }
 
 const uint8_t *cc_page_read(struct cc_catalog *c, unsigned type, uint64_t row, struct cc_error *err)
@@ -178,48 +183,71 @@ static int read_manifest(struct cc_catalog *c, struct cc_error *err)
 /* Keep name and digest routing independent. A Files page asks all sources
  * for matches, but only its own source needs to resolve a directory name.
  * Each promotion publishes a complete table or leaves the paged path intact. */
+/* Read adjacent pages together. Publish only a complete, checked table.
+ * Lazy browser handles keep the one-page route until probes justify this. */
+static int routing_table(struct cc_catalog *c, unsigned type, uint8_t **out, struct cc_error *err)
+{
+    if (*out)
+        return 0;
+    const struct cc_section *section = &c->disk.section[type];
+    const unsigned slots = cc_slots(type);
+    const unsigned stride = type == CC_DATA ? CC_PREFIX : 8;
+    const uint64_t pages = cc_div_up(section->count, slots);
+    enum { batch = 32 };
+    uint8_t *table = malloc(section->count * stride + 1);
+    uint8_t *block = malloc((pages < batch ? pages : batch) * CC_PAGE + 1);
+    if (!table || !block) {
+        cc_fail(err, "Cannot allocate catalog routing table");
+        goto fail;
+    }
+    for (uint64_t page = 0; page < pages; page += batch) {
+        uint64_t pos = section->offset + page * CC_PAGE;
+        size_t count = pages - page < batch ? pages - page : batch;
+        if (cc_cancelled) {
+            cc_fail(err, "Catalog routing cancelled");
+            goto fail;
+        }
+        if (cc_read_at(c->fd, block, count * CC_PAGE, pos, err))
+            goto fail;
+        for (size_t j = 0; j < count; ++j) {
+            const uint8_t *p = block + j * CC_PAGE;
+            if (validate_page(p, type, page + j, pos + j * CC_PAGE, c->disk.tag, err))
+                goto fail;
+            p += CC_HEADER;
+            uint64_t first = (page + j) * slots;
+            size_t n = section->count - first < slots ? section->count - first : slots;
+            uint8_t *dest = table + first * stride;
+            if (type == CC_DATA) {
+                for (size_t k = 0; k < n; ++k)
+                    memcpy(dest + k * CC_PREFIX, p + k * CC_DESC + 48, CC_PREFIX);
+            } else {
+                memcpy(dest, p, n * 8);
+                for (uint64_t i = first ? first : 1; i < first + n; ++i) {
+                    if (memcmp(table + i * 8, table + (i - 1) * 8, 8) < 0) {
+                        cc_fail(err, "Unordered digest fence");
+                        goto fail;
+                    }
+                }
+            }
+        }
+    }
+    free(block);
+    *out = table;
+    return 0;
+fail:
+    free(block);
+    free(table);
+    return -1;
+}
+
 int cc_load_names(struct cc_catalog *c, struct cc_error *err)
 {
-    if (c->names)
-        return 0;
-    uint64_t frames = c->disk.section[CC_DATA].count;
-    uint8_t *names = malloc(frames * CC_PREFIX + 1);
-    if (!names)
-        return cc_fail(err, "Cannot allocate name routing table");
-    for (uint64_t i = 0; i < frames; ++i) {
-        const uint8_t *descriptor = cc_page_read(c, CC_DATA, i, err);
-        if (!descriptor) {
-            free(names);
-            return -1;
-        }
-        memcpy(names + i * CC_PREFIX, descriptor + 48, CC_PREFIX);
-    }
-    c->names = names;
-    return 0;
+    return routing_table(c, CC_DATA, &c->names, err);
 }
 
 int cc_load_fences(struct cc_catalog *c, struct cc_error *err)
 {
-    if (c->fences)
-        return 0;
-    uint64_t n = c->disk.section[CC_FENCE].count;
-    uint8_t *fences = malloc(n * 8 + 1);
-    if (!fences)
-        return cc_fail(err, "Cannot allocate digest routing table");
-    for (uint64_t i = 0; i < n; ++i) {
-        const uint8_t *f = cc_page_read(c, CC_FENCE, i, err);
-        if (!f) {
-            free(fences);
-            return -1;
-        }
-        if (i && memcmp(f, fences + 8 * (i - 1), 8) < 0) {
-            free(fences);
-            return cc_fail(err, "Unordered digest fence");
-        }
-        memcpy(fences + i * 8, f, 8);
-    }
-    c->fences = fences;
-    return 0;
+    return routing_table(c, CC_FENCE, &c->fences, err);
 }
 
 static int load_routes(struct cc_catalog *c, struct cc_error *err)
@@ -235,6 +263,7 @@ void cc_catalog_close(struct cc_catalog *c)
     if (c->fd >= 0) {
         close(c->fd);
     }
+    ZSTD_freeDCtx(c->decoder);
     free(c->frame);
     free(c->parent);
     free(c->rules);
@@ -314,7 +343,10 @@ int cc_frame_read(struct cc_catalog *c, uint32_t row, struct cc_error *err)
     }
     if (raw != packed) {
         uint8_t *decoded = malloc(raw);
-        if (!decoded || ZSTD_decompress(decoded, raw, buf, packed) != raw) {
+        if (!c->decoder)
+            c->decoder = ZSTD_createDCtx();
+        if (!decoded || !c->decoder ||
+            ZSTD_decompressDCtx(c->decoder, decoded, raw, buf, packed) != raw) {
             free(decoded);
             free(buf);
             return cc_fail(err, "Cannot decode catalog frame %u", n);

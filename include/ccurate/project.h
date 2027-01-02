@@ -38,7 +38,7 @@ struct cc_fact {
 struct cc_selection {
     char *path, *dest;
     struct cc_key key;
-    struct cc_fact *facts;
+    struct cc_fact *facts; /* span in project-owned storage, valid across undo and redo */
     uint32_t source, kind, n_facts;
 };
 enum cc_edit { CC_EDIT_NONE, CC_EDIT_DROP, CC_EDIT_RESTORE, CC_EDIT_RENAME, CC_EDIT_ORIGIN,
@@ -83,6 +83,7 @@ struct cc_project {
     /* Process-local backing for the dense tables. A view borrows the
      * frozen image and owns only any tables it separately reconciles. */
     struct cc_scratch placements, destination_order, key_table, decision_rows;
+    struct cc_fact_block *fact_blocks;
     struct cc_selection *items;
     struct cc_selection **by_destination; /* validated order, owned by a project image */
     struct cc_stamp *stamps;

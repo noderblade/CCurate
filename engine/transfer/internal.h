@@ -52,7 +52,7 @@ struct cc_book {
     char uuid[37];
     struct stat publication;
     uint64_t sequence, end;
-    uint8_t digest[32];
+    uint8_t digest[32], previous_digest[32];
     uint8_t *block;
     struct cc_book_source *sources;
     size_t nsources;
@@ -88,6 +88,9 @@ bool cc_overlap(const char *a, const char *b);
 int cc_walk_parent(int root, const char *rel, bool create, struct cc_parent *parent);
 int cc_restore_parent(int root, const char *rel, struct cc_parent *parent, gid_t *group,
                       struct cc_error *names);
+/* Keep the deepest existing ancestor open even when a parent is missing. */
+int cc_target_parent(int root, const char *rel, struct cc_parent *parent, gid_t *group,
+                     struct cc_error *names);
 int cc_open_read(int parent, const char *name);
 int cc_open_input(int root, const char *rel);
 int cc_verify_fd(int fd, const struct cc_entry *entry, struct cc_error *err);
@@ -108,6 +111,7 @@ int cc_parent_time(struct cc_book *book, int parent, const char *path, struct cc
 int cc_metadata(int fd, const struct cc_entry *entry, bool apply, struct cc_error *err);
 int cc_sync(int fd);
 bool cc_log_only(const struct cc_entry *e);
+bool cc_applied_attributes(const struct cc_entry *e);
 bool cc_metadata_supported(const struct cc_entry *entry);
 int cc_stream(int src, int dst, const struct cc_entry *entry, bool *changed, struct cc_error *err);
 int cc_open_archive(struct cc_book *book, const char *path, struct cc_error *err);
@@ -141,6 +145,7 @@ typedef int (*cc_observe_fn)(void *ctx, int fd, const char *path, const struct s
 int cc_visit_folder(int fd, const char *path, cc_observe_fn observe, void *ctx, struct cc_error *err);
 int cc_managed_tree(struct cc_book *book, int fd, const char *path, struct cc_error *err);
 int cc_affected_links(struct cc_book *book, const char *prefix, struct cc_error *err);
+void cc_relocation_paths(const char *phase, const char *from, const char *to);
 int cc_walk_target(struct cc_book *book, cc_observe_fn observe, void *ctx, struct cc_error *err);
 #endif
 

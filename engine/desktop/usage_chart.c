@@ -837,7 +837,7 @@ static void bind_branch(GtkSignalListItemFactory *factory, GtkListItem *item, gp
     branch_line(v, box);
     if (view->stream && position + 1 == g_list_model_get_n_items(G_LIST_MODEL(view->stream)) &&
         view->continuation && *view->continuation)
-        cc_scroll_more(box, G_CALLBACK(read_more), view);
+        cc_watch_tail(box, read_more, view);
 }
 
 static void reset_branch(struct chart *view, struct branch *v)
@@ -999,7 +999,7 @@ void cc_usage_render_tree(struct page *p, char **lines)
     gtk_widget_add_controller(view->canvas, GTK_EVENT_CONTROLLER(pressing));
     GtkWidget *table = column(NULL, 3);
     gtk_paned_set_end_child(GTK_PANED(split), table);
-    GtkWidget *head = row(table, 6);
+    GtkWidget *head = row(NULL, 6);
     stretch(caption(head, "small", "Name"));
     metrics(view, head, NULL, NULL);
     struct cc_usage_index *index = g_object_steal_data(G_OBJECT(p->content), "usage-index");
@@ -1012,6 +1012,7 @@ void cc_usage_render_tree(struct page *p, char **lines)
         populate(view->root, rows);
     }
     view->list = cc_file_scroll(scroll(table, rows));
+    cc_column_strip(view->list, head, 0);
     gtk_widget_set_size_request(view->list, 180, 280);
     g_object_set_data(G_OBJECT(p->content), "usage-scroll", view->list);
     g_object_set_data(G_OBJECT(p->content), "usage-canvas", view->canvas);

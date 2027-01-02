@@ -61,6 +61,10 @@ ccurate preflight PROJECT TARGET
 
 Preflight reads the target. It reports file reuse, payload bytes, allocation rounding, estimated ledger growth and available space. Actual filesystem metadata costs can vary. Resolve conflicting names and permissions before continuing. For a single verified match under a different name, **Review planned move** proposes that location in the virtual output. Compare the move preview, explicitly confirm the plan edit, renew approval and check the target again. The existing physical file stays in place. A conflict with different metadata or a duplicate group requires separate resolution or another destination. The CLI preview shows up to 100 conflicts with their available `propose-location` rows and up to 100 `reuse` rows for existing matches at agreed locations. Add `--issues` to see every conflict and verified proposal. A proposal that uses a tab or non-UTF-8 byte has an escaped, read-only display in the desktop. Confirming that proposal uses the original bytes. If a recorded archive output still matches a plan entry, its issue links to that entry and its original for inspection. Recovery of a missing recorded file requires archive review. A new preflight supersedes an earlier check. Only start copying after confirming the intended target. See [Destination archive](Archive.md) for copy and recovery commands.
 
+### Target capabilities
+
+**Jobs → Check target** and `ccurate preflight PROJECT TARGET` report the archive lock, the filesystem's reported hard-link limit and whether its extended attribute read interface responds. This inspection creates no temporary files, directories or attributes. CCurate blocks publication when the target reports a hard-link limit below two, the native filesystem is recognized as FAT or exFAT, a missing output would cross a filesystem boundary from staging, or a required attribute cannot be supported. Mapping a mount or share can conceal its native filesystem. An unknown limit or a successful read does not prove that the share permits writing. The copy operation checks actual link creation, selected metadata writes and synchronization.
+
 ## Portable output names
 
 In **Jobs**, choose the destination of an approved plan. Enable **Check portable
@@ -69,8 +73,9 @@ review an archive that may later move to a more restrictive filesystem. The
 setting belongs to this tab. Changing it releases the reviewed target.
 
 Linux normally preserves the exact bytes of POSIX names. The portable check
-also runs automatically on recognized FAT, exFAT, NTFS and SMB filesystem
-types. Each existing directory supplies the rules for names immediately below
+also runs automatically on recognized NTFS and SMB filesystem types.
+Native FAT and exFAT fail the earlier hard-link check. A compatible
+staging target can still be checked for names intended for those systems. Each existing directory supplies the rules for names immediately below
 it. This covers nested Linux case-folded directories and mounted volumes.
 New subdirectories inherit the nearest existing parent's rules. On macOS,
 case-insensitive volumes receive folded-name checks. Case-sensitive APFS
@@ -115,7 +120,9 @@ ccurate execute --portable-names PROJECT TARGET --interactive
 
 ## Temporary space for large plans
 
-Linux uses unnamed temporary files for arrays of placements, content lookup slots, destination ordering pointers, decisions, saved undo rows and edit ranges once each array reaches 16 MiB. The same mechanism supports large search and comparison tables. Space for each extension is reserved before mapping. A full or unsupported temporary filesystem can prevent opening, editing or validating the plan. Temporary paths stay out of the project format. Strings and approval records still require memory, and mapped pages can contribute to the resident set.
+Linux uses unnamed temporary files for arrays of placements, content lookup slots, destination ordering pointers, decisions, saved undo rows and edit ranges once each array reaches 16 MiB. The same mechanism supports large search and comparison tables. Space for each extension is reserved before mapping. A full or unsupported temporary filesystem can prevent opening, editing or validating the plan. Temporary paths stay out of the project format.
+
+The project groups the fixed fields of approved originals into blocks. Active placements and saved undo rows can share a block. Moving a placement into or out of history keeps its original facts intact. Each block at least 16 MiB in size also uses reserved temporary storage on Linux. An unusually large group of aliases gets a contiguous allocation. The project releases its blocks when the last reader closes the project image. Path strings, alternate names, extended metadata and small blocks still require memory. Mapped pages can contribute to the resident set.
 
 Read-only project views validate saved edits one row at a time. Editing commands load the reversible history. Removing or restoring the whole plan transfers the placement array between the draft and the undo record. Renaming a destination preserves the content index and validates the new destination order. A batch review merges only new decisions into the sorted table. See [the Linux decision and undo measurements](CatalogMeasurements.md#linux-decision-and-undo-measurements).
 

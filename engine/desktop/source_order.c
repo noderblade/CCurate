@@ -1,11 +1,10 @@
+#include "row_window.h"
 #include "ui.h"
 #include "order_watch.h"
 
-enum { order_page = 100 };
-
 struct order_scope {
     guint slots;
-    guint64 start, total;
+    guint64 total;
     char source[37];
 };
 
@@ -68,11 +67,7 @@ static void display_dependency(struct desk *d, GtkWidget *box, char **r)
             names->len ? names->str : "No eligible source");
 }
 
-static void read_more(GtkWidget *button, gpointer data)
-{
-    g_object_set_data(G_OBJECT(button), "continuation", GINT_TO_POINTER(1));
-    read_order(button, data);
-}
+static void read_more(struct page *p, GtkWidget *list, guint64 first);
 
 static gboolean same_order(struct page *p, GtkWidget *box)
 {
@@ -85,13 +80,18 @@ static void show_order(struct desk *d, struct page *p, char **lines, const char 
 {
     GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
     struct order_scope *scope = g_object_get_data(G_OBJECT(p->box), "order-scope");
-    if (!scope || !scope->start)
+    if (!cc_rows_fetched(p))
         clear_box(box);
     if (error || !scope || !same_order(p, box)) {
-        caption(box, "gold", "%s", error ? error : "Scope changed. Request the source order again.");
+        const char *why = error ? error : "Scope changed. Request the source order again.";
+        GtkWidget *list = cc_rows_fetched(p);
+        if (list)
+            cc_rows_problem(list, why);
+        else
+            caption(box, "gold", "%s", why);
         return;
     }
-    if (scope->start) {
+    if (cc_rows_fetched(p)) {
         gboolean same = FALSE;
         for (char **line = lines; *line; ++line) {
             g_auto(GStrv) order = fields(*line, 4);
@@ -101,7 +101,7 @@ static void show_order(struct desk *d, struct page *p, char **lines, const char 
             }
         }
         if (!same) {
-            caption(box, "gold", "Remaining reads changed. Request the source order again.");
+            cc_rows_problem(cc_rows_fetched(p), "Remaining reads changed. Request the source order again.");
             return;
         }
     } else {
@@ -153,16 +153,31 @@ static void show_order(struct desk *d, struct page *p, char **lines, const char 
             action(nav, "All sources", "link", G_CALLBACK(read_order), p);
         scope->total = count;
     }
-    guint loaded = 0;
+    GtkWidget *batch = column(NULL, 8);
     for (guint i = 0; lines[i]; ++i) {
         g_auto(GStrv) r = fields(lines[i], 6);
         if (r && !strcmp(r[0], "dependency")) {
-            display_dependency(d, box, r);
-            ++loaded;
+            display_dependency(d, column(batch, 4), r);
         }
     }
-    if (loaded && scope->start + loaded < scope->total)
-        cc_scroll_more(box, G_CALLBACK(read_more), p);
+    if (scope->total)
+        cc_file_scroll(p->scroller);
+    cc_rows_present(p, box, batch, scope->total, read_more);
+}
+
+static void read_more(struct page *p, GtkWidget *list, guint64 first)
+{
+    GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
+    struct order_scope *scope = g_object_get_data(G_OBJECT(p->box), "order-scope");
+    if (list && !same_order(p, box)) {
+        cc_rows_problem(list, "Scope changed. Request the source order again.");
+        return;
+    }
+    const char *path = g_object_get_data(G_OBJECT(box), "order-target");
+    g_autofree char *number = g_strdup_printf("%u", scope->slots);
+    g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, first);
+    request(p->desk, p, show_order, "source-order", p->desk->project, number, path, offset, "100",
+            *scope->source ? scope->source : NULL, NULL);
 }
 
 static void read_order(GtkWidget *button, gpointer data)
@@ -171,43 +186,22 @@ static void read_order(GtkWidget *button, gpointer data)
     struct desk *d = p->desk;
     const char *path = p->type == jobs ? gtk_editable_get_text(GTK_EDITABLE(p->entry)) : "-";
     GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
-    gboolean extend = g_object_get_data(G_OBJECT(button), "continuation") != NULL;
-    gboolean retry = g_object_get_data(G_OBJECT(button), "order-retry") != NULL;
-    if (extend && !same_order(p, box)) {
-        caption(box, "gold", "Scope changed. Request the source order again.");
-        return;
-    }
     if (d->busy || d->loading || (p->type == jobs && (!g_path_is_absolute(path) || !d->approved))) {
         message(d, "Wait for pending operations. For remaining reads, select the bound archive.");
-        if (extend && !retry) {
-            GtkWidget *again = action(box, "Retry after pending operations", "link",
-                                      G_CALLBACK(read_more), p);
-            g_object_set_data(G_OBJECT(again), "order-retry", GINT_TO_POINTER(1));
-        }
         return;
     }
     const char *source = g_object_get_data(G_OBJECT(button), "supplier");
     struct order_scope *scope = g_object_get_data(G_OBJECT(p->box), "order-scope");
     GtkSpinButton *slots = g_object_get_data(G_OBJECT(p->box), "order-slots");
-    if (extend) {
-        if (retry)
-            gtk_box_remove(GTK_BOX(box), button);
-        scope->start += order_page;
-    } else {
-        gtk_spin_button_update(slots);
-        scope->slots = gtk_spin_button_get_value_as_int(slots);
-        scope->start = 0;
-        g_strlcpy(scope->source, source ? source : "", sizeof(scope->source));
-        g_object_set_data(G_OBJECT(p->box), "checked-target", NULL);
-        g_object_set_data_full(G_OBJECT(box), "order-target", g_strdup(path), g_free);
-        g_object_set_data_full(G_OBJECT(box), "order-revision", g_strdup(d->snapshot), g_free);
-        clear_box(box);
-        caption(box, "sub", "Checking the sources for each planned file…");
-    }
-    g_autofree char *number = g_strdup_printf("%u", scope->slots);
-    g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, scope->start);
-    request(d, p, show_order, "source-order", d->project, number, path, offset, "100",
-            *scope->source ? scope->source : NULL, NULL);
+    gtk_spin_button_update(slots);
+    scope->slots = gtk_spin_button_get_value_as_int(slots);
+    g_strlcpy(scope->source, source ? source : "", sizeof(scope->source));
+    g_object_set_data(G_OBJECT(p->box), "checked-target", NULL);
+    g_object_set_data_full(G_OBJECT(box), "order-target", g_strdup(path), g_free);
+    g_object_set_data_full(G_OBJECT(box), "order-revision", g_strdup(d->snapshot), g_free);
+    clear_box(box);
+    caption(box, "sub", "Checking the sources for each planned file…");
+    read_more(p, NULL, 0);
 }
 
 void source_order_controls(struct page *p, GtkWidget *box)

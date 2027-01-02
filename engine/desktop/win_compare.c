@@ -3,6 +3,7 @@
 #include "win_compare.h"
 #include "compare_chart.h"
 #include "usage.h"
+#include "row_window.h"
 
 enum comparison_step { matrix, group_rows, member_rows, search_rows, disk_tree };
 
@@ -10,7 +11,7 @@ struct cc_win_compare {
     struct desk desk;
     struct page page, usage;
     struct cc_usage_actions tree;
-    gboolean output_tree, from_tree, from_search, extending_tree, extending_matches;
+    gboolean output_tree, from_tree, from_search, extending_tree;
     GtkWidget *expression, *mode;
     char *applied;
     struct cc_compare_actions actions;
@@ -47,6 +48,8 @@ void cc_win_browser(struct cc_win_compare *c)
 
 static void clear_results(struct cc_win_compare *c)
 {
+    g_object_set_data(G_OBJECT(c->page.box), "row-response", NULL);
+    cc_panel_scroll(c->scroller);
     clear_box(c->page.content);
     g_ptr_array_set_size(c->desk.sources, 0);
     gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(c->scroller)), 0);
@@ -154,7 +157,7 @@ static gboolean checked_catalogs(struct cc_win_compare *c, GPtrArray *args)
 static void query(struct cc_win_compare *c, enum comparison_step step)
 {
     c->extending_tree = FALSE;
-    if (!c->extending_matches && step != matrix)
+    if (!cc_rows_fetched(&c->page) && step != matrix)
         c->first[step] = 0;
     if (step == member_rows && c->from_tree && c->output_tree) {
         GtkWidget *line = gtk_widget_get_first_child(c->plan);
@@ -450,12 +453,11 @@ static void back_clicked(GtkWidget *button, gpointer data)
         query(c, c->from_search ? search_rows : group_rows);
 }
 
-static void more_matches(GtkWidget *button, gpointer data)
+static void more_matches(struct page *p, GtkWidget *list, guint64 first)
 {
-    (void)button;
-    struct cc_win_compare *c = data;
-    c->extending_matches = TRUE;
-    c->first[c->step] += 100;
+    struct cc_win_compare *c = g_object_get_data(G_OBJECT(p->box), "compare-controller");
+    g_object_set_data(G_OBJECT(p->box), "row-response", list);
+    c->first[c->step] = first;
     query(c, c->step);
 }
 
@@ -507,7 +509,8 @@ struct cc_win_compare *cc_win_compare_new(GtkWidget *parent, GtkWidget *browser,
     g_signal_connect(c->expression, "activate", G_CALLBACK(search_clicked), c);
     caption(controls, "sub", "Search counts include only the checked catalogs.");
     caption(controls, "sub", "Offline only. Unsaved edits are excluded.");
-    c->page.content = column(NULL, 9);
+    c->page.desk = &c->desk;
+    c->page.header = c->page.content = column(NULL, 9);
     c->scroller = scroll(c->page.box, c->page.content);
     c->tree = (struct cc_usage_actions){tree_open, tree_up, tree_page, tree_order, c, FALSE};
     c->usage = (struct page){.desk = &c->desk, .box = c->page.box, .header = c->page.content,
@@ -536,13 +539,13 @@ static void add_source_row(struct cc_win_compare *c, char **f)
     g_ptr_array_add(c->desk.sources, s);
 }
 
-static void result_item(struct cc_win_compare *c, const char *text, char **f)
+static void result_item(struct cc_win_compare *c, GtkWidget *item, const char *text, char **f)
 {
     g_auto(GStrv) raw = g_strsplit(text, "\t", -1);
     g_autofree char *file = cc_display_path(f[2]);
     g_autofree char *size = size_text(f[3]);
     char **s = lookup(&c->desk, f[1]);
-    GtkWidget *line = row(c->page.content, 8);
+    GtkWidget *line = row(item, 8);
     if (*f[4]) {
         GtkWidget *button = stretch(action(line, file, "link", G_CALLBACK(inspect), c));
         g_object_set_data_full(G_OBJECT(button), "source", g_strdup(f[1]), g_free);
@@ -558,16 +561,16 @@ static void result_item(struct cc_win_compare *c, const char *text, char **f)
             caption(line, "strong", "%s", size);
     }
     g_autofree char *dest = cc_display_path(f[8]);
-    caption(c->page.content, "sub", "%s   ·   %s   %s", s ? s[label] : f[1],
+    caption(item, "sub", "%s   ·   %s   %s", s ? s[label] : f[1],
             !strcmp(f[7], "no_plan") ? "No plan selected" :
             !strcmp(f[7], "planned") ? "Planned at" : "Outside saved plan", dest);
     if (c->step == search_rows) {
-        caption(c->page.content, "small", "%s   ·   %s   %s   ·   Modified %s ns",
+        caption(item, "small", "%s   ·   %s   %s   ·   Modified %s ns",
                 f[9], f[10], f[12], f[13]);
         const int issues[] = {11, 14, 15};
         for (guint i = 0; i < G_N_ELEMENTS(issues); ++i)
             if (*f[issues[i]])
-                caption(c->page.content, "gold", "%s", f[issues[i]]);
+                caption(item, "gold", "%s", f[issues[i]]);
     }
 }
 
@@ -575,7 +578,9 @@ static void result_rows(struct cc_win_compare *c, char **lines)
 {
     GtkWidget *box = c->page.content;
     guint64 start = c->first[c->step];
-    GtkWidget *nav = start ? NULL : row(box, 6);
+    GtkWidget *list = cc_rows_fetched(&c->page);
+    GtkWidget *rows = column(NULL, 9);
+    GtkWidget *nav = list ? NULL : row(box, 6);
     if (nav)
         action(nav, "Back to overlap", "border", G_CALLBACK(overview_clicked), c);
     if (nav && c->step == member_rows) {
@@ -602,7 +607,7 @@ static void result_rows(struct cc_win_compare *c, char **lines)
         guint n = g_strv_length(f);
         if ((!strcmp(f[0], "group") && n >= 9 && *f[4]) ||
             (!strcmp(f[0], "match") && n >= 16)) {
-            result_item(c, lines[i], f);
+            result_item(c, column(rows, 5), lines[i], f);
             ++shown;
         } else if (!strcmp(f[0], "more")) {
             more = !strcmp(f[1], "1");
@@ -624,26 +629,32 @@ static void result_rows(struct cc_win_compare *c, char **lines)
                 caption(box, "strong", "%s recorded origins", f[1]);
             more = start + 100 < g_ascii_strtoull(f[1], NULL, 10);
         } else if ((!strcmp(f[0], "alias") || !strcmp(f[0], "preferred")) && n >= 9) {
+            GtkWidget *item = column(rows, 5);
             g_autofree char *path = cc_display_path(f[3]);
-            caption(box, "strong", "%s   ·   %s   ·   %s", f[2], f[1], f[0]);
-            gtk_label_set_selectable(GTK_LABEL(caption(box, NULL, "%s", path)), TRUE);
-            caption(box, "sub", "Mode %s   ·   UID %s   ·   GID %s   ·   Modified %s ns",
+            caption(item, "strong", "%s   ·   %s   ·   %s", f[2], f[1], f[0]);
+            gtk_label_set_selectable(GTK_LABEL(caption(item, NULL, "%s", path)), TRUE);
+            caption(item, "sub", "Mode %s   ·   UID %s   ·   GID %s   ·   Modified %s ns",
                     f[5], f[6], f[7], f[8]);
             ++shown;
         } else if (!strcmp(f[0], "location") && n >= 10) {
+            GtkWidget *item = column(rows, 5);
             g_autofree char *path = cc_display_path(f[3]);
-            caption(box, "strong", "%s   ·   %s", f[2], f[1]);
-            gtk_label_set_selectable(GTK_LABEL(caption(box, NULL, "%s", path)), TRUE);
-            caption(box, "sub", "Mode %s   ·   UID %s   ·   GID %s   ·   Modified %s ns",
+            caption(item, "strong", "%s   ·   %s", f[2], f[1]);
+            gtk_label_set_selectable(GTK_LABEL(caption(item, NULL, "%s", path)), TRUE);
+            caption(item, "sub", "Mode %s   ·   UID %s   ·   GID %s   ·   Modified %s ns",
                     f[4], f[5], f[6], f[7]);
             ++shown;
         }
     }
-    if (!shown && !start)
+    if (!shown && !list)
         caption(box, "sub", c->from_tree && c->output_tree
                             ? "No recorded origins in this saved project." : "No matching files.");
-    if (more && shown)
-        cc_scroll_more(box, G_CALLBACK(more_matches), c);
+    if (list) {
+        cc_rows_extend(list, rows, start, shown, more);
+    } else {
+        cc_file_scroll(c->scroller);
+        cc_rows_stream(&c->page, box, rows, shown, more, more_matches);
+    }
 }
 
 static void tree_result(struct cc_win_compare *c, char **lines)
@@ -681,23 +692,18 @@ void cc_win_compare_result(struct cc_win_compare *c, char **lines)
                                     : "Cannot extend this view. Open Disk Usage again.");
         return;
     }
-    if (c->step == matrix && c->page.offset) {
+    GtkWidget *list = cc_rows_fetched(&c->page);
+    if (list) {
         if (lines) {
-            cc_append_combinations(&c->page, lines);
+            if (c->step == matrix)
+                cc_append_combinations(&c->page, lines);
+            else
+                result_rows(c, lines);
             gtk_label_set_text(GTK_LABEL(c->status), "Offline results from the checked publications.");
         } else {
-            caption(c->page.content, "gold", "Cannot read further combinations. Repeat the query.");
+            cc_rows_problem(list, "Cannot read further results. Repeat the query.");
         }
-        return;
-    }
-    if (c->extending_matches) {
-        c->extending_matches = FALSE;
-        if (lines) {
-            result_rows(c, lines);
-            gtk_label_set_text(GTK_LABEL(c->status), "Offline results from the checked publications.");
-        } else {
-            caption(c->page.content, "gold", "Cannot read further results. Repeat the query.");
-        }
+        g_object_set_data(G_OBJECT(c->page.box), "row-response", NULL);
         return;
     }
     clear_results(c);

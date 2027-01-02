@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "ccurate/root.h"
+#include "ccurate/scratch.h"
 #include "ccurate/report_text.h"
 #include "private.h"
 #include "checkpoint.h"
@@ -1365,6 +1366,7 @@ static int corrections(const char *file, struct cc_catalog *old, const char *bin
     }
     int rc = 0;
     size_t n = 0;
+    struct cc_scratch changes = {0};
     struct cc_update *edits = NULL;
     int root = open(binding, O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     struct stat original, current;
@@ -1404,7 +1406,7 @@ static int corrections(const char *file, struct cc_catalog *old, const char *bin
             goto done;
         }
     }
-    edits = calloc(count, sizeof(*edits));
+    edits = cc_scratch_table(&changes, count, sizeof(*edits));
     if (!edits) {
         rc = cc_fail(err, "Cannot allocate correction list");
         goto done;
@@ -1467,7 +1469,7 @@ done:
     for (size_t i = 0; i < n; ++i) {
         cc_entry_clear(&edits[i].entry);
     }
-    free(edits);
+    cc_scratch_clear(&changes);
     if (root >= 0) {
         close(root);
     }

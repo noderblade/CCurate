@@ -16,12 +16,15 @@ struct window_rows {
     guint64 total, wanted, anchor;
     guint length, stride, slot;
     double seek_from, pin_end, restore_y;
-    gboolean busy, queued, initial, failed, seeking, hex;
+    gboolean busy, queued, initial, failed, seeking, hex, stream;
+    GWeakRef retained;
+    double retained_top, retained_y;
 };
 
 static void release_rows(gpointer data)
 {
     struct window_rows *r = data;
+    g_weak_ref_clear(&r->retained);
     g_strfreev(r->args);
     g_free(r);
 }
@@ -69,7 +72,8 @@ static gboolean inspect_scroll(GtkWidget *list, GdkFrameClock *clock, gpointer u
     if (r->busy || r->failed || !gtk_widget_get_mapped(list))
         return G_SOURCE_REMOVE;
     struct page *p = r->owner;
-    if (!gtk_widget_is_ancestor(list, p->content))
+    /* Choice dialogs share the owner but live outside the tab. */
+    if (!gtk_widget_get_root(list) || !gtk_widget_is_sensitive(list))
         return G_SOURCE_REMOVE;
     GtkWidget *frame = gtk_widget_get_ancestor(list, GTK_TYPE_SCROLLED_WINDOW);
     GtkWidget *viewport = frame ? gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(frame)) : NULL;
@@ -98,11 +102,26 @@ static gboolean inspect_scroll(GtkWidget *list, GdkFrameClock *clock, gpointer u
     }
     if (!stride)
         return G_SOURCE_REMOVE;
+    /* Rows in a report may have different numbers of lines. Estimate
+     * unseen space once, and keep the first surviving record still when
+     * a measured batch replaces a gap. Do not follow an unrelated drag. */
+    if (r->fetch && !r->hex && r->stride)
+        stride = r->stride;
     if (stride != r->stride) {
         r->stride = stride;
         resize_gaps(r);
         schedule_rows(list);
         return G_SOURCE_REMOVE;
+    }
+    g_autoptr(GtkWidget) retained = g_weak_ref_get(&r->retained);
+    if (retained) {
+        g_weak_ref_set(&r->retained, NULL);
+        graphene_rect_t pos;
+        double now = gtk_adjustment_get_value(y);
+        if (fabs(now - r->retained_top) < 1 &&
+            gtk_widget_compute_bounds(retained, content, &pos) &&
+            fabs(pos.origin.y - r->retained_y) >= 1)
+            gtk_adjustment_set_value(y, now + pos.origin.y - r->retained_y);
     }
     if (r->pin_end > 0) {
         /* The horizontal scrollbar may have appeared with the new rows. */
@@ -145,8 +164,17 @@ static gboolean inspect_scroll(GtkWidget *list, GdkFrameClock *clock, gpointer u
         double base = start - gtk_widget_get_height(r->above);
         guint64 target = (guint64)MAX(0., (top - base) / r->stride);
         if (compressed(r)) {
-            double range = gtk_adjustment_get_upper(y) - gtk_adjustment_get_page_size(y);
-            double fraction = CLAMP(top / MAX(1., range), 0., 1.);
+            double range = end + gtk_widget_get_height(r->below) - base -
+                           gtk_adjustment_get_page_size(y);
+            /* A file list owns its scrollbar. Its padding is part of the
+             * adjustment range. Subtracting even 14 px here displaces
+             * dozens of files when millions share that range. Embedded
+             * result lists can also have other content above and below. */
+            if (!r->fetch) {
+                base = gtk_adjustment_get_lower(y);
+                range = gtk_adjustment_get_upper(y) - gtk_adjustment_get_page_size(y) - base;
+            }
+            double fraction = CLAMP((top - base) / MAX(1., range), 0., 1.);
             target = (guint64)round(fraction * (r->total - 1));
             r->seeking = TRUE;
             r->seek_from = top;
@@ -160,8 +188,10 @@ static gboolean inspect_scroll(GtkWidget *list, GdkFrameClock *clock, gpointer u
         if (offset >= r->offset && offset < after)
             return G_SOURCE_REMOVE;
         /* Fill nearby gaps without discarding the user's existing selection. */
-        if (r->hex && !r->seeking && offset >= after && offset - r->offset < r->buffer)
+        if (!r->seeking && offset >= after && offset - r->offset < r->buffer)
             offset = after;
+        else if (!r->seeking && offset < r->offset && after - offset <= r->buffer)
+            offset = r->offset - MIN(r->batch, r->offset);
     } else if (r->offset && top < start + r->margin * r->stride) {
         offset = r->offset - MIN(r->offset, r->batch);
     } else if (after < r->total && bottom > end - r->margin * r->stride) {
@@ -169,14 +199,16 @@ static gboolean inspect_scroll(GtkWidget *list, GdkFrameClock *clock, gpointer u
     } else {
         return G_SOURCE_REMOVE;
     }
-    if (p->directory_request || p->desk->loading || p->desk->busy ||
-        (r->fetch && g_object_get_data(G_OBJECT(p->box), "pending-read"))) {
+    /* The portable reader has its own process dispatch and no desk. */
+    if (p && (p->directory_request || p->desk->loading || p->desk->busy ||
+              (r->fetch && g_object_get_data(G_OBJECT(p->box), "pending-read")))) {
         schedule_rows(list);
         return G_SOURCE_REMOVE;
     }
     r->wanted = offset;
     r->busy = TRUE;
-    g_object_set_data(G_OBJECT(p->header), "fetching-rows", list);
+    if (p)
+        g_object_set_data(G_OBJECT(p->header), "fetching-rows", list);
     if (r->fetch) {
         r->fetch(p, list, offset);
     } else {
@@ -184,7 +216,8 @@ static gboolean inspect_scroll(GtkWidget *list, GdkFrameClock *clock, gpointer u
         r->args[r->slot] = g_strdup_printf("%" G_GUINT64_FORMAT, offset);
         submit(p->desk, p, r->reply, (const char **)r->args);
     }
-    g_object_set_data(G_OBJECT(p->header), "fetching-rows", NULL);
+    if (p)
+        g_object_set_data(G_OBJECT(p->header), "fetching-rows", NULL);
     return G_SOURCE_REMOVE;
 }
 
@@ -197,9 +230,18 @@ static void schedule_rows(GtkWidget *list)
     }
 }
 
+static void sensitivity_changed(GtkWidget *list, GtkStateFlags previous, gpointer data)
+{
+    (void)previous;
+    (void)data;
+    if (gtk_widget_is_sensitive(list))
+        schedule_rows(list);
+}
+
 static void mount_window(struct window_rows *r, GtkWidget *parent, guint64 offset, guint batch)
 {
     GtkWidget *list = r->list;
+    g_weak_ref_init(&r->retained, NULL);
     r->offset = offset;
     r->batch = batch;
     /* Hex reads one 256-byte label per request. Keep several blocks on
@@ -215,6 +257,7 @@ static void mount_window(struct window_rows *r, GtkWidget *parent, guint64 offse
     g_signal_connect_object(y, "changed", G_CALLBACK(schedule_rows), list, G_CONNECT_SWAPPED);
     g_signal_connect_object(y, "value-changed", G_CALLBACK(schedule_rows), list, G_CONNECT_SWAPPED);
     g_signal_connect(list, "map", G_CALLBACK(schedule_rows), NULL);
+    g_signal_connect(list, "state-flags-changed", G_CALLBACK(sensitivity_changed), NULL);
     gtk_box_insert_child_after(GTK_BOX(box), list, r->above);
 }
 
@@ -274,7 +317,7 @@ void cc_rows_start(struct page *p, GtkWidget *list, guint64 total, guint length,
         r->args[6] = NULL;
     }
     g_object_set_data(G_OBJECT(p->header), "rows-window", r);
-    mount_window(r, p->content, p->offset, CC_VISIBLE_ROWS);
+    mount_window(r, p->content, p->offset, CC_FILE_BATCH);
 }
 
 gboolean cc_rows_restore(GtkWidget *list, double position)
@@ -309,7 +352,8 @@ void cc_rows_problem(GtkWidget *list, const char *reason)
     struct window_rows *r = g_object_get_data(G_OBJECT(list), "rows");
     if (r) {
         r->failed = TRUE;
-        message(r->owner->desk, reason ? reason : "The result changed. Refresh to reload this view.");
+        if (r->owner)
+            message(r->owner->desk, reason ? reason : "The result changed. Refresh to reload this view.");
     }
 }
 
@@ -350,6 +394,18 @@ static void merge(struct window_rows *r, GtkWidget *more, guint64 offset, guint 
         clear_box(r->list);
         r->length = 0;
         r->offset = offset;
+    }
+    if (r->fetch && !r->hex && !compressed(r) && r->length &&
+        !(at_end && offset + count == r->total)) {
+        /* The opposite edge survives this insertion and any eviction. */
+        GtkWidget *anchor = prepend ? gtk_widget_get_first_child(r->list)
+                                    : gtk_widget_get_last_child(r->list);
+        graphene_rect_t pos;
+        if (anchor && gtk_widget_compute_bounds(anchor, content, &pos)) {
+            g_weak_ref_set(&r->retained, anchor);
+            r->retained_top = top;
+            r->retained_y = pos.origin.y;
+        }
     }
     if (prepend)
         r->offset = offset;
@@ -400,6 +456,18 @@ static void merge(struct window_rows *r, GtkWidget *more, guint64 offset, guint 
     schedule_rows(r->list);
 }
 
+void cc_rows_span(GtkWidget *list, guint64 *first, guint64 *end)
+{
+    struct window_rows *r = g_object_get_data(G_OBJECT(list), "rows");
+    *first = r ? r->offset : 0;
+    *end = *first;
+    if (r)
+        *end += r->length;
+    else
+        for (GtkWidget *w = gtk_widget_get_first_child(list); w; w = gtk_widget_get_next_sibling(w))
+            ++*end;
+}
+
 guint64 cc_rows_requested(GtkWidget *list)
 {
     struct window_rows *r = g_object_get_data(G_OBJECT(list), "rows");
@@ -432,3 +500,89 @@ guint cc_screen_rows(struct page *p)
     int height = r && r->stride ? (int)r->stride : first ? gtk_widget_get_height(first) : 0;
     return (guint)MAX(1., gtk_adjustment_get_page_size(vertical(p)) / MAX(height, 1) - 1);
 }
+
+/* Each uncounted stream advertises one extra row until the last record is
+ * observed. Re-reading a previous batch never shrinks the known prefix. */
+void cc_rows_stream(struct page *p, GtkWidget *parent, GtkWidget *list, guint length,
+                    gboolean more, cc_fetch_rows fetch)
+{
+    cc_rows_aux(p, parent, list, (guint64)length + !!more, 0, length, fetch);
+    struct window_rows *r = g_object_get_data(G_OBJECT(list), "rows");
+    if (r)
+        r->stream = TRUE;
+}
+
+void cc_rows_extend(GtkWidget *list, GtkWidget *more, guint64 offset, guint count,
+                    gboolean has_next)
+{
+    struct window_rows *r = g_object_get_data(G_OBJECT(list), "rows");
+    if (r && r->stream && r->wanted == offset && offset + 1 == r->total &&
+        count && count <= r->batch && (!has_next || count == r->batch)) {
+        r->total = offset + count + !!has_next;
+        r->stream = has_next;
+    }
+    cc_rows_update(list, more, offset, count);
+}
+
+GtkWidget *cc_rows_fetched(struct page *p)
+{
+    return g_object_get_data(G_OBJECT(p->box), "row-response");
+}
+
+void cc_rows_present(struct page *p, GtkWidget *parent, GtkWidget *batch, guint64 total,
+                     cc_fetch_rows fetch)
+{
+    guint count = 0;
+    for (GtkWidget *item = gtk_widget_get_first_child(batch); item;
+         item = gtk_widget_get_next_sibling(item))
+        ++count;
+    GtkWidget *list = cc_rows_fetched(p);
+    if (list) {
+        struct window_rows *r = g_object_get_data(G_OBJECT(list), "rows");
+        if (!r || r->total != total) {
+            g_object_unref(g_object_ref_sink(batch));
+            cc_rows_problem(list, NULL);
+            return;
+        }
+        cc_rows_update(list, batch, r->wanted, count);
+    } else {
+        cc_rows_aux(p, parent, batch, total, 0, count, fetch);
+    }
+}
+
+#ifdef G_OS_UNIX
+gboolean cc_rows_seek(GtkWidget *list, FILE *in, guint64 first, guint batch, off_t start)
+{
+    if (!in || !batch || first % batch)
+        return FALSE;
+    GArray *marks = g_object_get_data(G_OBJECT(list), "row-bookmarks");
+    if (!marks && !first && start >= 0) {
+        marks = g_array_new(FALSE, FALSE, sizeof(off_t));
+        g_array_append_val(marks, start);
+        g_object_set_data_full(G_OBJECT(list), "row-bookmarks", marks, (GDestroyNotify)g_array_unref);
+    }
+    guint64 index = first / batch;
+    return marks && index < marks->len && !fseeko(in, g_array_index(marks, off_t, index), SEEK_SET);
+}
+
+gboolean cc_rows_record(struct page *p, GtkWidget *parent, GtkWidget *list, GtkWidget *rows,
+                        FILE *in, guint64 first, guint count, gboolean more, cc_fetch_rows fetch)
+{
+    if (more) {
+        off_t pos = ftello(in);
+        if (!count || pos < 0)
+            return FALSE;
+        GtkWidget *owner = list ? list : rows;
+        GArray *marks = g_object_get_data(G_OBJECT(owner), "row-bookmarks");
+        if (!marks || first / count >= marks->len)
+            return FALSE;
+        if (first / count + 1 == marks->len)
+            g_array_append_val(marks, pos);
+    }
+    if (list)
+        cc_rows_extend(list, rows, first, count, more);
+    else
+        cc_rows_stream(p, parent, rows, count, more, fetch);
+    return TRUE;
+}
+#endif

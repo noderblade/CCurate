@@ -212,7 +212,7 @@ def exercise_folder(engine, project, split):
     # Wait for the worker to replace the original three rows and GTK to lay
     # out the filtered row before addressing its checkbox by screen position.
     time.sleep(0.65)
-    click(split + 79, 199)
+    click(split + 79, 184)
     key("ctrl+alt+s")
     def saved_story():
         tab = workspace(engine, project)["tab0.1"]
@@ -527,7 +527,7 @@ def exercise_launch(root, bin_dir):
                 key("ctrl+Return")
                 wait_for(lambda: opened(first, first))
                 key("Escape")
-                command("xdotool", "mousemove", "440", "228", "sleep", "0.12",
+                command("xdotool", "mousemove", "440", "213", "sleep", "0.12",
                         "click", "--repeat", "2", "--delay", "90", "1")
                 wait_for(lambda: opened(first, first, second))
                 # A stale indexed name must never hand off a substituted link.
@@ -702,7 +702,7 @@ def exercise(root, bin_dir):
         click(split + 130, 642)
         key("ctrl+alt+s")
         wait_for(lambda: workspace(engine, project).get("tab0.1", "id", fallback="") == source_id)
-        for y in [199, 228, 257]:
+        for y in [184, 213, 242]:
             click(split + 79, y)
         key("ctrl+alt+s")
         def all_marked():
@@ -737,7 +737,7 @@ def exercise(root, bin_dir):
             proc = subprocess.Popen([gui, project], env=env)
             focus_app(proc)
             # One toggle clears the single mark only if the tab actually restored it.
-            click(split + 79, 199)
+            click(split + 79, 184)
             key("ctrl+alt+s")
             wait_for(lambda: "marks" not in workspace(engine, project)["tab0.1"])
             assert workspace(engine, project)["tab0.1"].get("filter") == "story"

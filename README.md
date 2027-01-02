@@ -99,7 +99,7 @@ Open **Appearance** with **Ctrl+,**. Changes preview immediately. **Apply** save
 
 Click a source in **Project Explorer** or focus it and press **Enter** to open its root in **Files**. Browse folders in the tab. The chart button beside a source toggles statistics in place.
 
-Files, Find and Virtual output have one continuous scrollbar per list. The desktop reads rows around the viewport as you scroll. In Disk Usage the chart and percentages refer to the current location and filters throughout the list. Open a folder to change scope. Go back to return to the previous position.
+Files, Find and Virtual output have one continuous scrollbar per list. The desktop reads rows around the viewport as you scroll. Column headings stay above the rows and follow them horizontally. In **Appearance → Scrollbars**, choose a width and vertical visibility separately for file lists and other panels. In Disk Usage the chart and percentages refer to the current location and filters throughout the list. Open a folder to change scope. Go back to return to the previous position.
 
 Use **Ctrl+S** or click a header to sort the entire current folder, including rows outside the viewport. Click again or press **Ctrl+Shift+S** to reverse the direction. Folders stay first. Press **/** to focus the case-sensitive name filter, **Enter** to apply and **Esc** in the field to clear it. **Ctrl+T** switches between modification and creation time. Unknown creation times sort last. Use **Alt+Left** and **Alt+Right** for folder history. A long sort can be cancelled inside the tab. **Ctrl+R** starts an incremental scan on a connected source. **Ctrl+Shift+R** requests a rehash.
 

@@ -2,9 +2,18 @@
 
 #ifndef _WIN32
 #include "ccurate/scratch.h"
+#include "move_note.h"
 #include "target_names.h"
 #include <dirent.h>
 #include <sys/statvfs.h>
+#ifdef __linux__
+#include <sys/vfs.h>
+#elif defined(__APPLE__)
+#include <sys/mount.h>
+#endif
+#if defined(__linux__) || defined(__APPLE__)
+#include <sys/xattr.h>
+#endif
 
 struct existing {
     struct cc_key key;
@@ -194,7 +203,63 @@ int cc_space(int root, uint64_t need, struct cc_error *err)
 struct budget {
     uint64_t payload, rounded, block, attrs;
     size_t files, reuse, staged, dirs, completed;
+    dev_t staging_device;
+    bool no_attrs;
 };
+
+/* Never create a "test file" during preflight. A reported limit or a
+ * rejected read can rule out a target. Neither proves a write will work. */
+static int target_support(const struct cc_book *book, struct budget *budget, struct cc_error *err)
+{
+    if (cc_move_outstanding(book->control))
+        return cc_fail(err, "Open Archive → Manage files → Review interrupted move before copying");
+    int stage = book->control >= 0 ? book->control : book->root;
+    struct stat s;
+    if (fstat(stage, &s) || faccessat(stage, ".", W_OK | X_OK, 0))
+        return cc_fail(err, "The archive staging directory is not writable");
+    budget->staging_device = s.st_dev;
+    long limit = fpathconf(stage, _PC_LINK_MAX);
+    bool no_links = limit >= 0 && limit < 2;
+#if defined(__linux__) || defined(__APPLE__)
+    struct statfs fs;
+    if (!fstatfs(stage, &fs)) {
+#ifdef __linux__
+        unsigned long type = (unsigned long)fs.f_type & 0xffffffffUL;
+        no_links |= type == 0x4d44 || type == 0x2011bab0; /* FAT and exFAT */
+#else
+        no_links |= !strcmp(fs.f_fstypename, "msdos") || !strcmp(fs.f_fstypename, "exfat");
+#endif
+    }
+#ifdef __linux__
+    ssize_t n = fgetxattr(stage, "user.ccurate.preflight", NULL, 0);
+    bool readable = n >= 0 || errno == ENODATA;
+#else
+    ssize_t n = fgetxattr(stage, "user.ccurate.preflight", NULL, 0, 0, 0);
+    bool readable = n >= 0 || errno == ENOATTR;
+#endif
+    budget->no_attrs = n < 0 && (errno == ENOTSUP || errno == ENOSYS);
+#else
+    bool readable = false;
+#endif
+    if (cc_active_job) {
+        fputs("Target capabilities    /    Read-only inspection\n"
+              "Archive lock    /    Acquired\n", cc_output());
+        if (no_links)
+            fputs("Hard links    /    Unsupported\n", cc_output());
+        else if (limit > 1)
+            fprintf(cc_output(), "Hard links    /    Reported limit %ld per file\n", limit);
+        else
+            fputs("Hard links    /    Limit unknown\n", cc_output());
+        fprintf(cc_output(), "Extended attributes    /    %s\n",
+                budget->no_attrs ? "Unsupported" : readable ? "Read interface available" : "Unknown");
+        fputs("Link creation, attribute writes and synchronization are checked during copying.\n",
+              cc_output());
+    }
+    if (no_links)
+        return cc_fail(err, "Archive publication requires hard links. Choose a filesystem "
+                            "with hard-link support such as ext4, XFS or Btrfs.");
+    return 0;
+}
 
 static int missing(struct budget *budget, const struct cc_entry *e, struct cc_error *err)
 {
@@ -234,8 +299,7 @@ static int space_report(const struct cc_book *book, const struct cc_placement *i
                 budget->files, budget->reuse, budget->staged, budget->dirs, budget->completed,
                 budget->attrs, budget->block, budget->rounded, book->end, ledger,
                 budget->rounded + ledger);
-        fputs("Directory and filesystem metadata costs vary. Target attribute and hard-link "
-              "support are confirmed during publication.\n", cc_output());
+        fputs("Directory and filesystem metadata costs vary.\n", cc_output());
     }
     if (cc_space(book->root, budget->payload, err)) {
         return -1;
@@ -360,7 +424,7 @@ static int check_path(struct cc_book *book, const struct cc_placement *p,
     struct stat s;
     gid_t group;
     struct cc_error naming = {0};
-    int rc = cc_restore_parent(book->root, p->dest, &parent, &group, &naming);
+    int rc = cc_target_parent(book->root, p->dest, &parent, &group, &naming);
     if (rc < 0 && *naming.message)
         return cc_fail(err, "%s: %s", naming.message, p->dest);
     if (!rc) {
@@ -372,8 +436,21 @@ static int check_path(struct cc_book *book, const struct cc_placement *p,
             }
             rc = 1;
         }
-        close(parent.fd);
     }
+    if (rc == 1) {
+        struct stat ancestor;
+        if (fstat(parent.fd, &ancestor) || ancestor.st_dev != budget->staging_device) {
+            close(parent.fd);
+            return cc_fail(err, "This output crosses a filesystem boundary from the archive "
+                                "staging area: %s", p->dest);
+        }
+        if (budget->no_attrs && cc_applied_attributes(e)) {
+            close(parent.fd);
+            return cc_fail(err, "This target lacks required extended attributes for %s", p->dest);
+        }
+    }
+    if (parent.fd >= 0)
+        close(parent.fd);
     if (rc < 0) {
         return cc_fail(err, "Destination component conflict: %s", p->dest);
     }
@@ -565,6 +642,8 @@ static int inspect(struct cc_book *book, const struct cc_placement *items, size_
         return cc_fail(err, "Cannot inspect available space or destination is read-only");
     }
     struct budget budget = {.block = v.f_frsize};
+    if (target_support(book, &budget, err))
+        return -1;
     const struct cc_origin *last = NULL;
     size_t local_owners = 0, log_only = 0, folders = 0, problems = 0;
     for (size_t i = 0; i < n; i++) {

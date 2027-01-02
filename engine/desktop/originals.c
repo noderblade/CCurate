@@ -1,3 +1,4 @@
+#include "row_window.h"
 #include "ui.h"
 
 static const char *const rules[] = {"metadata", "name", "path"};
@@ -53,7 +54,7 @@ static void mode_clicked(GtkWidget *button, gpointer data)
     render(p);
 }
 
-static void browse_origins(GtkWidget *button, gpointer data);
+static void browse_origins(struct page *p, GtkWidget *list, guint64 first);
 
 static void prefer(GtkWidget *button, gpointer data)
 {
@@ -85,14 +86,14 @@ static void propose(GtkWidget *button, gpointer data)
 
 static void results(struct desk *d, struct page *p, char **lines, const char *error)
 {
-    if (!p->offset)
+    if (!cc_rows_fetched(p))
         clear_box(p->content);
     g_auto(GStrv) h = !error && lines && *lines ? fields(*lines, 5) : NULL;
     if (!h || strcmp(h[0], "originals")) {
         caption(p->content, "gold", "%s", error ? error : "Originals unavailable");
         return;
     }
-    if (!p->offset) {
+    if (!cc_rows_fetched(p)) {
         char **selected = lookup(d, h[2]);
         g_autofree char *bytes = size_text(h[4]);
         caption(p->content, "strong", "Selected    /    %s    /    %s",
@@ -104,12 +105,14 @@ static void results(struct desk *d, struct page *p, char **lines, const char *er
         GtkWidget *confirm = column(p->content, 6);
         g_object_set_data(G_OBJECT(p->header), "confirmation", confirm);
     }
+    GtkWidget *batch = column(NULL, 10);
     for (guint i = 1; lines[i]; ++i) {
         g_auto(GStrv) f = fields(lines[i], 8);
         if (!f || strcmp(f[0], "origin"))
             continue;
         char **s = lookup(d, f[1]);
-        GtkWidget *line = row(p->content, 8);
+        GtkWidget *record = column(batch, 5);
+        GtkWidget *line = row(record, 8);
         stretch(caption(line, "strong", "%s    /    %s", s ? s[label] : f[1], f[2]));
         gboolean chosen = !strcmp(f[3], "selected"), rejected = !strcmp(f[3], "rejected");
         caption(line, chosen ? "mint" : rejected ? "gold" : "sub", "%s", f[3]);
@@ -118,12 +121,23 @@ static void results(struct desk *d, struct page *p, char **lines, const char *er
             g_object_set_data_full(G_OBJECT(b), "source", g_strdup(f[1]), g_free);
             g_object_set_data_full(G_OBJECT(b), "path", g_strdup(f[2]), g_free);
         }
-        caption(p->content, "link", "%s", f[7]);
-        caption(p->content, "mono", "Mode %s    /    Modified %s ns    /    Attributes %s B", f[4],
+        caption(record, "link", "%s", f[7]);
+        caption(record, "mono", "Mode %s    /    Modified %s ns    /    Attributes %s B", f[4],
                 f[5], f[6]);
     }
-    if (g_ascii_strtoull(h[1], NULL, 10) > p->offset + 100)
-        cc_scroll_more(p->content, G_CALLBACK(browse_origins), p);
+    cc_rows_present(p, p->content, batch, g_ascii_strtoull(h[1], NULL, 10), browse_origins);
+}
+
+/* A location may scroll out of the GTK window before Apply. Keep only
+ * checked proposals, keyed by their exact output path. */
+static void check_original(GtkCheckButton *item, gpointer data)
+{
+    GHashTable *choices = data;
+    char **entry = g_object_get_data(G_OBJECT(item), "proposal");
+    if (gtk_check_button_get_active(item))
+        g_hash_table_replace(choices, g_strdup(entry[1]), g_strdupv(entry));
+    else
+        g_hash_table_remove(choices, entry[1]);
 }
 
 static void apply_preferences(GtkWidget *button, gpointer data)
@@ -135,19 +149,19 @@ static void apply_preferences(GtkWidget *button, gpointer data)
         message(d, "The project changed. Rank the current plan again.");
         return;
     }
-    GPtrArray *choices = g_object_get_data(G_OBJECT(button), "choices");
+    GHashTable *choices = g_object_get_data(G_OBJECT(button), "choices");
     g_autoptr(GPtrArray) args = g_ptr_array_new();
     g_ptr_array_add(args, d->cli);
     g_ptr_array_add(args, "prefer-many");
     g_ptr_array_add(args, d->project);
-    for (guint i = 0; i < choices->len; i++) {
-        GtkCheckButton *item = g_ptr_array_index(choices, i);
-        char **entry = g_object_get_data(G_OBJECT(item), "proposal");
-        if (gtk_check_button_get_active(item)) {
-            g_ptr_array_add(args, entry[1]);
-            g_ptr_array_add(args, entry[5]);
-            g_ptr_array_add(args, entry[6]);
-        }
+    GHashTableIter iter;
+    gpointer value;
+    g_hash_table_iter_init(&iter, choices);
+    while (g_hash_table_iter_next(&iter, NULL, &value)) {
+        char **entry = value;
+        g_ptr_array_add(args, entry[1]);
+        g_ptr_array_add(args, entry[5]);
+        g_ptr_array_add(args, entry[6]);
     }
     if (args->len == 3) {
         message(d, "Tick one or more proposed changes first.");
@@ -160,7 +174,7 @@ static void apply_preferences(GtkWidget *button, gpointer data)
 
 static void batch_results(struct desk *d, struct page *p, char **lines, const char *error)
 {
-    if (!p->offset)
+    if (!cc_rows_fetched(p))
         clear_box(p->content);
     g_auto(GStrv) h = !error && lines && *lines ? fields(*lines, 2) : NULL;
     if (!h || strcmp(h[0], "review")) {
@@ -168,7 +182,7 @@ static void batch_results(struct desk *d, struct page *p, char **lines, const ch
         return;
     }
     GtkWidget *apply = g_object_get_data(G_OBJECT(p->header), "apply-originals");
-    if (!p->offset) {
+    if (!cc_rows_fetched(p)) {
         caption(p->content, "strong", "Review preferred originals    /    %s placements", h[1]);
         caption(p->content, "sub",
                 "Only checked rows change. Output paths and content stay fixed.");
@@ -178,12 +192,15 @@ static void batch_results(struct desk *d, struct page *p, char **lines, const ch
         apply =
             action(nav, "Use checked originals", "primary", G_CALLBACK(apply_preferences), p);
         action(nav, "Cancel", "border", G_CALLBACK(mode_clicked), p);
-        GPtrArray *options = g_ptr_array_new();
-        g_object_set_data_full(G_OBJECT(apply), "choices", options, (GDestroyNotify)g_ptr_array_unref);
+        GHashTable *options = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                                                    (GDestroyNotify)g_strfreev);
+        g_object_set_data_full(G_OBJECT(apply), "choices", options, (GDestroyNotify)g_hash_table_unref);
+        gtk_widget_set_sensitive(apply, FALSE);
         g_object_set_data_full(G_OBJECT(apply), "snapshot", g_strdup(d->snapshot), g_free);
         g_object_set_data(G_OBJECT(p->header), "apply-originals", apply);
     }
-    GPtrArray *choices = g_object_get_data(G_OBJECT(apply), "choices");
+    GHashTable *choices = g_object_get_data(G_OBJECT(apply), "choices");
+    GtkWidget *batch = column(NULL, 10);
     for (guint i = 1; lines[i]; i++) {
         g_auto(GStrv) entry = fields(lines[i], 11);
         if (!entry || strcmp(entry[0], "choice")) {
@@ -191,7 +208,8 @@ static void batch_results(struct desk *d, struct page *p, char **lines, const ch
         }
         char **from = lookup(d, entry[3]);
         char **to = lookup(d, entry[5]);
-        GtkWidget *line = row(p->content, 6);
+        GtkWidget *record = column(batch, 5);
+        GtkWidget *line = row(record, 6);
         gboolean offer = !strcmp(entry[2], "offer");
         GtkWidget *check = put(line, gtk_check_button_new(), NULL);
         gtk_widget_set_sensitive(check, offer);
@@ -200,32 +218,33 @@ static void batch_results(struct desk *d, struct page *p, char **lines, const ch
         caption(line, offer ? "mint" : "sub", "%s", entry[2]);
         GtkWidget *review = action(line, "Inspect", "border", G_CALLBACK(inspect_originals), p);
         g_object_set_data_full(G_OBJECT(review), "dest", g_strdup(entry[1]), g_free);
-        caption(p->content, "mono", "%s / %s    →    %s / %s", from ? from[label] : entry[3],
+        caption(record, "mono", "%s / %s    →    %s / %s", from ? from[label] : entry[3],
                 entry[4], to ? to[label] : entry[5], entry[6]);
-        caption(p->content, "sub",
+        caption(record, "sub",
                 "%s    /    Mode %s    /    Modified %s ns    /    Attributes %s B", entry[10],
                 entry[7], entry[8], entry[9]);
         if (offer) {
+            gtk_widget_set_sensitive(apply, TRUE);
+            gtk_check_button_set_active(GTK_CHECK_BUTTON(check),
+                                        g_hash_table_contains(choices, entry[1]));
             g_object_set_data_full(G_OBJECT(check), "proposal", g_steal_pointer(&entry),
                                    (GDestroyNotify)g_strfreev);
-            g_ptr_array_add(choices, check);
+            g_signal_connect(check, "toggled", G_CALLBACK(check_original), choices);
         }
     }
-    gtk_widget_set_sensitive(apply, choices->len > 0);
-    if (g_ascii_strtoull(h[1], NULL, 10) > p->offset + 100)
-        cc_scroll_more(p->content, G_CALLBACK(browse_origins), p);
-    else if (!choices->len)
+    guint64 total = g_ascii_strtoull(h[1], NULL, 10);
+    cc_rows_present(p, p->content, batch, total, browse_origins);
+    if (total <= 100 && !gtk_widget_get_sensitive(apply))
         caption(p->content, "sub", "No unambiguous replacements.");
 }
 
-static void browse_origins(GtkWidget *button, gpointer data)
+static void browse_origins(struct page *p, GtkWidget *list, guint64 first)
 {
-    struct page *p = data;
+    (void)list;
     struct desk *d = p->desk;
-    p->offset = button ? p->offset + 100 : 0;
     gboolean batch = g_object_get_data(G_OBJECT(p->box), "original-batch") != NULL;
     const char *rule = p->selection && *p->selection ? p->selection : "metadata";
-    g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, p->offset);
+    g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, first);
     if (batch) {
         request(d, p, batch_results, "review-originals", d->project, rule, offset, "100", NULL);
     } else {
@@ -285,7 +304,7 @@ void originals_page(struct page *p)
         g_object_set_data(G_OBJECT(mode), "batch", GINT_TO_POINTER(1));
     }
     stretch(caption(bar, "sub", "%s", summary->str));
-    browse_origins(NULL, p);
+    browse_origins(p, NULL, 0);
 }
 
 void inspect_originals(GtkWidget *button, gpointer data)

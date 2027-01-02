@@ -267,7 +267,8 @@ int cc_manual_walk(struct cc_project *p, const char *tool, int n, char **args, c
         args += 2;
         n -= 2;
     }
-    struct subject *items = calloc(n / 2, sizeof(*items));
+    struct cc_scratch subjects = {0};
+    struct subject *items = cc_scratch_table(&subjects, n / 2, sizeof(*items));
     if (!items) {
         return cc_fail(err, "Cannot allocate reviewed scope");
     }
@@ -337,6 +338,6 @@ done:
         for (size_t i = 0; i < p->count; ++i)
             free(scope.seen[i]);
     free(scope.seen);
-    free(items);
+    cc_scratch_clear(&subjects);
     return rc;
 }

@@ -1,8 +1,88 @@
 /* This fixture represents the output boundary of an interrupted helper.
  * tests/media.py exercises actual scan priority and CLI continuation. */
 #include "../engine/desktop/manual_pause.h"
+#include "../engine/desktop/row_window.h"
 
 #ifdef G_OS_UNIX
+/* Repeating one selected path exercises both former limits while keeping
+ * the number of real filesystem reads and the fixture size small. */
+static void check_large_checkpoint(struct desk *d, const char *id)
+{
+    const guint pairs = 524289;
+    char *header[] = {d->cli, "scope", d->project, "--analysis", "quality"};
+    g_autofree char **args = g_new0(char *, G_N_ELEMENTS(header) + 2 * pairs + 1);
+    memcpy(args, header, sizeof(header));
+    for (guint i = 0; i < pairs; ++i) {
+        args[5 + 2 * i] = (char *)id;
+        args[6 + 2 * i] = "";
+    }
+    const char *const *fields_arg = (const char *const *)(args + 5);
+    gsize length = cc_manual_scope_size(fields_arg, 2 * pairs);
+    g_assert_cmpuint(length, >, 16 * 1024 * 1024);
+    struct cc_error problem = {0};
+    atomic_int cancelled = 1;
+    g_assert_cmpint(cc_manual_scope_stream(fields_arg, &cancelled, &problem), ==, -1);
+    memset(&problem, 0, sizeof(problem));
+    int fd = cc_manual_scope_stream(fields_arg, NULL, &problem);
+    g_assert_cmpint(fd, >=, 0);
+    struct stat st;
+    g_assert_cmpint(fstat(fd, &st), ==, 0);
+    g_assert_cmpuint(st.st_nlink, ==, 0);
+    g_assert_cmpuint(st.st_size, ==, sizeof(struct cc_manual_scope_header) + length);
+    close(fd);
+    struct cc_job job = {.output = tmpfile()};
+    g_assert_nonnull(job.output);
+    g_assert_cmpint(cc_run(&job, 5 + 2 * pairs, args, &problem), ==, 0);
+    rewind(job.output);
+    char answer[1024];
+    g_assert_nonnull(fgets(answer, sizeof(answer), job.output));
+    fclose(job.output);
+    g_auto(GStrv) review = fields(g_strchomp(answer), 7);
+    g_assert_nonnull(review);
+    args[1] = "quality";
+    args[3] = "--review";
+    args[4] = review[6];
+    FILE *stream = tmpfile();
+    g_assert_nonnull(stream);
+    fprintf(stream, "checkpoint\t%s:1:0:0:%064d\t0\nincomplete\t1\tfindings\t0\tskipped\t0\n",
+            review[6], 0);
+    g_assert_true(cc_pause_record(args, d->snapshot, stream, FALSE, FALSE));
+    fclose(stream);
+    g_autofree char *path = cc_pause_path(d->project, "quality");
+    g_autoptr(GCancellable) stop = g_cancellable_new();
+    g_cancellable_cancel(stop);
+    g_assert_null(cc_pause_open(path, d->snapshot, stop));
+    struct cc_paused_review *saved = cc_pause_open(path, d->snapshot, NULL);
+    g_assert_nonnull(saved);
+    g_assert_cmpuint(saved->pairs->len, ==, pairs * 2);
+    g_assert_cmpstr(g_ptr_array_index(saved->pairs, 2 * pairs - 2), ==, id);
+    g_assert_cmpstr(g_ptr_array_index(saved->pairs, 2 * pairs - 1), ==, "");
+    cc_pause_free(saved);
+    g_assert_true(cc_pause_record(args, d->snapshot, NULL, TRUE, FALSE));
+}
+
+static void check_finding_rows(struct page *tab)
+{
+    const char *first = "Inputs    /    item-000000-";
+    GtkWidget *file = await_widget(tab, first, TRUE);
+    GtkWidget *list = gtk_widget_get_parent(gtk_widget_get_parent(gtk_widget_get_parent(file)));
+    g_assert_true(gtk_widget_has_css_class(tab->scroller, "file-scroll"));
+    click(tab, "Dismiss");
+    await_widget(tab, "Restore", TRUE);
+    scroll_to_widget(tab, "Inputs    /    item-000107-", TRUE);
+    g_assert_null(find_widget(tab->content, first, TRUE));
+    guint64 start, end;
+    cc_rows_span(list, &start, &end);
+    g_assert_cmpuint(start, >, 0);
+    g_assert_cmpuint(end - start, <=, 72);
+    GtkAdjustment *y = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(tab->scroller));
+    while (!find_widget(tab->content, first, TRUE)) {
+        gtk_adjustment_set_value(y, 0);
+        pump("returning to first finding");
+    }
+    click(tab, "Restore");
+}
+
 static void check_paused_exceptions(struct page *source)
 {
     struct desk *d = source->desk;
@@ -43,8 +123,15 @@ static void check_paused_exceptions(struct page *source)
     await_widget(tab, "Excluded paths    ", FALSE);
     g_assert_nonnull(find_widget(tab->content, selection[3], FALSE));
     g_assert_null(find_widget(tab->content, "Next exclusions", TRUE));
-    scroll_to_widget(tab, selection[27], FALSE);
-    g_assert_nonnull(find_widget(tab->content, selection[3], FALSE));
+    guint omitted = (guint)g_ascii_strtoull(selection[2], NULL, 10);
+    g_assert_cmpuint(omitted, >, 96);
+    scroll_to_widget(tab, selection[omitted + 2], FALSE);
+    g_assert_null(find_widget(tab->content, selection[3], FALSE));
+    GtkAdjustment *y = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(tab->scroller));
+    while (!find_widget(tab->content, selection[3], FALSE)) {
+        gtk_adjustment_set_value(y, 0);
+        pump("returning to first excluded path");
+    }
     g_assert_false(d->busy);
     close_tab(NULL, tab);
     g_assert_true(cc_pause_record(args, d->snapshot, NULL, TRUE, FALSE));
@@ -55,6 +142,7 @@ static void check_manual_scope(struct desk *d)
 {
 #ifdef G_OS_UNIX
     char **first = g_ptr_array_index(d->sources, 0);
+    check_large_checkpoint(d, first[uuid]);
     struct page *source = cc_new_tab(d, files, first[uuid], main_group);
     render(source);
     await_widget(source, "item-", TRUE);
@@ -104,6 +192,8 @@ static void check_manual_scope(struct desk *d)
             g_autofree char *summary = g_strdup_printf("%s   ·   %u examined",
                 quality ? "Metadata quality" : "Similarity", whole ? 1 : count);
             await_widget(tab, summary, FALSE);
+            if (!whole && !quality)
+                check_finding_rows(tab);
             FILE *inventory = g_object_get_data(G_OBJECT(tab->box), "inventory");
             g_assert_nonnull(inventory);
             rewind(inventory);

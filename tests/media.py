@@ -210,7 +210,7 @@ with tempfile.TemporaryDirectory() as work:
 
 
 def private_scope(payload, fields):
-    return struct.pack('<8sII', b'CCMS0001', fields, len(payload)) + payload
+    return struct.pack('<8sQQ', b'CCMS0002', fields, len(payload)) + payload
 
 
 def private_run(command, data, expected=0):
@@ -233,8 +233,23 @@ def check_private_input(project, uuid):
     data = b''.join(os.fsencode(s) + b'\0' for s in args)
     wire = private_scope(data, len(args))
     assert private_run(command, wire) == run(*command, *args).encode().splitlines()
+    # More than 1,048,576 fields and 16 MiB. Overlapping explicit scopes
+    # are deduplicated by path but every field remains bound to the review.
+    repeated = b'--checks\0dates\0' + (uuid.encode() + b'\0small\0') * 524289
+    assert len(repeated) > 16 * 1024 * 1024
+    review = run('scope', project, '--analysis', 'quality', '--stdin0', input_data=repeated)
+    large = ['quality', project, '--review', review.split('\t')[-1]]
+    assert large[-1] != token
+    plain = run(*command, *args)
+    assert run(*large, '--stdin0', input_data=repeated) == plain
+    assert private_run(large, private_scope(repeated, 2 + 2 * 524289)) == plain.encode().splitlines()
+    run(*large, '--stdin0', input_data=data, expected=1)
+    run('scope', project, '--analysis', 'quality', '--stdin0', input_data=data[:-1], expected=1)
+    run('quality', project, '--stdin0', input_data=data, expected=1)
+    print(f'Manual selection of {len(repeated)} bytes passed both input paths.')
     for broken in (wire[:-1], wire + b'\0', private_scope(data[:-1], 4), private_scope(data, 3),
                    private_scope(data, 5), private_scope(data, 2 ** 31),
+                   struct.pack('<8sQQ', b'CCMS0002', 4, 2 ** 64 - 1),
                    private_scope(data.replace(b'dates', b'fields'), 4)):
         private_run(command, broken, 1)
     private_run(['quality', project], wire, 1)

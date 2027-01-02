@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from system import binary, rows, run, scan
+from system import binary, first_copy, rows, run, scan
 
 
 # Link only this test process with wrappers around the production object files.
@@ -29,7 +29,34 @@ wrappers = r"""
 int __real_linkat(int oldfd, const char *old, int newfd, const char *name, int flags);
 int __real_fchmod(int fd, mode_t mode);
 #include "engine/transfer/internal.h"
+#include "engine/transfer/move_note.h"
 #include "ccurate/root.h"
+
+int __real_renameat2(int, const char *, int, const char *, unsigned);
+int __wrap_renameat2(int from, const char *old, int to, const char *name, unsigned flags)
+{
+    const char *point = getenv("CC_TEST_MOVE_STOP");
+    if (point && !strcmp(point, "cancel"))
+        raise(SIGKILL);
+    int rc = __real_renameat2(from, old, to, name, flags);
+    if (!rc && point && !strcmp(point, "mapping"))
+        raise(SIGKILL);
+    if (!rc && point && !strcmp(point, "uncertain")) {
+        errno = EIO;
+        return -1;
+    }
+    return rc;
+}
+
+int __real_cc_move_finish(struct cc_book *, int, const struct cc_move_note *, bool, struct cc_error *);
+int __wrap_cc_move_finish(struct cc_book *book, int item, const struct cc_move_note *note,
+                          bool marked, struct cc_error *err)
+{
+    const char *point = getenv("CC_TEST_MOVE_STOP");
+    if (point && !strcmp(point, "cleanup"))
+        raise(SIGKILL);
+    return __real_cc_move_finish(book, item, note, marked, err);
+}
 
 int __real_cc_root_observe(int, struct cc_root_hint *);
 int __wrap_cc_root_observe(int fd, struct cc_root_hint *hint)
@@ -241,6 +268,7 @@ def wrapped_cli():
     cmd = compiler + options + ['-std=c11', '-Wall', '-Wextra', '-Werror', '-x', 'c', '-', '-x',
                                 'none', str(out / 'engine/cli/main.o'), str(out / 'libccurate.a'),
                                 '-Wl,--wrap=cc_verify_observation', '-Wl,--wrap=cc_verify_fd',
+                                '-Wl,--wrap=renameat2', '-Wl,--wrap=cc_move_finish',
                                 '-Wl,--wrap=cc_discard', '-Wl,--wrap=cc_sync', '-Wl,--wrap=cc_stream',
                                 '-Wl,--wrap=cc_root_observe', '-Wl,--wrap=__read_chk',
                                 '-Wl,--wrap=fgetxattr', '-Wl,--wrap=flistxattr', '-Wl,--wrap=readdir64',
@@ -248,6 +276,61 @@ def wrapped_cli():
                                 '-lm', '-pthread', '-o', 'interrupt']
     subprocess.run(cmd, check=True, input=wrappers.encode(), timeout=60)
     return Path('interrupt').resolve()
+
+
+def interrupted_move(tool):
+    """Crash on each side of the physical rename and ledger publication."""
+    for stop_at in ('cancel', 'mapping', 'uncertain', 'cleanup'):
+        phase = 'mapping' if stop_at == 'uncertain' else stop_at
+        root = Path('move-' + stop_at)
+        root.mkdir()
+        os.chdir(root)
+        try:
+            Path('source/dir').mkdir(parents=True)
+            Path('source/dir/zero').touch()
+            Path('out').mkdir()
+            run('init', 'p', 'Empty move')
+            uid = scan('p', 'source')
+            run('add', 'p', uid, 'dir', 'old')
+            run('approve', 'p')
+            first_copy('p', 'out')
+            verbs = ('archive-manage', 'p', 'out')
+            old, new = 'old/zero', 'next%'
+            token = run(*verbs, 'review-relocate', old, new).split('\t')[1]
+            stop = subprocess.run([tool, *verbs, 'relocate', old, new, token],
+                                  env=dict(os.environ, CC_TEST_MOVE_STOP=stop_at), timeout=15)
+            expected = 1 if stop_at == 'uncertain' else -signal.SIGKILL
+            assert stop.returncode == expected, (stop_at, stop.returncode)
+            existing = Path('out', old if phase == 'cancel' else new)
+            assert existing.is_file()
+            ledger = Path('out/.ccurate/archive.ccr')
+            snapshot = ledger.read_bytes()
+            run('preflight', 'p', 'out', expected=1)
+            run(*verbs, 'review-relocate', old, new, expected=1)
+            report = rows(*verbs, 'review-interrupted-move', '--links')
+            assert report[1] == ['relocation', phase, old, 'next%25'], report
+            assert report[0][2] == '1' and report[2][0] == 'link'
+            recovery = report[0][1]
+            run(*verbs, 'finish-move', token, expected=1)
+            if phase == 'mapping':
+                existing.rename('moved-aside')
+                existing.touch()
+                run(*verbs, 'review-interrupted-move', expected=1)
+                run(*verbs, 'finish-move', recovery, expected=1)
+                existing.unlink()
+                Path('moved-aside').rename(existing)
+                Path('out', old).touch()
+                run(*verbs, 'review-interrupted-move', expected=1)
+                Path('out', old).unlink()
+            assert ledger.read_bytes() == snapshot
+            run(*verbs, 'finish-move', recovery)
+            assert (ledger.read_bytes() != snapshot) == (phase == 'mapping')
+            assert existing.is_file() and not os.listxattr(existing)
+            run(*verbs, 'review-interrupted-move', expected=1)
+            run('audit', 'out')
+        finally:
+            os.chdir('..')
+    print('Interrupted empty move cancellation, verified mapping and marker cleanup passed')
 
 
 def initial_resume(tool):
@@ -766,6 +849,7 @@ if sys.platform == 'linux':
             os.chdir(work)
             os.environ['XDG_STATE_HOME'] = str(Path(work, 'state'))
             wrapped = wrapped_cli()
+            interrupted_move(wrapped)
             initial_resume(wrapped)
             interrupted_scan(wrapped)
             limited_refresh()

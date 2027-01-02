@@ -1,6 +1,6 @@
 # GUI reports after the Linux scope freeze
 
-Reported 1 January 2027. The changes below are implemented in the Linux
+Reported 1–2 January 2027. The changes below are implemented in the Linux
 GTK workspace. Software checks use disposable data and virtual displays.
 Physical input devices, monitors and other operating systems have their own
 qualification work.
@@ -154,7 +154,11 @@ entries and another with 17,000,000. At 100%, 200% and 400% text scale,
 it moved the scrollbar to the end, middle, 0.8% and back to the middle.
 It dragged away again during an adjacent read, then returned to the end
 and start. It checked button bounds in the viewport, retained the first
-mark and limited mounted rows to 300. These are software checks on a virtual display.
+mark and limited mounted rows to 300. A repeat with the 17-million-entry
+folder on 2 January used batches of 50 and verified a limit of 150 mounted
+rows. Mapping the full GTK adjustment range to file ranks keeps the middle
+file in view even with padding and a horizontal scrollbar. These checks use
+a virtual display.
 
 To repeat the larger run with an existing build and an X server, use
 
@@ -213,3 +217,115 @@ scrolling on overflow. Cancel restores both categories.
 the default 16 px and 12 px tracks, both limits, visibility, remapping,
 Escape and Apply. Appearance import tests cover older exports and reject
 partial settings or invalid values.
+
+## GUI-12 · Scrollbar choice follows the current list
+
+**Acceptance** · A tab that switches from settings to file results must
+apply the file preferences immediately and restore the panel preferences
+when it returns to the form. Changing one category must leave the other
+one alone.
+
+**Linux behavior** · Files, Find, Virtual output, Disk Usage rows, folder
+comparison, original selection, file details, preview, archive entries,
+file locations, folder pickers and exclusion paths use the file track.
+So do tag and collection members, pending file retries, analysis paths
+and findings, coverage evidence, source dependencies and loss reports,
+scheduled check results, copy queues and evidence, requested paths and
+restore mappings. Project Explorer, settings, job history and ordinary
+forms use the panel track. The outer wrappers of Appearance, Disk Usage
+and Commands show a track only on overflow to avoid a second permanent
+gutter beside their inner list.
+
+## GUI-13 · Bounded result widgets
+
+**Acceptance** · Scrolling in either direction must work after older
+records leave the widget tree. Preserve the active query and explicit
+selections. Scrolling must never run an action such as verifying an
+archive a second time.
+
+**Linux behavior** · Files, Find and Virtual output have indexed windows.
+Disk Usage uses a GTK list view. Auxiliary lists keep up to three batches
+of record widgets. Short results fit in a single batch.
+
+- Known counts allow direct seeks in locations, placement evidence,
+  diagnostics, statistics, exact combinations, ranked or compared folders,
+  original choices, coverage, dependencies, scheduled outcomes, copy and
+  review plans, requested paths, job history and archive names. Archive
+  names are grouped in blocks of 100 with explicit verification per block.
+  Returning to an evicted block reloads names only.
+- Membership, pending retries and analysis results without a total extend
+  the scroll range as more rows arrive. The same query supports going back.
+- Inventory, source loss and restore reports retain a byte offset per
+  visited batch in the original result file. Returning to an earlier
+  range seeks in that file. Selection keys, editable requests and report
+  data have lifetimes independent of the visible widgets.
+
+**Windows reader** · Catalog folders, search, repeated files, issues,
+locations, project and ledger rows, draft choices, recorded and live
+comparisons, overlap combinations and cross-catalog matches also recycle
+GTK rows. The live comparison keeps the bytes returned by its one check
+and a position per 100 entries. Scrolling never opens the archive again.
+The scan scope tree and Disk Usage use GTK list views. Their models
+retain visited names and result strings, independently of the bounded
+set of row widgets. Collapsed folders preserve exclusions.
+
+**Checks** · `tests/auxiliary_rows.h` traverses 733 variable-height rows
+in both directions with known and growing totals and checks a maximum of
+96 mounted records for batches of 32. `tests/archive_checks.h` drives a
+restore list across batch boundaries and checks the 150-record bound.
+`tests/windows_gui.c` follows the reader through folders, live and
+recorded comparison results and cross-catalog searches. The POSIX
+bridge feeds synthetic directory records to the Windows scan controls.
+
+## GUI-14 · Unobstructed list edges
+
+**Reported** · Scrolling past the first row painted a block over the list.
+The same shape covered the first visible rows after scrolling down.
+
+**Acceptance** · Rows stay readable at either limit and between them.
+Wheeling at a boundary leaves the list there. Suppress edge decorations
+without hiding rows or adding an inset to the content.
+
+**Implementation and checks** · The application toolbar has its own CSS
+class. GTK also uses the class `top` for the edges of scrolling widgets.
+The previous toolbar style overrode their transparent background.
+`tests/scrollbars.h` checks the rendered pixels of a mapped scrolling
+surface and the adjustments at the limits.
+
+## GUI-15 · Column headings remain in view
+
+**Acceptance** · A vertical movement or a change of the loaded row range
+leaves the column names above the body. Horizontal movement keeps each
+heading over its values. Sorting and resizing still use the same controls.
+
+**Linux behavior** · Files, Find, Virtual output and Disk Usage separate
+the header from the scrolling rows. The source inventory and comparison
+matrix use the same approach inside their tables. In a long dashboard,
+scrolling the entire dashboard can move a table out of view. A table's
+header belongs to that table.
+
+**Checks** · `tests/folder_scroll.h` checks geometry across changes of
+range and horizontal movement. The desktop scenarios exercise opening,
+sorting, marking, column changes and reopening a project.
+
+## GUI-16 · Bulk review beyond the visible rows
+
+**Acceptance** · A retry selection survives scrolling in both directions.
+A large manual analysis can be reviewed, started and resumed without a
+fixed aggregate byte or field limit. Cancellation cannot publish a
+partial selection.
+
+**Checks** · `tests/retry_selection.h` and `tests/retry_stream.py` cover
+the desktop and CLI paths. `tests/manual_resume.h` and `tests/media.py`
+exercise anonymous input, checkpoint recovery and rejection of truncated
+or changed input. Temporary space and available memory still matter.
+
+## GUI-17 · Keyboard and pointer actions on focused paths
+
+**Acceptance** · Open a row menu by keyboard or pointer, move between
+enabled actions and return focus when closing. Operate on the chosen
+path without silently changing the existing marks. Check the reviewed
+revision again before an action changes the project.
+
+**Checks** · See [Actions](Actions.md) for the controls.
+`tests/actions_ui.h` and `tests/archive_checks.h` exercise the callbacks.

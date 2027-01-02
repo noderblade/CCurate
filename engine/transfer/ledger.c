@@ -566,6 +566,7 @@ int cc_read_ledger(struct cc_book *book, uint64_t size, struct cc_error *err)
         }
     }
     book->sequence = seq[latest];
+    memcpy(book->previous_digest, header + (!latest) * SLOT + 24, CHECK);
     memcpy(book->digest, b.chain, CHECK);
     const struct cc_placement **list = calloc(book->count + 1, sizeof(*list));
     if (!list) {

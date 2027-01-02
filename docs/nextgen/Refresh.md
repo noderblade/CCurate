@@ -131,15 +131,19 @@ The same merge handles offline exclusions and donor corrections. The tests in `t
 
 ## Retry unresolved files
 
-Use **Scan and details** for the selected source. The catalog retains every unverified regular file across restarts. Retry a single unresolved file or a file with incomplete metadata. For a batch, select up to 64 files and choose **Retry selected**. The list loads more issues as you scroll. Earlier choices stay selected, and scrolling alone never selects or retries another file. Each retry reads the selected files again and checks for stable content. A new lock or missing file replaces an earlier verified observation with an unresolved one, so an outdated digest cannot be offered as a verified copy. If identity is uncertain, the application can check a separate file for evidence of the original root. A missing path stays unresolved until a successful listing confirms its absence.
+Use **Scan and details** for the selected source. The catalog retains every unverified regular file across restarts. Retry a single unresolved file or a file with incomplete metadata. For a batch, select the files and choose **Retry selected**. The count on the button covers the entire selection. The list loads more issues as you scroll and recycles offscreen rows. Each check follows the original path when you scroll back. Scrolling alone never selects or retries a file. Each retry reads the selected files again and checks for stable content. A new lock or missing file replaces an earlier verified observation with an unresolved one, so an outdated digest cannot be offered as a verified copy. If identity is uncertain, the application can check a separate file for evidence of the original root. A missing path stays unresolved until a successful listing confirms its absence.
 
 ```sh
 ccurate unverified PROJECT SOURCE_UUID 0
 ccurate unverified PROJECT SOURCE_UUID 0 --details
 ccurate retry PROJECT SOURCE_UUID 'Photos/2024/one.jpg' 'Photos/2024/two.jpg'
+printf '%s\0' 'Photos/2024/one.jpg' 'Photos/2024/two.jpg' |
+    ccurate retry --stdin0 PROJECT SOURCE_UUID
 ```
 
-The first command returns up to 64 pending files and inspects up to 65,536 catalog rows per page. Pass the row number in a `next` record to continue. With `--details`, the result also includes incomplete metadata and the reasons observed during scanning. Retry accepts up to 64 unresolved files. Its result counts newly verified files and remaining unverified files, or resolved issues and remaining issues if only metadata changed. When no issue clears the command reports an error. Reopen Scan to see any new reasons.
+The first command returns up to 64 pending files and inspects up to 65,536 catalog rows per page. Pass the row number in a `next` record to continue. With `--details`, the result also includes incomplete metadata and the reasons observed during scanning. The lookup batch size does not limit the retry selection.
+
+Use either retry command above. For long lists, `--stdin0` takes one NUL-terminated relative path per file, preserving the original bytes. Decode the CLI's escaped path field first. Empty input, repeated paths, missing terminators and entries outside the current unresolved files fail before publication. The result counts newly verified files and remaining unverified files, or resolved issues and remaining issues if only metadata changed. When no issue clears the command reports an error. Reopen Scan to see any new reasons.
 
 ## Change exclusions offline
 

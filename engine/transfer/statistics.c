@@ -1,3 +1,4 @@
+#include "ccurate/statistics_page.h"
 #include "ccurate/statistics.h"
 #include "internal.h"
 
@@ -43,7 +44,13 @@ void cc_statistics_availability(const struct cc_source *s, const struct cc_entry
             close(dir);
         }
     }
-    fprintf(cc_output(), "availability\t%s\t%" PRId64 "\n", state, (int64_t)time(NULL));
+    struct cc_statistics_page *page = cc_active_job ? cc_active_job->statistics : NULL;
+    if (page) {
+        page->availability = state;
+        page->observed_at = time(NULL);
+    } else {
+        fprintf(cc_output(), "availability\t%s\t%" PRId64 "\n", state, (int64_t)time(NULL));
+    }
 }
 
 static int verify_one(const struct cc_source *s, const struct cc_entry *e, struct cc_error *err)
@@ -75,6 +82,18 @@ static int verify_one(const struct cc_source *s, const struct cc_entry *e, struc
         return cc_fail(err, "Live verification incomplete. Check the mount, lock or changed bytes. "
                             "Refresh this source before relying on its catalog.");
     }
+    struct cc_statistics_page *page = cc_active_job ? cc_active_job->statistics : NULL;
+    if (page) {
+        struct cc_inspection *reply = &page->inspection;
+        reply->live_path = strdup(e->path);
+        if (!reply->live_path)
+            return cc_fail(err, "Cannot retain verified path");
+        memcpy(reply->owner, s->uuid, sizeof(reply->owner));
+        reply->file.key = e->key;
+        page->verified_at = time(NULL);
+        page->ready = true;
+        return 0;
+    }
     char digest[129];
     cc_hex(e->key.sha512, 64, digest);
     fprintf(cc_output(), "verified\t%s\t", s->uuid);
@@ -103,13 +122,32 @@ static bool same_content(const struct cc_operation *op, const char *uuid, const 
     return false;
 }
 
-static void record(const struct cc_operation *op)
+static int record(const struct cc_operation *op, struct cc_statistics_page *page,
+                  struct cc_error *err)
 {
     const struct cc_origin *supplier = op->supplier ? op->item.origins + op->supplier - 1 : NULL;
     const struct cc_entry *e = &op->item.origins->entry;
     const char *state = op->state == CC_COMPLETE ? "recorded"
                         : op->state == CC_READY  ? "staged"
                                                  : "pending";
+    if (page) {
+        if (page->length >= CC_STATS_ROWS)
+            return cc_fail(err, "Too many placements for this result");
+        struct cc_recorded_copy *row = &page->copies[page->length++];
+        row->state = state;
+        row->path = strdup(op->item.dest);
+        row->completed = op->completed;
+        row->kind = e->kind;
+        row->bytes = e->key.size;
+        if (supplier) {
+            memcpy(row->supplier, supplier->uuid, sizeof(row->supplier));
+            row->supplier_label = strdup(supplier->label);
+            row->supplier_path = strdup(supplier->entry.path);
+        }
+        if (!row->path || (supplier && (!row->supplier_label || !row->supplier_path)))
+            return cc_fail(err, "Cannot retain archive placements");
+        return 0;
+    }
     fprintf(cc_output(), "placement\t%s\t", state);
     path_text(op->item.dest);
     fprintf(cc_output(), "\t%" PRIu64 "\t%s\t%" PRIu64 "\t%s\t", op->completed,
@@ -118,11 +156,13 @@ static void record(const struct cc_operation *op)
     fputc('\t', cc_output());
     path_text(supplier ? supplier->entry.path : "");
     fputc('\n', cc_output());
+    return 0;
 }
 
 static int archive_rows(const char *target, const char *source, const struct cc_entry *e,
                         bool audit, uint64_t offset, const char *expected, struct cc_error *err)
 {
+    struct cc_statistics_page *page = cc_active_job ? cc_active_job->statistics : NULL;
     struct cc_book book;
     int rc = cc_book_snapshot(&book, target, err);
     if (rc) {
@@ -148,8 +188,9 @@ static int archive_rows(const char *target, const char *source, const struct cc_
         if (e && !same_content(op, source, e)) {
             continue;
         }
-        if (count >= offset && count - offset < 100) {
-            record(op);
+        if (count >= offset && count - offset < CC_STATS_ROWS && record(op, page, err)) {
+            rc = -1;
+            break;
         }
         ++count;
         if (op->state != CC_COMPLETE) {
@@ -178,7 +219,21 @@ static int archive_rows(const char *target, const char *source, const struct cc_
     if (!rc) {
         rc = cc_snapshot_check(&book, err);
     }
-    if (!rc) {
+    if (!rc && page) {
+        struct cc_stat_ledger *ledger = &page->ledger;
+        memcpy(ledger->uuid, book.uuid, sizeof(ledger->uuid));
+        memcpy(ledger->digest, book.digest, sizeof(ledger->digest));
+        ledger->connected = book.root >= 0;
+        ledger->count = count;
+        ledger->bytes = bytes;
+        ledger->pending = pending;
+        ledger->names = names;
+        ledger->folders = folders;
+        ledger->verified = audit ? time(NULL) : 0;
+        page->total = count;
+        page->offset = offset;
+        page->ready = true;
+    } else if (!rc) {
         fprintf(cc_output(),
                 "ledger\t%s\t%s\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64
                 "\t%" PRId64 "\n",

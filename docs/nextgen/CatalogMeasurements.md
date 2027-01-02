@@ -370,7 +370,7 @@ Five restarts per version used the same ten independent catalogs of 1,700,000 pa
 | First painted Files page | 3.064 s | 0.924 s |
 | All visible groups painted | 3.130 s | 0.968 s |
 
-The updated desktop sets tooltips on newly created widgets before displaying them. It builds Explorer once after loading the saved layout. It still constructs the complete 100-row page, with existing source labels, keyboard navigation and accessibility controls. The first painted page ranged from 1.581 to 3.085 seconds before and 0.544 to 1.166 seconds after. The test did not control the filesystem cache, compositor or other machine activity.
+The updated desktop sets tooltips on newly created widgets before displaying them. It builds Explorer once after loading the saved layout. That build still constructed the complete 100-row page, with existing source labels, keyboard navigation and accessibility controls. The first painted page ranged from 1.581 to 3.085 seconds before and 0.544 to 1.166 seconds after. The test did not control the filesystem cache, compositor or other machine activity.
 
 ### Reproduce the resource check
 
@@ -521,3 +521,91 @@ checked the last review flag in both states, the placement count, the last
 restored output and the empty plan after redo. The in-process session test
 separately verifies that an invalid reference found only in an undo record
 blocks opening the project.
+
+## Linux file lists and source switches
+
+On 2 January 2027 the CPU build used GCC with `-O2`, GTK 4.18, Cairo
+and Xvfb at 1600 × 1080. The independent ten-volume corpus contains
+170,000,000 paths in 15,656,652,800 bytes of CCC2 files. Half of each
+volume's keys are shared. The independent check counted 93,500,000
+distinct keys, including 85,000,000 exclusive keys, and checked all
+45 pairs. This measures prepared catalogs. No physical device or
+physical display was involved.
+
+### Query measurements
+
+The previous build (`ea89552`) generated all ten inputs. One first
+probe with the updated executable took 0.127 s to open all routing
+tables and recorded 3.829 ms digest-hit p95. Three alternating pairs
+followed, one previous and one updated run per pair. All used the
+same paths. Nothing flushed or pinned the OS cache. Each process issued
+800 hits and 200 near misses per route, including row materialization
+and verification as described above.
+
+| Metric | Previous runs | Updated runs |
+| --- | --- | --- |
+| Load ten complete routing tables, ms | 145, 159, 160 | 114, 119, 215 |
+| Digest hit p95, ms | 0.381, 0.404, 0.381 | 0.275, 0.310, 0.336 |
+| Digest miss p95, ms | 0.061, 0.064, 0.067 | 0.082, 0.074, 0.158 |
+| Path hit p95, ms | 0.421, 0.471, 0.359 | 0.797, 0.275, 0.658 |
+| Path miss p95, ms | 0.325, 0.357, 0.262 | 0.499, 0.187, 0.378 |
+
+Both builds met the 5 ms warm target in this run. The median digest-hit
+p95 improved. Misses and path timings varied, including slower samples.
+The earlier 16.053 ms result came from a different run and cache state.
+These data cannot establish a controlled cold-cache improvement.
+The loader now reads up to 32 adjacent pages per call, checks each page
+and publishes only complete routing tables. Each catalog handle reuses
+a decompression context. Lazy browsing promotes small digest tables
+after repeated use while isolated lookups still read individual pages.
+
+### Workspace and repeat visits
+
+Set `CC_WORKSPACE_SWITCHES=1` in the workspace test to include the nine
+first visits and 100 subsequent source switches per restart. The timer
+starts immediately before switching the notebook page and ends on the
+first paint after the destination rows are ready. The sequence uses
+a fixed seed and never selects the previously active tab. Chart tabs
+stay deferred until requested. These checks also compare the approved
+plan and full comparison before and after the entire restart series.
+
+The following series ran after other local desktop suites released the
+test lock. Full plan and overlap computation took 28.40 s. Persistent data
+for the measured workspace occupied 15,656,661,154 bytes,
+including 7,132 bytes of project and 1,222 bytes of desktop state.
+The largest sampled scratch allocation was 997,490,688 bytes in each
+process. Peak RSS includes opening a previously deferred Disk Usage
+tab after measuring the file switches.
+
+| Restart | Files painted, ms | All visible groups painted, ms | Slowest first visit, ms | Repeat p95, ms | Repeat p99, ms | Peak RSS, KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 357.6 | 359.8 | 87.7 | 20.3 | 85.9 | 1,060,436 |
+| 2 | 390.6 | 392.9 | 352.7 | 23.1 | 38.2 | 1,033,892 |
+| 3 | 314.3 | 316.2 | 94.0 | 21.6 | 100.9 | 1,034,824 |
+| 4 | 351.3 | 353.7 | 441.9 | 20.1 | 92.0 | 1,057,968 |
+| 5 | 346.3 | 349.0 | 97.4 | 33.7 | 80.5 | 1,036,312 |
+
+Across 45 first visits the nearest-rank p95 was 222.6 ms. Two exceeded
+300 ms. The median visible-group paint took 353.7 ms and every restart
+met the 3 s target. In a separate five-restart series during other test
+activity, visible groups painted in 316.6–380.0 ms and repeat p95 ranged
+from 20.4 to 54.4 ms. Three of 45 first visits exceeded 300 ms, with a
+p95 of 316.9 ms. Scheduling and frame delays still affect the tail.
+First visits use a new tab's initial request with an uncontrolled OS cache.
+
+To repeat after building the CLI, desktop jobs test and catalog generator,
+set `CC_WORKSPACE_INPUTS` to the ten prepared files in volume order,
+separated by colons. Omit it to generate new inputs with sufficient scratch.
+
+~~~sh
+CC_WORKSPACE_ROWS=17000000 CC_WORKSPACE_ROUNDS=5 CC_WORKSPACE_METER=1 \
+CC_WORKSPACE_SWITCHES=1 CC_WORKSPACE_PROBES=1 \
+xvfb-run -a -s '-screen 0 1600x1080x24' python3 tests/desktop_jobs.py out --workspace-only
+~~~
+
+Files, Find and Virtual output now request 50 rows at a time and keep
+at most three batches mounted. The separate 17-million-entry flat folder
+test checked the actual button bounds, the last and middle entries,
+a quick second drag and return to the marked first file at 100%, 200%
+and 400%. This deliberately tests a single unusually wide directory.
+Ordinary browsing addresses only the direct children of the open folder.
