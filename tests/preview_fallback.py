@@ -2,11 +2,14 @@
 import base64
 import os
 from pathlib import Path
+import select
 import struct
 import subprocess
 import sys
 import tempfile
 import zlib
+
+from pdf_fixture import pdf
 
 images = {
     "bmp": (
@@ -87,3 +90,37 @@ with tempfile.TemporaryDirectory() as work:
     inspect("broken.gif", b"GIF89a", ok=False)
     inspect("test.txt", b"CCurate preview")
 print("Local PNG output and JPEG, PNG, GIF, WebP, TIFF, BMP without pixbuf codecs passed")
+
+
+def changed_pdf(replace):
+    with tempfile.TemporaryDirectory() as work:
+        folder = Path(work) / "current"
+        folder.mkdir()
+        item = folder / "pages.pdf"
+        item.write_bytes(pdf())
+        with subprocess.Popen([reader, "inspect", item, "1"], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=dict(os.environ, CC_TEST_PAUSE_PDF="1")) as child:
+            try:
+                assert select.select([child.stdout], [], [], 10)[0], "PDF render did not finish"
+                assert child.stdout.read(1) == b"!", "Missing PDF render marker"
+                if replace:
+                    # Preserve the open inode, even its ctime, but bind the same
+                    # path to another regular file of identical size and content.
+                    folder.rename(Path(work) / "previous")
+                    folder.mkdir()
+                    item.write_bytes(pdf())
+                else:
+                    with item.open("ab") as stream:
+                        stream.write(b"\n")
+                output, error = child.communicate(b"x", timeout=10)
+                assert child.returncode == 1 and not output, (child.returncode, error)
+                assert b"PDF    Source changed during decoding" in error, error
+            finally:
+                if child.poll() is None:
+                    child.kill()
+
+
+changed_pdf(False)
+changed_pdf(True)
+print("PDF preview discarded after in-place modification and path replacement")

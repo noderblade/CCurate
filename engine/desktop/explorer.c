@@ -163,10 +163,12 @@ void cc_source_row(struct desk *d, char **s, guint index)
         if (g_strv_length(s) > overlapping_root) {
             GtkWidget *warning =
                 link_view(d->tree, d, source_details, s[uuid], "Overlapping root", "gold");
+            g_object_set_data_full(G_OBJECT(warning), "explorer-source", g_strdup(s[uuid]), g_free);
             gtk_widget_set_tooltip_text(warning, s[overlapping_root]);
             cc_button_icon(warning, "dialog-warning-symbolic");
         }
         GtkWidget *details = column(d->tree, 1);
+        g_object_set_data_full(G_OBJECT(details), "explorer-source", g_strdup(s[uuid]), g_free);
         gboolean expanded = g_hash_table_contains(d->expanded, s[uuid]);
         gtk_widget_set_visible(details, expanded);
         GtkWidget *toggle = put(line, gtk_toggle_button_new(), "branch");

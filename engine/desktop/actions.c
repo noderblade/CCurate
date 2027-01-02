@@ -185,12 +185,34 @@ static const struct command actions[] = {
      anywhere, view_count},
 };
 
+/* A source focused in Explorer is not the previous tab's file selection.
+ * Keep its UUID through filtering and look it up again at activation. */
+static const char *explorer_source(struct page *p)
+{
+    return p && p->type == commands ? g_object_get_data(G_OBJECT(p->box), "explorer-source") : NULL;
+}
+
+static struct page *command_subject(struct page *owner)
+{
+    return explorer_source(owner) ? owner : cc_subject(owner, FALSE);
+}
+
 static const char *reason(const struct command *op, struct page *p)
 {
     if (!op || op->need == anywhere) {
         return NULL;
     }
     gboolean list = p && (p->type == files || p->type == search);
+    const char *source = explorer_source(p);
+    if (source && *source && (op->need == source_view || op->need == subject ||
+                              op->need == scope_view)) {
+        char **src = lookup(p->desk, source);
+        if (!src)
+            return "This source is no longer linked to the project";
+        if ((op->page == scan || op->need == scope_view) && !g_strcmp0(src[field_count], "missing"))
+            return "Locate the missing source catalog first";
+        return NULL;
+    }
     switch (op->need) {
     case folder:
         return p && p->type == files ? NULL : "Open a folder in Files";
@@ -323,6 +345,21 @@ static void open_page(const struct command *op, struct desk *d, const char *id)
 static void run_command(struct desk *d, const struct command *op, struct page *p)
 {
     const char *name = op->name;
+    const char *source = explorer_source(p);
+    if (source && *source) {
+        if (op->need == source_view) {
+            open_page(op, d, source);
+            return;
+        }
+        if (!strcmp(name, "usage")) {
+            show(d, usage, source, main_group);
+            return;
+        }
+        if (!strcmp(name, "stats")) {
+            cc_statistics_open(show(d, source_details, source, main_group));
+            return;
+        }
+    }
     if (p && !strcmp(name, "history")) {
         cc_archive_history(p);
         return;
@@ -431,7 +468,7 @@ gboolean cc_shortcut_command(struct desk *d, struct page *origin, const char *co
         if (strcmp(op->name, command))
             continue;
         if (origin && origin->type == commands)
-            origin = cc_subject(origin, FALSE);
+            origin = command_subject(origin);
         const char *why = reason(op, origin);
         if (why)
             message(d, why);
@@ -685,7 +722,7 @@ static void run_action(GtkListBox *box, GtkListBoxRow *line, gpointer data)
     struct desk *d = owner->desk;
     const struct command *op = g_object_get_data(G_OBJECT(line), "command");
     const char *id = g_object_get_data(G_OBJECT(line), "id");
-    struct page *p = cc_subject(owner, FALSE);
+    struct page *p = command_subject(owner);
     const char *why = reason(op, p);
     if (why) {
         gtk_label_set_text(GTK_LABEL(owner->summary), why);
@@ -719,7 +756,7 @@ static void run_action(GtkListBox *box, GtkListBoxRow *line, gpointer data)
             return;
         }
     }
-    if (op->page == view_count)
+    if (op->page == view_count && p != owner)
         p = cc_subject(owner, TRUE);
     run_command(d, op, p);
 }
@@ -765,7 +802,7 @@ static void append_command(struct page *p, const char *why, const struct command
 static void filter(GtkEditable *entry, gpointer data)
 {
     struct page *p = data;
-    struct page *origin = cc_subject(p, FALSE);
+    struct page *origin = command_subject(p);
     GtkListBox *box = g_object_get_data(G_OBJECT(entry), "list");
     GtkWidget *child;
     g_object_set_data(G_OBJECT(entry), "picked", NULL);
@@ -889,18 +926,26 @@ static gboolean move_cursor(GtkEventControllerKey *keys, guint key, guint code,
 void hotkeys(struct page *p)
 {
     struct desk *d = p->desk;
-    struct page *origin = cc_subject(p, FALSE);
+    struct page *origin = command_subject(p);
     gboolean typed = g_object_get_data(G_OBJECT(p->box), "typed") != NULL;
     caption(p->header, "strong", "%s    /    %s", typed ? "Command" : "Actions", d->name);
-    if (origin) {
-        const char *id =
-            origin->selection_id && *origin->selection_id ? origin->selection_id : origin->id;
+    if (origin == p) {
+        const char *source = explorer_source(p);
+        char **src = lookup(d, source);
+        caption(p->header, "mono", "Project Explorer   %s   %.8s", src ? src[label] : "", source);
+    } else if (origin) {
+        gboolean inspector = origin->type == preview || origin->type == file_details;
+        const char *id = inspector ? origin->path
+                         : origin->selection_id && *origin->selection_id ? origin->selection_id
+                                                                         : origin->id;
         char **src = lookup(d, id);
         const char *name =
             origin->selection && *origin->selection ? origin->selection : origin->path;
         g_autofree char *path = cc_display_path(name ? name : "");
-        caption(p->header, "mono", "%s   %s   %s   /   %u marks", cc_view_name(origin->type),
-                src ? src[label] : "", path, g_hash_table_size(origin->marks));
+        guint64 count = cc_whole_marks(origin) ? cc_whole_count(origin)
+                                               : g_hash_table_size(origin->marks);
+        caption(p->header, "mono", "%s   %s   %s   /   %" G_GUINT64_FORMAT " marks",
+                cc_view_name(origin->type), src ? src[label] : "", path, count);
     }
     p->entry = input(p->content, typed ? "Type a command, e.g. scale 125" : "Find an action", NULL);
     p->summary = caption(p->content, "sub", "%s", "");

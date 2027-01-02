@@ -2,6 +2,50 @@
  * requests in flight, before the next worker completion reaches GTK. */
 #include <sys/stat.h>
 
+#ifdef __linux__
+/* Never launch a real application against this disposable archive. Verify
+ * the URI and exercise both success and failure of the asynchronous open. */
+static unsigned open_calls;
+
+void __wrap_g_app_info_launch_default_for_uri_async(const char *uri, GAppLaunchContext *context,
+                                                   GCancellable *cancel, GAsyncReadyCallback done,
+                                                   gpointer data)
+{
+    (void)context;
+    g_autofree char *file = g_canonicalize_filename("archive/out/item-000", NULL);
+    g_autofree char *expected = g_filename_to_uri(file, NULL, NULL);
+    g_assert_cmpstr(uri, ==, expected);
+    g_autoptr(GTask) task = g_task_new(NULL, cancel, done, data);
+    if (++open_calls == 1)
+        g_task_return_boolean(task, TRUE);
+    else
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "Test viewer unavailable");
+}
+
+static void check_archive_open(struct page *p)
+{
+    click(p, "Page ›");
+    await_widget(p, "2 / 2", FALSE);
+    g_assert_cmpuint(open_calls, ==, 0);
+    for (unsigned pass = 1; pass <= 2; ++pass) {
+        if (pass == 1)
+            click(p, "Open archived copy");
+        else
+            g_assert_true(cc_archive_key(p, GDK_KEY_Return, GDK_CONTROL_MASK));
+        g_assert_null(g_object_get_data(G_OBJECT(p->box), "archive-verified"));
+        await_widget(p, "Verified archived copy    /    out/item-000", FALSE);
+        g_assert_cmpuint(open_calls, ==, pass);
+        await_widget(p, "2 / 2", FALSE);
+        g_assert_cmpuint(p->media_position, ==, 1);
+    }
+    while (!strstr(p->desk->log->str, "Test viewer unavailable"))
+        pump("viewer error after archive revalidation");
+    click(p, "‹ Page");
+    await_widget(p, "1 / 2", FALSE);
+    g_assert_cmpuint(open_calls, ==, 2);
+}
+#endif
+
 static void check_archive_lifecycle(struct desk *d)
 {
     struct page *p = show(d, archive, NULL, main_group);
@@ -23,6 +67,9 @@ static void check_archive_lifecycle(struct desk *d)
     g_assert_nonnull(g_object_get_data(G_OBJECT(list), "pending-read"));
     g_assert_nonnull(g_object_get_data(G_OBJECT(preview_area), "pending-read"));
     await_widget(p, "Verified archived copy    /    out/item-000", FALSE);
+#ifdef __linux__
+    check_archive_open(p);
+#endif
     scroll_to_widget(p, "item-204 → out/item-204", FALSE);
     g_assert_null(find_widget(list, "Reading original names…", FALSE));
     g_assert_nonnull(find_widget(list, "item-tab\\x09%", FALSE));

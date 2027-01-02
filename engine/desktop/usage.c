@@ -628,7 +628,17 @@ void cc_usage_navigate(struct page *p, const char *id, const char *path)
 
 void cc_usage_reveal(struct page *p)
 {
-    cc_usage_reveal_at(p, cc_usage_source(p), p->selection && *p->selection ? p->selection : NULL);
+    const char *id = cc_usage_source(p);
+    const char *selected = p->selection && *p->selection ? p->selection : NULL;
+    /* Expanding a source inline keeps the combined root. Its selected file
+     * has an exact catalog identity even when several sources share a path. */
+    if (!*id && selected && subject(p) != VIRTUAL) {
+        const char *source = g_object_get_data(G_OBJECT(p->box), "location-id");
+        const char *path = g_object_get_data(G_OBJECT(p->box), "location-path");
+        if (source && !g_strcmp0(selected, path))
+            id = source;
+    }
+    cc_usage_reveal_at(p, id, selected);
 }
 
 void cc_usage_reveal_at(struct page *p, const char *id, const char *selection)
@@ -888,6 +898,29 @@ gboolean cc_usage_key(struct page *p, guint key, GdkModifierType state)
         message(p->desk, "Stopping Disk Usage…");
     } else if (ctrl && !alt && lower == GDK_KEY_f && subject(p) != VIRTUAL) {
         candidates(NULL, p);
+    } else if (!ctrl && !alt && (key == GDK_KEY_r || key == GDK_KEY_t)) {
+        GtkWidget *button = g_object_get_data(G_OBJECT(p->header), "chart-toggle");
+        if (!button || p->directory_request)
+            return FALSE;
+        if ((key == GDK_KEY_t) != p->usage_treemap) {
+            g_signal_emit_by_name(button, "clicked");
+        }
+    } else if (ctrl && alt && (key == GDK_KEY_Page_Down || key == GDK_KEY_Page_Up)) {
+        const char *id = g_object_get_data(G_OBJECT(p->box), "location-id");
+        const char *path = g_object_get_data(G_OBJECT(p->box), "location-path");
+        if (id && path && lookup(p->desk, id)) {
+            replace(&p->desk->selected_id, id);
+            replace(&p->desk->selected, path);
+            g_autofree char *request_id = g_strconcat(id, ":", path, NULL);
+            struct page *detail = show_preview(p->desk, TRUE);
+            if (detail && !detail->pinned) {
+                g_object_set_data_full(G_OBJECT(detail->box), "location-request",
+                                       g_steal_pointer(&request_id), g_free);
+                g_object_set_data(G_OBJECT(detail->box), "location-key", GUINT_TO_POINTER(key));
+            }
+        } else {
+            message(p->desk, "Select a file for its current locations.");
+        }
     } else if (p->usage_mode) {
         return FALSE;
     } else if (alt && !ctrl && key == GDK_KEY_Left) {
@@ -900,21 +933,6 @@ gboolean cc_usage_key(struct page *p, guint key, GdkModifierType state)
         return TRUE;
     } else if (ctrl && alt && (lower == GDK_KEY_l || lower == GDK_KEY_c || lower == GDK_KEY_w)) {
         cc_usage_chart_action(p, lower);
-    } else if (ctrl && alt && (key == GDK_KEY_Page_Down || key == GDK_KEY_Page_Up)) {
-        const char *id = g_object_get_data(G_OBJECT(p->box), "location-id");
-        const char *path = g_object_get_data(G_OBJECT(p->box), "location-path");
-        if (id && path && lookup(p->desk, id)) {
-            replace(&p->desk->selected_id, id);
-            replace(&p->desk->selected, path);
-            struct page *detail = show_preview(p->desk, TRUE);
-            if (detail && !detail->pinned) {
-                g_object_set_data_full(G_OBJECT(detail->box), "location-request",
-                                       g_strconcat(id, ":", path, NULL), g_free);
-                g_object_set_data(G_OBJECT(detail->box), "location-key", GUINT_TO_POINTER(key));
-            }
-        } else {
-            message(p->desk, "Select a file for its current locations.");
-        }
     } else if (alt) {
         return FALSE;
     } else if (ctrl && lower == GDK_KEY_s) {
@@ -946,11 +964,6 @@ gboolean cc_usage_key(struct page *p, guint key, GdkModifierType state)
         int depth = p->usage_depth;
         p->usage_depth = CLAMP(depth + (key == GDK_KEY_bracketleft ? -1 : 1), 1, 5);
         render(p);
-    } else if (!ctrl && (key == GDK_KEY_r || key == GDK_KEY_t)) {
-        GtkWidget *button = g_object_get_data(G_OBJECT(p->header), "chart-toggle");
-        if (!p->directory_request && button && (key == GDK_KEY_t) != p->usage_treemap) {
-            g_signal_emit_by_name(button, "clicked");
-        }
     } else {
         return FALSE;
     }

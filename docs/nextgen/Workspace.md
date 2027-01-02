@@ -210,6 +210,10 @@ PDF pages rendered by Poppler. For GIF, WebP, TIFF and BMP, a missing or
 failed pixbuf loader can fall back to the first image using FFmpeg. That
 fallback accepts regular files up to 128 MiB and 64 million pixels.
 JPEG and PNG previews require fewer than 200 million source pixels.
+For JPEG, PNG and PDF, the helper checks the open file and the original
+path again after decoding. If the file changed or was replaced during
+that read, refresh the source before retrying. These checks cover one
+read and do not compute a new digest.
 
 Select the diagnostic text in the preview panel to copy it. A decoder
 failure shows the file, helper, page or frame index, process outcome,

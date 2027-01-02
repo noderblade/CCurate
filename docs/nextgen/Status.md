@@ -8,7 +8,7 @@ the retained-tree decision, the scale exercise and the evidence index.
 The index covers 102 product IDs, 27 continuity checks, 10 scale requirements
 and 103 action entries including four retired bindings. It distinguishes
 implemented behavior from outstanding verification. The [GUI report register](Backlog.md)
-tracks subsequent fixes through GUI-29. Click a source in Project Explorer
+tracks subsequent fixes through GUI-32. Click a source in Project Explorer
 to open its root in Files. A separate chart button toggles the statistics.
 **Appearance → Scrollbars** sets the width and vertical visibility for
 file lists and other panels independently. The Shortcuts list
@@ -62,7 +62,10 @@ Rebuild the GUI and media helper together. The persistent formats are unchanged.
 
 [GUI-26 through GUI-29](Backlog.md#gui-26--visible-selection-and-command-context)
 cover selection in a moving viewport, row actions, exact names and corrections,
-archive lifetime, original ranking and copy distributions. See the
+archive lifetime, original ranking and copy distributions.
+[GUI-30 through GUI-32](Backlog.md#gui-30--source-focus-and-selection-across-groups)
+cover Explorer focus, marked splits, grouped charts, archived pages and PDF
+changes during rendering. See the
 [Linux implementation checklist](LinuxValidation.md) for individual checks.
 
 The Linux desktop uses typed responses for registration, notes, saved layout,

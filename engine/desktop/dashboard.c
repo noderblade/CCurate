@@ -1397,6 +1397,9 @@ static void toggle_chart(GtkWidget *button, gpointer data)
 
 static void open_bucket(struct page *p, const char *bucket)
 {
+    /* A location belongs to a member of this group only. */
+    g_object_set_data(G_OBJECT(p->box), "location-id", NULL);
+    g_object_set_data(G_OBJECT(p->box), "location-path", NULL);
     replace(&p->selection, bucket);
     p->offset = 0;
     render(p);
@@ -1697,6 +1700,7 @@ static void usage_rows(struct page *p)
                                G_CALLBACK(toggle_chart), plot);
     g_object_set_data(G_OBJECT(toggle), "area", drawing);
     g_object_set_data(G_OBJECT(toggle), "usage-page", p);
+    g_object_set_data(G_OBJECT(p->header), "chart-toggle", toggle);
     plot->buckets = usage_list(p, line, model, FALSE);
     guint64 total = 0;
     guint64 individual = page->groups - page->remaining;

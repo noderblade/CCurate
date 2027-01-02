@@ -10,6 +10,11 @@ First launch opens **Home**. Create a named project, open an existing one or ins
 
 **Find** (`Ctrl+K`) searches the chosen catalogs. **Actions** (`F2`) searches commands. `F9` starts in command mode. Each result names the scope, shortcut, effect and reason if unavailable. **Help** (`F1`), **Appearance**, **Balance** (`Ctrl+B`) and **Activity** (`Ctrl+L`) remain available throughout.
 
+With keyboard focus on a source in Explorer, `F2` and `F9` show its
+name and short UUID. Use `scan`, `fullscan` or `verify` to review
+that source. The direct scan shortcuts do not start a job against the
+previously active tab while focus remains in Explorer.
+
 The focused view owns its commands. Show the project name, focused tab, short source label, readable name, view type and path. Highlight the matching Explorer entry. Keep the scope of any comparison visible. Text editors keep normal editing keys. Escape closes an open control first. Escape cannot cancel a hidden job.
 
 Search for **remove** in **Actions** to compare five effects. **Reject in project**

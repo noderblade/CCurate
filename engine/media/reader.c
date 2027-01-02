@@ -108,13 +108,24 @@ static void fact(struct media_info *info, const char *key, const char *value)
     g_strlcat(info->facts, "\n", sizeof(info->facts));
 }
 
-static GdkPixbuf *document(const char *file, int size, struct media_info *info)
+static GdkPixbuf *document(const char *file, int fd, int size, struct media_info *info)
 {
     g_autoptr(GError) error = NULL;
+#if !defined(G_OS_WIN32) && POPPLER_CHECK_VERSION(21, 12, 0)
+    (void)file;
+    /* Poppler takes ownership, even on failure. Keep the original descriptor
+     * open for the post-render check against the name and initial snapshot. */
+    int copy = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+    if (copy < 0)
+        return failed(info, "PDF / duplicate descriptor    %s", g_strerror(errno));
+    PopplerDocument *doc = poppler_document_new_from_fd(copy, NULL, &error);
+#else
+    (void)fd;
     g_autofree char *uri = g_filename_to_uri(file, NULL, &error);
     if (!uri)
         return failed(info, "PDF / URI    %s", error->message);
     PopplerDocument *doc = poppler_document_new_from_file(uri, NULL, &error);
+#endif
     if (!doc)
         return failed(info, "PDF / Poppler    %s", error ? error->message : "Cannot open document");
     info->kind = "pdf";
@@ -398,6 +409,13 @@ done:
     return pix;
 }
 
+static bool source_unchanged(int fd, const char *file, const struct stat *before)
+{
+    struct stat after;
+    return !fstat(fd, &after) && cc_stat_unchanged(before, &after) &&
+           !lstat(file, &after) && cc_stat_unchanged(before, &after);
+}
+
 static GdkPixbuf *sample(const char *file, int size, bool preview, struct media_info *info)
 {
     preview_stage = step_source;
@@ -443,9 +461,7 @@ static GdkPixbuf *sample(const char *file, int size, bool preview, struct media_
             pix = cc_png_image(input, size, &w, &h, &info->problem);
         else
             pix = cc_jpeg_image(input, size, &w, &h, &info->problem);
-        struct stat after;
-        bool stable = !fstat(fd, &after) && cc_stat_unchanged(&st, &after) &&
-                      !lstat(file, &after) && cc_stat_unchanged(&st, &after);
+        bool stable = source_unchanged(fd, file, &st);
         fclose(input);
         if (!stable)
             return failed(info, "%s    Source changed during decoding. Refresh and retry.", format);
@@ -453,11 +469,16 @@ static GdkPixbuf *sample(const char *file, int size, bool preview, struct media_
                  w, h, png ? "libpng" : "libjpeg");
         return g_steal_pointer(&pix);
     }
-    close(fd);
     if (!memcmp(header, "%PDF-", 5)) {
         preview_stage = step_pdf;
-        return document(file, size, info);
+        g_autoptr(GdkPixbuf) pix = document(file, fd, size, info);
+        bool stable = source_unchanged(fd, file, &st);
+        close(fd);
+        if (!stable)
+            return failed(info, "PDF    Source changed during decoding. Refresh and retry.");
+        return g_steal_pointer(&pix);
     }
+    close(fd);
     if (!memcmp(header, "PK\003\004", 4) || !memcmp(header, "7z\xbc\xaf\x27\x1c", 6) ||
         !memcmp(header, "Rar!", 4)) {
         preview_stage = step_archive;

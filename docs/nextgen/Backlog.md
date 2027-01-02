@@ -508,3 +508,46 @@ first source link in its existing position above the copy distribution.
 
 **Checks** · `tests/origins_ui.h`, `tests/rank_window.py`,
 `tests/wide_comparison.py` and `tests/next_gui_e2e.py`.
+
+## GUI-30 · Source focus and selection across groups
+
+**Reproduction** · Leave one source open, then focus a different source
+in Explorer without activating it. Open Actions, or press a scan shortcut.
+The previous tab could receive the command. In a split tab, select all
+520 matching paths, omit two and undo the split. The tab could disappear
+and the palette could report zero marks.
+
+**Acceptance** · Bind source commands to the focused Explorer UUID and
+validate the link again on activation. Do not start a scan of the old
+tab. Preserve the marked split on Undo. Both palettes display 518 marks
+and resolve the source of a Preview or Details tab independently.
+
+**Checks** · `tests/actions_ui.h`, `tests/selection_ui.h`.
+
+## GUI-31 · Disk Usage shortcuts after inline expansion and grouping
+
+**Reproduction** · Expand a source inside the project tree, choose a file,
+close Preview and press F3. The combined root did not identify its source.
+Grouping also bypassed chart and location shortcuts.
+
+**Acceptance** · Reveal the file in the contributing source. R and T
+switch a prepared grouped chart without refetching it. Use both location
+shortcuts on a member. Clear the member identity when returning to groups.
+
+**Checks** · `tests/usage_group_scroll.h` and `tests/usage_scroll.h`.
+
+## GUI-32 · Archived pages and changes during PDF rendering
+
+**Reproduction** · Open a verified archived PDF on page two in another
+application. The reconstructed preview panel was empty, even when launch
+failed. A separate reader could also return pixels from a PDF changed
+during rendering.
+
+**Acceptance** · Reverify the copy before each launch. Keep page two and
+its controls available on success and on a launch error. Reject results
+after an in-place change or a replacement of the input path.
+
+**Checks** · `tests/archive_lifecycle.py` and `tests/archive_lifecycle.h`
+exercise both launch results and check the archive ledger. The Linux
+renderer test in `tests/preview_fallback.py` applies both changes after
+Poppler paints a page, before the helper publishes a reply.

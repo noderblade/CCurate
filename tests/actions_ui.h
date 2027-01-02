@@ -157,6 +157,19 @@ static void check_row_context(struct desk *d, const char *id)
     gtk_widget_grab_focus(g_object_get_data(G_OBJECT(origin), "name-button"));
     g_assert_true(browser_key(p, GDK_KEY_space, 0));
     g_assert_cmpuint(g_hash_table_size(p->marks), ==, 0);
+    struct page *inspectors[] = {view, details};
+    for (guint i = 0; i < G_N_ELEMENTS(inspectors); ++i) {
+        struct page *panel = inspectors[i];
+        g_assert_true(cc_activate_tab(panel));
+        cc_palette(d, i != 0);
+        picker = current(d, d->active);
+        char **src = lookup(d, panel->path);
+        g_assert_nonnull(src);
+        g_autofree char *title = g_strdup_printf("%s   %s   ", cc_view_name(panel->type), src[label]);
+        g_assert_nonnull(find_widget(picker->header, title, FALSE));
+        g_assert_true(cc_subject(picker, TRUE) == panel);
+        close_tab(NULL, picker);
+    }
     close_tab(NULL, details);
     close_tab(NULL, view);
     close_tab(NULL, p);
@@ -166,6 +179,34 @@ static void check_action_palette(struct page *source)
 {
     struct desk *d = source->desk;
     check_row_context(d, source->id);
+    /* Keyboard focus alone must never start a scan against the old tab.
+     * Both palette modes should review the focused source, not that tab. */
+    char **first = g_ptr_array_index(d->sources, 0);
+    g_assert_cmpstr(first[uuid], !=, source->id);
+    gboolean tree_visible = gtk_widget_get_visible(d->tree_scroll);
+    gtk_widget_set_visible(d->tree_scroll, TRUE);
+    for (guint i = 0; i < 2; ++i) {
+        g_assert_true(cc_activate_tab(source));
+        GtkWidget *open = gtk_widget_get_first_child(source_heading(d, first[uuid]));
+        g_assert_true(gtk_widget_grab_focus(open));
+        action_key(d->window, GDK_KEY_r, GDK_CONTROL_MASK | (i ? GDK_SHIFT_MASK : 0));
+        g_assert_false(d->busy);
+        g_assert_true(current(d, d->active) == source);
+        g_assert_true(action_key(d->window, i ? GDK_KEY_F9 : GDK_KEY_F2, 0));
+        struct page *actions = current(d, d->active);
+        g_assert_cmpint(actions->type, ==, commands);
+        g_autofree char *title = g_strdup_printf("Project Explorer   %s   %.8s", first[label],
+                                                first[uuid]);
+        g_assert_nonnull(find_widget(actions->header, title, FALSE));
+        gtk_editable_set_text(GTK_EDITABLE(actions->entry), "verify");
+        g_signal_emit_by_name(actions->entry, "activate");
+        struct page *selected = current(d, d->active);
+        g_assert_cmpint(selected->type, ==, scan);
+        g_assert_cmpstr(selected->id, ==, first[uuid]);
+        g_assert_false(d->busy);
+        close_tab(NULL, actions);
+    }
+    gtk_widget_set_visible(d->tree_scroll, tree_visible);
     show(d, scan, source->id, main_group);
     const char *commands_to_check[] = {"scan", "fullscan", "verify"};
     const char *verbs[] = {"incremental", "refresh", "verify"};

@@ -313,6 +313,11 @@ ccurate archive-import OTHER_TARGET NEW_FILE
 ccurate archive-activate OTHER_TARGET
 ~~~
 
+**Open archived copy** or `Ctrl+Enter` rechecks the selected file before
+passing it to the external application. The preview returns to the current
+page or frame, including when the external viewer fails to launch.
+An external application can change the archived file.
+
 Pass an empty folder string for the root of a source. Each **Verify names** button checks its labeled range of up to 100 names against the selected archive. Scrolling loads recorded mappings without starting a live check. It reads each distinct output once, even when several original names refer to it. Missing copies, incomplete publication, changed bytes, metadata mismatches and unstable reads appear next to the original names. Folders listed only as parents have no destination of their own. They and entries outside the selected range remain unchecked.
 
 For a CLI page check, pass the archive UUID from the previous page report and request 1 to 100 names. Each mapped file or directory row includes its output path and appends the live result after the copy completion time. A directory with several recorded placements has one row for each destination. The final page row adds the number of distinct outputs checked and the number needing attention. Exit 2 reports findings. A missing final page row means the check was incomplete. A detached ledger has no payload root. An unchecked import stays inactive even when the visible files match. Only a separate full audit can activate it.

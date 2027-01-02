@@ -131,7 +131,11 @@ static void check_visible_only(struct page *p)
  * trip. The recorded scope must not expand to a catalog-sized name list. */
 static void check_large_marks(struct page *source)
 {
-    struct page *p = cc_new_tab(source->desk, files, source->id, main_group);
+    struct desk *d = source->desk;
+    g_assert_true(cc_activate_tab(source));
+    g_assert_true(split_at(d, d->active, split_right, NULL));
+    struct page *p = current(d, d->active);
+    g_assert_true(p != source && p->type == files);
     replace(&p->folder_filter, "large-");
     render(p);
     await_widget(p, "large-000", TRUE);
@@ -175,6 +179,22 @@ static void check_large_marks(struct page *source)
     g_assert_true(g_strv_equal((const char *const *)copied, (const char *const *)result));
     g_free(chart.folder_filter);
     check_marked_preview(p, "518 files    /", "Volume 9    /    large-001");
+    /* Undoing a split must preserve a batch represented only by a scope
+     * and exceptions. Both palettes report the effective 64-bit count. */
+    g_autoptr(GtkWidget) kept = g_object_ref(p->box);
+    undo_layout(d);
+    g_assert_true(gtk_widget_get_ancestor(kept, GTK_TYPE_NOTEBOOK) == d->books[main_group]);
+    g_assert_true(cc_activate_tab(p));
+    g_assert_cmpuint(cc_whole_count(p), ==, 518);
+    for (guint i = 0; i < 2; ++i) {
+        cc_palette(d, i != 0);
+        struct page *picker = current(d, d->active);
+        GtkWidget *context = find_widget(picker->header, cc_view_name(files), FALSE);
+        g_assert_nonnull(context);
+        g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(context)), "/   518 marks"));
+        g_assert_true(cc_subject(picker, TRUE) == p);
+        close_tab(NULL, picker);
+    }
     cc_marks_reset(p);
     replace(&p->folder_filter, "other");
     restore_marks(key, "scope", p);

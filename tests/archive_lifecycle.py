@@ -5,6 +5,8 @@ import subprocess
 import sys
 import tempfile
 
+from pdf_fixture import pdf
+
 
 def archive_lifecycle_case(binaries):
     with tempfile.TemporaryDirectory(prefix='ccurate-archive-lifecycle-') as tmp:
@@ -25,7 +27,7 @@ def archive_lifecycle_case(binaries):
         raw = os.fsdecode(b'item-tab\t%\xff' if sys.platform.startswith('linux') else b'item-tab\t%')
         names.append(raw)
         for i, name in enumerate(names):
-            (source / name).write_bytes(str(i).encode())
+            (source / name).write_bytes(pdf() if i == 0 else str(i).encode())
         (source / 'new-only\t%').write_bytes(b'outside the approved placements')
         command('init', project, 'Archive lifecycle')
         uid = command('scan', project, folder / 'volume.cci', source, 'Volume', '')

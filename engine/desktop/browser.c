@@ -2775,11 +2775,11 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
 
 void cc_decode_file(struct desk *d, struct page *p, gboolean open_external)
 {
-    if (open_external) {
+    /* Archive revalidation replaces the panel. Keep its page and controls
+     * independent of the desktop's ability to launch another application. */
+    cc_load_preview(d, p, NULL, NULL);
+    if (open_external)
         open_live(d, p, NULL, NULL);
-    } else {
-        cc_load_preview(d, p, NULL, NULL);
-    }
 }
 
 static void switch_preview(GtkWidget *button, gpointer data)

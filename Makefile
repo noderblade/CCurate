@@ -163,6 +163,7 @@ $(OUT)/media-sandbox-test: tests/media_sandbox.c $(OUT)/engine/media/sandbox.o $
 $(OUT)/media-local-codecs: tests/pixbuf_probe.c $(media) $(lib)
 	$(compile) $(shell $(PKG_CONFIG) --cflags $(media_pkgs)) $< $(media) $(lib) $(LDFLAGS) -o $@ \
 	    -Wl,--wrap=gdk_pixbuf_get_file_info -Wl,--wrap=gdk_pixbuf_save_to_buffer \
+	    -Wl,--wrap=poppler_page_render \
 	    $(shell $(PKG_CONFIG) --libs $(media_pkgs)) -lm -lcrypto -lzstd $(LDLIBS)
 -include $(OUT)/media-local-codecs.d
 check-media: $(OUT)/media-sandbox-test $(OUT)/media-local-codecs
@@ -240,7 +241,7 @@ check-desktop: all
 	python3 tests/next_gui_e2e.py $(OUT) --launch
 
 ifeq ($(shell uname -s),Linux)
-desktop_test_flags := -Wl,--wrap=cc_scan_initial
+desktop_test_flags := -Wl,--wrap=cc_scan_initial -Wl,--wrap=g_app_info_launch_default_for_uri_async
 endif
 desktop_test_objects := $(filter-out $(OUT)/engine/desktop/main.o,$(desktop))
 $(OUT)/desktop-jobs: tests/desktop_jobs.c $(desktop_test_objects) $(lib) $(bundle_runtime)

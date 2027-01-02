@@ -1129,15 +1129,26 @@ struct page *cc_subject(struct page *owner, gboolean focus)
     return NULL;
 }
 
-void cc_palette(struct desk *d, gboolean typed)
+static void palette_for(struct desk *d, gboolean typed, const char *explorer_id)
 {
     struct page *subject = current(d, d->active);
     guint64 serial = !subject ? 0 : subject->type == commands ? subject->action_owner
                                                               : subject->layout_serial;
+    /* A palette can be reopened in the other mode. Keep the Explorer
+     * subject separate from the tab to return to on Escape. */
+    if (!explorer_id && subject && subject->type == commands)
+        explorer_id = g_object_get_data(G_OBJECT(subject->box), "explorer-source");
+    g_autofree char *source = g_strdup(explorer_id);
     struct page *p = show(d, commands, NULL, main_group);
     p->action_owner = serial;
+    g_object_set_data_full(G_OBJECT(p->box), "explorer-source", g_steal_pointer(&source), g_free);
     g_object_set_data(G_OBJECT(p->box), "typed", GINT_TO_POINTER(typed));
     render(p);
+}
+
+void cc_palette(struct desk *d, gboolean typed)
+{
+    palette_for(d, typed, NULL);
 }
 
 void go(GtkWidget *button, gpointer context)
@@ -2534,7 +2545,8 @@ static void undo_layout(struct desk *d)
             GtkWidget *w = gtk_notebook_get_nth_page(book, j);
             struct page *p = g_object_get_data(G_OBJECT(w), "page");
             if (p->layout_serial > edit->before && p->layout_serial <= edit->after &&
-                p->type != add_source && !utility_tab(p->type) && !g_hash_table_size(p->marks))
+                p->type != add_source && !utility_tab(p->type) && !g_hash_table_size(p->marks) &&
+                !cc_whole_marks(p))
                 gtk_notebook_remove_page(book, j);
         }
         if (!edit->floating[i])
@@ -4146,12 +4158,22 @@ static gboolean key_pressed(GtkEventControllerKey *keys, guint key, guint code,
             }
             if (key >= GDK_KEY_F3 && key <= GDK_KEY_F8)
                 return TRUE;
-            if (key != GDK_KEY_F2 && key != GDK_KEY_F9)
-                return FALSE;
+            if (key == GDK_KEY_F2 || key == GDK_KEY_F9) {
+                const char *id = NULL;
+                for (GtkWidget *w = focus; w && w != d->tree_scroll && !id;
+                     w = gtk_widget_get_parent(w)) {
+                    id = g_object_get_data(G_OBJECT(w), "source-id");
+                    if (!id)
+                        id = g_object_get_data(G_OBJECT(w), "explorer-source");
+                }
+                palette_for(d, key == GDK_KEY_F9, id ? id : "");
+                return TRUE;
+            }
+            return FALSE;
         }
         if ((state & GDK_CONTROL_MASK) && !(state & GDK_ALT_MASK) &&
             (key == GDK_KEY_Return || key == GDK_KEY_KP_Enter || key == GDK_KEY_Delete ||
-             key == GDK_KEY_F5 || key == GDK_KEY_F8 ||
+             key == GDK_KEY_F5 || key == GDK_KEY_F8 || gdk_keyval_to_lower(key) == GDK_KEY_r ||
              gdk_keyval_to_lower(key) == GDK_KEY_p || gdk_keyval_to_lower(key) == GDK_KEY_x))
             return FALSE;
     }
