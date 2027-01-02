@@ -183,12 +183,52 @@ failed:
 
 static void inspect(struct picker *p, gboolean accept);
 
+static void edited_path(GtkEditable *entry, gpointer data)
+{
+    (void)data;
+    g_object_set_data(G_OBJECT(entry), "picked-path", NULL);
+    gtk_widget_set_tooltip_text(GTK_WIDGET(entry), gtk_editable_get_text(entry));
+}
+
+const char *cc_picked_path(GtkWidget *entry)
+{
+    const char *raw = g_object_get_data(G_OBJECT(entry), "picked-path");
+    return raw ? raw : gtk_editable_get_text(GTK_EDITABLE(entry));
+}
+
+/* The picker can present a name GTK cannot edit losslessly. Keep the
+ * selected bytes separately. Any actual edit is a new literal path. */
+void cc_set_picked_path(GtkWidget *entry, const char *path)
+{
+    if (!g_object_get_data(G_OBJECT(entry), "tracks-picked-path")) {
+        g_signal_connect(entry, "changed", G_CALLBACK(edited_path), NULL);
+        g_object_set_data(G_OBJECT(entry), "tracks-picked-path", GINT_TO_POINTER(1));
+    }
+    char *raw = g_strdup(path);
+#ifdef G_OS_WIN32
+    g_autofree char *display = g_strdup(path);
+#else
+    g_autofree char *display = cc_display_path(path);
+#endif
+    gtk_editable_set_text(GTK_EDITABLE(entry), display);
+    gtk_widget_set_tooltip_text(entry, display);
+    g_object_set_data_full(G_OBJECT(entry), "picked-path", raw, g_free);
+}
+
+static void set_location(struct picker *p, const char *path)
+{
+    if (p->files)
+        cc_set_picked_path(p->path, path);
+    else
+        gtk_editable_set_text(GTK_EDITABLE(p->path), path);
+}
+
 static void change_folder(GtkWidget *button, gpointer data)
 {
     (void)button;
     struct picker *p = data;
-    g_autofree char *parent = g_path_get_dirname(gtk_editable_get_text(GTK_EDITABLE(p->path)));
-    gtk_editable_set_text(GTK_EDITABLE(p->path), parent);
+    g_autofree char *parent = g_path_get_dirname(cc_picked_path(p->path));
+    set_location(p, parent);
     inspect(p, FALSE);
 }
 
@@ -221,7 +261,7 @@ static void bind_row(GtkSignalListItemFactory *factory, GtkListItem *item, gpoin
     gtk_widget_set_visible(gtk_widget_get_next_sibling(icon), !folder);
     g_autofree char *display = cc_display_path(name);
     gtk_label_set_text(GTK_LABEL(gtk_widget_get_last_child(line)), display);
-    gboolean valid = representable(name);
+    gboolean valid = p->files || representable(name);
     gtk_list_item_set_selectable(item, valid);
     gtk_list_item_set_activatable(item, valid);
     gtk_widget_set_sensitive(line, valid);
@@ -237,12 +277,12 @@ static void choose_item(struct picker *p, guint position, gboolean confirm)
     GtkSelectionModel *rows = gtk_list_view_get_model(GTK_LIST_VIEW(p->list));
     if (position != GTK_INVALID_LIST_POSITION && rows) {
         g_autoptr(GFileInfo) info = g_list_model_get_item(G_LIST_MODEL(rows), position);
-        if (!info || !representable(g_file_info_get_name(info)))
+        if (!info || (!p->files && !representable(g_file_info_get_name(info))))
             return;
-        g_autofree char *path = g_build_filename(gtk_editable_get_text(GTK_EDITABLE(p->path)),
+        g_autofree char *path = g_build_filename(cc_picked_path(p->path),
                                                  g_file_info_get_name(info), NULL);
         confirm |= g_file_info_get_file_type(info) == G_FILE_TYPE_REGULAR;
-        gtk_editable_set_text(GTK_EDITABLE(p->path), path);
+        set_location(p, path);
     }
     inspect(p, confirm);
 }
@@ -276,8 +316,12 @@ static void loaded(GObject *source_object, GAsyncResult *result, gpointer data)
     if (request_data->accept) {
         g_autoptr(GObject) destination = g_weak_ref_get(&p->destination);
         if (destination && gtk_widget_get_root(GTK_WIDGET(destination))) {
-            gtk_editable_set_text(GTK_EDITABLE(destination), request_data->path);
-            gtk_widget_set_tooltip_text(GTK_WIDGET(destination), request_data->path);
+            if (request_data->files)
+                cc_set_picked_path(GTK_WIDGET(destination), request_data->path);
+            else {
+                gtk_editable_set_text(GTK_EDITABLE(destination), request_data->path);
+                gtk_widget_set_tooltip_text(GTK_WIDGET(destination), request_data->path);
+            }
             gtk_widget_grab_focus(GTK_WIDGET(destination));
         }
         gtk_window_destroy(GTK_WINDOW(p->window));
@@ -296,7 +340,7 @@ static void loaded(GObject *source_object, GAsyncResult *result, gpointer data)
         "%u %s    /    Hidden names included. Double-click a folder to open it.",
         count, p->files ? "entries" : "folders");
     gtk_label_set_text(GTK_LABEL(p->status), status);
-    gtk_widget_set_tooltip_text(p->status, request_data->path);
+    gtk_widget_set_tooltip_text(p->status, gtk_editable_get_text(GTK_EDITABLE(p->path)));
 }
 
 static void clear_listing(struct picker *p)
@@ -309,8 +353,8 @@ static void inspect(struct picker *p, gboolean accept)
 {
     clear_listing(p);
     gtk_widget_set_tooltip_text(p->status, NULL);
-    const char *path = gtk_editable_get_text(GTK_EDITABLE(p->path));
-    if (!g_path_is_absolute(path) || strpbrk(path, "\r\n")) {
+    const char *path = cc_picked_path(p->path);
+    if (!g_path_is_absolute(path) || (!p->files && strpbrk(path, "\r\n"))) {
         gtk_label_set_text(GTK_LABEL(p->status), "Enter an absolute path to a mounted folder.");
         gtk_widget_grab_focus(p->path);
         return;
@@ -408,6 +452,8 @@ void cc_show_path_picker(GtkWidget *entry, GCallback system_picker, const char *
     const char *current_path = initial_folder ? initial_folder :
                                               gtk_editable_get_text(GTK_EDITABLE(entry));
     p->path = input(bar, "Absolute folder path", *current_path ? current_path : g_get_home_dir());
+    if (p->files)
+        g_object_set_data(G_OBJECT(p->path), "exclusion-picker", GINT_TO_POINTER(1));
     action(bar, "Go", "border", G_CALLBACK(enter), p);
     GtkWidget *system = action(bar, "System picker…", "border", system_picker, p->path);
     g_object_set_data(G_OBJECT(system), "mode", GINT_TO_POINTER(GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER));

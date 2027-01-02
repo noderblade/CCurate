@@ -1,6 +1,9 @@
 #include "row_window.h"
 #include "marks.h"
 #include "coverage.h"
+#include "ccurate/decision_reply.h"
+
+G_STATIC_ASSERT(CC_VISIBLE_ROWS + 1 == CC_MEMBER_LIMIT);
 
 static const char *selected_source(struct page *p)
 {
@@ -52,6 +55,8 @@ void inspect_decisions(GtkWidget *button, gpointer data)
 
 static void toggle_state(GtkWidget *button, gpointer data)
 {
+    if (!gtk_widget_get_root(button))
+        return;
     review_action(data, g_object_get_data(G_OBJECT(button), "verb"),
                   g_object_get_data(G_OBJECT(button), "state"));
 }
@@ -66,6 +71,8 @@ static void toggle(GtkWidget *parent, struct page *p, const char *text, const ch
 
 static void set_label(GtkWidget *button, gpointer data)
 {
+    if (!gtk_widget_get_root(button))
+        return;
     struct page *p = data;
     const char *verb = g_object_get_data(G_OBJECT(button), "verb");
     const char *name = g_object_get_data(G_OBJECT(button), "name");
@@ -84,16 +91,66 @@ static void set_label(GtkWidget *button, gpointer data)
             NULL);
 }
 
+static const struct cc_decision_reply *decision_page(struct page *p)
+{
+    return g_object_get_data(G_OBJECT(p->box), "decision-page");
+}
+
+static void select_label(GtkWidget *button, gpointer data);
+
+/* Keep the compact label index, including original names, on the subject
+ * tab. Scrolling reuses it without reloading the project or sorting again. */
+static void label_rows(struct page *p, GtkWidget *list, guint64 offset)
+{
+    const struct cc_decision_reply *reply = decision_page(p);
+    if (!reply || offset > reply->count) {
+        if (list)
+            cc_rows_problem(list, "Reopen the decision list to load its labels.");
+        return;
+    }
+    const struct cc_label_ref *labels = reply->labels.data;
+    const char *names = reply->names.data;
+    GtkWidget *batch = column(NULL, 10);
+    guint n = MIN(CC_VISIBLE_ROWS, reply->count - offset);
+    for (guint i = 0; i < n; ++i) {
+        const struct cc_label_ref *ref = labels + offset + i;
+        const char *name = names + ref->name;
+        g_autofree char *display = cc_display_path(name);
+        gboolean tag = ref->kind == CC_TAG;
+        const char *verb = tag ? "tag" : "collection";
+        GtkWidget *line = row(batch, 10);
+        if (!*p->id) {
+            caption(line, "small", "%s", tag ? "TAG" : "COLLECTION");
+            GtkWidget *open = stretch(action(line, display, "link", G_CALLBACK(select_label), p));
+            g_object_set_data_full(G_OBJECT(open), "scope", g_strconcat(verb, ":", name, NULL),
+                                   g_free);
+        } else {
+            const char *scope = ref->content ? "content" : "path";
+            caption(line, "small", "%s   /   %s", verb, scope);
+            stretch(caption(line, "strong", "%s", display));
+            GtkWidget *remove = action(line, "Remove", "border", G_CALLBACK(set_label), p);
+            g_object_set_data(G_OBJECT(remove), "verb", (gpointer)verb);
+            g_object_set_data(G_OBJECT(remove), "scope", (gpointer)scope);
+            g_object_set_data_full(G_OBJECT(remove), "name", g_strdup(name), g_free);
+        }
+    }
+    if (list)
+        cc_rows_update(list, batch, offset, n);
+    else
+        cc_rows_aux(p, p->content, batch, reply->count, offset, n, label_rows);
+}
+
 static void item_result(struct desk *d, struct page *p, char **lines, const char *error)
 {
     GtkWidget *box = p->content;
     clear_box(box);
-    g_auto(GStrv) state = !error && lines && lines[0] ? fields(lines[0], 3) : NULL;
-    if (!state || strcmp(state[0], "state")) {
+    (void)lines;
+    const struct cc_decision_reply *state = decision_page(p);
+    if (error || !state) {
         caption(box, "gold", "%s", error ? error : "Decision state unavailable");
         return;
     }
-    gboolean reviewed = atoi(state[1]), rejected = atoi(state[2]);
+    gboolean reviewed = state->reviewed, rejected = state->rejected;
     char **source = lookup(d, p->id);
     caption(box, "small", "CURRENT PATH    /    %s", source ? source[label] : p->id);
     g_autofree char *display = cc_display_path(p->path);
@@ -122,22 +179,13 @@ static void item_result(struct desk *d, struct page *p, char **lines, const char
         g_object_set_data(G_OBJECT(add), "verb", i ? "collection" : "tag");
         g_object_set_data(G_OBJECT(add), "selector", scope);
     }
-    for (guint i = 1; lines[i]; ++i) {
-        g_auto(GStrv) label_row = fields(lines[i], 3);
-        if (!label_row)
-            continue;
-        GtkWidget *line = row(box, 10);
-        caption(line, "small", "%s   /   %s", label_row[0], label_row[1]);
-        stretch(caption(line, "strong", "%s", label_row[2]));
-        GtkWidget *remove = action(line, "Remove", "border", G_CALLBACK(set_label), p);
-        g_object_set_data_full(G_OBJECT(remove), "verb", g_strdup(label_row[0]), g_free);
-        g_object_set_data_full(G_OBJECT(remove), "scope", g_strdup(label_row[1]), g_free);
-        g_object_set_data_full(G_OBJECT(remove), "name", g_strdup(label_row[2]), g_free);
-    }
+    label_rows(p, NULL, 0);
 }
 
 static void set_goal(GtkWidget *button, gpointer data)
 {
+    if (!gtk_widget_get_root(button))
+        return;
     struct page *p = data;
     GtkDropDown *list = g_object_get_data(G_OBJECT(button), "list");
     const char *choices[] = {"all", "subset", "decide"};
@@ -148,6 +196,8 @@ static void set_goal(GtkWidget *button, gpointer data)
 
 static void member_clicked(GtkWidget *button, gpointer data)
 {
+    if (!gtk_widget_get_root(button))
+        return;
     struct page *p = data;
     open_item(p->desk, g_object_get_data(G_OBJECT(button), "uuid"),
               g_object_get_data(G_OBJECT(button), "path"));
@@ -157,32 +207,34 @@ static void page_members(struct page *p, GtkWidget *list, guint64 offset);
 
 static void members_result(struct desk *d, struct page *p, char **lines, const char *error)
 {
-    if (error) {
-        caption(p->content, "gold", "%s", error);
+    (void)lines;
+    const struct cc_decision_reply *reply = decision_page(p);
+    GtkWidget *list = cc_rows_fetched(p);
+    if (error || !reply) {
+        if (!list)
+            caption(p->content, "gold", "%s", error ? error : "Member list unavailable");
         return;
     }
-    GtkWidget *list = cc_rows_fetched(p);
     GtkWidget *batch = column(NULL, 10);
-    guint n = 0;
-    for (char **it = lines; it && *it; ++it) {
-        g_auto(GStrv) v = fields(*it, 4);
-        if (!v || strcmp(v[0], "match"))
-            continue;
-        if (++n > 100)
-            break;
-        char **source = lookup(d, v[1]);
+    guint n = MIN(CC_VISIBLE_ROWS, reply->length);
+    gboolean more = reply->length > n;
+    for (guint i = 0; i < n; ++i) {
+        const struct cc_label_member *item = reply->members + i;
+        char **source = lookup(d, item->uuid);
         GtkWidget *line = row(batch, 10);
-        caption(line, "sub", "%s", source ? source[label] : v[1]);
-        GtkWidget *view = stretch(action(line, v[2], "link", G_CALLBACK(member_clicked), p));
-        g_object_set_data_full(G_OBJECT(view), "uuid", g_strdup(v[1]), g_free);
-        g_object_set_data_full(G_OBJECT(view), "path", g_strdup(v[2]), g_free);
-        g_autofree char *size = size_text(v[3]);
+        caption(line, "sub", "%s", source ? source[label] : item->uuid);
+        g_autofree char *display = cc_display_path(item->path);
+        GtkWidget *view = stretch(action(line, display, "link", G_CALLBACK(member_clicked), p));
+        g_object_set_data_full(G_OBJECT(view), "uuid", g_strdup(item->uuid), g_free);
+        g_object_set_data_full(G_OBJECT(view), "path", g_strdup(item->path), g_free);
+        g_autofree char *size = g_format_size_full(item->bytes, G_FORMAT_SIZE_IEC_UNITS);
         caption(line, "mono", "%s", size);
     }
+    g_object_set_data(G_OBJECT(p->box), "decision-page", NULL);
     if (list) {
-        cc_rows_extend(list, batch, cc_rows_requested(list), MIN(100, n), n > 100);
+        cc_rows_extend(list, batch, cc_rows_requested(list), n, more);
     } else {
-        cc_rows_stream(p, p->content, batch, MIN(100, n), n > 100, page_members);
+        cc_rows_stream(p, p->content, batch, n, more, page_members);
         if (!n)
             caption(p->content, "sub", "No current members.");
     }
@@ -193,8 +245,10 @@ static void page_members(struct page *p, GtkWidget *list, guint64 offset)
     g_auto(GStrv) scope = g_strsplit(p->path, ":", 2);
     if (!scope[0] || !scope[1])
         return;
-    if (!list)
-        caption(p->header, "strong", "%s    /    %s", scope[0], scope[1]);
+    if (!list) {
+        g_autofree char *display = cc_display_path(scope[1]);
+        caption(p->header, "strong", "%s    /    %s", scope[0], display);
+    }
     g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, offset);
     request(p->desk, p, members_result, "members", p->desk->project, scope[0], scope[1],
             start, "101", NULL);
@@ -202,6 +256,8 @@ static void page_members(struct page *p, GtkWidget *list, guint64 offset)
 
 static void select_label(GtkWidget *button, gpointer data)
 {
+    if (!gtk_widget_get_root(button))
+        return;
     struct page *p = data;
     replace(&p->path, g_object_get_data(G_OBJECT(button), "scope"));
     p->offset = 0;
@@ -211,8 +267,9 @@ static void select_label(GtkWidget *button, gpointer data)
 static void labels_result(struct desk *d, struct page *p, char **lines, const char *error)
 {
     clear_box(p->content);
-    g_auto(GStrv) first = !error && lines && lines[0] ? fields(lines[0], 2) : NULL;
-    if (!first || strcmp(first[0], "goal")) {
+    (void)lines;
+    const struct cc_decision_reply *reply = decision_page(p);
+    if (error || !reply) {
         caption(p->content, "gold", "%s", error ? error : "Project decisions unavailable");
         return;
     }
@@ -221,9 +278,7 @@ static void labels_result(struct desk *d, struct page *p, char **lines, const ch
     GtkWidget *bar = row(p->content, 10);
     const char *names[] = {"All distinct content", "Selected subset", "Decide as I go", NULL};
     GtkWidget *choices = put(bar, gtk_drop_down_new_from_strings(names), NULL);
-    gtk_drop_down_set_selected(GTK_DROP_DOWN(choices), !strcmp(first[1], "all")      ? 0
-                                                       : !strcmp(first[1], "subset") ? 1
-                                                                                     : 2);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(choices), reply->goal);
     GtkWidget *save = action(bar, "Set goal", "border", G_CALLBACK(set_goal), p);
     g_object_set_data(G_OBJECT(save), "list", choices);
     cc_coverage_controls(p, member_clicked);
@@ -232,15 +287,7 @@ static void labels_result(struct desk *d, struct page *p, char **lines, const ch
     caption(p->content, "sub",
             "In Files or Find, select a row and open Decisions. Ctrl+P toggles review, F8 rejects "
             "and Shift+F8 restores.");
-    for (guint i = 1; lines[i]; ++i) {
-        g_auto(GStrv) v = fields(lines[i], 2);
-        if (!v)
-            continue;
-        GtkWidget *line = row(p->content, 12);
-        caption(line, "small", "%s", !strcmp(v[0], "tag") ? "TAG" : "COLLECTION");
-        GtkWidget *open = stretch(action(line, v[1], "link", G_CALLBACK(select_label), p));
-        g_object_set_data_full(G_OBJECT(open), "scope", g_strconcat(v[0], ":", v[1], NULL), g_free);
-    }
+    label_rows(p, NULL, 0);
 }
 
 static void all_labels(GtkWidget *button, gpointer data)
@@ -255,6 +302,7 @@ static void all_labels(GtkWidget *button, gpointer data)
 void decisions_page(struct page *p)
 {
     struct desk *d = p->desk;
+    g_object_set_data(G_OBJECT(p->box), "decision-page", NULL);
     g_object_set_data(G_OBJECT(p->box), "coverage-evidence", NULL);
     g_object_set_data(G_OBJECT(p->header), "coverage-controls", NULL);
     if (!*p->id && *p->path)

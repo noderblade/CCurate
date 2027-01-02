@@ -58,6 +58,8 @@ with tempfile.TemporaryDirectory() as temp:
             assert 'tie' in full[1][-1]
         assert candidates(rule, 0, 1) == full[:2]
         assert candidates(rule, 20, 8)[1:] == full[21:29]
+        assert candidates(rule, 40, 8)[1:] == full[41:49]
+        assert candidates(rule, 51, 8)[1:] == full[52:]
         assert candidates(rule, 100, 8) == full[:1]
     assert Path('p').read_bytes() == before
     run('prefer', 'p', 'tree/Photo', a, 'tree/Photo')

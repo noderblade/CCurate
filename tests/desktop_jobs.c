@@ -357,6 +357,8 @@ static GtkCheckButton *original_offer(GtkWidget *widget)
     return NULL;
 }
 
+#include "origins_ui.h"
+
 static void check_priorities(struct page *plan, struct page *choice)
 {
     char **second = g_ptr_array_index(plan->desk->sources, 1);
@@ -1796,6 +1798,7 @@ static void large_workspace(struct desk *d)
 #include "scan_attempts.h"
 #include "actions_ui.h"
 #include "remove_source.h"
+#include "exclusion_review.h"
 #include "statistics_ui.h"
 #include "wide_comparison.h"
 #include "manual_resume.h"
@@ -1880,6 +1883,7 @@ static void check_utility_undo(struct desk *d)
 #include "toolbar_ui.h"
 #include "appearance_ui.h"
 #include "auxiliary_rows.h"
+#include "decision_pages.h"
 #include "shortcuts_ui.h"
 #include "folder_scroll.h"
 #include "inspector_scroll.h"
@@ -2001,6 +2005,11 @@ static gboolean exercise(gpointer data)
     struct page *first = g_object_get_data(G_OBJECT(w), "page");
     struct desk *d = desktop = first->desk;
     settle();
+    if (g_getenv("CC_TEST_LABELS")) {
+        test_decision_pages(d);
+        gtk_window_destroy(GTK_WINDOW(d->window));
+        return G_SOURCE_REMOVE;
+    }
     if (g_getenv("CC_TEST_APPEARANCE")) {
         check_appearance_open(d);
         check_toolbar(d);
@@ -2017,6 +2026,11 @@ static gboolean exercise(gpointer data)
         gtk_window_destroy(GTK_WINDOW(d->window));
         return G_SOURCE_REMOVE;
     }
+    if (g_getenv("CC_TEST_EXCLUSION_REVIEW")) {
+        check_exclusion_review(d);
+        gtk_window_destroy(GTK_WINDOW(d->window));
+        return G_SOURCE_REMOVE;
+    }
     if (g_getenv("CC_TEST_REMOVE_SOURCE")) {
         check_remove_source(d);
         gtk_window_destroy(GTK_WINDOW(d->window));
@@ -2029,6 +2043,11 @@ static gboolean exercise(gpointer data)
     }
     if (g_getenv("CC_TEST_MANUAL_SCOPE")) {
         check_manual_scope(d);
+        gtk_window_destroy(GTK_WINDOW(d->window));
+        return G_SOURCE_REMOVE;
+    }
+    if (g_getenv("CC_TEST_ORIGINS")) {
+        check_origin_pages(d);
         gtk_window_destroy(GTK_WINDOW(d->window));
         return G_SOURCE_REMOVE;
     }
@@ -2112,10 +2131,21 @@ static gboolean exercise(gpointer data)
     check_folder_updates(d, secondary_id);
     check_advance(d, secondary_id);
     check_search(d);
-    gtk_spin_button_set_value(g_object_get_data(G_OBJECT(advisory->box), "order-slots"), 2);
+    GtkSpinButton *slots = g_object_get_data(G_OBJECT(advisory->box), "order-slots");
+    gtk_spin_button_set_value(slots, 2);
+    click(advisory, "Suggest source order");
+    gtk_spin_button_set_value(slots, 1);
+    await_widget(advisory, "Scope changed. Request the source order again.", FALSE);
+    g_assert_null(find_widget(advisory->content, "101 OUTPUTS", FALSE));
+    gtk_spin_button_set_value(slots, 2);
     click(advisory, "Suggest source order");
     await_widget(advisory, "2 slots", FALSE);
     await_widget(advisory, "101 OUTPUTS", FALSE);
+    await_widget(advisory, "Round 1    /    Slot 1", FALSE);
+    g_assert_null(g_object_get_data(G_OBJECT(advisory->box), "source-order"));
+    gtk_spin_button_set_value(slots, 1);
+    await_widget(advisory, "Source slots changed. Request the source order again.", FALSE);
+    g_assert_null(find_widget(advisory->content, "101 OUTPUTS", FALSE));
     struct page *graph = show(d, compare, NULL, main_group);
     check_reports(graph);
     check_intersection(graph, "Only these two");
@@ -2149,6 +2179,12 @@ static gboolean exercise(gpointer data)
     g_assert_cmpstr(plan->path, ==, "");
     click(plan, "Validate plan");
     await_widget(plan, "Validated", FALSE);
+    g_autoptr(GtkWidget) prior = g_object_ref(await_widget(plan, "Approve this plan", TRUE));
+    click(plan, "Validate plan");
+    await_widget(plan, "Validated", FALSE);
+    g_assert_null(gtk_widget_get_root(prior));
+    g_signal_emit_by_name(prior, "clicked");
+    settle();
     g_assert_false(d->approved);
     click(plan, "Approve this plan");
     settle();
@@ -2328,6 +2364,7 @@ static gboolean exercise(gpointer data)
     await_widget(physical, "private-000 → Sorted/result-000", FALSE);
     click(physical, "Preview copy");
     await_widget(physical, "Verified archived copy    /    Sorted/result-000", FALSE);
+    check_archive_decoder_undo(physical);
     check_checksum_value(physical, "Archive SHA-512", "file-0");
     click(physical, "Select in Manage files");
     GtkExpander *manage_files = g_object_get_data(G_OBJECT(physical->box), "manage");

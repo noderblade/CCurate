@@ -14,7 +14,10 @@ import tempfile
 import time
 
 from retry_stream import retry_stream_case
+from origins import origins_case
+from decision_pages import decision_pages
 from remove_source import remove_source_case
+from exclusion_review import exclusion_review_case
 
 
 def desktop_timeout(default):
@@ -532,12 +535,15 @@ if __name__ == '__main__':
         sys.exit(0)
     if '--workspace-only' not in sys.argv:
         retry_stream_case(Path(sys.argv[1]).resolve())
+        decision_pages(Path(sys.argv[1]).resolve())
         remove_source_case(Path(sys.argv[1]).resolve())
+        exclusion_review_case(Path(sys.argv[1]).resolve())
         subprocess.run((Path(sys.argv[1]).resolve() / 'desktop-jobs', '--scan-meter'),
                        env=dict(os.environ, G_DEBUG='fatal-criticals', GTK_A11Y='none',
                                 GSK_RENDERER='cairo'), check=True, timeout=30)
         with tempfile.TemporaryDirectory(prefix='ccurate-manual-') as tmp:
             manual_scope_case(Path(tmp), Path(sys.argv[1]).resolve())
+        origins_case(Path(sys.argv[1]).resolve())
         with tempfile.TemporaryDirectory(prefix='ccurate-placements-') as tmp:
             placement_case(Path(tmp), Path(sys.argv[1]).resolve())
         with tempfile.TemporaryDirectory(prefix='ccurate-contributors-') as tmp:

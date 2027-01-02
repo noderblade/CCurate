@@ -44,7 +44,7 @@ ifeq ($(shell uname -s),Linux)
 gtk_pkgs += fontconfig
 endif
 fonts := assets/roboto-mono
-media_pkgs := gio-2.0 gdk-pixbuf-2.0 libjpeg poppler-glib libarchive libavcodec libavformat libavutil libswscale
+media_pkgs := gio-2.0 gdk-pixbuf-2.0 libjpeg libpng poppler-glib libarchive libavcodec libavformat libavutil libswscale
 programs := $(addprefix $(OUT)/,ccurate ccurate-gui ccurate-media)
 .PHONY: all gui cli media clean check check-gui check-fault bench install package
 ifeq ($(OS),Windows_NT)
@@ -159,11 +159,17 @@ endif
 ifeq ($(shell uname -s),Linux)
 $(OUT)/media-sandbox-test: tests/media_sandbox.c $(OUT)/engine/media/sandbox.o $(lib)
 	$(compile) $< $(OUT)/engine/media/sandbox.o $(lib) $(LDFLAGS) -lcrypto -lzstd -lm $(LDLIBS) -o $@
-check-media: $(OUT)/media-sandbox-test
+$(OUT)/media-local-codecs: tests/pixbuf_probe.c $(media) $(lib)
+	$(compile) $(shell $(PKG_CONFIG) --cflags $(media_pkgs)) $< $(media) $(lib) $(LDFLAGS) -o $@ \
+	    -Wl,--wrap=gdk_pixbuf_get_file_info -Wl,--wrap=gdk_pixbuf_save_to_buffer \
+	    $(shell $(PKG_CONFIG) --libs $(media_pkgs)) -lm -lcrypto -lzstd $(LDLIBS)
+-include $(OUT)/media-local-codecs.d
+check-media: $(OUT)/media-sandbox-test $(OUT)/media-local-codecs
 endif
 check-media: cli media
 ifeq ($(shell uname -s),Linux)
 	$(OUT)/media-sandbox-test
+	python3 tests/preview_fallback.py $(OUT)/media-local-codecs
 endif
 	python3 tests/media.py $(OUT)/ccurate
 check-fault: cli

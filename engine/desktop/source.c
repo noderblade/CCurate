@@ -5,7 +5,6 @@
 #include "folder_picker.h"
 #include "attempts.h"
 #include "links.h"
-#include "ccurate/links.h"
 #include "confirmation.h"
 #include "path_check.h"
 
@@ -16,7 +15,9 @@ static void apply_chosen_path(GtkWidget *entry, GFile *file)
     if (!file || !gtk_widget_get_root(entry))
         return;
     g_autofree char *path = g_file_get_path(file);
-    if (path)
+    if (path && g_object_get_data(G_OBJECT(entry), "exclusion-picker"))
+        cc_set_picked_path(entry, path);
+    else if (path && g_utf8_validate(path, -1, NULL))
         gtk_editable_set_text(GTK_EDITABLE(entry), path);
 }
 
@@ -661,7 +662,7 @@ static void add_rule(GtkWidget *button, gpointer data)
     if (!folder)
         return;
     GtkEditable *entry = GTK_EDITABLE(rules->draft);
-    g_autofree char *path = relative_rule(folder, gtk_editable_get_text(entry));
+    g_autofree char *path = relative_rule(folder, cc_picked_path(rules->draft));
     if (!path || g_ptr_array_find_with_equal_func(rules->paths, path, g_str_equal, NULL)) {
         gtk_label_set_text(GTK_LABEL(rules->status),
                            path ? "This path is already listed."
@@ -740,40 +741,187 @@ static void start_scan(GtkWidget *button, gpointer data)
 
 static void scan_warning(GtkWidget *box, const char *style, const char *text);
 
-static void clear_exclusion_review(GtkEditable *edit, gpointer data)
+void cc_cancel_exclusion(struct page *p)
 {
-    (void)edit;
-    struct page *p = data;
-    g_object_set_data(G_OBJECT(p->apply), "confirm", NULL);
-    gtk_button_set_label(GTK_BUTTON(p->apply), "Review exclusion");
+    if (!p || p->type != scan || !p->summary)
+        return;
+    GtkWidget *review = gtk_widget_get_first_child(p->summary);
+    if (!review)
+        return;
+    struct page *query = g_object_get_data(G_OBJECT(review), "scan-query");
+    if (query) {
+        stop_directory(query);
+        ++query->serial;
+    }
     clear_box(p->summary);
 }
 
-static void exclusion_reviewed(struct desk *d, struct page *p, char **lines, const char *error)
+static void exclusion_edited(GtkEditable *edit, gpointer data)
+{
+    (void)edit;
+    cc_cancel_exclusion(data);
+}
+
+static void use_selected_path(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct page *p = data;
+    struct desk *d = p->desk;
+    if (!d->selected || !*d->selected || g_strcmp0(d->selected_id, p->id)) {
+        message(d, "Select a file or folder in Files for this source first.");
+        return;
+    }
+    cc_cancel_exclusion(p);
+    cc_set_picked_path(p->entry, d->selected);
+    gtk_widget_grab_focus(p->apply);
+}
+
+static void cancel_exclusion(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct page *p = data;
+    cc_cancel_exclusion(p);
+    gtk_widget_grab_focus(p->apply);
+}
+
+static gboolean same_publication(struct page *p, const struct cc_exclusion_review *reply)
+{
+    char **s = lookup(p->desk, p->id);
+    return reply && s && g_strv_length(s) > publication_token &&
+           !strcmp(reply->uuid, p->id) && !strcmp(reply->token, s[publication_token]) &&
+           *reply->snapshot && !strcmp(reply->snapshot, p->desk->snapshot);
+}
+
+static void bind_rule(GtkWidget *button, const struct cc_exclusion_review *reply, const char *path)
+{
+    g_object_set_data_full(G_OBJECT(button), "rule", g_strdup(path), g_free);
+    g_object_set_data_full(G_OBJECT(button), "source-id", g_strdup(reply->uuid), g_free);
+    g_object_set_data_full(G_OBJECT(button), "snapshot", g_strdup(reply->snapshot), g_free);
+}
+
+static gboolean rule_current(GtkWidget *button, struct page *p)
+{
+    struct desk *d = p->desk;
+    if (!gtk_widget_get_root(button) || !gtk_widget_is_sensitive(button) ||
+        !gtk_widget_is_ancestor(button, p->content))
+        return FALSE;
+    if (d->busy || d->loading || d->restoring || d->closing) {
+        message(d, "Wait for the project to finish updating before changing exclusions.");
+        return FALSE;
+    }
+    if (!lookup(d, p->id) || g_strcmp0(g_object_get_data(G_OBJECT(button), "source-id"), p->id) ||
+        g_strcmp0(g_object_get_data(G_OBJECT(button), "snapshot"), d->snapshot)) {
+        gtk_widget_set_sensitive(button, FALSE);
+        message(d, "Project or catalog changed. Reopen Scan and review the current scope.");
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static void confirm_exclusion(GtkWidget *button, gpointer data)
+{
+    struct page *p = data;
+    const char *path = g_object_get_data(G_OBJECT(button), "rule");
+    if (!rule_current(button, p) || g_strcmp0(path, cc_picked_path(p->entry)))
+        return;
+    request(p->desk, NULL, changed, "exclude", p->desk->project, p->id, path, NULL);
+    cc_cancel_exclusion(p);
+}
+
+static void exclusion_reviewed(struct desk *d, struct page *query, char **lines, const char *error)
 {
     (void)d;
-    clear_exclusion_review(NULL, p);
-    g_auto(GStrv) entry = !error && lines[0] ? fields(lines[0], 7) : NULL;
-    if (!entry || strcmp(entry[0], "impact")) {
-        scan_warning(p->summary, "gold", error ? error : "Cannot review the current scope.");
+    (void)lines;
+    if (!gtk_widget_get_root(query->box))
+        return;
+    struct page *p = g_object_get_data(G_OBJECT(query->box), "owner");
+    const struct cc_exclusion_review *reply =
+        g_object_get_data(G_OBJECT(query->box), "exclusion-review");
+    GtkWidget *body = query->content;
+    clear_box(body);
+    if (error || !same_publication(p, reply) || g_strcmp0(reply->path, cc_picked_path(p->entry))) {
+        scan_warning(body, "gold", error ? error : "Scope changed. Review the exclusion again.");
         return;
     }
-    if (strcmp(entry[6], gtk_editable_get_text(GTK_EDITABLE(p->entry)))) {
-        return;
-    }
-    g_autofree char *size = size_text(entry[3]);
-    caption(p->summary, "strong", "%s paths    /    %s files    /    %s    /    %s content groups",
-            entry[1], entry[2], size, entry[4]);
-    caption(p->summary, "gold", "%s affected placements in this project", entry[5]);
-    scan_warning(p->summary, "sub",
+    g_autofree char *path = cc_display_path(reply->path);
+    GtkWidget *subject = caption(body, "mono", "Exclude    %s", path);
+    gtk_widget_set_tooltip_text(subject, path);
+    gtk_label_set_selectable(GTK_LABEL(subject), TRUE);
+    g_autofree char *size = g_format_size_full(reply->bytes, G_FORMAT_SIZE_IEC_UNITS);
+    caption(body, "strong",
+            "%" G_GUINT64_FORMAT " path%s    /    %" G_GUINT64_FORMAT
+            " file%s    /    %s    /    %" G_GUINT64_FORMAT " content group%s",
+            (guint64)reply->paths, reply->paths == 1 ? "" : "s", (guint64)reply->files,
+            reply->files == 1 ? "" : "s", size, (guint64)reply->groups,
+            reply->groups == 1 ? "" : "s");
+    caption(body, "gold", "%" G_GUINT64_FORMAT " affected placement%s in this project",
+            (guint64)reply->placements, reply->placements == 1 ? "" : "s");
+    scan_warning(body, "sub",
                  "All projects sharing this catalog lose matching entries. Other projects are "
                  "checked when reopened. Originals and completed copies stay intact.");
-    cc_link_review(p, p->summary, entry[6], p->apply);
+    cc_exclusion_links(body, reply);
+    bind_rule(query->apply, reply, reply->path);
+    gtk_widget_set_sensitive(query->apply, TRUE);
+}
+
+static void release_scan_query(gpointer data)
+{
+    struct page *query = data;
+    stop_directory(query);
+    g_free(query);
+}
+
+/* Neither a verification nor a scope review may supersede loading the
+ * saved rules and issue pages. Their owners have independent serials. */
+static struct page *scan_query(struct page *p, GtkWidget *widget)
+{
+    struct page *query = g_object_get_data(G_OBJECT(widget), "scan-query");
+    if (!query) {
+        query = g_new0(struct page, 1);
+        query->desk = p->desk;
+        query->type = scan;
+        query->box = widget;
+        g_object_set_data_full(G_OBJECT(widget), "scan-query", query, release_scan_query);
+        g_object_set_data(G_OBJECT(widget), "owner", p);
+    }
+    return query;
+}
+
+/* This request belongs to one review, independently of Scan's issue list
+ * and its paging serial. Editing, cancelling or replacing the review drops
+ * its owner and interrupts both inventory and linked-project reads. */
+static void review_exclusion(GtkWidget *button, gpointer data)
+{
+    (void)button;
+    struct page *p = data;
+    struct desk *d = p->desk;
+    const char *path = cc_picked_path(p->entry);
+    if (!*path) {
+        message(d, "Choose the path to exclude first.");
+        return;
+    }
+    if (cc_catalog_read_blocked(d) || d->loading || d->restoring || !*d->snapshot ||
+        !lookup(d, p->id)) {
+        message(d, "Wait for the project to finish loading before reviewing exclusions.");
+        return;
+    }
+    cc_cancel_exclusion(p);
+    struct page *query = scan_query(p, column(p->summary, 4));
+    query->content = column(query->box, 4);
+    caption(query->content, "sub", "Checking paths, groups and linked projects…");
+    GtkWidget *bar = row(query->box, 6);
+    GtkWidget *cancel = action(bar, "Cancel", "border", G_CALLBACK(cancel_exclusion), p);
+    query->apply = action(bar, "Confirm exclusion", "border", G_CALLBACK(confirm_exclusion), p);
+    gtk_widget_set_sensitive(query->apply, FALSE);
+    cc_review_choices(bar, cancel, query->apply);
+    request(d, query, exclusion_reviewed, "exclusion-impact", d->project, p->id, path, NULL);
 }
 
 static void include_again(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
+    if (!rule_current(button, p))
+        return;
     if (!g_object_get_data(G_OBJECT(button), "confirm")) {
         g_object_set_data(G_OBJECT(button), "confirm", GINT_TO_POINTER(1));
         gtk_button_set_label(GTK_BUTTON(button), "Confirm removal");
@@ -984,24 +1132,24 @@ static void load_pending(struct page *p, GtkWidget *list, guint64 offset)
 
 static void review_details(struct desk *d, struct page *p, char **lines, const char *error)
 {
-    gtk_widget_set_sensitive(p->apply, TRUE);
-    if (error) {
-        caption(p->content, "gold", "%s", error);
+    (void)lines;
+    const struct cc_exclusion_review *reply =
+        g_object_get_data(G_OBJECT(p->box), "exclusion-review");
+    if (error || !same_publication(p, reply) || reply->path) {
+        caption(p->content, "gold", "%s", error ? error : "Catalog changed. Reopen Scan.");
         return;
     }
+    gtk_widget_set_sensitive(p->apply, TRUE);
     caption(p->content, "small", "SAVED EXCLUSIONS");
-    if (!lines[0] || !*lines[0]) {
+    if (!reply->count)
         caption(p->content, "sub", "No exclusions");
-    }
-    for (char **line = lines; *line; ++line) {
-        g_auto(GStrv) entry = fields(*line, 2);
-        if (entry && !strcmp(entry[0], "exclude")) {
-            GtkWidget *item = row(p->content, 4);
-            GtkWidget *name = stretch(caption(item, "mono", "%s", entry[1]));
-            gtk_widget_set_tooltip_text(name, gtk_label_get_text(GTK_LABEL(name)));
-            GtkWidget *remove = action(item, "Remove rule", "border", G_CALLBACK(include_again), p);
-            g_object_set_data_full(G_OBJECT(remove), "rule", g_strdup(entry[1]), g_free);
-        }
+    for (size_t i = 0; i < reply->count; ++i) {
+        GtkWidget *item = row(p->content, 4);
+        g_autofree char *path = cc_display_path(reply->rules[i]);
+        GtkWidget *name = stretch(caption(item, "mono", "%s", path));
+        gtk_widget_set_tooltip_text(name, path);
+        GtkWidget *remove = action(item, "Remove rule", "border", G_CALLBACK(include_again), p);
+        bind_rule(remove, reply, reply->rules[i]);
     }
     char **s = lookup(d, p->id);
     if (s && (strcmp(s[pending], "0") || (g_strv_length(s) > partial_metadata &&
@@ -1034,24 +1182,13 @@ static void source_cmd(GtkWidget *button, gpointer data)
             return;
         }
     }
-    if (!strcmp(cmd, "exclude")) {
-        if (!*arg) {
-            message(d, "Choose the path to exclude first");
-            return;
-        }
-        if (g_strcmp0(g_object_get_data(G_OBJECT(button), "confirm"), arg)) {
-            clear_box(p->summary);
-            caption(p->summary, "sub", "Checking paths, groups and placements…");
-            request(d, p, exclusion_reviewed, "exclusion-impact", d->project, p->id, arg, NULL);
-            return;
-        }
-    }
     if (!strcmp(cmd, "describe")) {
         request(d, NULL, changed, cmd, d->project, p->id, value(button, "name"),
                 value(button, "comment"), NULL);
     } else if (!strcmp(cmd, "verify")) {
         char **s = lookup(d, p->id);
-        request(d, p, verified, "verify", s[catalog], NULL);
+        if (s)
+            request(d, scan_query(p, button), verified, "verify", s[catalog], NULL);
     } else if (!strcmp(cmd, "attach"))
         request(d, NULL, changed, cmd, d->project, arg, NULL);
     else
@@ -1095,7 +1232,7 @@ static void review_move(GtkWidget *button, gpointer data)
         g_object_set_data_full(G_OBJECT(button), "confirm", g_strdup(path), g_free);
         gtk_button_set_label(GTK_BUTTON(button), "Confirm catalog move");
         gtk_widget_set_sensitive(button, FALSE);
-        cc_link_review(p, box, NULL, button);
+        cc_link_review(p, box, button);
         return;
     }
 }
@@ -1130,7 +1267,7 @@ static void show_known_projects(GtkExpander *panel, GParamSpec *property, gpoint
     if (gtk_expander_get_expanded(panel)) {
         GtkWidget *list = gtk_expander_get_child(panel);
         clear_box(list);
-        cc_link_review(data, list, NULL, NULL);
+        cc_link_review(data, list, NULL);
     }
 }
 
@@ -1892,10 +2029,11 @@ void edit_source(struct page *p)
         line = row(box, 6);
         p->entry = input(line, "Relative path or subtree", NULL);
         g_object_set_data(G_OBJECT(p->entry), "palette-exclude", GINT_TO_POINTER(1));
-        p->apply = command(line, p, "Review exclusion", "exclude", p->entry);
+        action(line, "Use selected path", "border", G_CALLBACK(use_selected_path), p);
+        p->apply = action(line, "Review exclusion", "border", G_CALLBACK(review_exclusion), p);
         gtk_widget_set_sensitive(p->apply, FALSE);
         p->summary = column(box, 4);
-        g_signal_connect(p->entry, "changed", G_CALLBACK(clear_exclusion_review), p);
+        g_signal_connect(p->entry, "changed", G_CALLBACK(exclusion_edited), p);
         request(d, p, review_details, "exclusions", d->project, p->id, NULL);
         return;
     }

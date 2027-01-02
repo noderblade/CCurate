@@ -1,6 +1,17 @@
 #include "file_evidence.h"
 #include "row_window.h"
 
+/* Full values must remain readable and selectable in a narrow split. */
+void cc_evidence_text(GtkWidget *widget)
+{
+    GtkLabel *text = GTK_LABEL(widget);
+    gtk_label_set_selectable(text, TRUE);
+    gtk_label_set_ellipsize(text, PANGO_ELLIPSIZE_NONE);
+    gtk_label_set_max_width_chars(text, 76);
+    gtk_label_set_wrap_mode(text, PANGO_WRAP_WORD_CHAR);
+    gtk_label_set_wrap(text, TRUE);
+}
+
 static void copy_checksum(GtkWidget *button, gpointer data)
 {
     gdk_clipboard_set_text(gtk_widget_get_clipboard(button), gtk_label_get_text(GTK_LABEL(data)));
@@ -17,8 +28,8 @@ void cc_file_checksum(GtkWidget *box, const struct cc_inspection *info, gboolean
         return;
     }
     if (!file->verified) {
-        caption(box, "gold", "Indexed SHA-512 unavailable    /    %s",
-                info->read_problem ? info->read_problem : "No verified file read.");
+        const char *why = info->read_problem ? info->read_problem : "No verified file read.";
+        cc_evidence_text(caption(box, "gold", "Indexed SHA-512 unavailable    /    %s", why));
         return;
     }
     char hash[2 * sizeof(file->key.sha512) + 1];
@@ -276,19 +287,20 @@ void cc_file_evidence(struct page *p, GtkWidget *box, const struct cc_inspection
     char **source = lookup(p->desk, p->path);
     g_autofree char *selected = cc_display_path(info->file.path);
     caption(box, "small", "ORIGINAL AND PLACEMENT");
-    caption(box, "sub", "Indexed original    %s    /    %s", source ? source[label] : p->path,
-            selected);
+    cc_evidence_text(caption(box, "sub", "Indexed original    %s    /    %s",
+                             source ? source[label] : p->path, selected));
     if (info->destination) {
         char **owner = lookup(p->desk, info->owner);
         g_autofree char *dest = cc_display_path(info->destination);
         g_autofree char *original = cc_display_path(info->original);
-        caption(box, "strong", "Planned output    /%s    /    %s", dest,
-                info->approved ? "approved" : "draft");
-        caption(box, "sub", "Chosen original    %s    /    %s", owner ? owner[label] : info->owner,
-                original);
-        if (info->supplier)
-            caption(box, "sub", "Potential byte supplier    %s    /    %s", info->supplier,
-                    info->supply);
+        cc_evidence_text(caption(box, "strong", "Planned output    /%s    /    %s", dest,
+                                 info->approved ? "approved" : "draft"));
+        cc_evidence_text(caption(box, "sub", "Chosen original    %s    /    %s",
+                                 owner ? owner[label] : info->owner, original));
+        if (info->supplier) {
+            cc_evidence_text(caption(box, "sub", "Potential byte supplier    %s    /    %s",
+                                     info->supplier, info->supply));
+        }
     }
     if (!info->planned)
         caption(box, "sub", "No planned placement for this original.");

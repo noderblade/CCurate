@@ -1,5 +1,7 @@
 #include "row_window.h"
 #include "ui.h"
+#include "ccurate/originals.h"
+#include <inttypes.h>
 
 static const char *const rules[] = {"metadata", "name", "path"};
 
@@ -56,6 +58,50 @@ static void mode_clicked(GtkWidget *button, gpointer data)
 
 static void browse_origins(struct page *p, GtkWidget *list, guint64 first);
 
+/* Never merge two rankings or act on a choice from a previous project
+ * revision. The worker checks the same snapshot at command dispatch. */
+static gboolean current_ranking(struct page *p)
+{
+    const char *snapshot = g_object_get_data(G_OBJECT(p->header), "origin-snapshot");
+    return snapshot && !strcmp(snapshot, p->desk->snapshot);
+}
+
+static const struct cc_origin_page *reply(struct page *p, gboolean batch, const char *error)
+{
+    GtkWidget *list = cc_rows_fetched(p);
+    const struct cc_origin_page *page = g_object_get_data(G_OBJECT(p->box), "origin-page");
+    if (!list)
+        clear_box(p->content);
+    if (!error && page && page->ready && page->batch == batch &&
+        page->offset == (list ? cc_rows_requested(list) : 0) &&
+        !strcmp(page->snapshot, p->desk->snapshot) && (!list || current_ranking(p))) {
+        if (!list)
+            g_object_set_data_full(G_OBJECT(p->header), "origin-snapshot",
+                                   g_strdup(page->snapshot), g_free);
+        return page;
+    }
+    g_object_set_data(G_OBJECT(p->header), "origin-snapshot", NULL);
+    const char *reason = error ? error : "Originals unavailable. Rank the current plan again.";
+    if (list)
+        cc_rows_problem(list, reason);
+    else
+        caption(p->content, "gold", "%s", reason);
+    return NULL;
+}
+
+static char *explanation(const struct cc_origin_row *item)
+{
+    GString *text = g_string_new(NULL);
+    for (size_t i = 0; i < CC_ORIGIN_RULES && item->reasons[i]; ++i) {
+        if (i)
+            g_string_append(text, " / ");
+        g_string_append(text, item->reasons[i]);
+    }
+    if (item->tied)
+        g_string_append(text, " (tie)");
+    return g_string_free(text, FALSE);
+}
+
 static void prefer(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
@@ -65,18 +111,27 @@ static void prefer(GtkWidget *button, gpointer data)
         message(p->desk, "Wait for the project to finish updating.");
         return;
     }
+    if (!current_ranking(p) || !gtk_widget_is_ancestor(button, p->content)) {
+        message(p->desk, "The project changed. Rank the current plan again.");
+        return;
+    }
     request(p->desk, NULL, changed, "prefer", p->desk->project, p->path, id, path, NULL);
 }
 
 static void propose(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
+    if (!current_ranking(p) || !gtk_widget_is_ancestor(button, p->content)) {
+        message(p->desk, "The project changed. Rank the current plan again.");
+        return;
+    }
     GtkWidget *confirm = g_object_get_data(G_OBJECT(p->header), "confirmation");
     const char *id = g_object_get_data(G_OBJECT(button), "source");
     const char *path = g_object_get_data(G_OBJECT(button), "path");
     char **s = lookup(p->desk, id);
     clear_box(confirm);
-    caption(confirm, "gold", "Take metadata from %s    /    %s", s ? s[label] : id, path);
+    g_autofree char *display = cc_display_path(path);
+    caption(confirm, "gold", "Take metadata from %s    /    %s", s ? s[label] : id, display);
     caption(confirm, "sub",
             "Keep the output name and content. Any current approval will be withdrawn.");
     GtkWidget *apply = action(confirm, "Use this original", "primary", G_CALLBACK(prefer), p);
@@ -86,70 +141,91 @@ static void propose(GtkWidget *button, gpointer data)
 
 static void results(struct desk *d, struct page *p, char **lines, const char *error)
 {
-    if (!cc_rows_fetched(p))
-        clear_box(p->content);
-    g_auto(GStrv) h = !error && lines && *lines ? fields(*lines, 5) : NULL;
-    if (!h || strcmp(h[0], "originals")) {
-        caption(p->content, "gold", "%s", error ? error : "Originals unavailable");
+    (void)lines;
+    const struct cc_origin_page *page = reply(p, FALSE, error);
+    if (!page)
         return;
-    }
     if (!cc_rows_fetched(p)) {
-        char **selected = lookup(d, h[2]);
-        g_autofree char *bytes = size_text(h[4]);
+        char **selected = lookup(d, page->selected_uuid);
+        g_autofree char *bytes = g_format_size_full(page->bytes, G_FORMAT_SIZE_IEC_UNITS);
+        g_autofree char *path = cc_display_path(page->selected_path);
         caption(p->content, "strong", "Selected    /    %s    /    %s",
-                selected ? selected[label] : h[2], h[3]);
+                selected ? selected[label] : page->selected_uuid, path);
         caption(p->content, "sub",
-                "%s    ·    %s locations    ·    Identical content may be read from a different "
-                "eligible source.",
-                bytes, h[1]);
+                "%s    ·    %" PRIu64 " locations    ·    Identical content may be read from a "
+                "different eligible source.", bytes, page->total);
+        if (page->frozen)
+            caption(p->content, "gold", "Metadata is frozen for the bound archive.");
         GtkWidget *confirm = column(p->content, 6);
         g_object_set_data(G_OBJECT(p->header), "confirmation", confirm);
     }
     GtkWidget *batch = column(NULL, 10);
-    for (guint i = 1; lines[i]; ++i) {
-        g_auto(GStrv) f = fields(lines[i], 8);
-        if (!f || strcmp(f[0], "origin"))
-            continue;
-        char **s = lookup(d, f[1]);
+    for (size_t i = 0; i < page->length; ++i) {
+        const struct cc_origin_row *item = &page->rows[i];
+        char **s = lookup(d, item->uuid);
+        g_autofree char *path = cc_display_path(item->path);
+        g_autofree char *reason = explanation(item);
         GtkWidget *record = column(batch, 5);
         GtkWidget *line = row(record, 8);
-        stretch(caption(line, "strong", "%s    /    %s", s ? s[label] : f[1], f[2]));
-        gboolean chosen = !strcmp(f[3], "selected"), rejected = !strcmp(f[3], "rejected");
-        caption(line, chosen ? "mint" : rejected ? "gold" : "sub", "%s", f[3]);
-        if (!chosen && !rejected && strcmp(f[3], "partial") && s) {
+        stretch(caption(line, "strong", "%s    /    %s", s ? s[label] : item->uuid, path));
+        const char *style = item->state == CC_ORIGIN_SELECTED ? "mint"
+                            : item->state == CC_ORIGIN_REJECTED ? "gold" : "sub";
+        caption(line, style, "%s", cc_origin_name(item->state));
+        if (item->state == CC_ORIGIN_AVAILABLE && !page->frozen && s) {
             GtkWidget *b = action(line, "Review choice", "border", G_CALLBACK(propose), p);
-            g_object_set_data_full(G_OBJECT(b), "source", g_strdup(f[1]), g_free);
-            g_object_set_data_full(G_OBJECT(b), "path", g_strdup(f[2]), g_free);
+            g_object_set_data_full(G_OBJECT(b), "source", g_strdup(item->uuid), g_free);
+            g_object_set_data_full(G_OBJECT(b), "path", g_strdup(item->path), g_free);
         }
-        caption(record, "link", "%s", f[7]);
-        caption(record, "mono", "Mode %s    /    Modified %s ns    /    Attributes %s B", f[4],
-                f[5], f[6]);
+        caption(record, "link", "%s", reason);
+        caption(record, "mono", "Mode %04o    /    Modified %" PRId64 " ns    /    Attributes %zu B",
+                item->mode, item->modified, item->attributes);
     }
-    cc_rows_present(p, p->content, batch, g_ascii_strtoull(h[1], NULL, 10), browse_origins);
+    cc_rows_present(p, p->content, batch, page->total, browse_origins);
 }
 
 /* A location may scroll out of the GTK window before Apply. Keep only
  * checked proposals, keyed by their exact output path. */
+struct proposal {
+    char *dest, *uuid, *path;
+};
+
+static void clear_proposal(gpointer data)
+{
+    struct proposal *item = data;
+    g_free(item->dest);
+    g_free(item->uuid);
+    g_free(item->path);
+}
+
+static void drop_proposal(gpointer data)
+{
+    g_rc_box_release_full(data, clear_proposal);
+}
+
 static void check_original(GtkCheckButton *item, gpointer data)
 {
-    GHashTable *choices = data;
-    char **entry = g_object_get_data(G_OBJECT(item), "proposal");
+    GHashTable *choices = g_object_get_data(G_OBJECT(data), "choices");
+    struct proposal *entry = g_object_get_data(G_OBJECT(item), "proposal");
     if (gtk_check_button_get_active(item))
-        g_hash_table_replace(choices, g_strdup(entry[1]), g_strdupv(entry));
+        g_hash_table_replace(choices, entry->dest, g_rc_box_acquire(entry));
     else
-        g_hash_table_remove(choices, entry[1]);
+        g_hash_table_remove(choices, entry->dest);
 }
 
 static void apply_preferences(GtkWidget *button, gpointer data)
 {
     struct page *p = data;
     struct desk *d = p->desk;
-    if (d->busy || d->loading ||
-        g_strcmp0(d->snapshot, g_object_get_data(G_OBJECT(button), "snapshot"))) {
+    if (d->busy || d->loading || !current_ranking(p) ||
+        !gtk_widget_is_ancestor(button, p->content)) {
         message(d, "The project changed. Rank the current plan again.");
         return;
     }
     GHashTable *choices = g_object_get_data(G_OBJECT(button), "choices");
+    if (g_hash_table_size(choices) > (G_MAXINT - 4) / 3) {
+        message(d, "Too many changes for a single review. Apply a smaller selection.");
+        return;
+    }
     g_autoptr(GPtrArray) args = g_ptr_array_new();
     g_ptr_array_add(args, d->cli);
     g_ptr_array_add(args, "prefer-many");
@@ -158,10 +234,10 @@ static void apply_preferences(GtkWidget *button, gpointer data)
     gpointer value;
     g_hash_table_iter_init(&iter, choices);
     while (g_hash_table_iter_next(&iter, NULL, &value)) {
-        char **entry = value;
-        g_ptr_array_add(args, entry[1]);
-        g_ptr_array_add(args, entry[5]);
-        g_ptr_array_add(args, entry[6]);
+        struct proposal *entry = value;
+        g_ptr_array_add(args, entry->dest);
+        g_ptr_array_add(args, entry->uuid);
+        g_ptr_array_add(args, entry->path);
     }
     if (args->len == 3) {
         message(d, "Tick one or more proposed changes first.");
@@ -174,16 +250,14 @@ static void apply_preferences(GtkWidget *button, gpointer data)
 
 static void batch_results(struct desk *d, struct page *p, char **lines, const char *error)
 {
-    if (!cc_rows_fetched(p))
-        clear_box(p->content);
-    g_auto(GStrv) h = !error && lines && *lines ? fields(*lines, 2) : NULL;
-    if (!h || strcmp(h[0], "review")) {
-        caption(p->content, "gold", "%s", error ? error : "Originals unavailable");
+    (void)lines;
+    const struct cc_origin_page *page = reply(p, TRUE, error);
+    if (!page)
         return;
-    }
     GtkWidget *apply = g_object_get_data(G_OBJECT(p->header), "apply-originals");
     if (!cc_rows_fetched(p)) {
-        caption(p->content, "strong", "Review preferred originals    /    %s placements", h[1]);
+        caption(p->content, "strong", "Review preferred originals    /    %" PRIu64 " placements",
+                page->total);
         caption(p->content, "sub",
                 "Only checked rows change. Output paths and content stay fixed.");
         caption(p->content, "gold",
@@ -192,63 +266,72 @@ static void batch_results(struct desk *d, struct page *p, char **lines, const ch
         apply =
             action(nav, "Use checked originals", "primary", G_CALLBACK(apply_preferences), p);
         action(nav, "Cancel", "border", G_CALLBACK(mode_clicked), p);
-        GHashTable *options = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
-                                                    (GDestroyNotify)g_strfreev);
+        GHashTable *options = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, drop_proposal);
         g_object_set_data_full(G_OBJECT(apply), "choices", options, (GDestroyNotify)g_hash_table_unref);
         gtk_widget_set_sensitive(apply, FALSE);
-        g_object_set_data_full(G_OBJECT(apply), "snapshot", g_strdup(d->snapshot), g_free);
         g_object_set_data(G_OBJECT(p->header), "apply-originals", apply);
     }
     GHashTable *choices = g_object_get_data(G_OBJECT(apply), "choices");
     GtkWidget *batch = column(NULL, 10);
-    for (guint i = 1; lines[i]; i++) {
-        g_auto(GStrv) entry = fields(lines[i], 11);
-        if (!entry || strcmp(entry[0], "choice")) {
-            continue;
-        }
-        char **from = lookup(d, entry[3]);
-        char **to = lookup(d, entry[5]);
+    for (size_t i = 0; i < page->length; ++i) {
+        const struct cc_origin_row *item = &page->rows[i];
+        g_autofree char *dest = cc_display_path(item->dest);
         GtkWidget *record = column(batch, 5);
         GtkWidget *line = row(record, 6);
-        gboolean offer = !strcmp(entry[2], "offer");
+        gboolean offer = item->state == CC_ORIGIN_OFFER;
         GtkWidget *check = put(line, gtk_check_button_new(), NULL);
         gtk_widget_set_sensitive(check, offer);
         gtk_widget_set_tooltip_text(check, "Use this proposed original");
-        stretch(caption(line, "strong", "/%s", entry[1]));
-        caption(line, offer ? "mint" : "sub", "%s", entry[2]);
+        stretch(caption(line, "strong", "/%s", dest));
+        caption(line, offer ? "mint" : "sub", "%s", cc_origin_name(item->state));
+        if (!item->path) {
+            caption(record, "sub", "Only nonempty files have ranked originals.");
+            continue;
+        }
+        char **from = lookup(d, item->current_uuid);
+        char **to = lookup(d, item->uuid);
+        g_autofree char *current_path = cc_display_path(item->current_path);
+        g_autofree char *path = cc_display_path(item->path);
+        g_autofree char *reason = explanation(item);
         GtkWidget *review = action(line, "Inspect", "border", G_CALLBACK(inspect_originals), p);
-        g_object_set_data_full(G_OBJECT(review), "dest", g_strdup(entry[1]), g_free);
-        caption(record, "mono", "%s / %s    →    %s / %s", from ? from[label] : entry[3],
-                entry[4], to ? to[label] : entry[5], entry[6]);
-        caption(record, "sub",
-                "%s    /    Mode %s    /    Modified %s ns    /    Attributes %s B", entry[10],
-                entry[7], entry[8], entry[9]);
+        g_object_set_data_full(G_OBJECT(review), "dest", g_strdup(item->dest), g_free);
+        caption(record, "mono", "%s / %s    →    %s / %s", from ? from[label] : item->current_uuid,
+                current_path, to ? to[label] : item->uuid, path);
+        caption(record, "sub", "%s    /    Mode %04o    /    Modified %" PRId64
+                " ns    /    Attributes %zu B", reason, item->mode, item->modified, item->attributes);
         if (offer) {
             gtk_widget_set_sensitive(apply, TRUE);
             gtk_check_button_set_active(GTK_CHECK_BUTTON(check),
-                                        g_hash_table_contains(choices, entry[1]));
-            g_object_set_data_full(G_OBJECT(check), "proposal", g_steal_pointer(&entry),
-                                   (GDestroyNotify)g_strfreev);
-            g_signal_connect(check, "toggled", G_CALLBACK(check_original), choices);
+                                        g_hash_table_contains(choices, item->dest));
+            struct proposal *entry = g_rc_box_new(struct proposal);
+            entry->dest = g_strdup(item->dest);
+            entry->uuid = g_strdup(item->uuid);
+            entry->path = g_strdup(item->path);
+            g_object_set_data_full(G_OBJECT(check), "proposal", entry, drop_proposal);
+            g_signal_connect_object(check, "toggled", G_CALLBACK(check_original), apply, 0);
         }
     }
-    guint64 total = g_ascii_strtoull(h[1], NULL, 10);
-    cc_rows_present(p, p->content, batch, total, browse_origins);
-    if (total <= 100 && !gtk_widget_get_sensitive(apply))
+    cc_rows_present(p, p->content, batch, page->total, browse_origins);
+    if (page->total <= CC_VISIBLE_ROWS && !gtk_widget_get_sensitive(apply))
         caption(p->content, "sub", "No unambiguous replacements.");
 }
 
 static void browse_origins(struct page *p, GtkWidget *list, guint64 first)
 {
-    (void)list;
+    if (list && !current_ranking(p)) {
+        cc_rows_problem(list, "The project changed. Rank the current plan again.");
+        return;
+    }
     struct desk *d = p->desk;
     gboolean batch = g_object_get_data(G_OBJECT(p->box), "original-batch") != NULL;
     const char *rule = p->selection && *p->selection ? p->selection : "metadata";
     g_autofree char *offset = g_strdup_printf("%" G_GUINT64_FORMAT, first);
     if (batch) {
-        request(d, p, batch_results, "review-originals", d->project, rule, offset, "100", NULL);
+        request(d, p, batch_results, "review-originals", d->project, rule, offset,
+                G_STRINGIFY(CC_VISIBLE_ROWS), NULL);
     } else {
-        request(d, p, results, "originals", d->project, p->path, rule, offset, "100", NULL);
+        request(d, p, results, "originals", d->project, p->path, rule, offset,
+                G_STRINGIFY(CC_VISIBLE_ROWS), NULL);
     }
 }
 
@@ -256,8 +339,12 @@ void originals_page(struct page *p)
 {
     struct desk *d = p->desk;
     gboolean batch = g_object_get_data(G_OBJECT(p->box), "original-batch") != NULL;
+    g_object_set_data(G_OBJECT(p->header), "origin-snapshot", NULL);
+    g_object_set_data(G_OBJECT(p->header), "apply-originals", NULL);
+    g_object_set_data(G_OBJECT(p->header), "confirmation", NULL);
+    g_autofree char *display = cc_display_path(batch ? "" : p->path);
     caption(p->header, "strong", "Preferred original");
-    stretch(caption(p->header, "mono", "/%s", batch ? "" : p->path));
+    stretch(caption(p->header, "mono", "/%s", display));
     if (!*p->path) {
         return;
     }

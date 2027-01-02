@@ -8,11 +8,11 @@ CCurate helps you decide which files to keep across multiple mounted folders. Sc
 
 ## Build on Linux
 
-GNU Make, a C11 compiler, pkg-config, OpenSSL libcrypto, libzstd, GTK 4, Fontconfig, GdkPixbuf, libjpeg, GLib/GIO, Poppler GLib, libarchive and FFmpeg development libraries are required for the full application. On Debian with GTK 4.12 or newer, install the following packages.
+GNU Make, a C11 compiler, pkg-config, OpenSSL libcrypto, libzstd, GTK 4, Fontconfig, GdkPixbuf, libjpeg, libpng, GLib/GIO, Poppler GLib, libarchive and FFmpeg development libraries are required for the full application. On Debian with GTK 4.12 or newer, install the following packages.
 
 ~~~sh
 sudo apt install build-essential pkg-config libssl-dev libzstd-dev libgtk-4-dev libfontconfig1-dev \
-    libgdk-pixbuf-2.0-dev libjpeg-dev libpoppler-glib-dev libarchive-dev libavcodec-dev \
+    libgdk-pixbuf-2.0-dev libjpeg-dev libpng-dev libpoppler-glib-dev libarchive-dev libavcodec-dev \
     libavformat-dev libavutil-dev libswscale-dev
 make -j4 all
 ./out/ccurate
@@ -25,7 +25,7 @@ Plain `make`, `make all` and `make -j all` build the same three programs. Keep t
 On Arch Linux, build against the GTK and FFmpeg versions installed on the machine. To install for the current user, run these commands from the source directory.
 
 ~~~sh
-sudo pacman -S --needed base-devel pkgconf openssl zstd gtk4 gdk-pixbuf2 libjpeg-turbo poppler-glib libarchive ffmpeg shared-mime-info desktop-file-utils
+sudo pacman -S --needed base-devel pkgconf openssl zstd gtk4 gdk-pixbuf2 libjpeg-turbo libpng poppler-glib libarchive ffmpeg shared-mime-info desktop-file-utils
 make -j4 all
 make install PREFIX="$HOME/.local"
 update-mime-database "$HOME/.local/share/mime"
@@ -39,7 +39,7 @@ The launcher expects the installation's bin directory on PATH. The application o
 On macOS, build with the Apple command line tools, Python 3 and the following Homebrew dependencies.
 
 ~~~sh
-brew install make pkgconf gtk4 openssl@3 zstd jpeg-turbo poppler libarchive ffmpeg
+brew install make pkgconf gtk4 openssl@3 zstd jpeg-turbo libpng poppler libarchive ffmpeg
 export PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix libarchive)/lib/pkgconfig"
 export CFLAGS="-O2 -I$(brew --prefix openssl@3)/include -I$(brew --prefix zstd)/include"
 export LDFLAGS="-L$(brew --prefix openssl@3)/lib -L$(brew --prefix zstd)/lib"

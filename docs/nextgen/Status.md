@@ -8,7 +8,7 @@ the retained-tree decision, the scale exercise and the evidence index.
 The index covers 102 product IDs, 27 continuity checks, 10 scale requirements
 and 103 action entries including four retired bindings. It distinguishes
 implemented behavior from outstanding verification. The [GUI report register](Backlog.md)
-tracks subsequent fixes through GUI-21. Click a source in Project Explorer
+tracks subsequent fixes through GUI-25. Click a source in Project Explorer
 to open its root in Files. A separate chart button toggles the statistics.
 **Appearance → Scrollbars** sets the width and vertical visibility for
 file lists and other panels independently. The Shortcuts list
@@ -55,9 +55,17 @@ Internal queries still support offsets and bounded reads.
 [GUI-18 through GUI-21](Backlog.md#gui-18--browse-while-scanning) cover
 independent browsing and refresh during new-source scans, explicit project
 unlinking, JPEG decoding and diagnostics, and copyable SHA-512 values.
-The desktop now consumes typed direct-child checks and removal reviews.
-The corresponding CLI commands retain text output. Other views still use
-private text replies. The persistent formats are unchanged by these fixes.
+[GUI-22 through GUI-25](Backlog.md#gui-22--image-and-pdf-previews-under-linux-isolation)
+cover the shared PNG encoding failure, independent preview and scan requests,
+column alignment, keyboard navigation and long lists of decisions and originals.
+Rebuild the GUI and media helper together. The persistent formats are unchanged.
+
+The Linux desktop now consumes typed direct-child and removal checks, exclusion
+rules and impact, labels and members, original choices, source order, validation
+dependencies and migration totals. The public CLI retains its existing output.
+Validation and migration results carry the reviewed revision. Detailed issues
+still use a separate stream. Other internal text paths remain, including
+batch impact, job checkpoints, archive maintenance and report previews.
 
 ## Working paths and limits
 

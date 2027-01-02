@@ -1,3 +1,5 @@
+#include "ccurate/plan_check.h"
+#include <inttypes.h>
 #include "row_window.h"
 #include "confirmation.h"
 #include "order_watch.h"
@@ -376,31 +378,46 @@ static void target_names_toggled(GtkCheckButton *control, gpointer data)
 
 static void migration_result(struct desk *d, struct page *p, char **lines, const char *error)
 {
+    (void)lines;
     GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "report");
     clear_box(box);
     const char *target = g_object_get_data(G_OBJECT(p->box), "migration-root");
+    const struct cc_plan_check *check = g_object_get_data(G_OBJECT(p->box), "plan-check");
+    if (check && strcmp(check->snapshot, d->snapshot)) {
+        caption(box, "gold", "The project changed. Verify the current plan again.");
+        return;
+    }
     caption(box, "small", "MIGRATION CHECK    /    SAVED PLAN %.16s    /    %s", d->snapshot,
             target);
     if (error)
         caption(box, "gold", "%s", error);
     cc_issue_list(p, box);
-    const char *names[] = {"expected", "verified", "missing", "pending", "unexpected", "mismatch"};
-    const char *labels[] = {"Planned", "Verified", "Missing", "Pending", "Unexpected", "Mismatch"};
-    guint i = 0;
-    for (; i < G_N_ELEMENTS(names) && lines && lines[i]; ++i) {
-        g_auto(GStrv) result = fields(lines[i], 3);
-        if (!result || strcmp(result[0], names[i]))
-            break;
-        g_autofree char *size = size_text(result[2]);
-        const char *style = i == 1 ? "mint" : i >= 2 && strcmp(result[1], "0") ? "gold" : "sub";
-        GtkWidget *line = row(box, 12);
-        stretch(caption(line, style, "%s", labels[i]));
-        caption(line, "mono", "%s items    /    %s", result[1], size);
-        g_autofree char *summary = g_strdup_printf("Migration    /    %s    %s items    %s bytes",
-                                                   labels[i], result[1], result[2]);
-        diagnostic(d, i >= 2 && strcmp(result[1], "0") ? "WARN" : "INFO", summary);
+    if (check && check->migration) {
+        const struct cc_migration *m = &check->totals;
+        const struct {
+            const char *label;
+            uint64_t count, bytes;
+        } items[] = {
+            {"Planned", m->expected, m->expected_bytes},
+            {"Verified", m->verified, m->verified_bytes},
+            {"Missing", m->missing, m->missing_bytes},
+            {"Pending", m->pending, m->pending_bytes},
+            {"Unexpected", m->unexpected, m->unexpected_bytes},
+            {"Mismatch", m->mismatch, m->mismatch_bytes},
+        };
+        for (guint i = 0; i < G_N_ELEMENTS(items); ++i) {
+            g_autofree char *size = g_format_size_full(items[i].bytes, G_FORMAT_SIZE_IEC_UNITS);
+            gboolean warning = i >= 2 && items[i].count;
+            GtkWidget *line = row(box, 12);
+            stretch(caption(line, i == 1 ? "mint" : warning ? "gold" : "sub", "%s", items[i].label));
+            caption(line, "mono", "%" PRIu64 " items    /    %s", items[i].count, size);
+            g_autofree char *summary = g_strdup_printf(
+                "Migration    /    %s    %" PRIu64 " items    %" PRIu64 " bytes",
+                items[i].label, items[i].count, items[i].bytes);
+            diagnostic(d, warning ? "WARN" : "INFO", summary);
+        }
     }
-    if (error || i < G_N_ELEMENTS(names)) {
+    if (error || !check || !check->migration) {
         caption(box, "gold", "Migration incomplete or unconfirmed. Keep all original sources.");
         diagnostic(d, "WARN", "Migration incomplete or unconfirmed. Keep all original sources.");
     } else {
@@ -497,6 +514,8 @@ static void report(struct desk *d, struct page *p, char **lines, const char *err
 
 static void approve_reviewed(GtkWidget *button, gpointer data)
 {
+    if (!gtk_widget_get_root(button))
+        return;
     struct page *p = data;
     struct desk *d = p->desk;
     if (d->busy || d->loading ||
@@ -510,49 +529,74 @@ static void approve_reviewed(GtkWidget *button, gpointer data)
             gtk_check_button_get_active(owner) ? "--local-owner" : NULL, NULL);
 }
 
-static void show_validation(struct page *p, GtkWidget *box, char **lines)
+static void dependency_rows(struct page *p, GtkWidget *list, guint64 offset)
 {
-    struct desk *d = p->desk;
-    for (; lines && *lines; lines++) {
-        g_auto(GStrv) entry = fields(*lines, 2);
-        if (!entry) {
-            continue;
+    GBytes *rows = g_object_get_data(G_OBJECT(list), "dependencies");
+    gsize length;
+    const struct cc_plan_source *items = g_bytes_get_data(rows, &length);
+    guint64 total = length / sizeof(*items);
+    if (offset >= total)
+        return;
+    guint count = MIN(CC_VISIBLE_ROWS, total - offset);
+    GtkWidget *batch = gtk_widget_get_parent(list) ? column(NULL, 4) : list;
+    for (guint i = 0; i < count; ++i) {
+        const struct cc_plan_source *source = items + offset + i;
+        char **s = lookup(p->desk, source->uuid);
+        const char *name = s ? s[label] : source->uuid;
+        if (source->missing) {
+            GtkWidget *line = row(batch, 6);
+            caption(line, "gold", "Missing catalog    /    %s", name);
+            if (s)
+                link_view(line, p->desk, scan, source->uuid, "Locate catalog", "link");
+        } else {
+            caption(batch, "mono",
+                    "%s    /    %s    /    %" PRIu64 " selected    /    %" PRIu64 " eligible payloads",
+                    name, source->online ? "bound" : "offline", source->chosen, source->available);
         }
-        guint n = g_strv_length(entry);
-        if (!strcmp(entry[0], "validation") && n == 11) {
-            caption(box, "strong", "%s valid    /    %s issues    /    %s original paths",
-                    entry[1], entry[2], entry[6]);
-            caption(box, "sub", "%s folders including %s new    /    %s empty files",
-                    entry[3], entry[4], entry[5]);
-            caption(box, "sub", "%s recorded attribute bytes    /    %s incomplete aliases",
-                    entry[7], entry[8]);
-            caption(box, "sub", "%s files with alternate sources    /    %s without a bound reader",
-                    entry[10], entry[9]);
-        } else if (!strcmp(entry[0], "dependency") && n == 5) {
-            char **s = lookup(d, entry[1]);
-            caption(box, "mono", "%s    /    %s    /    %s selected    /    %s eligible payloads",
-                    s ? s[label] : entry[1], entry[4], entry[2], entry[3]);
-        } else if (!strcmp(entry[0], "missing")) {
-            char **s = lookup(d, entry[1]);
-            caption(box, "gold", "Missing catalog    /    %s", s ? s[label] : entry[1]);
-            if (s) {
-                link_view(box, d, scan, entry[1], "Locate catalog", "link");
-            }
-        }
+    }
+    if (batch != list)
+        cc_rows_update(list, batch, offset, count);
+}
+
+static void show_validation(struct page *p, GtkWidget *box, struct cc_plan_check *v)
+{
+    if (v->validation) {
+        caption(box, "strong", "%" PRIu64 " valid    /    %" PRIu64 " issues    /    %" PRIu64
+                " original paths", v->ok, v->bad, v->paths);
+        caption(box, "sub", "%" PRIu64 " folders including %" PRIu64 " new    /    %" PRIu64
+                " empty files", v->folders, v->created, v->empty);
+        caption(box, "sub", "%" PRIu64 " recorded attribute bytes    /    %" PRIu64
+                " incomplete aliases", v->attrs, v->partial);
+        caption(box, "sub", "%" PRIu64 " files with alternate sources    /    %" PRIu64
+                " without a bound reader", v->alternatives, v->offline);
+    }
+    if (v->count) {
+        GtkWidget *list = column(NULL, 4);
+        GBytes *rows = g_bytes_new_take(g_steal_pointer(&v->sources), v->count * sizeof(*v->sources));
+        g_object_set_data_full(G_OBJECT(list), "dependencies", rows, (GDestroyNotify)g_bytes_unref);
+        dependency_rows(p, list, 0);
+        cc_rows_aux(p, box, list, v->count, 0, MIN(v->count, CC_VISIBLE_ROWS), dependency_rows);
     }
 }
 
 static void validated(struct desk *d, struct page *p, char **lines, const char *error)
 {
+    (void)lines;
     GtkWidget *box = g_object_get_data(G_OBJECT(p->box), "validation");
     clear_box(box);
-    if (error) {
-        caption(box, "gold", "%s", error);
-        cc_issue_list(p, box);
-        show_validation(p, box, lines);
+    struct cc_plan_check *v = g_object_get_data(G_OBJECT(p->box), "plan-check");
+    if (v && strcmp(v->snapshot, d->snapshot)) {
+        caption(box, "gold", "The project changed. Validate the current plan again.");
         return;
     }
-    show_validation(p, box, lines);
+    if (error || !v || !v->validation || v->bad || v->ok != d->placements) {
+        caption(box, "gold", "%s", error ? error : "Incomplete review. Validate the plan again.");
+        cc_issue_list(p, box);
+        if (v)
+            show_validation(p, box, v);
+        return;
+    }
+    show_validation(p, box, v);
     caption(box, "sub", "Catalog review only. Payload verification occurs during copying.");
     caption(box, "sub", "Check target space, permissions and existing paths before writing.");
     g_autofree char *size = g_format_size_full(d->planned, G_FORMAT_SIZE_IEC_UNITS);

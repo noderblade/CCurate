@@ -3,6 +3,8 @@
 
 #define CC_PREVIEW_BYTES (16 * 1024 * 1024)
 #define CC_PREVIEW_LOG 8192
+/* The helper has its own 18 s alarm. Cover startup and stalled pipes too. */
+#define CC_PREVIEW_DEADLINE 22
 
 static void media_text(GtkWidget *panel, const char *text)
 {
@@ -112,8 +114,12 @@ static gboolean media_result(GtkWidget *panel, GBytes *bytes, struct page *p, GE
  * Only the panel that still owns this process may receive the result. */
 struct preview_request {
     GWeakRef panel;
+    GWeakRef tab;
     GSubprocess *child;
     GApplication *application;
+    GCancellable *io;
+    guint deadline;
+    gint64 started;
     GByteArray *output;
     GString *diagnostics;
     char *context;
@@ -124,11 +130,22 @@ struct preview_request {
 
 static void display_reply(GtkWidget *panel, struct preview_request *r)
 {
-    struct page *p = g_object_get_data(G_OBJECT(panel), "owner");
-    if (!p || !gtk_widget_get_root(panel) ||
+    /* Undo retains closed tabs and GtkExpander unparents its collapsed
+     * content. Both can finish a verified preview without reopening files.
+     * Require the exact tab, panel, container and decoder. */
+    g_autoptr(GtkWidget) tab = g_weak_ref_get(&r->tab);
+    struct page *p = tab ? g_object_get_data(G_OBJECT(tab), "page") : NULL;
+    if (!p || g_object_get_data(G_OBJECT(tab), "preview-panel") != panel ||
         g_object_get_data(G_OBJECT(panel), "decoder") != r->child)
         return;
+    if (p->type == archive) {
+        GtkWidget *area = gtk_widget_get_parent(panel);
+        if (!area || g_object_get_data(G_OBJECT(tab), "archive-preview") != area)
+            return;
+    } else if (!gtk_widget_is_ancestor(panel, tab))
+        return;
     clear_box(panel);
+    guint received = r->output->len;
     g_autoptr(GString) text = g_string_new(NULL);
     if (r->problem)
         g_string_append_printf(text, "Preview I/O    %s", r->problem->message);
@@ -151,10 +168,29 @@ static void display_reply(GtkWidget *panel, struct preview_request *r)
         g_string_append_printf(text, "\n%s%s", r->truncated ? "[stderr tail]\n" : "",
                                g_strchomp(safe));
     }
+    g_string_append_printf(text, "\nElapsed    %.2f s    /    Reply    %u bytes",
+                           (g_get_monotonic_time() - r->started) / 1000000.,
+                           received);
     g_string_append_printf(text, "\n%s", r->context);
     cc_preview_problem(panel, text->str);
     if (p->media_position)
         action(panel, "Return to start", "border", G_CALLBACK(media_step), p);
+}
+
+static gboolean preview_expired(gpointer data)
+{
+    struct preview_request *r = data;
+    r->deadline = 0;
+    if (!r->problem)
+        r->problem = g_error_new(G_IO_ERROR, G_IO_ERROR_TIMED_OUT,
+                                 "No complete reply within %d seconds (%s)",
+                                 CC_PREVIEW_DEADLINE,
+                                 g_object_get_data(G_OBJECT(r->child), "finished")
+                                     ? "waiting for output pipes" : "waiting for decoder");
+    if (!g_object_get_data(G_OBJECT(r->child), "finished"))
+        g_subprocess_force_exit(r->child);
+    g_cancellable_cancel(r->io);
+    return G_SOURCE_REMOVE;
 }
 
 static void preview_done(struct preview_request *r, GError *error)
@@ -169,6 +205,7 @@ static void preview_done(struct preview_request *r, GError *error)
     }
     if (--r->pending)
         return;
+    g_clear_handle_id(&r->deadline, g_source_remove);
     g_autoptr(GtkWidget) panel = g_weak_ref_get(&r->panel);
     if (panel) {
         display_reply(panel, r);
@@ -176,6 +213,8 @@ static void preview_done(struct preview_request *r, GError *error)
             g_object_set_data(G_OBJECT(panel), "decoder", NULL);
     }
     g_weak_ref_clear(&r->panel);
+    g_weak_ref_clear(&r->tab);
+    g_clear_object(&r->io);
     g_clear_object(&r->child);
     g_clear_pointer(&r->output, g_byte_array_unref);
     g_string_free(r->diagnostics, TRUE);
@@ -221,7 +260,7 @@ static void preview_read(GObject *source, GAsyncResult *result, gpointer data)
         }
         g_byte_array_append(r->output, bytes, n);
     }
-    g_input_stream_read_bytes_async(stream, 65536, G_PRIORITY_DEFAULT, NULL, preview_read, r);
+    g_input_stream_read_bytes_async(stream, 65536, G_PRIORITY_DEFAULT, r->io, preview_read, r);
 }
 
 static void release_preview(gpointer data)
@@ -229,6 +268,9 @@ static void release_preview(gpointer data)
     GSubprocess *child = data;
     if (!g_object_get_data(G_OBJECT(child), "finished"))
         g_subprocess_force_exit(child);
+    /* Pipes can remain open even after the helper exited. A superseded
+     * request must release its application hold without waiting for the alarm. */
+    g_cancellable_cancel(g_object_get_data(G_OBJECT(child), "preview-io"));
     g_object_unref(child);
 }
 
@@ -270,10 +312,9 @@ void cc_load_preview(struct desk *d, struct page *p, char **lines, const char *e
         return;
     }
     caption(panel, "sub", "Reading preview…");
-    g_object_set_data(G_OBJECT(panel), "owner", p);
-    g_object_set_data_full(G_OBJECT(panel), "decoder", g_object_ref(child), release_preview);
     struct preview_request *r = g_new0(struct preview_request, 1);
     g_weak_ref_init(&r->panel, G_OBJECT(panel));
+    g_weak_ref_init(&r->tab, G_OBJECT(p->box));
     r->application = g_application_get_default();
     if (r->application)
         g_application_hold(r->application);
@@ -282,9 +323,14 @@ void cc_load_preview(struct desk *d, struct page *p, char **lines, const char *e
     r->diagnostics = g_string_new(NULL);
     r->context = g_steal_pointer(&context);
     r->pending = 3;
-    g_subprocess_wait_async(child, NULL, preview_exited, r);
+    r->started = g_get_monotonic_time();
+    r->io = g_cancellable_new();
+    g_object_set_data_full(G_OBJECT(child), "preview-io", g_object_ref(r->io), g_object_unref);
+    g_object_set_data_full(G_OBJECT(panel), "decoder", g_object_ref(child), release_preview);
+    r->deadline = g_timeout_add_seconds(CC_PREVIEW_DEADLINE, preview_expired, r);
+    g_subprocess_wait_async(child, r->io, preview_exited, r);
     g_input_stream_read_bytes_async(g_subprocess_get_stdout_pipe(child), 65536, G_PRIORITY_DEFAULT,
-                                    NULL, preview_read, r);
+                                    r->io, preview_read, r);
     g_input_stream_read_bytes_async(g_subprocess_get_stderr_pipe(child), CC_PREVIEW_LOG,
-                                    G_PRIORITY_DEFAULT, NULL, preview_read, r);
+                                    G_PRIORITY_DEFAULT, r->io, preview_read, r);
 }

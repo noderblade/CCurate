@@ -1,4 +1,5 @@
 #include "suppliers.h"
+#include "ccurate/source_order.h"
 #include "../session/usage_groups.h"
 
 #include <errno.h>
@@ -660,6 +661,97 @@ static int remember_dependency(struct page *page, const struct cc_queue *queue,
     return 0;
 }
 
+void cc_source_order_clear(struct cc_order_reply *reply)
+{
+    if (!reply) {
+        return;
+    }
+    for (size_t i = 0; i < reply->length; ++i) {
+        free(reply->items[i].destination);
+        free(reply->items[i].suppliers);
+    }
+    free(reply->items);
+    free(reply->donors);
+    *reply = (struct cc_order_reply){0};
+}
+
+static struct cc_read_total read_total(struct tally t)
+{
+    return (struct cc_read_total){t.count, t.bytes};
+}
+
+/* Preserve the producer's rank order. Eligibility sets use the original
+ * project indices, which are different from indices in the sorted list. */
+static int copy_order(const struct cc_project *p, const struct cc_queue *queue,
+                      const struct donor *sorted, const struct page *page,
+                      struct cc_order_reply *reply, struct cc_error *err)
+{
+    if (queue->filter >= 0) {
+        memcpy(reply->source, p->sources[queue->filter].uuid, sizeof(reply->source));
+    }
+    if (queue->ledger_digest) {
+        memcpy(reply->archive, p->archive, sizeof(reply->archive));
+        memcpy(reply->ledger_digest, queue->ledger_digest, sizeof(reply->ledger_digest));
+    }
+    if (p->count) {
+        reply->donors = calloc(p->count, sizeof(*reply->donors));
+        if (!reply->donors) {
+            return cc_fail(err, "Cannot allocate source ranking");
+        }
+    }
+    reply->donor_count = p->count;
+    for (size_t i = 0; i < p->count; ++i) {
+        if (cc_cancelled) {
+            return cc_fail(err, "Source order cancelled");
+        }
+        const struct donor *d = sorted + i;
+        struct cc_order_donor *row = reply->donors + i;
+        memcpy(row->uuid, d->source->uuid, sizeof(row->uuid));
+        row->online = d->source->online;
+        row->sole = read_total(d->sole);
+        row->replaceable = read_total(d->replaceable);
+        row->marginal = read_total(d->marginal);
+        row->rank = d->rank;
+        if (d->rank) {
+            row->round = 1 + (d->rank - 1) / queue->slots;
+            row->slot = 1 + (d->rank - 1) % queue->slots;
+            reply->rounds = row->round;
+        }
+    }
+    if (page->size) {
+        reply->items = calloc(page->size, sizeof(*reply->items));
+        if (!reply->items) {
+            return cc_fail(err, "Cannot allocate source dependencies");
+        }
+    }
+    for (size_t i = 0; i < page->size; ++i) {
+        if (cc_cancelled) {
+            return cc_fail(err, "Source order cancelled");
+        }
+        const struct cc_selection *item = page->items[i].item;
+        const struct supply_set *group = page->items[i].group;
+        struct cc_dependency *row = reply->items + reply->length++;
+        row->destination = strdup(item->dest);
+        if (!row->destination) {
+            return cc_fail(err, "Cannot allocate dependency name");
+        }
+        row->bytes = item->key.size;
+        memcpy(row->owner, p->sources[item->source].uuid, sizeof(row->owner));
+        if (group) {
+            row->suppliers = calloc(group->count, sizeof(*row->suppliers));
+            if (!row->suppliers) {
+                return cc_fail(err, "Cannot allocate dependency suppliers");
+            }
+            row->count = group->count;
+            for (size_t j = 0; j < group->count; ++j) {
+                memcpy(row->suppliers[j], p->sources[group->sources[j]].uuid,
+                       sizeof(*row->suppliers));
+            }
+        }
+    }
+    return cc_cancelled ? cc_fail(err, "Source order cancelled") : 0;
+}
+
 static void details(const struct cc_project *p, const struct page *page)
 {
     FILE *out = cc_output();
@@ -770,6 +862,23 @@ int cc_rank_sources(struct cc_project *p, const struct cc_queue *queue, struct c
     if (rank_suppliers(&map, d, p->count, err))
         goto done;
     qsort(d, p->count, sizeof(*d), by_rank);
+    if (queue && cc_active_job && cc_active_job->source_order) {
+        struct cc_order_reply *reply = cc_active_job->source_order;
+        *reply = (struct cc_order_reply){.slots = queue->slots,
+                                         .offset = queue->offset,
+                                         .total = page.count,
+                                         .planned = read_total(planned),
+                                         .recorded = read_total(recorded),
+                                         .ready = read_total(ready),
+                                         .remaining = read_total(remaining),
+                                         .available = read_total(available),
+                                         .offline = read_total(offline),
+                                         .unavailable = read_total(missing),
+                                         .sole = read_total(sole),
+                                         .replaceable = read_total(alternatives)};
+        rc = copy_order(p, queue, d, &page, reply, err);
+        goto done;
+    }
     report("planned", planned);
     if (queue) {
         report("recorded", recorded);

@@ -130,7 +130,8 @@ permutation of the broader acceptance scenario.
   checked manual correction. See `tests/destination_names.py` and
   `tests/issues_ui.h`. Qualify actual target volumes separately.
 - **T1** covers typed inspector, diagnostic, pending-file, virtual output,
-  contributor, statistics and file evidence results, the [Linux media
+  contributor, statistics, file evidence, source order, exclusions, decisions,
+  original choices, validation and migration results, the [Linux media
   sandbox](ManualReview.md#linux-media-isolation) and scratch-backed bulk
   decisions and edit history. A uniform protocol for all remaining views
   and OS isolation on other platforms remain separate engineering work.

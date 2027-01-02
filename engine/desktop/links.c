@@ -1,5 +1,4 @@
 #include "links.h"
-#include "ccurate/links.h"
 #include <glib/gstdio.h>
 #ifdef G_OS_UNIX
 #include <fcntl.h>
@@ -59,9 +58,40 @@ static char *candidate(const char *directory, const char *name)
     return !strcmp(key, name) ? g_strdup(path) : NULL;
 }
 
+static GPtrArray *candidates(const char *project, const char *id, const char *catalog_file,
+                             atomic_int *cancel)
+{
+    g_autofree char *dir = links_dir(id, catalog_file);
+    g_autoptr(GDir) listing = safe_dir(dir) ? g_dir_open(dir, 0, NULL) : NULL;
+    GPtrArray *hints = g_ptr_array_new_with_free_func(g_free);
+    const char *name;
+    while (listing && (!cancel || !atomic_load(cancel)) && (name = g_dir_read_name(listing))) {
+        g_autofree char *file = candidate(dir, name);
+        if (file && strcmp(project, file))
+            g_ptr_array_add(hints, g_steal_pointer(&file));
+    }
+    return hints;
+}
+
+/* Attach hints on the worker. Checking this project and all linked projects
+ * now belongs to one cancellable read with one owner on the Scan form. */
+char **cc_exclusion_arguments(char **args, const char *catalog_file, atomic_int *cancel)
+{
+    g_autoptr(GPtrArray) hints = candidates(args[2], args[3], catalog_file, cancel);
+    if (!hints->len)
+        return NULL;
+    GPtrArray *all = g_ptr_array_new_with_free_func(g_free);
+    for (guint i = 0; args[i]; ++i)
+        g_ptr_array_add(all, g_strdup(args[i]));
+    g_ptr_array_add(all, g_strdup("--projects"));
+    g_ptr_array_extend_and_steal(all, g_steal_pointer(&hints));
+    g_ptr_array_add(all, NULL);
+    return (char **)g_ptr_array_free(all, FALSE);
+}
+
 struct link_review {
     GWeakRef box, confirm;
-    char *project, *id, *file, *scope;
+    char *project, *id, *file;
 };
 
 static void release(gpointer data)
@@ -72,36 +102,61 @@ static void release(gpointer data)
     g_free(review->project);
     g_free(review->id);
     g_free(review->file);
-    g_free(review->scope);
     g_free(review);
 }
 
+#endif
+
+static char *project_line(const char *file, const struct cc_link_effect *effect)
+{
+    g_autofree char *path = cc_display_path(file);
+    if (!effect->project)
+        return g_strdup_printf("Unavailable    /    %s    /    Impact unknown", path);
+    g_autofree char *project = cc_display_path(effect->project);
+    return g_strdup_printf("%s    /    %" G_GUINT64_FORMAT " affected placement%s    /    %s",
+                           project, (guint64)effect->placements,
+                           effect->placements == 1 ? "" : "s", path);
+}
+
+static void show_links(GtkWidget *box, GPtrArray *links)
+{
+    clear_box(box);
+    caption(box, "sub", "%s", links->len ? "Other projects known to this desktop"
+                                         : "No other local links found. Other projects may share this catalog.");
+    for (guint i = 0; i < links->len; ++i) {
+        const char *text = g_ptr_array_index(links, i);
+        GtkWidget *line = caption(box, "gold", "%s", text);
+        gtk_label_set_selectable(GTK_LABEL(line), TRUE);
+        gtk_widget_set_tooltip_text(line, text);
+    }
+}
+
+void cc_exclusion_links(GtkWidget *box, const struct cc_exclusion_review *reply)
+{
+    g_autoptr(GPtrArray) links = g_ptr_array_new_with_free_func(g_free);
+    for (size_t i = 0; i < reply->n_projects; ++i) {
+        const struct cc_exclusion_project *item = reply->projects + i;
+        if (item->state != CC_UNLINKED)
+            g_ptr_array_add(links, project_line(item->file, &item->effect));
+    }
+    show_links(column(box, 4), links);
+}
+
+#ifdef G_OS_UNIX
 static void inspect(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
 {
     (void)source;
     (void)cancel;
     struct link_review *review = data;
-    g_autofree char *dir = links_dir(review->id, review->file);
-    g_autoptr(GDir) listing = safe_dir(dir) ? g_dir_open(dir, 0, NULL) : NULL;
+    g_autoptr(GPtrArray) hints = candidates(review->project, review->id, review->file, NULL);
     GPtrArray *links = g_ptr_array_new_with_free_func(g_free);
-    const char *name;
-    while (listing && (name = g_dir_read_name(listing))) {
-        g_autofree char *file = candidate(dir, name);
-        if (!file || !strcmp(review->project, file))
-            continue;
+    for (guint i = 0; i < hints->len; ++i) {
+        const char *file = g_ptr_array_index(hints, i);
         struct cc_link_effect effect = {0};
         struct cc_error err = {0};
-        int rc = cc_link_effect(file, review->id, review->file, review->scope, &effect, &err);
-        g_autofree char *path = cc_display_path(file);
-        if (rc < 0)
-            g_ptr_array_add(links, g_strdup_printf("Unavailable    /    %s    /    Impact unknown", path));
-        else if (!rc) {
-            g_autofree char *project = cc_display_path(effect.project);
-            g_ptr_array_add(links, g_strdup_printf("%s    /    %" G_GUINT64_FORMAT
-                                                    " affected placements    /    %s",
-                                                    project, effect.placements, path));
-            free(effect.project);
-        }
+        if (cc_link_effect(file, review->id, review->file, NULL, &effect, &err) <= 0)
+            g_ptr_array_add(links, project_line(file, &effect));
+        free(effect.project);
     }
     g_task_return_pointer(task, links, (GDestroyNotify)g_ptr_array_unref);
 }
@@ -117,22 +172,10 @@ static void display(GObject *source, GAsyncResult *result, gpointer data)
     if (!object || !gtk_widget_get_root(GTK_WIDGET(object)))
         return;
     GtkWidget *box = GTK_WIDGET(object);
-    clear_box(box);
-    caption(box, "sub", "%s", links->len ? "Other projects known to this desktop"
-                                         : "No other local links found. Other projects may share this catalog.");
-    for (guint i = 0; i < links->len; ++i) {
-        const char *text = g_ptr_array_index(links, i);
-        GtkWidget *line = caption(box, "gold", "%s", text);
-        gtk_label_set_selectable(GTK_LABEL(line), TRUE);
-        gtk_widget_set_tooltip_text(line, text);
-    }
+    show_links(box, links);
     g_autoptr(GObject) button = g_weak_ref_get(&review->confirm);
-    if (button && review->scope) {
-        g_object_set_data_full(button, "confirm", g_strdup(review->scope), g_free);
-        gtk_button_set_label(GTK_BUTTON(button), "Confirm exclusion");
-    } else if (button) {
+    if (button)
         gtk_widget_set_sensitive(GTK_WIDGET(button), TRUE);
-    }
 }
 #endif
 
@@ -163,7 +206,7 @@ void cc_remember_catalog_links(struct desk *d)
 #endif
 }
 
-void cc_link_review(struct page *p, GtkWidget *box, const char *path, GtkWidget *confirm)
+void cc_link_review(struct page *p, GtkWidget *box, GtkWidget *confirm)
 {
 #ifdef G_OS_UNIX
     char **s = lookup(p->desk, p->id);
@@ -177,14 +220,12 @@ void cc_link_review(struct page *p, GtkWidget *box, const char *path, GtkWidget 
     review->id = g_strdup(p->id);
     review->file = g_strdup(s[catalog]);
     review->project = g_strdup(p->desk->project);
-    review->scope = g_strdup(path);
     g_autoptr(GTask) task = g_task_new(NULL, NULL, display, NULL);
     g_task_set_task_data(task, review, release);
     cc_background(task, inspect);
 #else
     (void)p;
     (void)box;
-    (void)path;
     (void)confirm;
 #endif
 }

@@ -811,13 +811,7 @@ int query(struct cc_project *p, const char *op, int n, char **args, struct cc_er
         return cc_exclusion_impact(p, id, args[1], err);
     }
     if (!strcmp(op, "exclusions") && n == 1) {
-        const struct cc_info *info = p->sources[id].info;
-        for (size_t i = 0; i < info->n_exclude; i++) {
-            fprintf(cc_output(), "exclude\t");
-            escaped(info->exclude[i]);
-            fputc('\n', cc_output());
-        }
-        return 0;
+        return cc_exclusion_impact(p, id, NULL, err);
     }
     if ((!strcmp(op, "single") && n == 3) || (!strcmp(op, "pair") && n == 4)) {
         int other = n == 4 ? cc_source_id(p, args[1]) : -1;

@@ -5,6 +5,7 @@
 #include "ccurate/folders.h"
 #include "ccurate/links.h"
 #include "ccurate/statistics_page.h"
+#include "ccurate/source_order.h"
 #include "ccurate/project.h"
 #include "../engine/compare/sets.h"
 #include "../engine/project/approval.h"
@@ -663,6 +664,124 @@ static void test_mixed_approval(void)
     check(!chdir(".."));
 }
 
+static void test_exclusion_review(void)
+{
+    char id[37], proof[65], token[37];
+#ifdef __linux__
+#define CLIP_PATH "clip\t%\n\xff"
+#define CLIP_ESCAPED "clip%09%25%0A%FF"
+#else
+#define CLIP_PATH "clip\t%\n"
+#define CLIP_ESCAPED "clip%09%25%0A"
+#endif
+    char path[] = CLIP_PATH;
+    check(!mkdir("review", 0700) && !chdir("review") && !mkdir("disk", 0700));
+    put("disk/" CLIP_PATH, "data");
+    put("disk/clip\\x09%\\x0A\\xFF", "literal");
+    check(!run("init", "p", "Primary"));
+    scan(id, "disk.cci", "disk");
+    check(!run("init", "other", "Other\t%", "--catalog", "disk.cci"));
+    check(!run("init", "third", "Unlinked"));
+    check(!run("add", "other", id, path, "archive"));
+    check(!run("add", "p", id, path, "out"));
+    check(!run("exclusion-impact", "p", id, path, "--projects", "other", "third", "missing"));
+    check(!strcmp(output, "impact\t1\t1\t4\t1\t1\t" CLIP_ESCAPED "\n"
+                          "project\tother\tlinked\t1\tOther%09%25\n"
+                          "project\tthird\tunlinked\nproject\tmissing\tunknown\n"));
+    struct cc_exclusion_review reply = {0};
+    job.exclusion = &reply;
+    check(!run("exclusions", "p", id) && !*output && !reply.count && !reply.path &&
+          !strcmp(reply.uuid, id) && *reply.token && *reply.snapshot);
+    memcpy(proof, reply.snapshot, sizeof(proof));
+    memcpy(token, reply.token, sizeof(token));
+    job.expected = proof;
+    check(!run("exclusion-impact", "p", id, path, "--projects", "other", "third", "missing"));
+    check(!*output && !strcmp(reply.path, path) && !strcmp(reply.token, token) &&
+          !strcmp(reply.snapshot, proof) && reply.paths == 1 && reply.files == 1 &&
+          reply.bytes == 4 && reply.groups == 1 && reply.placements == 1);
+    check(reply.n_projects == 3 && !strcmp(reply.projects[0].file, "other") &&
+          reply.projects[0].state == CC_LINKED && reply.projects[0].effect.placements == 1 &&
+          !strcmp(reply.projects[0].effect.project, "Other\t%") &&
+          reply.projects[1].state == CC_UNLINKED && reply.projects[2].state == CC_LINK_UNKNOWN);
+    check(run("exclusion-impact", "p", id, "../invalid") < 0 && !*output &&
+          !reply.path && !reply.projects && !reply.n_projects && !*reply.snapshot);
+    atomic_int cancelled = 1;
+    job.cancel = &cancelled;
+    check(run("exclusion-impact", "p", id, path) < 0 && !reply.path && !*reply.snapshot);
+    job.cancel = NULL;
+    job.expected = NULL;
+    check(!run("exclude", "other", id, path));
+    job.expected = proof;
+    check(run("exclusions", "p", id) < 0 && !reply.count && !*reply.snapshot);
+    check(run("exclusion-impact", "p", id, path) < 0 && !reply.path && !*reply.snapshot);
+    check(run("exclude", "p", id, "clip\\x09%\\x0A\\xFF") < 0 &&
+          strstr(error.message, "changed"));
+    job.expected = NULL;
+    check(!run("exclusions", "p", id) && !*output && reply.count == 1 &&
+          !strcmp(reply.rules[0], path) && strcmp(reply.token, token));
+    job.cancel = &cancelled;
+    check(run("exclusions", "p", id) < 0 && !reply.count && !reply.rules && !*reply.snapshot);
+    job.cancel = NULL;
+    check(!run("exclusion-impact", "p", id, "clip\\x09%\\x0A\\xFF") &&
+          !*output && reply.bytes == 7 && !reply.placements && !reply.projects);
+    cc_exclusion_clear(&reply);
+    job.exclusion = NULL;
+    check(!run("exclusions", "p", id) && !strcmp(output, "exclude\t" CLIP_ESCAPED "\n"));
+    check(!run("include", "p", id, path));
+    check(!run("exclusions", "p", id) && !*output);
+    check(!run("verify", "disk.cci") && !chdir(".."));
+#undef CLIP_PATH
+#undef CLIP_ESCAPED
+}
+
+static void test_source_order(void)
+{
+    char a[37], b[37], c[37];
+    check(!mkdir("order", 0700) && !chdir("order"));
+    check(!mkdir("a", 0700) && !mkdir("b", 0700) && !mkdir("c", 0700));
+    put("a/x", "one");
+    put("b/dup", "one");
+    put("b/y", "four");
+    put("c/z", "zz");
+    check(!run("init", "p", "Order"));
+    scan(a, "a.cci", "a");
+    scan(b, "b.cci", "b");
+    scan(c, "c.cci", "c");
+    check(!run("add", "p", a, "x", "a%\t"));
+    check(!run("add", "p", b, "y", "b"));
+    check(!run("add", "p", c, "z", "c"));
+    check(!run("source-order", "p", "2") && strstr(output, "order\t2\t1\t3\n") &&
+          strstr(output, "dependency\ta%25%09\t3\t"));
+
+    struct cc_order_reply reply = {0};
+    job.source_order = &reply;
+    check(!run("source-order", "p", "2") && !*output);
+    check(reply.slots == 2 && reply.rounds == 1 && reply.total == 3 && reply.length == 3);
+    check(!*reply.archive && !*reply.source && reply.planned.bytes == 9 &&
+          reply.available.count == 3 && reply.sole.count == 2 && reply.replaceable.count == 1);
+    check(reply.donor_count == 3 && !strcmp(reply.donors[0].uuid, b) &&
+          !strcmp(reply.donors[1].uuid, c) && !strcmp(reply.donors[2].uuid, a));
+    check(reply.donors[0].rank == 1 && reply.donors[0].marginal.bytes == 7 &&
+          reply.donors[1].round == 1 && reply.donors[1].slot == 2 && !reply.donors[2].rank);
+    check(!strcmp(reply.items[0].destination, "a%\t") && !strcmp(reply.items[0].owner, a));
+    check(reply.items[0].count == 2 && !strcmp(reply.items[0].suppliers[0], a) &&
+          !strcmp(reply.items[0].suppliers[1], b));
+    check(!run("source-order", "p", "1", "-", "1", "1", b) && !*output);
+    check(!strcmp(reply.source, b) && reply.total == 2 && reply.length == 1 && reply.offset == 1);
+    check(!strcmp(reply.items[0].destination, "b") && reply.items[0].count == 1 &&
+          reply.rounds == 2 && reply.donors[1].round == 2 && reply.donors[1].slot == 1);
+    check(!run("source-order", "p", "1", "-", "0", "0") && !*output);
+    check(reply.total == 3 && !reply.items && !reply.length && reply.donor_count == 3);
+    atomic_int cancelled = 1;
+    job.cancel = &cancelled;
+    check(run("source-order", "p", "1") < 0);
+    check(!reply.items && !reply.donors && !reply.total && !reply.slots);
+    job.cancel = NULL;
+    cc_source_order_clear(&reply);
+    job.source_order = NULL;
+    check(!chdir(".."));
+}
+
 static void test_shared_exclusion(void)
 {
     char a[37], b[37];
@@ -720,6 +839,15 @@ static void test_shared_exclusion(void)
     check(!*output && stats.ready && stats.length == 1 && stats.offset == 1 && stats.total == 2);
     check(stats.ledger.connected && stats.ledger.bytes == 6 && !stats.ledger.verified);
     struct cc_stat_ledger ledger = stats.ledger;
+    struct cc_order_reply order = {0};
+    job.source_order = &order;
+    check(!run("source-order", "p", "1", "out") && !*output);
+    check(!strcmp(order.archive, ledger.uuid) &&
+          !memcmp(order.ledger_digest, ledger.digest, sizeof(ledger.digest)));
+    check(order.recorded.count == 2 && order.recorded.bytes == 6 && !order.remaining.count);
+    check(!order.total && !order.length && !order.rounds);
+    cc_source_order_clear(&order);
+    job.source_order = NULL;
     check(!run("scope", "p", "--statistics", "ledger", a, "x", "out"));
     check(!*output && stats.length == 1 && stats.total == 1 && !stats.ledger.verified &&
           !memcmp(stats.ledger.digest, ledger.digest, sizeof(ledger.digest)));
@@ -782,6 +910,8 @@ static void test_inverse_view(void)
     cc_project_close(&p);
     check(!chdir(".."));
 }
+
+#include "origin_reply.h"
 
 static void test_plan_history(void)
 {
@@ -1169,6 +1299,8 @@ static void test_wide_sets(void)
 }
 
 #include "job_history.h"
+#include "decision_reply.h"
+#include "plan_check.h"
 
 static void check_scratch(void)
 {
@@ -1226,6 +1358,7 @@ int main(void)
     char *state_home = realpath(".", NULL);
     check(state_home && !setenv("XDG_STATE_HOME", state_home, 1));
     free(state_home);
+    test_decision_reply();
     check_scratch();
     check_fact_blocks();
     test_job_history();
@@ -1246,6 +1379,7 @@ int main(void)
 
     char draft[65], approved[65];
     get_snapshot(draft);
+    test_plan_validation(uuid, draft);
     char *catalog_file = cc_canonical("index.cci");
     check(catalog_file);
     int publishing = cc_guard(catalog_file, true, &error);
@@ -1294,13 +1428,17 @@ int main(void)
     char bytes[32] = {0};
     check(result && fread(bytes, 1, sizeof(bytes), result) == 14 && !fclose(result));
     check(!strcmp(bytes, "verified bytes"));
+    test_migration_totals();
     test_checked_directory(uuid);
     test_cache(uuid);
     test_directory_cache();
     test_usage_index();
     test_mixed_approval();
+    test_exclusion_review();
+    test_source_order();
     test_shared_exclusion();
     test_inverse_view();
+    test_origin_reply();
     test_plan_history();
     test_project_cache();
     if (getenv("CC_BENCH_PLAN"))

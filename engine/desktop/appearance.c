@@ -544,6 +544,7 @@ char *appearance_css(struct desk *d)
             css, ".cc button, .cc entry, .cc button.primary {padding:2px 6px;min-height:16px;}"
                  ".cc .pad, .cc .card, .cc .side, .cc .band {padding:5px;}"
                  ".cc notebook tab {min-height:24px;padding:1px 3px;}");
+    g_string_append(css, ".cc .column-strip .pad {padding-top:0;padding-bottom:0;}");
     if (d->palette == 3 && !d->custom_palette.enabled)
         g_string_append(
             css, ".cc button,.cc entry {border:1px solid @line;}"

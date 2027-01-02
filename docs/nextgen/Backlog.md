@@ -383,3 +383,65 @@ Distinguish archive evidence and explain absent checksums.
 **Checks** · `tests/checksum_ui.h` exercises clipboard contents, offline
 selection and unavailable evidence. The archive path also has session and
 GTK coverage.
+
+## GUI-22 · Image and PDF previews under Linux isolation
+
+**Reported** · JPEG and PDF hit signal 24. A readable PNG had no recognized
+loader. The previous JPEG fix in GUI-20 covered input only.
+
+**Reproduction** · On an isolated Linux test stack with Arch GdkPixbuf
+2.44.8 and glycin 2.2.6, the old helper decoded a 16 × 8 JPEG and a PDF page
+but reached the CPU limit in the shared PNG saver. PNG input also failed.
+These were generated fixtures. The original user files were unavailable.
+
+**Acceptance** · Decode JPEG and PNG directly and encode every preview
+inside the helper. Preserve the Linux filter and time limits. Identify the
+active stage on timeout. A late reply cannot replace another selection.
+Closing and restoring a pending preview must leave a usable panel.
+
+**Checks** · `tests/preview_fallback.py` runs the real helper with a disabled
+pixbuf probe and a forbidden pixbuf saver. `tests/media.py` covers interlacing,
+alpha, palette, 16-bit input, orientation, damage, dimensions and deadlines.
+`tests/preview_ui.h` checks texture pixels for JPEG, PNG and two PDF pages,
+invalid input, superseded requests and reopening a pending tab.
+
+## GUI-23 · Column allocation and delayed keyboard navigation
+
+**Reproduction** · At minimum column widths, the final heading could be
+220 pixels away from its cell. Pressing End and switching views or applying
+a new filter before the last batch arrived could select the old target.
+
+**Acceptance** · Align all eight headings with their cells at the horizontal
+limit, including Compact and scaled layouts. Apply delayed selection and
+focus only to the same active view and query.
+
+**Checks** · `tests/inspector_scroll.h` measures actual GTK allocations in
+Files and Find and changes the active tab and filter during a pending seek.
+`tests/checksum_ui.h` checks long metadata in narrow panels.
+
+## GUI-24 · Independent checks in Scan and Preview
+
+**Reproduction** · Fetching another pending-file batch could supersede
+an exclusion impact check. Reading archive evidence while resolving a
+live file could leave its preview waiting indefinitely.
+
+**Acceptance** · Independent requests can complete in either order. The
+review belongs to its current source, exact path bytes and revision. A
+selected raw path remains distinct from text that resembles its escapes.
+
+**Checks** · `tests/exclusion_review.h` and `tests/exclusion_review.py` cover
+stale reviews, linked projects, the picker and a competing read.
+`tests/inspector_scroll.h` exercises archive evidence during a live lookup.
+
+## GUI-25 · Large decisions and original choices
+
+**Reproduction** · Collections mounted all label widgets at once. A long
+run of folders or empty files could hide the remaining choices of original.
+
+**Acceptance** · Scroll both ways in a bounded window. Keep raw addresses,
+review state and selected originals across row eviction. Discard old results
+after a tab closes or its subject changes.
+
+**Checks** · `tests/decision_pages.py` exercises 311 labels, 322 offline
+members and two similar names. `tests/origins.py` covers skipped entries,
+aliases, checked choices, stale actions and undo.

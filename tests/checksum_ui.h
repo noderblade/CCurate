@@ -50,6 +50,18 @@ static void check_file_checksums(struct desk *d)
     await_widget(info, "KNOWN LOCATIONS", FALSE);
     check_checksum_value(info, "Indexed SHA-512", "abc");
     g_assert_cmpint(gtk_paned_get_position(splitter), <, span);
+    gtk_paned_set_position(splitter, MAX(1, span - 320));
+    first_paint(info->box);
+    const char *fields[] = {"Modified    ", "Metadata changed    ", "Mode ", "Indexed original    "};
+    for (guint i = 0; i < G_N_ELEMENTS(fields); ++i) {
+        GtkLabel *field = GTK_LABEL(find_widget(info->content, fields[i], FALSE));
+        g_assert_nonnull(field);
+        g_assert_true(gtk_label_get_selectable(field));
+        g_assert_true(gtk_label_get_wrap(field));
+        g_assert_false(pango_layout_is_ellipsized(gtk_label_get_layout(field)));
+        GtkWidget *viewport = gtk_widget_get_ancestor(GTK_WIDGET(field), GTK_TYPE_VIEWPORT);
+        g_assert_cmpint(gtk_widget_get_width(GTK_WIDGET(field)), <=, gtk_widget_get_width(viewport));
+    }
     replace(&d->selected, "empty");
     render(info);
     await_widget(info, "KNOWN LOCATIONS", FALSE);

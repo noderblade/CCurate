@@ -252,14 +252,19 @@ struct cc_job {
     struct cc_usage_index *usage_index; /* initialize to NULL, caller frees after use */
     struct cc_overview *overview; /* Explorer and capacity, without CLI rows */
     struct cc_folder_page *folders; /* optional folder ranking or difference page */
+    struct cc_origin_page *origins; /* optional alias ranking or plan review */
     struct cc_statistics_page *statistics; /* optional metric, location or evidence page */
     struct cc_pending_list *pending_list; /* optional catalog issues, ordered by row */
+    struct cc_order_reply *source_order; /* optional source ranking and dependency page */
     struct cc_inspection *inspection; /* optional catalog detail, checked path or live bytes */
     struct cc_listing *listing; /* optional directory, ordered or virtual output rows */
+    struct cc_decision_reply *decisions; /* optional item, labels or bounded members */
+    struct cc_plan_check *plan_check; /* optional catalog validation or archive reconciliation */
     struct cc_coverage_page *coverage; /* optional output for scoped coverage */
     struct cc_status *status; /* optional caller-owned status response */
     struct cc_folder_check *folder_check; /* optional direct child counts, valid on success */
     struct cc_binding_report *binding_report; /* optional root review */
+    struct cc_exclusion_review *exclusion; /* optional catalog rules or impact review */
     struct cc_removal_impact *removal; /* optional source removal review */
     struct cc_review *target;
     const char *review_token; /* CLI cross-process review, empty until supplied */

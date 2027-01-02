@@ -1,4 +1,5 @@
 #include "order_watch.h"
+#include <inttypes.h>
 
 /* A summary has a separate request lifetime. It must not supersede a user
  * request, clear a migration report or inherit a preflight confirmation. */
@@ -60,7 +61,7 @@ void cc_order_pause(struct page *p)
         dismiss(NULL, w);
 }
 
-static void show_summary(struct watch *w, struct page *p, char **lines)
+static void show_summary(struct watch *w, struct page *p, const struct cc_order_reply *reply)
 {
     GtkWidget *box = w->query.box;
     clear_box(box);
@@ -68,47 +69,46 @@ static void show_summary(struct watch *w, struct page *p, char **lines)
     stretch(caption(bar, "small", "REMAINING SOURCE READS    /    RECORDED PROGRESS"));
     action(bar, "Stop following", "link", G_CALLBACK(dismiss), w);
     gboolean uncertain = g_object_get_data(G_OBJECT(p->box), "order-incomplete") != NULL;
-    gboolean staged = FALSE;
-    for (char **s = lines; s && *s; ++s) {
-        g_auto(GStrv) f = fields(*s, 3);
-        if (!f)
-            continue;
-        if (!strcmp(f[0], "remaining")) {
-            g_autofree char *size = size_text(f[2]);
-            caption(box, "strong", "%s pending reads    /    %s", f[1], size);
-        } else if (!strcmp(f[0], "available")) {
-            g_autofree char *size = size_text(f[2]);
-            caption(box, "sub", "%s files available now    /    %s", f[1], size);
-        } else if (!strcmp(f[0], "ready")) {
-            staged = strcmp(f[1], "0") != 0;
-        } else if (!strcmp(f[0], "unavailable") && strcmp(f[1], "0")) {
-            caption(box, "gold", "%s files need a new supplier decision.", f[1]);
-            uncertain = TRUE;
-        } else if (!strcmp(f[0], "donor") && g_strv_length(f) >= 12) {
-            char **src = lookup(p->desk, f[1]);
-            GtkWidget *line = row(box, 6);
-            guint64 files_left = g_ascii_strtoull(f[3], NULL, 10) +
-                                 g_ascii_strtoull(f[5], NULL, 10);
-            const char *name = src ? src[label] : f[1];
-            if (files_left)
-                stretch(cc_source_reads(line, p, f[1], name));
-            else
-                stretch(caption(line, "mono", "%s", name));
-            if (strcmp(f[7], "0")) {
-                g_autofree char *added = size_text(f[9]);
-                caption(line, atoi(f[2]) ? "mint" : "gold", "Round %s    /    %s    /    +%s",
-                        f[10], atoi(f[2]) ? "Connected" : "Connect", added);
-            } else if (files_left) {
-                caption(line, "sub", "Optional    /    Other sources cover these reads");
-            } else if (uncertain || staged) {
-                caption(line, "sub", "No requested reads    /    Verification pending");
-            } else {
-                caption(line, "mint", "Finished reading this source");
-            }
-            if (files_left && src && !atoi(f[2])) {
-                link_view(line, p->desk, scan, src[uuid], "Locate", "link");
-                if (*src[note])
-                    caption(box, "sub", "%s", src[note]);
+    g_autofree char *remaining = g_format_size_full(reply->remaining.bytes, G_FORMAT_SIZE_IEC_UNITS);
+    caption(box, "strong", "%" PRIu64 " pending reads    /    %s", reply->remaining.count,
+            remaining);
+    g_autofree char *available = g_format_size_full(reply->available.bytes, G_FORMAT_SIZE_IEC_UNITS);
+    caption(box, "sub", "%" PRIu64 " files available now    /    %s", reply->available.count,
+            available);
+    if (reply->unavailable.count) {
+        caption(box, "gold", "%" PRIu64 " files need a new supplier decision.",
+                reply->unavailable.count);
+        uncertain = TRUE;
+    }
+    for (size_t i = 0; i < reply->donor_count; ++i) {
+        const struct cc_order_donor *donor = reply->donors + i;
+        char **src = lookup(p->desk, donor->uuid);
+        GtkWidget *line = row(box, 6);
+        gboolean needed = donor->sole.count || donor->replaceable.count;
+        gboolean connected = donor->online && !binding_conflict(src);
+        const char *name = src ? src[label] : donor->uuid;
+        if (needed) {
+            stretch(cc_source_reads(line, p, donor->uuid, name));
+        } else {
+            stretch(caption(line, "mono", "%s", name));
+        }
+        if (donor->rank) {
+            g_autofree char *added = g_format_size_full(donor->marginal.bytes,
+                                                      G_FORMAT_SIZE_IEC_UNITS);
+            caption(line, connected ? "mint" : "gold",
+                    "Round %" PRIu64 "    /    Slot %" PRIu64 "    /    %s    /    +%s",
+                    donor->round, donor->slot, connected ? "Connected" : "Connect", added);
+        } else if (needed) {
+            caption(line, "sub", "Optional    /    Other sources cover these reads");
+        } else if (uncertain || reply->ready.count) {
+            caption(line, "sub", "No requested reads    /    Verification pending");
+        } else {
+            caption(line, "mint", "Finished reading this source");
+        }
+        if (needed && src && !connected) {
+            link_view(line, p->desk, scan, src[uuid], "Locate", "link");
+            if (*src[note]) {
+                caption(box, "sub", "%s", src[note]);
             }
         }
     }
@@ -181,13 +181,14 @@ static void updated(struct desk *d, struct page *query, char **lines, const char
         local_summary(w, lines, error);
         return;
     }
-    if (error || !lines || !*lines) {
+    const struct cc_order_reply *reply = g_object_get_data(G_OBJECT(query->box), "source-order");
+    if (error || !reply || !*reply->archive) {
         dismiss(NULL, w);
         caption(query->box, "gold", "Source order unavailable. Recheck the archive. %s",
                 error ? error : "");
         return;
     }
-    show_summary(w, p, lines);
+    show_summary(w, p, reply);
 }
 
 static gboolean refresh(gpointer data)
@@ -326,7 +327,7 @@ void cc_order_panel(struct page *p, GtkWidget *box, GtkWidget *slots)
     }
 }
 
-void cc_order_observed(struct page *p, char **lines)
+void cc_order_observed(struct page *p, const struct cc_order_reply *reply)
 {
     struct watch *w = panel(p);
     if (!w)
@@ -335,7 +336,7 @@ void cc_order_observed(struct page *p, char **lines)
     const char *path = gtk_editable_get_text(GTK_EDITABLE(p->entry));
     g_object_set_data(G_OBJECT(p->box), "order-local", NULL);
     g_object_set_data_full(G_OBJECT(p->box), "follow-order", g_strdup(path), g_free);
-    show_summary(w, p, lines);
+    show_summary(w, p, reply);
 }
 
 void cc_order_event(struct desk *d, const char *verb, const char *target, gboolean starting,

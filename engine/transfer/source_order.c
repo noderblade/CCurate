@@ -77,8 +77,10 @@ int cc_source_order(struct cc_project *p, uint64_t slots, const char *target, ui
     int rc = cc_book_open(&book, target, false, err);
     if (!rc)
         rc = classify(p, &book, states, err);
-    if (!rc)
+    if (!rc) {
+        queue.ledger_digest = book.digest;
         rc = cc_rank_sources(p, &queue, err);
+    }
     if (!rc)
         rc = cc_book_check(&book, err);
     cc_book_close(&book);

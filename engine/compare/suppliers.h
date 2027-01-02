@@ -7,6 +7,7 @@ enum cc_read_state { CC_READ_NEEDED, CC_READ_READY, CC_READ_RECORDED };
 
 struct cc_queue {
     const uint8_t *states; /* one per plan item, NULL for an offline prediction */
+    const uint8_t *ledger_digest; /* borrowed alongside states until the final ledger check */
     uint64_t slots, offset, limit;
     int filter; /* negative means all sources */
 };

@@ -203,7 +203,20 @@ Preview and Details distinguish the indexed original, its planned output, the ch
 
 **Indexed SHA-512** shows the complete recorded digest in Preview, File Details and file Statistics. Select the text or use **Copy SHA-512** for all 128 hexadecimal digits without spaces. This works offline and does not reread the file. The panel explains when no verified hash is available. **Archive SHA-512** identifies the archive record in a verified copy preview. Expand **Indexed metadata** for the original times and ownership.
 
-The separate media reader recognizes JPEG by its signature and decodes it directly with libjpeg. On a failure, select the diagnostic text in the preview panel. For decoder failures it includes the file and helper paths, page or frame index, process outcome and available error output. Check these paths for private information before sharing a diagnostic.
+The separate media reader recognizes JPEG and PNG by signature. It uses
+libjpeg and libpng for input and libpng to return every preview, including
+PDF pages rendered by Poppler. For GIF, WebP, TIFF and BMP, a missing or
+failed pixbuf loader can fall back to the first image using FFmpeg. That
+fallback accepts regular files up to 128 MiB and 64 million pixels.
+JPEG and PNG previews require fewer than 200 million source pixels.
+
+Select the diagnostic text in the preview panel to copy it. A decoder
+failure shows the file, helper, page or frame index, process outcome,
+elapsed time, reply length and available error output. A helper timeout
+also identifies the active stage. The CPU budget is 10 seconds and the
+helper deadline is 18 seconds. The desktop stops waiting for startup or
+unfinished pipes after 22 seconds. Check paths for private information
+before sharing a diagnostic.
 
 On a connected source, **Show hex** reads the live file in 256-byte ranges in the background as you scroll. For a direct jump, type a decimal byte offset or a hexadecimal offset such as `0x1000` and press Enter. **Ctrl+X** switches views outside editable fields. The byte view reports differences in size or timestamps, but reading a range cannot confirm the full digest. A missing source leaves the indexed details available.
 

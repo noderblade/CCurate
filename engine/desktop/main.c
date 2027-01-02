@@ -209,6 +209,27 @@ static void release_checked_target(struct page *p)
 {
     if (p->type == appearance_view)
         cc_appearance_closed(p);
+    if (p->type == preview) {
+        /* Undo retains the closed tab. A decoder cannot deliver to a
+         * detached panel, so reload the same selection when shown again. */
+        GtkWidget *panel = g_object_get_data(G_OBJECT(p->box), "preview-panel");
+        gboolean checking = panel && g_object_get_data(G_OBJECT(panel), "pending-read");
+        if (checking || (panel && g_object_get_data(G_OBJECT(panel), "decoder")) ||
+            g_object_get_data(G_OBJECT(p->box), "pending-read")) {
+            stop_directory(p);
+            ++p->serial;
+            if (checking) {
+                struct page *query = g_object_get_data(G_OBJECT(panel), "preview-query");
+                if (query)
+                    ++query->serial;
+            }
+            if (panel)
+                g_object_set_data(G_OBJECT(panel), "decoder", NULL);
+            g_object_set_data(G_OBJECT(p->box), "deferred-view", GINT_TO_POINTER(1));
+        }
+    }
+    if (p->type == scan && p->summary)
+        cc_cancel_exclusion(p);
     if (p->type == source_details && p->summary) {
         stop_directory(p);
         ++p->serial;
@@ -1187,6 +1208,8 @@ void render(struct page *p)
         p->type == scan || p->type == analysis)
         cc_panel_scroll(p->scroller);
     p->stop = p->job_label = p->activity_text = p->log_filter = NULL;
+    if (p->type == preview || p->type == archive)
+        g_object_set_data(G_OBJECT(p->box), "preview-panel", NULL);
     clear_box(p->content);
     clear_box(p->header);
     clear_box(p->actions);

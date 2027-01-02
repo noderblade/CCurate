@@ -1,7 +1,11 @@
+#include "ccurate/plan_check.h"
 #include "ccurate/statistics_page.h"
 #include "ccurate/inspection.h"
+#include "ccurate/decision_reply.h"
 #include "ccurate/pending.h"
+#include "ccurate/source_order.h"
 #include "ccurate/folders.h"
+#include "ccurate/originals.h"
 #include "ccurate/binding.h"
 #include "internal.h"
 #include "../project/job.h"
@@ -353,15 +357,22 @@ static int migration(struct cc_project *p, bool status, int n, char **args, stru
     free(target);
     if (status || (rc != 0 && rc != 2))
         return rc;
+    struct cc_plan_check *check = cc_active_job->plan_check;
+    if (check) {
+        check->totals = report;
+        memcpy(check->snapshot, p->snapshot, sizeof(check->snapshot));
+        check->migration = true;
+    } else {
 #define total(field)                                                                               \
     fprintf(cc_output(), #field "\t%" PRIu64 "\t%" PRIu64 "\n", report.field, report.field##_bytes)
-    total(expected);
-    total(verified);
-    total(missing);
-    total(pending);
-    total(unexpected);
-    total(mismatch);
+        total(expected);
+        total(verified);
+        total(missing);
+        total(pending);
+        total(unexpected);
+        total(mismatch);
 #undef total
+    }
     if (rc == 2 && !*err->message)
         cc_fail(err, "Migration incomplete. Review the counts and the approved plan");
     return rc;
@@ -544,7 +555,8 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
                            is("exclusions") || is("directory") ||
                            is("locations") || is("plan-tree") || is("folder-nodes") ||
                            is("list") || is("live-path") || is("hex") || is("unverified") ||
-                           is("originals") || is("plan") || is("plan-details") ||
+                           is("originals") || is("review-originals") || is("plan") ||
+                           is("plan-details") ||
                            is("usage") || is("usage-groups") || is("decisions") || is("labels"));
     if (browse ? cc_browse_sources(p, err) : cc_open_sources(p, err))
         return -1;
@@ -591,10 +603,23 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
             return cc_fail(err, "Locate the source catalog before reviewing exclusions");
         if (cc_exclusion_impact(p, (size_t)id, v[1], err))
             return -1;
+        struct cc_exclusion_review *reply = cc_active_job->exclusion;
+        if (reply && !(reply->projects = calloc(n - 3, sizeof(*reply->projects))))
+            return cc_fail(err, "Cannot reserve linked project results");
         for (int i = 3; i < n; ++i) {
+            if (cc_cancelled)
+                return cc_fail(err, "Linked project review cancelled");
             struct cc_link_effect effect;
             struct cc_error problem = {0};
             int linked = cc_link_effect(v[i], v[0], p->sources[id].file, v[1], &effect, &problem);
+            if (reply) {
+                struct cc_exclusion_project *row = reply->projects + reply->n_projects++;
+                row->state = linked < 0 ? CC_LINK_UNKNOWN : linked ? CC_UNLINKED : CC_LINKED;
+                row->effect = effect;
+                if (!(row->file = strdup(v[i])))
+                    return cc_fail(err, "Cannot save linked project path");
+                continue;
+            }
             fprintf(cc_output(), "project\t");
             escaped(v[i]);
             if (linked)
@@ -606,7 +631,7 @@ static int command(const char *op, const char *file, struct cc_project *p, int n
                 free(effect.project);
             }
         }
-        return 0;
+        return cc_cancelled ? cc_fail(err, "Linked project review cancelled") : 0;
     }
     if (is("check-folder")) {
         int id = n == 1 || n == 2 ? cc_source_id(p, v[0]) : -1;
@@ -1044,22 +1069,35 @@ int cc_run(struct cc_job *job, int argc, char **argv, struct cc_error *err)
     if (job->folder_check) {
         *job->folder_check = (struct cc_folder_check){0};
     }
+    cc_plan_check_clear(job->plan_check);
     cc_listing_clear(job->listing);
     cc_statistics_clear(job->statistics);
     cc_inspection_clear(job->inspection);
+    cc_decision_reply_clear(job->decisions);
     cc_pending_clear(job->pending_list);
+    cc_source_order_clear(job->source_order);
     cc_folder_page_clear(job->folders);
+    cc_origin_page_clear(job->origins);
     cc_removal_clear(job->removal);
+    cc_exclusion_clear(job->exclusion);
     cc_active_job = job;
     cc_stop_token = job->cancel;
     int rc = dispatch(argc, argv, err);
+    if (job->plan_check && cc_cancelled) {
+        cc_plan_check_clear(job->plan_check);
+        rc = cc_fail(err, "Plan check cancelled");
+    }
     if (rc) {
         cc_listing_clear(job->listing);
         cc_statistics_clear(job->statistics);
         cc_inspection_clear(job->inspection);
+        cc_decision_reply_clear(job->decisions);
         cc_pending_clear(job->pending_list);
+        cc_source_order_clear(job->source_order);
         cc_folder_page_clear(job->folders);
+        cc_origin_page_clear(job->origins);
         cc_removal_clear(job->removal);
+        cc_exclusion_clear(job->exclusion);
     }
     for (size_t i = 0; i < locks.len; ++i)
         close(locks.fds[i]);

@@ -1,15 +1,29 @@
-/* Rank only aliases of one planned content key. Keep at most the requested
- * page prefix plus one row for tie detection, even in a very large group. */
+/* Rank only aliases of one planned content key. Retain the requested page
+ * from the nearer end of the ranking, plus one row for tie detection. */
 #include "internal.h"
+#include "ccurate/originals.h"
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
 
-enum { max_rules = 8 };
+void cc_origin_page_clear(struct cc_origin_page *page)
+{
+    if (!page)
+        return;
+    for (size_t i = 0; i < page->length; ++i) {
+        struct cc_origin_row *item = &page->rows[i];
+        free(item->dest);
+        free(item->current_path);
+        free(item->path);
+        *item = (struct cc_origin_row){0};
+    }
+    free(page->selected_path);
+    *page = (struct cc_origin_page){.rows = page->rows, .capacity = page->capacity};
+}
 
 struct priorities {
     size_t count;
-    char rules[max_rules][37];
+    char rules[CC_ORIGIN_RULES][37];
 };
 
 static int priorities(struct cc_project *p, const char *input, struct priorities *r,
@@ -17,7 +31,7 @@ static int priorities(struct cc_project *p, const char *input, struct priorities
 {
     for (;;) {
         size_t length = strcspn(input, ",");
-        if (r->count == max_rules || !length || length >= sizeof(r->rules[0])) {
+        if (r->count == CC_ORIGIN_RULES || !length || length >= sizeof(r->rules[0])) {
             return cc_fail(err, "Choose one to eight distinct ranking rules");
         }
         char *rule = r->rules[r->count];
@@ -41,8 +55,9 @@ static int priorities(struct cc_project *p, const char *input, struct priorities
 
 struct candidate {
     char *path;
-    const char *uuid, *state, *reason[max_rules];
-    uint64_t rank[max_rules];
+    const char *uuid, *reason[CC_ORIGIN_RULES];
+    enum cc_origin_state state;
+    uint64_t rank[CC_ORIGIN_RULES];
     int64_t time;
     size_t attrs;
     uint32_t mode;
@@ -53,6 +68,7 @@ struct page {
     struct candidate *items;
     size_t size, cap;
     uint64_t end, count;
+    bool reverse;
 };
 
 static const char *leaf(const char *s)
@@ -66,7 +82,7 @@ static int order(const void *x, const void *y)
     const struct candidate *a = x, *b = y;
     if (a->blocked != b->blocked)
         return a->blocked ? 1 : -1;
-    for (size_t i = 0; i < max_rules; i++) {
+    for (size_t i = 0; i < CC_ORIGIN_RULES; i++) {
         if (a->rank[i] != b->rank[i]) {
             return a->rank[i] < b->rank[i] ? -1 : 1;
         }
@@ -100,20 +116,54 @@ static void score(struct candidate *c, const char *dest, const char *rule, size_
     }
 }
 
+static int save_row(struct cc_origin_page *reply, const struct cc_project *p,
+                    const struct cc_selection *a, struct candidate *c,
+                    enum cc_origin_state state, bool tied, struct cc_error *err)
+{
+    if (!reply->rows || reply->length >= reply->capacity)
+        return cc_fail(err, "Originals exceed the supplied page");
+    struct cc_origin_row *item = &reply->rows[reply->length++];
+    *item = (struct cc_origin_row){.state = state, .tied = tied};
+    if (reply->batch) {
+        item->dest = strdup(a->dest);
+        if (!item->dest)
+            return cc_fail(err, "Cannot allocate output path");
+        if (!c)
+            return 0;
+        memcpy(item->current_uuid, p->sources[a->source].uuid, sizeof(item->current_uuid));
+        item->current_path = strdup(a->path);
+        if (!item->current_path)
+            return cc_fail(err, "Cannot allocate selected path");
+    }
+    item->path = c->path;
+    c->path = NULL;
+    memcpy(item->uuid, c->uuid, sizeof(item->uuid));
+    memcpy(item->reasons, c->reason, sizeof(item->reasons));
+    item->mode = c->mode & 07777u;
+    item->modified = c->time;
+    item->attributes = c->attrs;
+    return 0;
+}
+
 static void explain(const struct candidate *c, bool tied)
 {
-    for (size_t i = 0; i < max_rules && c->reason[i]; i++) {
+    for (size_t i = 0; i < CC_ORIGIN_RULES && c->reason[i]; i++) {
         fprintf(cc_output(), "%s%s", i ? " / " : "", c->reason[i]);
     }
     fputs(tied ? " (tie)\n" : "\n", cc_output());
 }
 
-/* The worst retained candidate is the root of a max heap. */
+static int compare(const struct page *p, const struct candidate *a, const struct candidate *b)
+{
+    return p->reverse ? order(b, a) : order(a, b);
+}
+
+/* The least useful retained candidate is the root of a max heap. */
 static int retain(struct page *p, struct candidate c, struct cc_error *err)
 {
     p->count++;
     if (p->size == p->end) {
-        if (!p->size || order(&c, p->items) >= 0) {
+        if (!p->size || compare(p, &c, p->items) >= 0) {
             free(c.path);
             return 0;
         }
@@ -121,9 +171,9 @@ static int retain(struct page *p, struct candidate c, struct cc_error *err)
         size_t i = 0;
         while (2 * i + 1 < p->size) {
             size_t child = 2 * i + 1;
-            if (child + 1 < p->size && order(p->items + child, p->items + child + 1) < 0)
+            if (child + 1 < p->size && compare(p, p->items + child, p->items + child + 1) < 0)
                 child++;
-            if (order(p->items + child, &c) <= 0)
+            if (compare(p, p->items + child, &c) <= 0)
                 break;
             p->items[i] = p->items[child];
             i = child;
@@ -133,6 +183,8 @@ static int retain(struct page *p, struct candidate c, struct cc_error *err)
     }
     if (p->size == p->cap) {
         size_t cap = p->cap ? p->cap * 2 : 32;
+        if (cap > p->end)
+            cap = (size_t)p->end;
         struct candidate *next =
             cap > SIZE_MAX / sizeof(*next) ? NULL : realloc(p->items, cap * sizeof(*next));
         if (!next) {
@@ -143,7 +195,7 @@ static int retain(struct page *p, struct candidate c, struct cc_error *err)
         p->cap = cap;
     }
     size_t i = p->size++;
-    while (i && order(&c, p->items + (i - 1) / 2) > 0) {
+    while (i && compare(p, &c, p->items + (i - 1) / 2) > 0) {
         p->items[i] = p->items[(i - 1) / 2];
         i = (i - 1) / 2;
     }
@@ -156,6 +208,8 @@ static int collect(struct page *page, struct cc_project *p, const struct cc_sele
 {
     struct cc_source *s = p->sources + source;
     struct cc_group g;
+    if (cc_cancelled)
+        return cc_fail(err, "Origin ranking cancelled");
     int rc = cc_find(s->catalog, &a->key, &g, err);
     if (rc)
         return rc < 0 ? -1 : 0;
@@ -175,23 +229,52 @@ static int collect(struct page *page, struct cc_project *p, const struct cc_sele
                               .time = e.mtime_ns,
                               .attrs = e.metadata_size};
         if (cc_rejected(p, source, e.path)) {
-            c.state = "rejected";
+            c.state = CC_ORIGIN_REJECTED;
             c.reason[0] = "Rejected by project policy";
             c.blocked = true;
         } else if (e.meta_flags & CC_META_PARTIAL) {
-            c.state = "partial";
+            c.state = CC_ORIGIN_PARTIAL;
             c.reason[0] = "Incomplete metadata";
             c.blocked = true;
         } else {
             for (size_t i = 0; i < rules->count; i++) {
                 score(&c, a->dest, rules->rules[i], i, e.btime_ns);
             }
-            c.state = source == a->source && !strcmp(a->path, e.path) ? "selected" : "available";
+            c.state = source == a->source && !strcmp(a->path, e.path) ? CC_ORIGIN_SELECTED
+                                                                     : CC_ORIGIN_AVAILABLE;
         }
         e.path = NULL;
         cc_entry_clear(&e);
         if (retain(page, c, err))
             return -1;
+    }
+    return 0;
+}
+
+/* A scroll to the last few matches should not allocate every preceding
+ * alias. Group headers give exact counts without reading the path lists. */
+static int nearer_end(struct page *page, const struct cc_project *p, const struct cc_selection *a,
+                      uint64_t offset, struct cc_error *err)
+{
+    uint64_t total = 0;
+    for (size_t i = 0; i < p->count; ++i) {
+        if (cc_cancelled)
+            return cc_fail(err, "Origin ranking cancelled");
+        struct cc_group g;
+        int rc = cc_find(p->sources[i].catalog, &a->key, &g, err);
+        if (rc < 0)
+            return -1;
+        if (!rc) {
+            if (g.count > UINT64_MAX - total)
+                return cc_fail(err, "Too many original locations");
+            total += g.count;
+        }
+    }
+    if (offset >= total)
+        page->end = 0;
+    else if (total - offset < page->end - 1) {
+        page->reverse = true;
+        page->end = total - offset + 1;
     }
     return 0;
 }
@@ -208,26 +291,58 @@ int cc_originals(struct cc_project *p, char **args, struct cc_error *err)
     uint64_t offset, limit;
     if (cc_decimal(args[2], &offset) || cc_decimal(args[3], &limit) || limit >= UINT64_MAX - offset)
         return cc_fail(err, "Invalid origins page");
+    struct cc_origin_page *reply = cc_active_job ? cc_active_job->origins : NULL;
+    if (reply && limit > reply->capacity)
+        return cc_fail(err, "Originals exceed the supplied page");
     struct page page = {.end = limit ? offset + limit + 1 : 0};
+    if (offset && limit && nearer_end(&page, p, a, offset, err))
+        return -1;
     int rc = -1;
     for (size_t i = 0; i < p->count; i++)
         if (collect(&page, p, a, i, &rules, err))
             goto done;
     if (page.size > 1)
         qsort(page.items, page.size, sizeof(*page.items), order);
-    fprintf(cc_output(), "originals\t%" PRIu64 "\t%s\t", page.count, p->sources[a->source].uuid);
-    escaped(a->path);
-    fprintf(cc_output(), "\t%" PRIu64 "\n", a->key.size);
-    for (uint64_t i = offset; i < page.size && i < offset + limit; i++) {
+    if (reply) {
+        reply->offset = offset;
+        reply->total = page.count;
+        reply->bytes = a->key.size;
+        reply->frozen = p->archive[0] && a->n_facts;
+        memcpy(reply->snapshot, p->snapshot, sizeof(reply->snapshot));
+        memcpy(reply->selected_uuid, p->sources[a->source].uuid, sizeof(reply->selected_uuid));
+        reply->selected_path = strdup(a->path);
+        if (!reply->selected_path) {
+            cc_fail(err, "Cannot allocate selected path");
+            goto done;
+        }
+    } else {
+        fprintf(cc_output(), "originals\t%" PRIu64 "\t%s\t", page.count, p->sources[a->source].uuid);
+        escaped(a->path);
+        fprintf(cc_output(), "\t%" PRIu64 "\n", a->key.size);
+    }
+    /* A suffix includes the preceding record, used only to detect ties. */
+    uint64_t first = page.reverse ? 1 : offset;
+    for (uint64_t i = first; i < page.size && i - first < limit; i++) {
+        if (cc_cancelled) {
+            cc_fail(err, "Origin ranking cancelled");
+            goto done;
+        }
         struct candidate *c = page.items + i;
         bool tied = (i && tie(c, c - 1)) || (i + 1 < page.size && tie(c, c + 1));
+        if (reply) {
+            if (save_row(reply, p, a, c, c->state, tied, err))
+                goto done;
+            continue;
+        }
         fprintf(cc_output(), "origin\t%s\t", c->uuid);
         escaped(c->path);
-        fprintf(cc_output(), "\t%s\t%04o\t%" PRId64 "\t%zu\t", c->state, c->mode & 07777u, c->time,
-                c->attrs);
+        fprintf(cc_output(), "\t%s\t%04o\t%" PRId64 "\t%zu\t", cc_origin_name(c->state),
+                c->mode & 07777u, c->time, c->attrs);
         explain(c, tied);
     }
-    rc = 0;
+    rc = cc_cancelled ? cc_fail(err, "Origin ranking cancelled") : 0;
+    if (!rc && reply)
+        reply->ready = true;
 done:
     for (size_t i = 0; i < page.size; i++)
         free(page.items[i].path);
@@ -247,13 +362,25 @@ int cc_review_originals(struct cc_project *p, char **args, struct cc_error *err)
     if (p->missing || cc_decimal(args[1], &offset) || cc_decimal(args[2], &limit)) {
         return cc_fail(err, "Review requires the source catalogs and a valid page");
     }
-    fprintf(cc_output(), "review\t%zu\n", p->n);
+    struct cc_origin_page *reply = cc_active_job ? cc_active_job->origins : NULL;
+    if (reply) {
+        if (limit > reply->capacity)
+            return cc_fail(err, "Originals exceed the supplied page");
+        reply->batch = true;
+        reply->offset = offset;
+        reply->total = p->n;
+        memcpy(reply->snapshot, p->snapshot, sizeof(reply->snapshot));
+    } else
+        fprintf(cc_output(), "review\t%zu\n", p->n);
     for (uint64_t i = offset; i < p->n && limit; ++i, --limit) {
         const struct cc_selection *a = p->by_destination[i];
         if (cc_cancelled) {
             return cc_fail(err, "Ranking cancelled");
         }
         if (a->kind != CC_FILE || !a->key.size) {
+            enum cc_origin_state state = a->kind == CC_FILE ? CC_ORIGIN_EMPTY : CC_ORIGIN_FOLDER;
+            if (reply && save_row(reply, p, a, NULL, state, false, err))
+                return -1;
             continue;
         }
         struct page page = {.end = 2};
@@ -265,21 +392,26 @@ int cc_review_originals(struct cc_project *p, char **args, struct cc_error *err)
             qsort(page.items, page.size, sizeof(*page.items), order);
         }
         if (!rc && page.size) {
-            const struct candidate *c = page.items;
+            struct candidate *c = page.items;
             bool tied = page.size > 1 && tie(c, c + 1);
-            const char *state = p->archive[0] && a->n_facts     ? "frozen"
-                                : c->blocked                    ? "blocked"
-                                : tied                          ? "tie"
-                                : !strcmp(c->state, "selected") ? "keep"
-                                                                : "offer";
-            fputs("choice\t", cc_output());
-            escaped(a->dest);
-            fprintf(cc_output(), "\t%s\t%s\t", state, p->sources[a->source].uuid);
-            escaped(a->path);
-            fprintf(cc_output(), "\t%s\t", c->uuid);
-            escaped(c->path);
-            fprintf(cc_output(), "\t%04o\t%" PRId64 "\t%zu\t", c->mode & 07777u, c->time, c->attrs);
-            explain(c, tied);
+            enum cc_origin_state state = p->archive[0] && a->n_facts   ? CC_ORIGIN_FROZEN
+                                         : c->blocked                   ? CC_ORIGIN_BLOCKED
+                                         : tied                         ? CC_ORIGIN_TIE
+                                         : c->state == CC_ORIGIN_SELECTED ? CC_ORIGIN_KEEP
+                                                                          : CC_ORIGIN_OFFER;
+            if (reply)
+                rc = save_row(reply, p, a, c, state, tied, err);
+            else {
+                fputs("choice\t", cc_output());
+                escaped(a->dest);
+                fprintf(cc_output(), "\t%s\t%s\t", cc_origin_name(state), p->sources[a->source].uuid);
+                escaped(a->path);
+                fprintf(cc_output(), "\t%s\t", c->uuid);
+                escaped(c->path);
+                fprintf(cc_output(), "\t%04o\t%" PRId64 "\t%zu\t", c->mode & 07777u, c->time,
+                        c->attrs);
+                explain(c, tied);
+            }
         } else if (!rc) {
             rc = cc_fail(err, "Missing planned content. Validate the plan again");
         }
@@ -291,5 +423,9 @@ int cc_review_originals(struct cc_project *p, char **args, struct cc_error *err)
             return -1;
         }
     }
+    if (cc_cancelled)
+        return cc_fail(err, "Ranking cancelled");
+    if (reply)
+        reply->ready = true;
     return 0;
 }

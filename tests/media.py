@@ -12,13 +12,24 @@ import zlib
 from system import binary, run, scan
 
 
-def png(side):
-    def chunk(name, data):
-        return struct.pack('>I', len(data)) + name + data + struct.pack('>I', zlib.crc32(name + data))
+def chunk(name, data):
+    return struct.pack('>I', len(data)) + name + data + struct.pack('>I', zlib.crc32(name + data))
 
+
+def raster(width, height, depth, kind, pixels, extra=b'', adam7=False):
+    header = struct.pack('>IIBBBBB', width, height, depth, kind, 0, 0, int(adam7))
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header) + extra
+            + chunk(b'IDAT', zlib.compress(pixels)) + chunk(b'IEND', b''))
+
+
+def png(side):
     raw = b''.join(b'\0' + bytes([x * 255 // side for x in range(side)]) for _ in range(side))
-    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', side, side, 8, 0, 0, 0, 0))
-            + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))
+    return raster(side, side, 8, 0, raw)
+
+
+# Direct PNG, JPEG and PDF paths and all output encoding must work even
+# when the installed pixbuf module cache contains no compatible codecs.
+no_modules = dict(os.environ, GDK_PIXBUF_MODULE_FILE=os.devnull)
 
 
 with tempfile.TemporaryDirectory() as work:
@@ -31,7 +42,7 @@ with tempfile.TemporaryDirectory() as work:
         archive.writestr('folder/example', b'abc')
     for file in Path('A').iterdir():
         cp = subprocess.run([binary.with_name('ccurate-media'), 'preview', file],
-                            check=True, stdout=subprocess.PIPE, timeout=30)
+                            check=True, stdout=subprocess.PIPE, timeout=30, env=no_modules)
         assert cp.stdout.startswith(b'\x89PNG\r\n\x1a\n'), file
     run('init', 'session', 'Explicit analysis')
     a = scan('session', 'A')
@@ -69,7 +80,7 @@ def pdf():
 
 def inspect(path, index, expect=0):
     cp = subprocess.run([binary.with_name("ccurate-media"), "inspect", path, str(index)],
-                        capture_output=True, timeout=30)
+                        capture_output=True, timeout=30, env=no_modules)
     assert cp.returncode == expect, cp.stderr
     if not expect:
         header, data = cp.stdout.split(b"\n", 1)
@@ -101,7 +112,7 @@ adobe = base64.b64decode(
     b"KSwwMTQ0NB8nOT04MjwuMzQy/8AAFAgACAAQBEMRAE0RAFkRAEsRAP/EABYAAQEBAAAAAAAAAAAAAAAAAAAHCP/EABQQ"
     b"AQAAAAAAAAAAAAAAAAAAAAD/2gAOBEMATQBZAEsAAD8Av7P7P6/gD//Z")
 
-def first_rgb(data):
+def first_rgb(data, size_bytes=3):
     # The first PNG pixel has no filter neighbors.
     idat = bytearray()
     at = 8
@@ -110,7 +121,81 @@ def first_rgb(data):
         if data[at + 4:at + 8] == b"IDAT":
             idat.extend(data[at + 8:at + 8 + size])
         at += size + 12
-    return zlib.decompress(idat)[1:4]
+    return zlib.decompress(idat)[1:1 + size_bytes]
+
+
+def rgb_passes(width, height, interlaced):
+    passes = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4),
+              (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)] if interlaced else [(0, 0, 1, 1)]
+    data = bytearray()
+    for x0, y0, dx, dy in passes:
+        if x0 < width:
+            for y in range(y0, height, dy):
+                data.append(0)
+                for x in range(x0, width, dx):
+                    data.extend((x % 256, y % 256, (x + y) % 256))
+    return raster(width, height, 8, 2, data, adam7=interlaced)
+
+
+with tempfile.TemporaryDirectory() as work:
+    os.chdir(work)
+    path = Path("sample.png")
+    for w, h in [(1, 3), (53, 17), (1537, 19)]:
+        outputs = []
+        for passes in (False, True):
+            image = rgb_passes(w, h, passes)
+            path.write_bytes(image)
+            fields, data = inspect(path, 0)
+            facts = base64.b64decode(fields[4])
+            assert fields[1] == b"image" and b"libpng" in facts
+            assert f"{w} × {h} px".encode() in facts and b"MIME by name" in facts
+            assert max(struct.unpack_from(">II", data, 16)) == 1024
+            assert path.read_bytes() == image
+            outputs.append(data)
+        assert outputs[0] == outputs[1], (w, h)
+
+    palette = chunk(b"PLTE", b"\xff\0\0\0\xff\0") + chunk(b"tRNS", b"\x7f\xff")
+    path.write_bytes(raster(1024, 1, 1, 3, b"\0" + b"\x55" * 128, palette))
+    assert first_rgb(inspect(path, 0)[1], 4) == bytes([255, 0, 0, 127])
+    path.write_bytes(raster(1, 1, 16, 0, b"\0\x80\x80"))
+    assert first_rgb(inspect(path, 0)[1]) == bytes([128] * 3)
+    pair = bytes([255, 0, 0, 255, 0, 0, 255, 0])
+    path.write_bytes(raster(2048, 1, 8, 6, b"\0" + pair * 1024))
+    assert first_rgb(inspect(path, 0)[1], 4) == bytes([255, 0, 0, 128])
+    tiff = b"II*\0" + struct.pack("<IHHHII", 8, 1, 0x0112, 3, 1, 6) + bytes(4)
+    path.write_bytes(raster(2, 1, 8, 0, b"\0\xff\0", chunk(b"eXIf", tiff)))
+    assert struct.unpack_from(">II", inspect(path, 0)[1], 16) == (512, 1024)
+    assert b"index 0" in inspect(path, 1, 1)
+    path.write_bytes(raster(20000, 10000, 8, 0, b""))
+    assert b"200000000" in inspect(path, 0, 1)
+    path.write_bytes(png(16)[:-18])
+    assert b"PNG / libpng" in inspect(path, 0, 1)
+    print("Direct PNG, Adam7, alpha, palette, 16-bit, EXIF and decoder limits passed")
+
+    if sys.platform.startswith("linux"):
+        import random
+        import signal
+
+        # A non-compressible frame fills the unread pipe. Signal only after
+        # the helper reaches the write, without spending the actual budgets.
+        source = random.Random(37)
+        rows = b"".join(b"\0" + source.randbytes(3072) for _ in range(1024))
+        path.write_bytes(raster(1024, 1024, 8, 2, rows))
+        for sig in (signal.SIGXCPU, signal.SIGALRM):
+            with subprocess.Popen([binary.with_name("ccurate-media"), "inspect", path, "0"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  env=no_modules) as child:
+                try:
+                    assert child.stdout.read(1) == b"C"
+                    child.send_signal(sig)
+                    assert child.wait(timeout=10) == 128 + sig
+                    diagnostic = child.stderr.read()
+                    assert sig.name.encode() in diagnostic, diagnostic
+                    assert b"Preview response write" in diagnostic, diagnostic
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+        print("SIGXCPU and SIGALRM reported the active preview stage")
 
 
 with tempfile.TemporaryDirectory() as work:

@@ -1319,6 +1319,7 @@ static void heading(struct page *p, int i, const char *title, int width)
     gtk_widget_set_hexpand(cell, i == 0);
     gtk_widget_set_hexpand_set(cell, TRUE);
     GtkWidget *btn = stretch(action(cell, title, "small", G_CALLBACK(reordered), p));
+    gtk_label_set_max_width_chars(button_text(btn), 1);
     if (ABS(p->sort_key) == i + 1) {
         gboolean ascending = p->sort_key > 0;
         cc_button_icon(btn, ascending ? "go-up-symbolic" : "go-down-symbolic");
@@ -1344,6 +1345,10 @@ static void heading(struct page *p, int i, const char *title, int width)
     g_object_set_data(G_OBJECT(cell), "header", btn);
     g_object_set_data(G_OBJECT(btn), "column", GINT_TO_POINTER(i + 1));
     gtk_widget_set_size_request(cell, column_pixels(p, i), -1);
+    GtkSizeGroup **widths = g_object_get_data(G_OBJECT(p->headings), "file-columns");
+    g_autoptr(GtkSizeGroup) group = gtk_size_group_new(GTK_SIZE_GROUP_HORIZONTAL);
+    gtk_size_group_add_widget(group, cell);
+    widths[i] = group;
     GtkWidget *handle = put(cell, gtk_separator_new(GTK_ORIENTATION_VERTICAL), NULL);
     gtk_widget_add_css_class(handle, "column-grip");
     gtk_widget_set_size_request(handle, 9, 16);
@@ -1701,6 +1706,18 @@ static gboolean focused_files(struct page *p)
 {
     GtkNotebook *book = GTK_NOTEBOOK(p->desk->books[p->desk->active]);
     return gtk_notebook_get_nth_page(book, gtk_notebook_get_current_page(book)) == p->box;
+}
+
+/* A result can arrive after the user switched tabs or started typing.
+ * Picking the requested row would also redirect all following inspectors. */
+static gboolean can_focus_result(struct page *p)
+{
+    GtkRoot *window = gtk_widget_get_root(p->box);
+    if (!window || !focused_files(p)) {
+        return FALSE;
+    }
+    GtkWidget *focus = gtk_root_get_focus(window);
+    return !GTK_IS_EDITABLE(focus) && !GTK_IS_TEXT_VIEW(focus);
 }
 
 void cc_review_edit(struct desk *d, struct page *p, char **args, double scroll_y)
@@ -2115,6 +2132,7 @@ gboolean browser_key(struct page *p, guint key, GdkModifierType state)
     }
     if ((key == GDK_KEY_Left || key == GDK_KEY_Right) && focus &&
         (gtk_widget_is_ancestor(focus, p->header) || gtk_widget_is_ancestor(focus, p->actions) ||
+         (p->headings && gtk_widget_is_ancestor(focus, p->headings)) ||
          gtk_widget_is_ancestor(focus, p->review))) {
         return FALSE;
     }
@@ -2216,8 +2234,12 @@ gboolean browser_key(struct page *p, guint key, GdkModifierType state)
         g_object_set_data(G_OBJECT(p->header), "keyboard-scroll", GINT_TO_POINTER(1));
         render(p);
         g_object_set_data(G_OBJECT(p->header), "keyboard-scroll", NULL);
-        g_object_set_data(G_OBJECT(p->header), "keyboard-target",
-                          GUINT_TO_POINTER((guint)(target - p->offset) + 1));
+        /* The header outlives each request. Keep the target with the
+         * current listing so a new filter cannot inherit its row number. */
+        if (p->entry) {
+            g_object_set_data(G_OBJECT(p->entry), "keyboard-target",
+                              GUINT_TO_POINTER((guint)(target - p->offset) + 1));
+        }
     }
     return TRUE;
 }
@@ -2347,6 +2369,7 @@ static GtkWidget *file_lines(struct desk *d, struct page *p, const struct cc_lis
 {
     guint n = 0;
     GtkWidget *selected_button = NULL;
+    GtkSizeGroup **widths = g_object_get_data(G_OBJECT(p->headings), "file-columns");
     for (size_t i = 0; i < page->length; ++i) {
         const struct cc_listing_item *entry = &page->items[i];
         gboolean is_find = p->type == search;
@@ -2456,6 +2479,7 @@ static GtkWidget *file_lines(struct desk *d, struct page *p, const struct cc_lis
                 gtk_widget_set_size_request(item->cells[j], column_pixels(p, j), -1);
                 if (j)
                     gtk_label_set_max_width_chars(GTK_LABEL(item->cells[j]), 1);
+                gtk_size_group_add_widget(widths[j], item->cells[j]);
             }
         }
         if (!is_find) {
@@ -2534,7 +2558,7 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
     guint64 total = page->total;
     p->offset = page->offset;
     guint target_index =
-        GPOINTER_TO_UINT(g_object_steal_data(G_OBJECT(p->header), "keyboard-target"));
+        GPOINTER_TO_UINT(g_object_steal_data(G_OBJECT(p->entry), "keyboard-target"));
     guint64 *result_count = g_new(guint64, 1);
     *result_count = matches;
     g_object_set_data_full(G_OBJECT(p->box), "result-count", result_count, g_free);
@@ -2550,6 +2574,10 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
     result_scope(p, matches == 0);
     p->headings = row(NULL, 8);
     gtk_widget_add_css_class(p->headings, "column-head");
+    /* A request alone cannot make a cell narrower than its icons or grip.
+     * Each heading keeps its size group alive for the mounted rows. */
+    g_object_set_data_full(G_OBJECT(p->headings), "file-columns",
+                           g_new0(GtkSizeGroup *, file_column_count), g_free);
     heading(p, 0, "NAME", 160);
     if (p->type == search)
         heading(p, 1, "SOURCE", 120);
@@ -2583,12 +2611,13 @@ static void listing(struct desk *d, struct page *p, char **lines, const char *er
     }
     cc_rows_start(p, list, matches, n, more_files);
     if (g_object_steal_data(G_OBJECT(p->entry), "focus-after-sort") && selected_button &&
-        focused_files(p))
+        can_focus_result(p)) {
         gtk_widget_grab_focus(selected_button);
+    }
     guint advance = GPOINTER_TO_UINT(g_object_steal_data(G_OBJECT(p->entry), "advance-target"));
-    if (target_index) {
+    if (target_index && can_focus_result(p)) {
         focus_result(p, target_index - 1);
-    } else if (advance && p->advance && focused_files(p)) {
+    } else if (advance && p->advance && can_focus_result(p)) {
         focus_result(p, advance - 1);
     }
     if (p->type == files) {
@@ -2646,7 +2675,7 @@ static void hex_jump(GtkEditable *entry, gpointer data)
     render(p);
 }
 
-static void read_hex(struct page *p, GtkWidget *list, guint64 block);
+static void read_hex(struct page *query, GtkWidget *list, guint64 block);
 
 static void hex_ready(struct desk *d, struct page *p, char **lines, const char *error)
 {
@@ -2739,15 +2768,36 @@ static void hex_ready(struct desk *d, struct page *p, char **lines, const char *
         cc_rows_update(list, batch, start / CC_HEX_BYTES, 1);
     } else {
         g_object_set_data(G_OBJECT(panel), "hex-list", batch);
-        cc_rows_hex(p, body, batch, size, read_hex);
+        struct page *query = g_object_get_data(G_OBJECT(panel), "preview-query");
+        cc_rows_hex(query, body, batch, size, read_hex);
     }
 }
 
-static void read_hex(struct page *p, GtkWidget *list, guint64 block)
+/* Archive checks, known locations and the viewer can all read concurrently.
+ * The worker tracks the panel separately. A replacement or closed panel
+ * must never deliver its bytes to the new selection. */
+static void live_ready(struct desk *d, struct page *query, char **lines, const char *error)
+{
+    if (!gtk_widget_get_root(query->box)) {
+        return;
+    }
+    struct page *p = g_object_get_data(G_OBJECT(query->box), "owner");
+    if (!p || g_object_get_data(G_OBJECT(p->box), "preview-panel") != query->box) {
+        return;
+    }
+    if (p->hex_view) {
+        hex_ready(d, p, lines, error);
+    } else {
+        cc_load_preview(d, p, lines, error);
+    }
+}
+
+static void read_hex(struct page *query, GtkWidget *list, guint64 block)
 {
     (void)list;
+    struct page *p = g_object_get_data(G_OBJECT(query->box), "owner");
     g_autofree char *start = g_strdup_printf("%" G_GUINT64_FORMAT, block * CC_HEX_BYTES);
-    request(p->desk, p, hex_ready, "hex", p->desk->project, p->path, p->selection, start, NULL);
+    request(p->desk, query, live_ready, "hex", p->desk->project, p->path, p->selection, start, NULL);
 }
 
 static void inspect_original(GtkWidget *button, gpointer data)
@@ -2797,13 +2847,14 @@ static void catalog_details(struct page *p, GtkWidget *paths, const struct cc_in
     const gint64 times[] = {file->mtime_ns, file->btime_ns, file->atime_ns, file->ctime_ns};
     for (guint i = 0; i < G_N_ELEMENTS(times); ++i) {
         g_autofree char *value = date_text(times[i], i == 1, TRUE);
-        GtkWidget *line = caption(fields, "mono", "%s    %s", names[i], value);
-        gtk_label_set_selectable(GTK_LABEL(line), TRUE);
+        cc_evidence_text(caption(fields, "mono", "%s    %s", names[i], value));
     }
-    caption(fields, "mono", "Mode %04o    UID %u    GID %u    ·    %s owner", file->mode & 07777,
-            file->uid, file->gid, file->meta_flags & CC_META_LOCAL_OWNER ? "local" : "numeric");
-    caption(fields, "sub", "%" G_GUINT64_FORMAT " bytes    ·    Extended metadata    %zu bytes",
-            (guint64)file->key.size, info->attribute_bytes);
+    cc_evidence_text(caption(fields, "mono", "Mode %04o    UID %u    GID %u    ·    %s owner",
+                             file->mode & 07777, file->uid, file->gid,
+                             file->meta_flags & CC_META_LOCAL_OWNER ? "local" : "numeric"));
+    cc_evidence_text(caption(fields, "sub",
+                             "%" G_GUINT64_FORMAT " bytes    ·    Extended metadata    %zu bytes",
+                             (guint64)file->key.size, info->attribute_bytes));
     if (file->verified && !info->planned && !info->partial) {
         g_autofree char *dest = project_path(p->desk->dest, p->selection);
         p->entry =
@@ -2834,12 +2885,7 @@ static char *display_field(const uint8_t *bytes, size_t count)
 
 static void observation_row(GtkWidget *list, const char *name, const char *value, gboolean warning)
 {
-    GtkWidget *text = caption(list, warning ? "gold" : "mono", "%s    %s", name, value);
-    gtk_label_set_selectable(GTK_LABEL(text), TRUE);
-    gtk_label_set_ellipsize(GTK_LABEL(text), PANGO_ELLIPSIZE_NONE);
-    gtk_label_set_max_width_chars(GTK_LABEL(text), 76);
-    gtk_label_set_wrap_mode(GTK_LABEL(text), PANGO_WRAP_WORD_CHAR);
-    gtk_label_set_wrap(GTK_LABEL(text), TRUE);
+    cc_evidence_text(caption(list, warning ? "gold" : "mono", "%s    %s", name, value));
 }
 
 static void observation_details(GtkWidget *paths, const struct cc_inspection *info,
@@ -3015,12 +3061,20 @@ static void locations(struct desk *d, struct page *p, char **lines, const char *
                             "border", G_CALLBACK(switch_preview), p);
             gtk_widget_set_halign(switcher, GTK_ALIGN_START);
             GtkWidget *panel = column(preview_box, 4);
+            struct page *query = g_new0(struct page, 1);
+            query->desk = d;
+            query->type = preview;
+            query->box = query->header = panel;
+            query->byte_offset = p->byte_offset;
+            g_object_set_data_full(G_OBJECT(panel), "preview-query", query, g_free);
+            g_object_set_data(G_OBJECT(panel), "owner", p);
             g_object_set_data(G_OBJECT(p->box), "preview-panel", panel);
             caption(panel, "sub", "Checking the live file…");
             if (p->hex_view) {
-                read_hex(p, NULL, p->byte_offset / CC_HEX_BYTES);
-            } else
-                request(d, p, cc_load_preview, "live-path", d->project, p->path, p->selection, NULL);
+                read_hex(query, NULL, p->byte_offset / CC_HEX_BYTES);
+            } else {
+                request(d, query, live_ready, "live-path", d->project, p->path, p->selection, NULL);
+            }
         }
     }
     GtkWidget *paths = stretch(column(line, 6));
@@ -3316,7 +3370,10 @@ void browse(struct page *p)
         g_signal_connect(query, "activate", G_CALLBACK(find), p);
         saved_searches(p, bar, query);
         cc_usage_button(bar, p);
-        gtk_widget_grab_focus(query);
+        if (focused_files(p) && !p->reordering &&
+            !g_object_get_data(G_OBJECT(p->header), "keyboard-scroll")) {
+            gtk_widget_grab_focus(query);
+        }
         report_menu(p, bar);
         if (*p->path) {
             g_autoptr(GString) expression = search_expression(p->path);

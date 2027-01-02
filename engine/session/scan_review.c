@@ -157,21 +157,72 @@ int cc_link_effect(const char *project, const char *uuid, const char *catalog, c
         else if (!(effect->project = strdup(p.name)))
             rc = cc_fail(err, "Cannot load linked project name");
         else
-            for (size_t i = 0; i < p.n; ++i)
+            for (size_t i = 0; i < p.n; ++i) {
+                if (cc_cancelled) {
+                    free(effect->project);
+                    *effect = (struct cc_link_effect){0};
+                    rc = cc_fail(err, "Linked project review cancelled");
+                    break;
+                }
                 effect->placements += affected(&p, p.items + i, (size_t)id, scope);
+            }
     }
     cc_project_close(&p);
     return rc;
 }
 
-/* Count affected groups once per local content key. */
+void cc_exclusion_clear(struct cc_exclusion_review *reply)
+{
+    if (!reply)
+        return;
+    for (size_t i = 0; i < reply->count; ++i)
+        free(reply->rules[i]);
+    for (size_t i = 0; i < reply->n_projects; ++i) {
+        free(reply->projects[i].file);
+        free(reply->projects[i].effect.project);
+    }
+    free(reply->projects);
+    free(reply->rules);
+    free(reply->path);
+    *reply = (struct cc_exclusion_review){0};
+}
+
+/* A NULL scope requests the saved rules only. Count affected groups once
+ * per local content key for a proposed exclusion, including offline. */
 int cc_exclusion_impact(const struct cc_project *p, size_t id, const char *path,
                         struct cc_error *err)
 {
+    const struct cc_source *s = p->sources + id;
+    struct cc_exclusion_review *reply = cc_active_job ? cc_active_job->exclusion : NULL;
+    if (cc_cancelled)
+        return cc_fail(err, "Exclusion review cancelled");
+    if (reply) {
+        memcpy(reply->uuid, s->info->uuid, sizeof(reply->uuid));
+        memcpy(reply->token, s->info->token, sizeof(reply->token));
+        memcpy(reply->snapshot, p->snapshot, sizeof(reply->snapshot));
+    }
+    if (!path) {
+        size_t count = s->info->n_exclude;
+        if (reply && count && !(reply->rules = calloc(count, sizeof(*reply->rules))))
+            return cc_fail(err, "Cannot reserve saved exclusion rules");
+        for (size_t i = 0; i < count; ++i) {
+            if (cc_cancelled)
+                return cc_fail(err, "Saved exclusions lookup cancelled");
+            if (reply) {
+                if (!(reply->rules[i] = strdup(s->info->exclude[i])))
+                    return cc_fail(err, "Cannot save exclusion path");
+                ++reply->count;
+            } else {
+                fprintf(cc_output(), "exclude\t");
+                escaped(s->info->exclude[i]);
+                fputc('\n', cc_output());
+            }
+        }
+        return 0;
+    }
     if (!cc_valid_path(path)) {
         return cc_fail(err, "Choose a source-relative path or folder");
     }
-    const struct cc_source *s = p->sources + id;
     uint8_t *seen = calloc(1 + s->info->groups / 8, 1);
     if (!seen) {
         return cc_fail(err, "Cannot allocate exclusion group counters");
@@ -214,6 +265,16 @@ int cc_exclusion_impact(const struct cc_project *p, size_t id, const char *path,
             return cc_fail(err, "Plan dependency check cancelled");
         }
         placements += affected(p, p->items + i, id, path);
+    }
+    if (reply) {
+        if (!(reply->path = strdup(path)))
+            return cc_fail(err, "Cannot save exclusion scope");
+        reply->paths = paths;
+        reply->files = files;
+        reply->bytes = bytes;
+        reply->groups = groups;
+        reply->placements = placements;
+        return 0;
     }
     fprintf(cc_output(),
             "impact\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t", paths,

@@ -17,6 +17,44 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+/* Report the last operation even when a library never returns an error.
+ * The signal path uses literals, one atomic stage, write() and _exit(). */
+enum preview_step {
+    step_start, step_sandbox, step_source, step_jpeg, step_png, step_pdf,
+    step_archive, step_video, step_pixbuf, step_raster, step_text, step_encode, step_mime, step_send
+};
+static volatile sig_atomic_t preview_stage;
+
+#define NOTICE(text) do {                                                                          \
+    ssize_t written = write(STDERR_FILENO, text, sizeof(text) - 1);                                 \
+    (void)written;                                                                                 \
+} while (0)
+static void preview_expired(int sig)
+{
+    if (sig == SIGXCPU)
+        NOTICE("SIGXCPU    CPU budget reached (10 s)\n");
+    else
+        NOTICE("SIGALRM    Preview deadline reached (18 s)\n");
+    switch (preview_stage) {
+    case step_sandbox: NOTICE("Stage    Linux media sandbox\n"); break;
+    case step_source: NOTICE("Stage    Source open and header read\n"); break;
+    case step_jpeg: NOTICE("Stage    JPEG / libjpeg\n"); break;
+    case step_png: NOTICE("Stage    PNG / libpng\n"); break;
+    case step_pdf: NOTICE("Stage    PDF / Poppler and Cairo\n"); break;
+    case step_archive: NOTICE("Stage    Archive / libarchive and Cairo\n"); break;
+    case step_video: NOTICE("Stage    Audio or video / FFmpeg\n"); break;
+    case step_pixbuf: NOTICE("Stage    GdkPixbuf image loader\n"); break;
+    case step_raster: NOTICE("Stage    Still image / FFmpeg\n"); break;
+    case step_text: NOTICE("Stage    Text / Cairo\n"); break;
+    case step_encode: NOTICE("Stage    PNG output / libpng\n"); break;
+    case step_mime: NOTICE("Stage    MIME lookup / GIO\n"); break;
+    case step_send: NOTICE("Stage    Preview response write\n"); break;
+    default: NOTICE("Stage    Preview initialization\n"); break;
+    }
+    _exit(128 + sig);
+}
+#undef NOTICE
+
 static GdkPixbuf *raster(cairo_surface_t *surface)
 {
     cairo_surface_flush(surface);
@@ -362,6 +400,7 @@ done:
 
 static GdkPixbuf *sample(const char *file, int size, bool preview, struct media_info *info)
 {
+    preview_stage = step_source;
     uint8_t header[16] = {0};
     struct stat st;
     int fd = open(file, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
@@ -386,32 +425,42 @@ static GdkPixbuf *sample(const char *file, int size, bool preview, struct media_
     int w = 0, h = 0;
     /* A JPEG comment or profile can contain an apparent video signature.
      * Recognize the start marker first and reuse the probed descriptor. */
-    if (!memcmp(header, "\xff\xd8\xff", 3)) {
+    bool png = !memcmp(header, "\211PNG\r\n\032\n", 8);
+    if (png || !memcmp(header, "\xff\xd8\xff", 3)) {
+        preview_stage = png ? step_png : step_jpeg;
+        const char *format = png ? "PNG" : "JPEG";
         FILE *input = fdopen(fd, "rb");
         if (!input) {
             int saved = errno;
             close(fd);
-            return failed(info, "JPEG / fdopen (%d)    %s", saved, g_strerror(saved));
+            return failed(info, "%s / fdopen (%d)    %s", format, saved, g_strerror(saved));
         }
         info->kind = "image";
-        g_autoptr(GdkPixbuf) pix = info->position
-            ? failed(info, "JPEG    Only index 0 is available")
-            : cc_jpeg_image(input, size, &w, &h, &info->problem);
+        g_autoptr(GdkPixbuf) pix = NULL;
+        if (info->position)
+            failed(info, "%s    Only index 0 is available", format);
+        else if (png)
+            pix = cc_png_image(input, size, &w, &h, &info->problem);
+        else
+            pix = cc_jpeg_image(input, size, &w, &h, &info->problem);
         struct stat after;
         bool stable = !fstat(fd, &after) && cc_stat_unchanged(&st, &after) &&
                       !lstat(file, &after) && cc_stat_unchanged(&st, &after);
         fclose(input);
         if (!stable)
-            return failed(info, "JPEG    Source changed during decoding. Refresh and retry.");
-        snprintf(info->facts, sizeof(info->facts), "Original    %d × %d px\nDecoder    libjpeg\n",
-                 w, h);
+            return failed(info, "%s    Source changed during decoding. Refresh and retry.", format);
+        snprintf(info->facts, sizeof(info->facts), "Original    %d × %d px\nDecoder    %s\n",
+                 w, h, png ? "libpng" : "libjpeg");
         return g_steal_pointer(&pix);
     }
     close(fd);
-    if (!memcmp(header, "%PDF-", 5))
+    if (!memcmp(header, "%PDF-", 5)) {
+        preview_stage = step_pdf;
         return document(file, size, info);
+    }
     if (!memcmp(header, "PK\003\004", 4) || !memcmp(header, "7z\xbc\xaf\x27\x1c", 6) ||
         !memcmp(header, "Rar!", 4)) {
+        preview_stage = step_archive;
         info->kind = "archive";
         return preview && !info->position ? text_card(file, true, NULL, info)
                                          : failed(info, "Archive    Only index 0 is available");
@@ -421,27 +470,51 @@ static GdkPixbuf *sample(const char *file, int size, bool preview, struct media_
         !memcmp(header, "fLaC", 4) || !memcmp(header, "OggS", 4) ||
         !memcmp(header, "ID3", 3) || !memcmp(header, "FORM", 4) ||
         (header[0] == 0xff && (header[1] & 0xe0) == 0xe0)) {
+        preview_stage = step_video;
         return video(file, size, info, preview);
     }
     if (info->position) {
         return failed(info, "Still image or text    Only index 0 is available");
     }
+    preview_stage = step_pixbuf;
+    g_autoptr(GError) load_error = NULL;
+    const char *why = NULL;
     if (gdk_pixbuf_get_file_info(file, &w, &h)) {
         if (w <= 0 || h <= 0 || (int64_t)w * h >= CC_IMAGE_PIXELS)
             return failed(info, "GdkPixbuf    Invalid dimensions %d × %d px (limit < %d pixels)",
                           w, h, CC_IMAGE_PIXELS);
-        g_autoptr(GError) error = NULL;
-        g_autoptr(GdkPixbuf) raw = gdk_pixbuf_new_from_file_at_scale(file, size, size, TRUE, &error);
-        if (!raw)
-            return failed(info, "GdkPixbuf    %s", error ? error->message : "Image load failed");
-        info->kind = "image";
-        snprintf(info->facts, sizeof(info->facts), "Original    %d × %d px\n", w, h);
-        return gdk_pixbuf_apply_embedded_orientation(raw);
+        g_autoptr(GdkPixbuf) raw =
+            gdk_pixbuf_new_from_file_at_scale(file, size, size, TRUE, &load_error);
+        if (raw) {
+            info->kind = "image";
+            snprintf(info->facts, sizeof(info->facts), "Original    %d × %d px\n", w, h);
+            return gdk_pixbuf_apply_embedded_orientation(raw);
+        }
+        /* A reader can recognize a header but fail to start its decoder. */
+        why = load_error ? load_error->message : "Image load failed";
     }
     const char *hint = cc_format_name(cc_format_hint(header, length));
+    if (!strcmp(hint, "gif") || !strcmp(hint, "webp") || !strcmp(hint, "tiff") ||
+        !strcmp(hint, "bmp")) {
+        preview_stage = step_raster;
+        struct cc_error fallback = {0};
+        GdkPixbuf *pix = cc_raster_fallback(file, hint, size, &w, &h, &fallback);
+        if (!pix) {
+            if (why)
+                return failed(info, "GdkPixbuf    %.384s\n%s", why, fallback.message);
+            return failed(info, "%s", fallback.message);
+        }
+        info->kind = "image";
+        snprintf(info->facts, sizeof(info->facts),
+                 "Original    %d × %d px\nDecoder    FFmpeg / %s\n", w, h, hint);
+        return pix;
+    }
+    if (why)
+        return failed(info, "GdkPixbuf    %s", why);
     if (strcmp(hint, "unknown"))
         return failed(info, "Header    %s\nGdkPixbuf    No loader recognized a readable image "
                             "(%jd bytes)", hint, (intmax_t)st.st_size);
+    preview_stage = step_text;
     info->kind = "text";
     return preview ? text_card(file, false, NULL, info) : NULL;
 }
@@ -483,6 +556,12 @@ int main(int argc, char **argv)
     av_log_set_level(AV_LOG_ERROR);
     bool inspect = argc == 4 && !strcmp(argv[1], "inspect");
     if (inspect || (argc == 3 && !strcmp(argv[1], "preview"))) {
+        struct sigaction expired = {.sa_handler = preview_expired};
+        sigemptyset(&expired.sa_mask);
+        if (sigaction(SIGXCPU, &expired, NULL) || sigaction(SIGALRM, &expired, NULL)) {
+            fprintf(stderr, "Cannot install preview timeout diagnostics    %s\n", g_strerror(errno));
+            return 1;
+        }
         struct rlimit cpu = {10, 12};
         setrlimit(RLIMIT_CPU, &cpu);
         alarm(18);
@@ -493,6 +572,7 @@ int main(int argc, char **argv)
             return 1;
         }
 #ifdef __linux__
+        preview_stage = step_sandbox;
         struct cc_error err = {0};
         if (cc_media_sandbox(path, NULL, &err) < 0) {
             fprintf(stderr, "%s\n", err.message);
@@ -506,25 +586,27 @@ int main(int argc, char **argv)
                                                            : "Cannot allocate the preview image");
             return 1;
         }
-        g_autofree char *data = NULL;
+        preview_stage = step_encode;
+        g_autofree guchar *data = NULL;
         gsize n = 0;
-        g_autoptr(GError) error = NULL;
-        if (!gdk_pixbuf_save_to_buffer(pix, &data, &n, "png", &error, NULL)) {
-            fprintf(stderr, "GdkPixbuf / PNG output    %s\n",
-                    error ? error->message : "Encoding failed");
+        if (cc_png_output(pix, &data, &n, &info.problem)) {
+            fprintf(stderr, "%s\n", info.problem.message);
             return 1;
         }
         if (inspect) {
+            preview_stage = step_mime;
             gboolean uncertain = FALSE;
             g_autofree char *type = g_content_type_guess(path, NULL, 0, &uncertain);
             g_autofree char *mime = type ? g_content_type_get_mime_type(type) : NULL;
             fact(&info, "MIME by name", mime);
+            preview_stage = step_send;
             g_autofree char *encoded =
                 g_base64_encode((const guchar *)info.facts, strlen(info.facts));
             if (printf("CCPV1\t%s\t%d\t%d\t%s\n", info.kind, info.position, info.count, encoded) < 0) {
                 return 1;
             }
         }
+        preview_stage = step_send;
         if (fwrite(data, 1, n, stdout) != n || fflush(stdout)) {
             fprintf(stderr, "Preview output    %s\n", g_strerror(errno));
             return 1;

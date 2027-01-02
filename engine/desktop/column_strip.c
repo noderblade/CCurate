@@ -43,12 +43,19 @@ void cc_column_strip(GtkWidget *frame, GtkWidget *heading, int inset)
     gtk_scrolled_window_set_policy(window, GTK_POLICY_EXTERNAL, GTK_POLICY_NEVER);
     gtk_scrolled_window_set_propagate_natural_height(window, TRUE);
     GtkWidget *holder = column(NULL, 0);
-    gtk_widget_set_margin_start(heading, inset);
-    gtk_widget_set_margin_end(heading, inset);
+    GtkWidget *viewport = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(frame));
+    /* The body padding can change after creation, e.g. in Compact mode
+     * or at high zoom. Use the same horizontal CSS on its header. */
+    if (inset && GTK_IS_VIEWPORT(viewport) &&
+        gtk_widget_has_css_class(gtk_viewport_get_child(GTK_VIEWPORT(viewport)), "pad")) {
+        gtk_widget_add_css_class(holder, "pad");
+    } else {
+        gtk_widget_set_margin_start(heading, inset);
+        gtk_widget_set_margin_end(heading, inset);
+    }
     gtk_box_append(GTK_BOX(holder), heading);
     gtk_widget_add_css_class(strip, "column-strip");
     gtk_scrolled_window_set_child(window, holder);
-    GtkWidget *viewport = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(frame));
     if (GTK_IS_VIEWPORT(viewport)) {
         g_autoptr(GtkSizeGroup) widths = gtk_size_group_new(GTK_SIZE_GROUP_HORIZONTAL);
         gtk_size_group_add_widget(widths, holder);

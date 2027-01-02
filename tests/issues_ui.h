@@ -39,6 +39,8 @@ static void check_issue_pages(struct page *queue, const char *target)
     settle();
     GtkWidget *panel = gtk_widget_get_parent(await_widget(queue, "Issues from this check", FALSE));
     await_widget(queue, "103 issues loaded", FALSE);
+    g_assert_nonnull(find_widget(queue->content, "103 items    /", FALSE));
+    g_assert_null(find_widget(queue->content, "All approved placements verified", FALSE));
     g_assert_null(find_widget(panel, "Next", TRUE));
     /* Enumeration order depends on the filesystem. Walk through each
      * boundary instead of jumping to the bottom and assuming that the
@@ -129,6 +131,10 @@ static void check_plan_issues(struct desk *d)
     click(p, validation ? "Validate plan" : "Check target");
     GtkWidget *panel = gtk_widget_get_parent(await_widget(p, "Issues from this check", FALSE));
     await_widget(p, "130 issues loaded", FALSE);
+    if (validation) {
+        g_assert_nonnull(find_widget(p->content, "0 valid    /    130 issues", FALSE));
+        g_assert_null(find_widget(p->content, "Approve this plan", TRUE));
+    }
     GtkWidget *filter = issue_entry(panel, "Filter paths or reasons");
     gtk_editable_set_text(GTK_EDITABLE(filter), display);
     g_signal_emit_by_name(filter, "activate");
