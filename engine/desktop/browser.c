@@ -788,6 +788,8 @@ static void focus_preview(struct page *p, gboolean hex)
         replace(&d->selected_id, p->type == file_details ? p->path : p->selection_id);
     }
     struct page *view = p->type == preview ? p : show_preview(d, TRUE);
+    if (!view || (p == view && !cc_activate_tab(view)))
+        return;
     /* From a list, request hex even if the following viewer already shows
      * it. Only a command in Preview itself switches back to formatted data. */
     if (hex && (p == view || !view->hex_view)) {

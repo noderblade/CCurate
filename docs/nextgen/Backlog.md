@@ -445,3 +445,66 @@ after a tab closes or its subject changes.
 **Checks** · `tests/decision_pages.py` exercises 311 labels, 322 offline
 members and two similar names. `tests/origins.py` covers skipped entries,
 aliases, checked choices, stale actions and undo.
+
+## GUI-26 · Visible selection and command context
+
+**Reproduction** · Mark a result, keep its row loaded and scroll it just
+above the viewport. A mounted row could be counted as visible and receive
+a command. Opening the row menu could leave the following inspector on a
+different file. Resetting column widths could discard unfinished edits.
+
+**Acceptance** · At one visible pixel the row counts. At zero visible
+pixels it does not. Keep visible only preserves exact visible path identities
+and excludes items in adjacent buffers. The menu, inspector and keyboard
+share the same file. A pinned inspector stays put. Reset leaves focus,
+query, folder filter and destination intact.
+
+**Checks** · `tests/selection_ui.h`, `tests/actions_ui.h` and
+`tests/shortcuts_ui.h` cover scrolled rows, virtual selections with
+exceptions, the command palette and a pinned preview.
+
+## GUI-27 · Names, conflict corrections and empty files
+
+**Reproduction** · Review a tab, a literal escape sequence, a space and
+a non-UTF-8 byte in names, then select an output with a conflicting path.
+Open a report containing empty files. Display conversion could obscure
+the original bytes or omit the empty-file count.
+
+**Acceptance** · Keep each source UUID and original byte string separate
+from its label. Correct only the proposed output, then review again.
+Preserve the previous project on failure. Show empty files separately
+from content groups and use the same scope in preview and export.
+
+**Checks** · `tests/review_paths_ui.h`, `tests/review_paths.py`,
+`tests/review_reply.h` and `tests/placements_reply.h` exercise these paths.
+
+## GUI-28 · Archive lifetime and concurrent views
+
+**Reproduction** · Open an archive, check a restore destination, close
+the tab and undo the close. Compare the archive while another view reads
+its contents. A retained tab could keep the checked directory open. The
+indexed comparison omitted source paths for new content.
+
+**Acceptance** · Release live resources on close. Undo reconstructs the
+view and requires a fresh check for a write. One read may finish or be
+discarded independently of another. Preserve new source names and reject
+stale review actions. The archive ledger remains unchanged throughout.
+
+**Checks** · `tests/archive_lifecycle.py`, `tests/archive_lifecycle.h`
+and `tests/maintenance_reply.h` include an extra source file, raw names,
+comparison, restore review, scheduling and audit details.
+
+## GUI-29 · Original priorities and wide comparisons
+
+**Reproduction** · Configure five to eight ranking rules in GTK or open
+Overview for more than 128 catalogs. The priority controls exposed fewer
+rules than the engine. A compact overview dropped copy distributions.
+
+**Acceptance** · Rank by up to eight distinct rules. Retain the previous
+order on invalid input. Show source and path multiplicity separately.
+Request a matrix for the same scope without altering another comparison
+tab. Incomplete coverage cannot establish exact exclusivity. Keep the
+first source link in its existing position above the copy distribution.
+
+**Checks** · `tests/origins_ui.h`, `tests/rank_window.py`,
+`tests/wide_comparison.py` and `tests/next_gui_e2e.py`.

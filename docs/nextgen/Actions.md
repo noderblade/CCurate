@@ -12,6 +12,14 @@ First launch opens **Home**. Create a named project, open an existing one or ins
 
 The focused view owns its commands. Show the project name, focused tab, short source label, readable name, view type and path. Highlight the matching Explorer entry. Keep the scope of any comparison visible. Text editors keep normal editing keys. Escape closes an open control first. Escape cannot cancel a hidden job.
 
+Search for **remove** in **Actions** to compare five effects. **Reject in project**
+marks a path or subtree ineligible. **Exclude from catalog** affects all projects
+using that catalog. **Remove source from project** breaks only the project link.
+**Remove from plan** edits the virtual destination. **Remove physical copy** opens
+the archive workflow with its own checks and confirmation. A disabled action
+shows both the requirement and its effect. In command mode, an exact command
+name still identifies a single action.
+
 ## Customize keyboard shortcuts
 
 ![Recording and resetting GTK keyboard shortcuts](images/shortcuts-gtk.png)

@@ -65,6 +65,22 @@ static void check_command_lists(struct desk *d)
         }
         g_assert_cmpuint(n, >=, 75);
         g_assert_cmpuint(n, ==, g_hash_table_size(names));
+        if (!typed) {
+            /* The same search must disclose every removal scope, even when
+             * the current tab cannot perform some of these operations. */
+            gtk_editable_set_text(GTK_EDITABLE(palette->entry), "remove");
+            const char *ids[] = {"reject", "exclude", "unlink", "unplan", "remove"};
+            const char *effect[] = {"source stays intact", "all linked projects",
+                                    "without deleting the catalog", "Archive files stay intact",
+                                    "verified live original"};
+            for (guint i = 0; i < G_N_ELEMENTS(ids); ++i) {
+                GtkWidget *w = gtk_widget_get_first_child(list);
+                while (w && g_strcmp0(g_object_get_data(G_OBJECT(w), "action-name"), ids[i]))
+                    w = gtk_widget_get_next_sibling(w);
+                g_assert_nonnull(w);
+                g_assert_nonnull(strstr(gtk_widget_get_tooltip_text(w), effect[i]));
+            }
+        }
         if (typed) {
             GHashTableIter iter;
             gpointer key;

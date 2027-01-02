@@ -78,7 +78,8 @@ static const struct command actions[] = {
     {"unreview", "edit-clear-symbolic", "Mark unreviewed", "", "Review changes to this tab's marks",
      marked, view_count},
     {"reject", "changes-prevent-symbolic", "Reject in project", "F8",
-     "Reject the focused path or subtree in this project only", selected, view_count},
+     "Remove this path or subtree from consideration. The source stays intact", selected,
+     view_count},
     {"restore", "edit-undo-symbolic", "Restore eligibility", "Shift+F8", "Undo project rejection",
      selected, view_count},
     {"exclude", "list-remove-all-symbolic", "Exclude from catalog", "",
@@ -747,14 +748,16 @@ static void append_command(struct page *p, const char *why, const struct command
     } else {
         g_object_set_data_full(G_OBJECT(item), "id", g_strdup(id), g_free);
     }
-    GtkWidget *description = caption(content, why ? "gold" : "sub", "%s", why ? why : tip);
+    g_autofree char *context = why ? g_strdup_printf("%s    /    %s", why, tip) : NULL;
+    const char *description_text = context ? context : tip;
+    GtkWidget *description = caption(content, why ? "gold" : "sub", "%s", description_text);
     gtk_label_set_wrap(GTK_LABEL(description), TRUE);
     gtk_label_set_ellipsize(GTK_LABEL(description), PANGO_ELLIPSIZE_NONE);
     if (op)
         g_object_set_data(G_OBJECT(item), "action-name", (gpointer)op->name);
-    gtk_widget_set_tooltip_text(item, why ? why : tip);
+    gtk_widget_set_tooltip_text(item, description_text);
     gtk_accessible_update_property(GTK_ACCESSIBLE(item), GTK_ACCESSIBLE_PROPERTY_LABEL, title,
-                                   GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, why ? why : tip, -1);
+                                   GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, description_text, -1);
     gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(item), band);
     gtk_list_box_append(box, item);
 }

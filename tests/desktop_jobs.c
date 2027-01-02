@@ -1565,6 +1565,13 @@ static void check_pinned_previews(struct desk *d)
     g_assert_cmpstr(right->selection, ==, "original");
     preview_selected(right);
     g_assert_cmpint(d->active, ==, base_groups);
+    /* A logical selection can change without another GTK focus-enter event. */
+    d->active = lower_group;
+    preview_selected(right);
+    g_assert_cmpint(d->active, ==, base_groups);
+    g_assert_true(current(d, d->active) == right);
+    g_assert_cmpstr(right->selection, ==, "original");
+    g_assert_cmpstr(follower->selection, ==, "private-001");
     set_tab_pin(left, TRUE);
     close_tab(NULL, left);
     g_assert_true(current(d, main_group) == left);

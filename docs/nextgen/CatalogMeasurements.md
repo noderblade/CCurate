@@ -609,3 +609,40 @@ test checked the actual button bounds, the last and middle entries,
 a quick second drag and return to the marked first file at 100%, 200%
 and 400%. This deliberately tests a single unusually wide directory.
 Ordinary browsing addresses only the direct children of the open folder.
+
+## Linux workspace with an active scan · 2 January 2027
+
+The [paired test](LinuxValidation.md#repeat-the-additional-linux-checks) used
+the optimized Linux build from `f968b99` with the overview row placement
+and cancellation feedback updates, GCC 14.2, GTK 4.18.6, Cairo and a
+1600 × 900 Xvfb display. Ten offline catalogs of 1,700,000 paths each
+occupied 1,565,880,320 bytes. The approved project and layout used
+7,112 bytes and desktop state used 1,138 bytes. Planning and full
+comparison took 14.63 s. The test checked all 45 pairs, 9,350,000
+distinct payloads and 8,500,000 payloads exclusive to a single source.
+
+| Series | Visible groups, ms | Slowest first visit of 9, ms | 1,000 repeat switches to paint, p50 / p95 / p99, ms | Prepare chart, ms | 100 redraws, p50 / p95 / p99, ms | Peak RSS, KiB | Sampled scratch, bytes |
+| --- | ---: | ---: | --- | ---: | --- | ---: | ---: |
+| Idle | 2,223.8 | 492.1 | 37.5 / 80.2 / 350.4 | 3,057.0 | 16.8 / 25.8 / 43.4 | 221,224 | 72,474,624 |
+| Scanning a separate synthetic source | 1,396.5 | 795.0 | 41.9 / 113.4 / 200.0 | 2,135.1 | 21.2 / 48.6 / 92.9 | 233,268 | 72,478,720 |
+
+The scan acknowledged Stop in 26.0 ms, painted in 52.0 ms and drained in
+944.2 ms. During the scan repeat p95 exceeded the 100 ms target by 13.4 ms.
+Three first visits at idle and seven during the scan exceeded 300 ms.
+Repeat counts exclude first visits. A first visit does not imply a cold OS
+cache. Display, filesystem and CPU scheduling varied on this shared host.
+
+Before starting the desktop, the independent ten-catalog probes returned
+the following timings. Each query type included 20% misses.
+
+| Probe | Samples | p50, ms | p95, ms | p99, ms |
+| --- | ---: | ---: | ---: | ---: |
+| Full digest hit | 4,000 | 6.270 | 28.652 | 71.129 |
+| Full digest miss | 1,000 | 4.260 | 15.607 | 32.739 |
+| Path hit | 4,000 | 0.276 | 2.285 | 5.037 |
+| Path miss | 1,000 | 0.191 | 2.216 | 4.643 |
+
+Concurrent desktop work during these probes and uncontrolled cache state
+preclude a cold or warm classification. Full digest hit p95 exceeded even
+the 25 ms cold target. These measurements do not establish throughput on
+physical media or at 170 million paths.

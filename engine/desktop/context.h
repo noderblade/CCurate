@@ -4,6 +4,7 @@
 #include "ui.h"
 
 /* Menus and the command palette invoke the same live controls. */
+gboolean cc_activate_tab(struct page *p);
 void cc_row_context(GtkWidget *line, struct page *p);
 void cc_focus_listing_item(struct page *p, GtkWidget *line);
 gboolean cc_listing_folder(struct page *p);

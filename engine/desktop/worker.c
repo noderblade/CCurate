@@ -681,16 +681,22 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data)
     if (op->maintenance && !op->error && !cc_maintenance_published(op->maintenance->kind) &&
         atomic_load(&op->cancelled))
         replace(&op->error, "Archive review cancelled.");
+    if (op->origin == usage && atomic_load(&op->cancelled) &&
+        (!strcmp(op->args[1], "usage") || !strcmp(op->args[1], "usage-groups")))
+        replace(&op->error, "Disk Usage cancelled. Apply to measure again.");
     if (op->source_order && atomic_load(&op->cancelled)) {
         replace(&op->error, "Source order cancelled.");
     }
     if (op->origins.rows && atomic_load(&op->cancelled))
         replace(&op->error, "Ranking cancelled. No choices changed.");
     if (op->review_reply) {
-        if (atomic_load(&op->cancelled))
-            replace(&op->error, "Review cancelled. No changes made.");
-        else if (op->review_reply->kind && strcmp(op->review_reply->snapshot, d->snapshot))
+        if (atomic_load(&op->cancelled)) {
+            /* The target guard above already records that no files were written. */
+            if (!op->target)
+                replace(&op->error, "Review cancelled. No changes made.");
+        } else if (op->review_reply->kind && strcmp(op->review_reply->snapshot, d->snapshot)) {
             replace(&op->error, "The project changed. Review the current selection again.");
+        }
     }
     release_directory(op->directory);
     if (op->timer)

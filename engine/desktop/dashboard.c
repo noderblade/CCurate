@@ -2160,8 +2160,8 @@ static void overview_rows(struct desk *d, struct page *p, char **lines, const ch
         link_view(known, d, compare, NULL, "Inspect verified overlaps", "link");
         if (!d->unavailable)
             link_view(known, d, capacity, NULL, "Estimate capacity range", "link");
-        copy_counts(p, data);
         inventory(d, box, data, TRUE);
+        copy_counts(p, data);
         return;
     }
     GtkWidget *cards = row(box, 14);
@@ -2188,8 +2188,8 @@ static void overview_rows(struct desk *d, struct page *p, char **lines, const ch
     caption(planning, "link", "≈ %.2f GB", bytes / 1e9);
     caption(planning, "sub", "Before overhead and free space.");
     link_view(planning, d, capacity, NULL, "Test a drive size", "primary");
-    copy_counts(p, data);
     inventory(d, box, data, FALSE);
+    copy_counts(p, data);
 }
 
 static void show_folder(GtkWidget *button, gpointer data)

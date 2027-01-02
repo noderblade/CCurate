@@ -8,7 +8,7 @@ the retained-tree decision, the scale exercise and the evidence index.
 The index covers 102 product IDs, 27 continuity checks, 10 scale requirements
 and 103 action entries including four retired bindings. It distinguishes
 implemented behavior from outstanding verification. The [GUI report register](Backlog.md)
-tracks subsequent fixes through GUI-25. Click a source in Project Explorer
+tracks subsequent fixes through GUI-29. Click a source in Project Explorer
 to open its root in Files. A separate chart button toggles the statistics.
 **Appearance → Scrollbars** sets the width and vertical visibility for
 file lists and other panels independently. The Shortcuts list
@@ -60,12 +60,20 @@ cover the shared PNG encoding failure, independent preview and scan requests,
 column alignment, keyboard navigation and long lists of decisions and originals.
 Rebuild the GUI and media helper together. The persistent formats are unchanged.
 
-The Linux desktop now consumes typed direct-child and removal checks, exclusion
-rules and impact, labels and members, original choices, source order, validation
-dependencies and migration totals. The public CLI retains its existing output.
-Validation and migration results carry the reviewed revision. Detailed issues
-still use a separate stream. Other internal text paths remain, including
-batch impact, job checkpoints, archive maintenance and report previews.
+[GUI-26 through GUI-29](Backlog.md#gui-26--visible-selection-and-command-context)
+cover selection in a moving viewport, row actions, exact names and corrections,
+archive lifetime, original ranking and copy distributions. See the
+[Linux implementation checklist](LinuxValidation.md) for individual checks.
+
+The Linux desktop uses typed responses for registration, notes, saved layout,
+direct children, source removal, exclusion impact, labels and members, original
+choices, order, marks, batch previews, output edits and replacements, placement
+details, validation, preflight, migration totals, job history, archive maintenance,
+report previews, manual selection, loss simulations, comparisons and Disk Usage.
+The worker owns the result during delivery. Long-lived lists own their retained
+indexes or copies. Detailed issues use a separate stream. The manual helper has
+a validated record reader that preserves checkpoint offsets and dismissal keys.
+Terminal output and Windows reader messages retain their external formats.
 
 ## Working paths and limits
 
@@ -97,7 +105,7 @@ The workspace, approval and archive operations below are integrated on `nextgen`
 - Coverage can compare the approved intent, decisions and live archive evidence for the project, a source or a folder. Select a count to inspect paths and independent metadata gaps. Capacity Planner accepts GB, GiB, TB and TiB. Restore points to the specific invalid field.
 - **File** and the CCurate button share a workspace tab. The current project stays open while you review commands. **Appearance** opens a second kind of reusable tab with live preview, apply and rollback. Installed fonts load on demand in a worker. Panels use visible resize grips and toolbar commands and actions have icons. See the [workspace controls](Workspace.md) for native screenshots. Linux input checks exercise opening and closing settings, focus restoration and project continuity. Physical monitors remain a separate validation step.
 - The GTK [toolbar and title bar](Workspace.md#toolbar-and-title-bar) support integrated and separate layouts, labels, pinning and reordering. Fullscreen keeps the commands in the workspace. The desktop supports [independent text sizes, icon scaling and offline file icons](Workspace.md#text-sizes-and-icons), [editable shortcuts](Actions.md#customize-keyboard-shortcuts), a [contrast-checked theme editor and settings transfer](Themes.md). Regression tests exercise preview rollback, persistence, invalid imports, shortcut conflicts, toolbar placement and scaling. These controls belong to the GTK workspace. The Windows reader has its own interface.
-- Overview and Capacity Planner consume one typed record per available source. Above 128 sources they skip the pair matrix and multiplicity histogram. The dedicated matrix and CLI comparison still collect those results.
+- Overview and Capacity Planner consume one typed record per available source. Above 128 sources they retain both copy distributions without building a square matrix. **Open pair matrix** starts a separate comparison for the selected scope.
 - [Copy jobs](Planning.md) record per-output progress in bounded local updates and compact it on a safe stop. A confirmed change to a supplier is published before trying another source. A failed correction stops the copy. The archive ledger remains the authority on resume.
 - Catalog extraction samples up to 1 MiB of structural data and records at most 256 fields in 65,535 bytes. For recognized MP4, MOV and M4A files this includes a movie box after a large media payload when it fits the budget. The manual embedded-date check has its own smaller live input budget. Neither limit applies to full SHA-512.
 - Each native package includes offline manuals and illustrations. Packaging checks relative links in its staging directory. Links to the source code use the CI commit when available.

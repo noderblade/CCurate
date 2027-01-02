@@ -1,5 +1,6 @@
 #include "ui.h"
 #include "confirmation.h"
+#include "context.h"
 #include "shortcuts.h"
 #include "icons.h"
 #include "marks.h"
@@ -1084,6 +1085,27 @@ struct page *show(struct desk *d, enum view type, const char *id, int pane)
     return p;
 }
 
+/* A repeated focus request may target a control already holding GTK focus.
+ * Resolve the live notebook even when no switch-page or focus-enter fires. */
+gboolean cc_activate_tab(struct page *p)
+{
+    GtkWidget *owner = gtk_widget_get_ancestor(p->box, GTK_TYPE_NOTEBOOK);
+    if (!owner || !gtk_widget_get_root(owner))
+        return FALSE;
+    struct desk *d = p->desk;
+    int group = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(owner), "group"));
+    if (group < 0 || group >= d->n_groups || d->books[group] != owner)
+        return FALSE;
+    int index = gtk_notebook_page_num(GTK_NOTEBOOK(owner), p->box);
+    if (index < 0)
+        return FALSE;
+    gtk_notebook_set_current_page(GTK_NOTEBOOK(owner), index);
+    d->active = group;
+    p->visit_order = ++d->last_visit;
+    show_group(d, group);
+    return TRUE;
+}
+
 /* Look up the live tab instead of storing a widget pointer in the action
  * list. A tab can be moved, closed or replaced while Actions is visible. */
 struct page *cc_subject(struct page *owner, gboolean focus)
@@ -1096,9 +1118,8 @@ struct page *cc_subject(struct page *owner, gboolean focus)
             struct page *p = g_object_get_data(G_OBJECT(w), "page");
             if (p && p->type != commands && p->layout_serial == owner->action_owner) {
                 if (focus) {
-                    gtk_notebook_set_current_page(book, j);
-                    d->active = i;
-                    show_group(d, i);
+                    if (!cc_activate_tab(p))
+                        return NULL;
                     gtk_widget_grab_focus(GTK_WIDGET(book));
                 }
                 return p;
